@@ -446,7 +446,8 @@ harness is told once a day, in a `today` notice: "NOTE: today is Sunday, 27
 December 2026 (Europe/Paris)." It says that it counts over any other date in the
 request. The day comes from the harness's clock, never
 from the client. A person's message sets the zone for the conversation and the
-sub-agents it starts; a worker's message sets it for its own turn. Without one,
+sub-agents it starts; a worker's message sets it for the turn it starts and that
+turn's sub-agents, and changes nothing in a turn that already runs. Without one,
 or with a name nobody knows, the day is UTC's and the notice says so. It is a
 notice and not part of the system prompt, and leaves out the time of day, so
 the prompt cache holds. The ADE sends the browser's zone (Settings › Chat ›

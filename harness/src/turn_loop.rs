@@ -1160,7 +1160,14 @@ async fn generate_step(
     } else {
         None
     };
-    let today = crate::today::notice(&record, &entries, &window, chrono::Utc::now());
+    // A captured request is compared with a fixture: the same on every day.
+    let captured = {
+        use crate::clients::router::generation_capture as witness;
+        witness::capture_mode() == witness::CaptureMode::SyntheticIsolation
+    };
+    let today = (!captured)
+        .then(|| crate::today::notice(&record, &entries, &window, chrono::Utc::now()))
+        .flatten();
     let step_notices: Vec<(&'static str, Value)> = [
         (crate::today::NOTICE_KIND, today),
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
@@ -3816,7 +3823,7 @@ async fn reseed_after_finalize_drain(
         deps,
         &cfg,
         &record.session_id,
-        record.options.clone(),
+        crate::today::carried(record.options.clone()),
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,

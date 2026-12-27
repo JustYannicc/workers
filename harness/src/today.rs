@@ -14,15 +14,17 @@
 //!
 //! - A person's message brings the zone the chat keeps, for turns that nobody
 //!   wrote and for the sub-agents it starts.
-//! - A zone in a worker's message (a schedule's) counts for that turn alone: it
-//!   may arrive in a person's chat, and must not move it to another zone.
+//! - A zone in a worker's message (a schedule's) counts for the turn it starts
+//!   and that turn's sub-agents: it may arrive in a person's chat, and must not
+//!   move it to another zone. In a running turn it changes nothing.
 //! - Without one the day is UTC's, and the notice says so.
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
+use crate::clients::session::LoadedEntry;
 use crate::types::turn::{TurnOptions, TurnRecord};
-use crate::window::{LoadedEntry, Window};
+use crate::window::Window;
 
 pub const NOTICE_KIND: &str = "today";
 
@@ -44,6 +46,19 @@ pub fn take_in(options: &mut TurnOptions, sent: Option<&str>, by_a_person: bool)
     } else {
         options.run_time_zone = zone;
     }
+}
+
+/// The options of a turn that goes on where `options`' turn ended, with no
+/// message of its own to name a zone.
+pub fn carried(mut options: TurnOptions) -> TurnOptions {
+    options.run_time_zone = None;
+    options
+}
+
+/// The zone of a sub-agent: its parent's turn's, for as long as it lives.
+pub fn of_a_child(parent: &TurnOptions) -> Option<String> {
+    let run = parent.run_time_zone.as_ref();
+    run.or(parent.time_zone.as_ref()).cloned()
 }
 
 /// The chat's zone outlives its turns; a turn's own doesn't.
@@ -192,6 +207,13 @@ mod tests {
         take_in(&mut run, Some("Asia/Tokyo"), false);
         assert_eq!(run.time_zone.as_deref(), Some("Europe/Paris"));
         assert!(text(&run, at("2026-12-27T17:30:00Z")).contains("(Asia/Tokyo). "));
+
+        let mut child = turn(None).options;
+        child.time_zone = of_a_child(&run);
+        assert_eq!(child.time_zone.as_deref(), Some("Asia/Tokyo"));
+
+        // A turn an observer starts, with the options of the one before.
+        assert_eq!(carried(run.clone()).run_time_zone, None);
 
         // The next turn of the chat, which nobody gives a zone.
         let mut next = turn(None).options;

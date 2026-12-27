@@ -1491,7 +1491,7 @@ pub async fn inject(
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
+        .map(|rec| crate::today::carried(rec.options))
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \

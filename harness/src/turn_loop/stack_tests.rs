@@ -4512,7 +4512,7 @@ async fn the_day_is_told_last_and_moves_nothing_before_it() {
             json!({}),
             stored,
             Some(text_reply(0.25)["message"].clone()),
-            json!({"context::count-tokens": {"tokens": 12}}),
+            json!({"assembles_what_it_gets": true}),
             step_one,
         )
         .await;
@@ -4532,10 +4532,11 @@ async fn the_day_is_told_last_and_moves_nothing_before_it() {
     let first = json!({"entry_id": "e_u1", "message": {"role": "user", "timestamp": 1,
         "content": [{"type": "text", "text": foreign}]}});
 
+    // The fake engine's own message comes first in every log.
     let sent = asked(json!([first])).await;
-    assert_eq!(sent.len(), 2, "{sent:?}");
-    assert_eq!(text(&sent[0]), foreign);
-    let today = text(&sent[1]);
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(text(&sent[1]), foreign);
+    let today = text(&sent[2]);
     assert!(today.starts_with("NOTE: today is "), "{today}");
 
     // Told already today: the request ends as it did.
@@ -4555,7 +4556,7 @@ async fn the_day_is_told_last_and_moves_nothing_before_it() {
     ]))
     .await;
     let texts: Vec<String> = next_day.iter().map(text).collect();
-    assert_eq!(texts, [foreign, earlier, "And now?", &today]);
+    assert_eq!(texts, ["hold", foreign, earlier, "And now?", &today]);
 }
 
 async fn step_one(deps: Deps) -> Result<TurnStepResult, HarnessError> {
@@ -4892,9 +4893,16 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     "timestamp": 2, "revision": 7,
                     "message": text_reply(0.25)["message"]}}),
                 "session::update-message" => json!({"updated": true, "revision": 8}),
+                // The day's note is in nearly every request, and a request
+                // with a new notice is counted again.
+                "context::count-tokens" => json!({"tokens": 12}),
                 "context::assemble" => json!({
-                    "messages": [{"role": "user", "timestamp": 1,
-                        "content": [{"type": "text", "text": "hold"}]}],
+                    "messages": if hooks["assembles_what_it_gets"] == true {
+                        data["messages"].clone()
+                    } else {
+                        json!([{"role": "user", "timestamp": 1,
+                            "content": [{"type": "text", "text": "hold"}]}])
+                    },
                     "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100
                 }),
                 "session::set-status" => json!({"ok": true}),
