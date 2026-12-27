@@ -116,20 +116,24 @@ export function withChangesApplied(
   return after === before ? own : { ...own, chatPanels: after }
 }
 
+/** Close `screen` in a chat's panels, as the ADE worker's `close` does: the pane
+    keeps its id, and its last tab comes to the front. */
 function withoutScreen(all: ChatPanels, chatId: string, screen: TabScreen) {
   const panels = (all[chatId]?.panels ?? []).flatMap((panel) => {
     const { tabs, ...rest } = panel
-    const left = (tabs ?? []).filter((entry) => entry.screen !== screen)
-    if (panel.screen !== screen)
-      return [{ ...rest, ...(left.length > 1 ? { tabs: left } : {}) }]
-    const [front] = left
-    if (!front) return []
+    const list = tabs ?? [{ id: panel.id, screen: panel.screen }]
+    const left = list.filter((entry) => entry.screen !== screen)
+    if (left.length === list.length) return [panel]
+    const last = left.at(-1)
+    if (!last) return []
+    // One tab is remembered when it isn't the pane's first: its page keeps
+    // what it has open under that tab's id.
+    const kept = left.length > 1 || left[0].id !== panel.id
     return [
       {
         ...rest,
-        id: front.id,
-        screen: front.screen,
-        ...(left.length > 1 ? { tabs: left } : {}),
+        screen: panel.screen === screen ? last.screen : panel.screen,
+        ...(kept ? { tabs: left } : {}),
       },
     ]
   })
