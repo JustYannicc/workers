@@ -229,7 +229,7 @@ describe('ChatContextPanel Changes, beside the project', () => {
         id: 'shop',
         name: 'Shop',
         color: 'teal',
-        folders: ['/work/shop/web', '/work/docs'],
+        folders: ['/work/shop/web', '/work/shop.other', '/work/docs'],
         created_at_ms: 1,
         updated_at_ms: 1,
       },
@@ -239,6 +239,11 @@ describe('ChatContextPanel Changes, beside the project', () => {
         status: [' M web/half-done.ts'],
         revParse: '/work/shop\ntrue\n/work/shop/.git\n/work/shop/.git\n',
       },
+      '/work/shop.other': {
+        status: [' M elsewhere.ts'],
+        revParse:
+          '/work/shop.other\ntrue\n/work/shop/.git/worktrees/other\n/work/shop/.git\n',
+      },
       '/work/docs': {
         status: [' M guide.md'],
         revParse: '/work/docs\ntrue\n.git\n.git\n',
@@ -247,7 +252,7 @@ describe('ChatContextPanel Changes, beside the project', () => {
   })
   afterEach(() => seedChatProjectsForTests(null))
 
-  it('leaves out what is changed in the checkout its worktree belongs to', async () => {
+  it('leaves out what is changed in other checkouts of its repository', async () => {
     mocks.revParse =
       '/work/repo\ntrue\n/work/shop/.git/worktrees/repo\n/work/shop/.git\n'
     mocks.status = [' M mine.ts']
@@ -256,12 +261,22 @@ describe('ChatContextPanel Changes, beside the project', () => {
     // Another repository of the project's stays.
     expect(listed).toContain('guide.md')
     expect(listed).not.toContain('half-done.ts')
+    expect(listed).not.toContain('elsewhere.ts')
   })
 
   it('lists every repository of the project for a chat in none of its worktrees', async () => {
     const listed = changes(await render(true, inShop))
     expect(listed).toContain('guide.md')
     expect(listed).toContain('half-done.ts')
+    expect(listed).toContain('elsewhere.ts')
+  })
+
+  it("names the folder when the only changes are not in the chat's own", async () => {
+    const named = (view: HTMLElement) =>
+      view.querySelector('[aria-label="docs, 1 changed"]')
+    mocks.revParse =
+      '/work/repo\ntrue\n/work/shop/.git/worktrees/repo\n/work/shop/.git\n'
+    expect(named(await render(true, inShop))).not.toBeNull()
   })
 
   it('waits until it knows whose worktree the folder is', async () => {
