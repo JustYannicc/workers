@@ -1,0 +1,406 @@
+import { describe, expect, it } from 'vitest'
+import {
+  groupTimelineActivities,
+  observerActivityRows,
+} from '@/components/observer-activity/grouping'
+import type {
+  AssistantMessage,
+  FunctionCallMessage,
+  Message,
+  SystemMessage,
+  UserMessage,
+} from '@/types/chat'
+import { functionCallGroups } from './function-call-groups'
+import { mergeThoughtRuns } from './thought-runs'
+import { type FlatTimelineRow, flattenTimelineRows } from './transcript-window'
+import { foldRows, turnFolds } from './turn-folds'
+
+const ask = (
+  id: string,
+  second = 0,
+  over: Partial<UserMessage> = {},
+): UserMessage => ({
+  id,
+  role: 'user',
+  content: id,
+  createdAt: second * 1000,
+  ...over,
+})
+const say = (
+  id: string,
+  second = 0,
+  over: Partial<AssistantMessage> = {},
+): AssistantMessage => ({
+  id,
+  role: 'assistant',
+  content: id,
+  stopReason: 'end',
+  createdAt: second * 1000,
+  ...over,
+})
+const step = (id: string, second = 0, content = id) =>
+  say(id, second, { stopReason: 'function_call', content })
+const call = (
+  id: string,
+  over: Partial<FunctionCallMessage> = {},
+): FunctionCallMessage => ({
+  id,
+  role: 'function-call',
+  functionId: 'garden::water',
+  input: {},
+  output: {},
+  createdAt: 0,
+  ...over,
+})
+const thought = (id: string): Message => ({
+  id,
+  role: 'thought',
+  content: id,
+  durationMs: 1,
+  createdAt: 0,
+})
+const notice = (
+  id: string,
+  over: Partial<SystemMessage> = {},
+): SystemMessage => ({
+  id,
+  role: 'system',
+  kind: 'notice',
+  content: id,
+  createdAt: 0,
+  ...over,
+})
+/** An observer's delivery: the message that wakes the agent and its record. */
+const wake = (n: number, second = 0): Message[] => [
+  {
+    ...ask(`e_fire_obs_${n}`, second),
+    content: '[notification] CI: {}',
+    notification: true,
+  },
+  notice(`e_obsfired_obs_${n}`, {
+    kind: 'observer-fired',
+    observer: {
+      observer_id: 'obs',
+      target: 'harness::send',
+      once: false,
+      retired: false,
+      fired_at: 0,
+    },
+  }),
+]
+/** A row of the harness's turn `turn`. */
+const of = (turn: string, step: number, block = 0) =>
+  `e_${turn}_${step}_assistant:${block}`
+
+const rowsOf = (messages: Message[]) =>
+  flattenTimelineRows(
+    mergeThoughtRuns(
+      groupTimelineActivities(
+        observerActivityRows(functionCallGroups(messages)),
+      ),
+    ),
+  )
+const words = (row: FlatTimelineRow) => {
+  if (row.kind === 'fold') return `[${row.label}]`
+  if (row.kind !== 'activity-group') return row.message.id
+  return row.row.items.map((item) => item.message.id).join('+')
+}
+type Options = Partial<Parameters<typeof turnFolds>[1]> & { open?: boolean }
+/** What the list draws: ids, a batch as `a+b`, a line as `[its label]`. */
+const drawn = (
+  messages: Message[],
+  { open = false, ...options }: Options = {},
+) => {
+  const rows = rowsOf(messages)
+  const folds = turnFolds(rows, { idle: true, ...options })
+  return foldRows(rows, folds, () => open).map(words)
+}
+
+describe('a finished turn', () => {
+  const messages = [
+    ask('ask', 0),
+    thought('t1'),
+    step('note', 2),
+    call('c1'),
+    call('c2'),
+    thought('t2'),
+    say('answer', 9),
+  ]
+
+  it('is one line between the question and the answer', () => {
+    expect(drawn(messages)).toEqual(['ask', '[Worked for 9s]', 'answer'])
+  })
+
+  it('shows every step in its place once it is open', () => {
+    const plain = rowsOf(messages).map(words)
+    const open = drawn(messages, { open: true })
+    expect(open).toEqual([plain[0], '[Worked for 9s]', ...plain.slice(1)])
+  })
+
+  it('stays as it is while the agent works on it', () => {
+    expect(drawn(messages, { idle: false })).toEqual(
+      rowsOf(messages).map(words),
+    )
+    const streaming = say('answer', 9, { streaming: true })
+    expect(drawn([...messages.slice(0, -1), streaming])).toContain('c1+c2')
+  })
+
+  it('stays folded when the next message is sent', () => {
+    expect(drawn([...messages, ask('next')], { idle: false })).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+      'next',
+    ])
+  })
+
+  it('folds one thought, and draws no line where nothing is hidden', () => {
+    expect(drawn([ask('ask'), thought('t'), say('answer', 3)])).toEqual([
+      'ask',
+      '[Worked for 3s]',
+      'answer',
+    ])
+    expect(drawn([ask('ask'), say('answer', 3)])).toEqual(['ask', 'answer'])
+  })
+
+  it('says only "Worked" where nobody knows for how long', () => {
+    expect(drawn([call('c1'), say('answer', 9)])).toEqual([
+      '[Worked]',
+      'answer',
+    ])
+  })
+
+  it('has no line without an answer', () => {
+    expect(drawn([ask('ask'), call('c1'), call('c2')])).toEqual([
+      'ask',
+      'c1+c2',
+    ])
+  })
+
+  it('takes the last words for the answer when calls came after them', () => {
+    expect(
+      drawn([ask('ask'), call('c1'), step('words', 4), call('c2')]),
+    ).toEqual(['ask', '[Worked for 4s]', 'words'])
+  })
+})
+
+describe('what is never behind the line', () => {
+  const shown = (kept: Message, options?: Options) =>
+    drawn([ask('ask'), call('c1'), kept, call('c2'), say('answer', 9)], options)
+
+  it.each<[string, FunctionCallMessage]>([
+    ['an approval', call('x', { pendingApproval: true })],
+    ['a call that runs', call('x', { running: true })],
+    ['a question', call('x', { functionId: 'harness::ask' })],
+    [
+      'a folder to choose',
+      call('x', { functionId: 'ade::working-directory::propose' }),
+    ],
+  ])('keeps %s out of a batch of others', (_, kept) => {
+    expect(shown(kept)).toEqual(['ask', '[Worked for 9s]', 'x', 'answer'])
+  })
+
+  it('keeps a call the list wants to have in sight', () => {
+    const keepsInSight = (c: FunctionCallMessage) => c.id === 'x'
+    expect(shown(call('x'), { keepsInSight })).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'x',
+      'answer',
+    ])
+  })
+
+  it.each<[string, Message]>([
+    ['a picture', step('x', 0, '![After](/tmp/after.png)')],
+    [
+      'a picture of the agent',
+      { ...step('x'), pictures: [{ id: 'p', name: 'a.png' } as never] },
+    ],
+    ['a notice', notice('x')],
+    ['another harness', notice('x', { kind: 'harness-switch' })],
+  ])('keeps %s', (_, kept) => {
+    expect(shown(kept)).toEqual(['ask', '[Worked for 9s]', 'x', 'answer'])
+  })
+
+  it.each<[string, Message]>([
+    ['the checklist', notice('c0:checklist')],
+    ['what the model was told', notice('x', { kind: 'model-note' })],
+    ['a nudge of the harness', ask('x', 0, { validation: true })],
+  ])('takes %s for a step', (_, hidden) => {
+    expect(shown(hidden)).toEqual(['ask', '[Worked for 9s]', 'answer'])
+  })
+
+  it('keeps the words that lead up to a question', () => {
+    expect(
+      drawn([
+        ask('ask'),
+        call('c1'),
+        step('which'),
+        call('question', { functionId: 'harness::ask' }),
+        say('answer', 9),
+      ]),
+    ).toEqual(['ask', '[Worked for 9s]', 'which', 'question', 'answer'])
+  })
+
+  it('keeps the long answer before a short sign-off', () => {
+    const long = step('long', 5, 'Closed the ones that were fixed. '.repeat(8))
+    expect(
+      drawn([
+        ask('ask'),
+        call('c1'),
+        long,
+        call('watch', { functionId: 'github::pr::watch' }),
+        say('answer', 9, { content: 'Watching #12.' }),
+      ]),
+    ).toEqual(['ask', '[Worked for 9s]', 'long', 'answer'])
+  })
+
+  it('keeps only the newest of several compactions, and needs more to fold', () => {
+    const compaction = (id: string) => notice(id, { kind: 'compaction' })
+    const [one, two] = [compaction('k1'), compaction('k2')]
+    expect(drawn([ask('ask'), one, call('c1'), two, say('answer', 9)])).toEqual(
+      ['ask', '[Worked for 9s]', 'k2', 'answer'],
+    )
+    expect(drawn([ask('ask'), one, two, say('answer', 9)])).toEqual([
+      'ask',
+      'k1',
+      'k2',
+      'answer',
+    ])
+  })
+})
+
+describe('a turn that did not go well', () => {
+  const failure = notice('x', { kind: 'turn-failure' })
+  const stop = notice('e_t1_stopped', { createdAt: 99_000 })
+  const stopped = [
+    ask('ask'),
+    call('c1', { createdAt: 4000 }),
+    step('words', 5),
+    call('c2', { createdAt: 9000 }),
+    stop,
+  ]
+
+  it('stays open when it failed', () => {
+    const messages = [ask('ask'), call('c1'), say('answer', 9), failure]
+    expect(drawn(messages)).toEqual(['ask', 'c1', 'answer', 'x'])
+    expect(drawn([...messages, ask('next')])).toContain('c1')
+  })
+
+  it('stays open when it was stopped and is the last', () => {
+    expect(drawn(stopped)).toEqual(['ask', 'c1', 'words', 'c2', 'e_t1_stopped'])
+  })
+
+  it('says that the person stopped it once the chat went on', () => {
+    expect(drawn([...stopped, ask('next')], { idle: false })).toEqual([
+      'ask',
+      '[You stopped after 9s]',
+      'words',
+      'next',
+    ])
+    expect(
+      drawn([ask('ask'), thought('t'), stop, ask('next')]).slice(1, 2),
+    ).toEqual(['[You stopped this response]'])
+  })
+})
+
+describe('several stretches', () => {
+  it('gives an event its own line under it, and hides no answer', () => {
+    const messages = [
+      ask('ask'),
+      call('c1'),
+      say('first', 5),
+      ...wake(1, 60),
+      call('c2'),
+      say('second', 67),
+    ]
+    expect(drawn(messages)).toEqual([
+      'ask',
+      '[Worked for 5s]',
+      'first',
+      'e_obsfired_obs_1',
+      '[Worked for 7s]',
+      'second',
+    ])
+  })
+
+  it('splits a turn at a message sent into it, with the whole time on top', () => {
+    const messages = [
+      ask('ask', 0),
+      call(of('t1', 0)),
+      ask('also', 10),
+      call(of('t1', 1)),
+      say(of('t1', 2), 30),
+    ]
+    expect(drawn(messages)).toEqual([
+      'ask',
+      '[Worked for 30s]',
+      'also',
+      '[Continued for 20s]',
+      of('t1', 2),
+    ])
+  })
+
+  it('keeps the reply somebody wrote into the turn after', () => {
+    const chat = (reply: string) => [
+      ask('ask', 0),
+      call(of('t1', 0)),
+      step(of('t1', 1), 5, reply),
+      ask('also', 10),
+      call(of('t1', 2)),
+      say(of('t1', 3), 30),
+    ]
+    expect(drawn(chat('Found it. '.repeat(13)))).toContain(of('t1', 1))
+    expect(drawn(chat('Looking.'))).not.toContain(of('t1', 1))
+  })
+
+  it('leaves the turn alone while nobody knows whether a message is for it', () => {
+    const running = [ask('ask'), call('c1'), step('note'), call('c2')]
+    expect(drawn([...running, ask('also')], { idle: false })).toContain('c1')
+  })
+
+  it('starts nothing new at an event that lands in a running turn', () => {
+    expect(
+      drawn([
+        ask('ask', 0),
+        call(of('t1', 0)),
+        ...wake(1, 10),
+        call(of('t1', 1)),
+        say(of('t1', 2), 30),
+      ]),
+    ).toEqual(['ask', '[Worked for 30s]', 'e_obsfired_obs_1', of('t1', 2)])
+  })
+
+  it('measures no turn that was run again from the message of the first try', () => {
+    expect(
+      drawn([
+        ask('ask', 0),
+        call(of('t1', 0)),
+        say(of('t1', 1), 5),
+        call(of('t2', 0)),
+        say(of('t2', 1), 50),
+      ]),
+    ).toEqual(['ask', '[Worked for 5s]', of('t1', 1), '[Worked]', of('t2', 1)])
+  })
+})
+
+describe('the key of a line', () => {
+  const keys = (messages: Message[]) =>
+    turnFolds(rowsOf(messages), { idle: true }).map(({ key }) => key)
+  const turn = [
+    ask('ask'),
+    call(of('t1', 0)),
+    ask('also'),
+    call(of('t1', 1)),
+    say(of('t1', 2)),
+  ]
+
+  it('is the turn, whatever part of it is loaded', () => {
+    expect(keys(turn)).toEqual(['turn:t1', 'turn:t1:also'])
+    expect(keys([call(of('t1', 1)), say(of('t1', 2))])).toEqual(['turn:t1'])
+  })
+
+  it('is the message that began it where the turn has no name', () => {
+    expect(keys([ask('ask'), call('c1'), say('answer')])).toEqual(['turn:ask'])
+  })
+})

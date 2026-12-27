@@ -80,12 +80,14 @@ import type {
   FunctionCallMessage,
   Message as MessageType,
 } from '@/types/chat'
+import type { FunctionCallRenderer } from '@/types/injectable-ui'
 import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
+import { FoldLine } from './FoldLine'
 import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
@@ -130,7 +132,9 @@ import {
   WINDOW_OVERSCAN_ROWS,
   windowedRowIndexes,
 } from './transcript-window'
+import { turnFolds } from './turn-folds'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { useFolds } from './use-folds'
 import {
   ARRIVE_MS,
   isOpening,
@@ -215,6 +219,11 @@ interface MessageListProps {
    * surfaces whose whole point is the result renderers.
    */
   defaultOpenCalls?: boolean
+  /**
+   * Whether a finished turn's steps go behind one line ("Worked for 9s"). Off
+   * where the steps are what is shown, as with `defaultOpenCalls`.
+   */
+  foldTurns?: boolean
   /** Observer rows by observer id, for observer-fired card detail. */
   observersById?: ReadonlyMap<string, SessionObserverInfo>
   /**
@@ -452,6 +461,39 @@ function observeResultOf(output: unknown): {
   return parseObserveResult(output)
 }
 
+/** The signs the row's own status reads. */
+function callFailed(
+  renderers: readonly FunctionCallRenderer[],
+  call: FunctionCallMessage,
+): boolean {
+  if (call.running || call.pendingApproval) return false
+  return (
+    (call.unloaded === true && call.failed === true) ||
+    isErrorOutput(call.output) ||
+    rowSummaryOf(renderers, call)?.failed === true
+  )
+}
+
+/** Edits have a card on display too, but they are steps and not results. */
+const EDIT_IDS: ReadonlySet<string> = new Set([
+  'coder::create-file',
+  'coder::update-file',
+  'coder::delete-file',
+])
+
+/** Whether a worker draws a card for this call that is meant to stay in sight:
+ *  a sub-agent, a picture, a form. */
+function showsCard(
+  renderers: readonly FunctionCallRenderer[],
+  call: FunctionCallMessage,
+): boolean {
+  if (call.unloaded || EDIT_IDS.has(call.functionId)) return false
+  const rendered = firstRendered(renderers, (renderer) =>
+    renderer.isMatch(call.functionId) ? renderer.tryRender(call) : null,
+  )
+  return rendered?.renderer.metadata?.display === true
+}
+
 /**
  * Registration detail per message id, for observer-fired notices AND the
  * notification deliveries their observers produce. Two-tier per
@@ -577,6 +619,7 @@ export function MessageList({
   defaultWorkingDir,
   worktreePicker,
   defaultOpenCalls,
+  foldTurns = !defaultOpenCalls,
   observersById,
   focusMessageId,
   onFocusMessageHandled,
@@ -632,11 +675,6 @@ export function MessageList({
   const fcallsByAssistant = useMemo(
     () => functionCallsByAssistant(rawMessages),
     [rawMessages],
-  )
-  // A turn names its agent and model once, on its first reply.
-  const headerIds = useMemo(
-    () => assistantHeaderIds(messages, agentName),
-    [messages, agentName],
   )
   const rows = useMemo(
     () =>
@@ -705,13 +743,79 @@ export function MessageList({
  row renders. */
   const windowed = typeof ResizeObserver !== 'undefined'
   const knownRowKeysRef = useRef<ReadonlySet<string>>(new Set())
-  const flatRows = useMemo(
+  const unfoldedRows = useMemo(
     () => flattenTimelineRows(rows, knownRowKeysRef.current),
     [rows],
   )
   useLayoutEffect(() => {
-    knownRowKeysRef.current = new Set(flatRows.map((flat) => flat.key))
-  }, [flatRows])
+    knownRowKeysRef.current = new Set(unfoldedRows.map((flat) => flat.key))
+  }, [unfoldedRows])
+  const isDisplay = useMemo(() => {
+    const display = new Map<string, boolean>()
+    return (functionId: string) => {
+      let claimed = display.get(functionId)
+      if (claimed === undefined) {
+        claimed = renderers.some(
+          (renderer) =>
+            renderer.isMatch(functionId) && renderer.metadata?.display === true,
+        )
+        display.set(functionId, claimed)
+      }
+      return claimed
+    }
+  }, [renderers])
+  const liveBackgroundCalls = useLiveBackgroundCalls()
+  const keepsInSight = useMemo(() => {
+    // Read once: a finished call no longer changes, and a reply that streams in
+    // asks many times a second.
+    const known = new WeakMap<FunctionCallMessage, boolean>()
+    return (call: FunctionCallMessage) => {
+      if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
+        return true
+      const keeps =
+        known.get(call) ??
+        (callFailed(renderers, call) || showsCard(renderers, call))
+      known.set(call, keeps)
+      return keeps
+    }
+  }, [renderers, liveBackgroundCalls])
+  const idle = turnVisualPhase === 'idle'
+  const folds = useMemo(
+    () => (foldTurns ? turnFolds(unfoldedRows, { idle, keepsInSight }) : []),
+    [foldTurns, unfoldedRows, idle, keepsInSight],
+  )
+  // Rows somebody clicked in, by key. Answering an approval is not reading.
+  const usedRowsRef = useRef(new Set<string>())
+  const isInUse = useCallback((rowKeys: readonly string[]) => {
+    if (tailStateRef.current === 'paused') return true
+    const selection = document.getSelection()
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      contentRef.current?.contains(selection.anchorNode)
+    )
+      return true
+    const focused = topLevelRowKey(document.activeElement)
+    return rowKeys.some(
+      (key) => key === focused || usedRowsRef.current.has(key),
+    )
+  }, [])
+  const {
+    rows: flatRows,
+    hidden: foldedEntries,
+    setOpen: setFoldOpen,
+  } = useFolds(unfoldedRows, folds, { isInUse, focusMessageId })
+  // A turn names its agent and model once, on its first reply that is there.
+  const headerIds = useMemo(
+    () =>
+      assistantHeaderIds(
+        foldedEntries.size > 0
+          ? messages.filter((m) => !foldedEntries.has(m.id))
+          : messages,
+        agentName,
+      ),
+    [messages, foldedEntries, agentName],
+  )
   const rowIndexById = useMemo(() => rowIndexByEntryId(flatRows), [flatRows])
   // A thought folded into an earlier one has no row of its own: a jump to it
   // lands on the fold, which carries the first thought's id.
@@ -735,19 +839,8 @@ export function MessageList({
   const requestedDisplayIdsRef = useRef(new Set<string>())
   useEffect(() => {
     if (!onLoadActivityEntries) return
-    const display = new Map<string, boolean>()
-    const isDisplay = (functionId: string) => {
-      let claimed = display.get(functionId)
-      if (claimed === undefined) {
-        claimed = renderers.some(
-          (renderer) =>
-            renderer.isMatch(functionId) && renderer.metadata?.display === true,
-        )
-        display.set(functionId, claimed)
-      }
-      return claimed
-    }
-    const calls = flatRows.flatMap((flat) =>
+    // The folded ones too: only once it is read can a call show its card.
+    const calls = unfoldedRows.flatMap((flat) =>
       flat.kind === 'activity-group'
         ? flat.row.items.flatMap((item) =>
             item.kind === 'function-call' &&
@@ -764,7 +857,7 @@ export function MessageList({
     if (ids.length === 0) return
     for (const id of ids) requestedDisplayIdsRef.current.add(id)
     void onLoadActivityEntries(ids)
-  }, [flatRows, renderers, onLoadActivityEntries])
+  }, [unfoldedRows, isDisplay, onLoadActivityEntries])
   const [stickyRowKeys, setStickyRowKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
@@ -1739,6 +1832,27 @@ export function MessageList({
 
   const measureRow = windowed ? virtualizer.measureElement : undefined
   const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
+    if (flat.kind === 'fold') {
+      return (
+        <LiveTimelineRow
+          key={flat.key}
+          rowRef={measureRow}
+          rowIndex={index}
+          messageRow={flat.key}
+          animate={false}
+        >
+          <FoldLine
+            label={flat.label}
+            open={flat.open}
+            onToggle={() => {
+              // Opened to be read: the end of the chat must not pull it away.
+              if (!flat.open) pauseTailFollow()
+              setFoldOpen(flat.key, !flat.open)
+            }}
+          />
+        </LiveTimelineRow>
+      )
+    }
     const beforeGroup =
       isProseRow(flat) && flatRows[index + 1]?.kind === 'activity-group'
     if (flat.kind === 'activity-group') {
@@ -1756,6 +1870,7 @@ export function MessageList({
         >
           <FunctionCallGroup
             row={flat.row}
+            kept={flat.kept}
             renderers={renderers}
             registrations={registrations}
             reducedMotion={reducedMotion}
@@ -1917,7 +2032,14 @@ export function MessageList({
         onScroll={handleScroll}
         // A list of calls in here scrolls by itself, and can hide a question.
         onScrollCapture={checkQuestions}
-        onClickCapture={pinInteractedRow}
+        onClickCapture={(event) => {
+          pinInteractedRow(event)
+          const target = event.target as Element
+          const key = topLevelRowKey(target)
+          if (key && !target.closest('[data-approval-actions]')) {
+            usedRowsRef.current.add(key)
+          }
+        }}
         onFocusCapture={pinInteractedRow}
         onClick={(event) => {
           if (event.defaultPrevented) return
@@ -2093,6 +2215,8 @@ const HistoryEdgeRow = forwardRef<
 
 interface FunctionCallGroupProps {
   row: TimelineActivityGroupRow
+  /** What a closed fold leaves in sight: all of it, and no line above it. */
+  kept?: boolean
   renderers: ReturnType<typeof useFunctionCallRenderers>
   registrations: ReadonlyMap<string, ObserverRegistration>
   reducedMotion: boolean
@@ -2203,6 +2327,7 @@ function useDwelledActivityKeys(
  */
 function FunctionCallGroup({
   row,
+  kept = false,
   renderers,
   registrations,
   reducedMotion,
@@ -2250,20 +2375,15 @@ function FunctionCallGroup({
       : 'functions'
   const failedCount = row.items.filter(
     (item) =>
-      item.kind === 'function-call' &&
-      !item.message.running &&
-      !item.message.pendingApproval &&
-      // The same signs the row's own status reads.
-      ((item.message.unloaded && item.message.failed) ||
-        isErrorOutput(item.message.output) ||
-        rowSummaryOf(renderers, item.message)?.failed === true),
+      item.kind === 'function-call' && callFailed(renderers, item.message),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
   const [mountedSettled] = useState(!live)
-  const [expanded, setExpanded] = useState(
+  const [opened, setExpanded] = useState(
     () => expandedGroups.get(groupKey) ?? (!!defaultOpenCalls || live),
   )
+  const expanded = kept || opened
   const sectionRef = useRef<HTMLElement>(null)
   const contentId = useId()
   const listRef = useRef<HTMLDivElement>(null)
@@ -2372,16 +2492,18 @@ function FunctionCallGroup({
   // shell or monitor still runs: fetched once, so the row shows its title
   // and command, not a bare function id. (The batch's last call stays the
   // lazy skeleton it always was; `display` placeholders MessageList fetches.)
-  const keptUnloaded = expanded
-    ? []
-    : collapsedItems.flatMap((item) =>
-        item.kind === 'function-call' &&
-        item.message.unloaded &&
-        item.message.functionCallId !== undefined &&
-        liveBackgroundCalls.has(item.message.functionCallId)
-          ? [item.message]
-          : [],
-      )
+  const keptUnloaded = kept
+    ? unloadedCalls
+    : expanded
+      ? []
+      : collapsedItems.flatMap((item) =>
+          item.kind === 'function-call' &&
+          item.message.unloaded &&
+          item.message.functionCallId !== undefined &&
+          liveBackgroundCalls.has(item.message.functionCallId)
+            ? [item.message]
+            : [],
+        )
   const keptUnloadedSignature = keptUnloaded
     .map((call) => call.id)
     .join('\u0000')
@@ -2547,6 +2669,7 @@ function FunctionCallGroup({
       data-function-call-count={row.items.length}
       data-mounted-settled={mountedSettled ? '' : undefined}
       data-expanded={expanded}
+      data-kept={kept ? '' : undefined}
       data-can-collapse={canCollapse}
       data-live={live}
     >
