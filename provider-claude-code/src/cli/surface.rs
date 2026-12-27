@@ -40,6 +40,12 @@ pub const RELEASE_DESC: &str = "Internal: between turns, ends the conversation's
      background session and forgets it, so the next turn starts a new one; answers busy, and \
      changes nothing, while something still needs it. Deletes nothing on disk.";
 
+pub const FORK_ID: &str = "claude-code::harness::fork";
+pub const FORK_DESC: &str = "Internal: before the first turn of a Chat session that is a copy of \
+     another one (session::fork), takes it on. The copy's first turn starts a session of its own, \
+     which gets the earlier messages as text; the original's session stays as it is. Refuses a \
+     conversation that already ran here.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -474,6 +480,9 @@ pub struct Capabilities {
     /// conversation may (`claude-code::permissions::check`, chat-harnesses
     /// H34, H38).
     pub side_chats: bool,
+    /// A copy of a conversation (`session::fork`) goes on here
+    /// (`claude-code::harness::fork`).
+    pub fork: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -573,6 +582,20 @@ pub enum ReleaseResponse {
     Busy {
         reason: BusyReason,
     },
+}
+
+/// The copy to take on.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForkRequest {
+    pub session_id: String,
+    /// The conversation it was made from.
+    pub from_session_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ForkResponse {
+    Forked,
 }
 
 /// What still needs the conversation's Claude Code session.
@@ -936,6 +959,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<TurnRequest, TurnResponse>(TURN_ID, TURN_DESC),
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
         spec::<ReleaseRequest, ReleaseResponse>(RELEASE_ID, RELEASE_DESC),
+        spec::<ForkRequest, ForkResponse>(FORK_ID, FORK_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),

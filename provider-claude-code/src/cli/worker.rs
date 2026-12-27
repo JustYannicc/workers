@@ -498,6 +498,7 @@ impl Worker {
                 // An iii side chat of the conversation may do what it may:
                 // `claude-code::permissions::check` (`check.rs`, H38).
                 side_chats: true,
+                fork: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -929,6 +930,24 @@ fn register(worker: &Arc<Worker>) {
                 }
             }),
             surface::RELEASE_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::FORK_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::ForkRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a fork request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.on_fork(&request).map_err(Error::Handler)
+                }
+            }),
+            surface::FORK_ID,
         )
         .metadata(internal()),
     );

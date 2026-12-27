@@ -297,6 +297,13 @@ What the Chat gets:
   and so does a session with a worktree of its own, in the daemon's list. The
   folder, the account, the options and the sub-agents' conversations stay with
   the conversation.
+- **A copy of a conversation.** The harness's fork copies the messages, and before
+  the copy's first turn calls `claude-code::harness::fork { session_id,
+  from_session_id }`, which answers `{ "status": "forked" }`, or an error for a
+  conversation that already ran here. That first turn starts a session of its own,
+  which gets the messages up to there as text. The model, the effort and the
+  account come along; the rules allowed for the original conversation don't. Its
+  session and its background work stay as they are.
 - **No other session.** `/clear`, `/reset` and `/new` would start one in Claude
   Code's window that the chat doesn't follow. The harness carries out a bare
   `/clear` itself; what still reaches this worker ends the turn with that
