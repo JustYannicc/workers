@@ -401,6 +401,19 @@ describe('MessageList paged history', () => {
       ).match(/(data-turn-worked="">)?Worked for[^<]*/g)
     expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
     expect(shown('calling')).toBeNull()
+    // tool-group.css keeps the line of a single call for it.
+    expect(
+      renderToStaticMarkup(
+        <MessageList
+          messages={[
+            messages[0],
+            step(0, 2_000, 'shell::run'),
+            step(2, 49_000),
+          ]}
+          foldTurns={false}
+        />,
+      ),
+    ).toMatch(/data-function-call-count="1" data-worked=""/)
     // Folded, the turn's own line says it, and nothing else does.
     expect(shown('idle', true)).toEqual(['Worked for 48s'])
   })
