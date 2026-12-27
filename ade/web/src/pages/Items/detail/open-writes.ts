@@ -72,7 +72,7 @@ const store = createPrefStore<Kept>({
 
 const NONE: OpenWrite[] = []
 
-/** `key` is `draftsKey` of the item. */
+/** `key` is `keyOf` the item. */
 export const readOpen = (key: string) => store.read()[key] ?? NONE
 export const useOpen = (key: string) => store.use()[0][key] ?? NONE
 

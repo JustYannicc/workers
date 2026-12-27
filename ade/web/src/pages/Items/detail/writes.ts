@@ -29,7 +29,7 @@ const subscribe = (listener: () => void) => {
   }
 }
 
-/** `key` is `draftsKey` of the item. */
+/** `key` is `keyOf` the item. */
 export function useWrites(key: string): Writes {
   return useSyncExternalStore(subscribe, () => writes.get(key) ?? NONE)
 }

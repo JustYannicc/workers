@@ -33,7 +33,6 @@ import { oldTextOf, onOf } from './lines'
 import { ReviewBar } from './ReviewBar'
 import {
   changeDrafts,
-  draftsKey,
   NO_DRAFTS,
   type ReadDiff,
   useDrafts,
@@ -63,9 +62,8 @@ export function FilesTab({
   visible: boolean
 }) {
   const { item } = answer
-  const { moved } = useItemActions()
+  const { moved, drafts } = useItemActions()
   const head = item.branch?.head_sha
-  const drafts = draftsKey(worker, item.id)
   const [prefs] = useDiffPrefs()
   const [placeRef, narrow] = useContainerNarrow(TREE_MIN_WIDTH)
   const [treeOpen, setTreeOpen] = useState(true)

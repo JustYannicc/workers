@@ -13,7 +13,7 @@ import type { FilesAnswer, ItemAction, ItemAnswer } from '../types'
 import { ActionDialog } from './ActionDialog'
 import { opensDialog, wordsOf } from './allowed-actions'
 import { dropSent, keepWords } from './drafts'
-import { draftsKey } from './files/review-drafts'
+import { keyOf } from './files/review-drafts'
 import {
   addOpen,
   changeOpenWrite,
@@ -104,7 +104,7 @@ export function ItemActionsProvider({
   readAgain: () => Promise<ItemAnswer | null>
   children: ReactNode
 }) {
-  const key = draftsKey(worker, answer.item.id)
+  const key = keyOf(worker, answer.item)
   const { busy, last } = useWrites(key)
   const queries = useQueryClient()
   // The code tab reads threads that are too old for the conversation.

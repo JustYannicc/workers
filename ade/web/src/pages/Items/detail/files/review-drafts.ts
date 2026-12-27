@@ -1,6 +1,6 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { createPrefStore } from '@iii-workers/editor-prefs'
-import type { LineComment, OnLines } from '../../types'
+import type { Item, LineComment, OnLines } from '../../types'
 
 export interface DraftComment extends LineComment {
   id: string
@@ -92,6 +92,13 @@ const store = createPrefStore<Record<string, ReviewDrafts>>({
 })
 
 export const draftsKey = (worker: string, id: string) => `${worker} ${id}`
+
+/**
+ * Where an item's drafts and writes are kept. By its `ref` where it has one:
+ * an issue that is moved gets another `id`, and nothing begun on it is lost.
+ */
+export const keyOf = (worker: string, { id, host, ref }: Item): string =>
+  draftsKey(worker, ref ? `${host} ${ref}` : id)
 
 export function readDrafts(key: string): ReviewDrafts {
   return store.read()[key] ?? NO_DRAFTS

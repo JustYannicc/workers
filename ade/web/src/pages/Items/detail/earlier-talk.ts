@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { callWorker, problemOf } from '../api/calls'
 import type { ItemAnswer, Problem, Talk } from '../types'
-import { draftsKey } from './files/review-drafts'
+import { useItemActions } from './item-actions'
 import { useWrites } from './writes'
 
 export interface TalkSoFar {
@@ -59,7 +59,7 @@ export function useEarlierTalk(
   })
   const [reading, setReading] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const { last } = useWrites(draftsKey(worker, id))
+  const { last } = useWrites(useItemActions().drafts)
   const partsBefore = useRef(0)
   if (answer !== from) {
     setFrom(answer)
