@@ -1582,7 +1582,6 @@ export function MessageList({
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
       arrivingRef.current = null
-      if (event.deltaY > 0) returnToTail()
       // Not a zoom, nor a sideways scroll that strays a little.
       if (!event.ctrlKey && event.deltaY > Math.abs(event.deltaX))
         returnToTail(event.target)
