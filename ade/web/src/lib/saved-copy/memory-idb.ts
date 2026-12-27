@@ -23,16 +23,15 @@ export function memoryIndexedDb(): MemoryIndexedDb {
   let queue: Promise<unknown> = Promise.resolve()
 
   const transaction = () => {
-    const work = new Map(
-      [...stores].map(([name, rows]) => [name, new Map(rows)]),
-    )
+    // Filled when its turn comes: it sees what the ones before it wrote.
+    let work = new Map<string, Rows>()
     const jobs: (() => void)[] = []
     const self = {
       error: null as Error | null,
       oncomplete: null as (() => void) | null,
       onabort: null as (() => void) | null,
       objectStore: (name: string) => {
-        const rows = work.get(name) as Rows
+        const rows = () => work.get(name) as Rows
         const ask = (act: () => unknown) => {
           const request = {
             result: undefined as unknown,
@@ -47,22 +46,23 @@ export function memoryIndexedDb(): MemoryIndexedDb {
           return request
         }
         return {
-          get: (key: string) => ask(() => structuredClone(rows.get(key))),
-          getAll: () => ask(() => structuredClone([...rows.values()])),
-          delete: (key: string) => ask(() => rows.delete(key)),
-          clear: () => ask(() => rows.clear()),
+          get: (key: string) => ask(() => structuredClone(rows().get(key))),
+          getAll: () => ask(() => structuredClone([...rows().values()])),
+          delete: (key: string) => ask(() => rows().delete(key)),
+          clear: () => ask(() => rows().clear()),
           put: (value: Record<string, unknown>, key?: string) => {
             const copy = structuredClone(value)
             return ask(() => {
               if (full) self.error = new Error('QuotaExceededError')
               const path = keyPaths.get(name)
-              rows.set(String(path ? copy[path] : key), copy)
+              rows().set(String(path ? copy[path] : key), copy)
             })
           },
         }
       },
     }
     const run = async () => {
+      work = new Map([...stores].map(([name, kept]) => [name, new Map(kept)]))
       // Long enough for the caller to ask for its next request.
       for (let idle = 0; idle < 20; idle += 1) {
         await Promise.resolve()
