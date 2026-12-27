@@ -161,7 +161,7 @@ describe('useConversations.remove', () => {
       'grandchild1',
       'unlisted-descendant',
     ])
-    await act(async () => handlers.onDeleted({ session_id: 'child1' } as never))
+    await act(async () => handlers.onDeleted?.({ session_id: 'child1' } as never))
     expect(forgetSavedChats).toHaveBeenLastCalledWith(['child1'])
   })
 
