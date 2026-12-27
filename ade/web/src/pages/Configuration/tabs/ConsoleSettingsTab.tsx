@@ -78,6 +78,7 @@ import { ChatListRow } from './ChatListRow'
 import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { OwnCssRow } from './OwnCssRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { StyleRow } from './StyleRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
@@ -135,6 +136,8 @@ interface ConsoleSettingsTabProps {
   /** Close settings: "Run setup" closes them before the wizard opens, so
    *  the chat or tour it starts is not hidden behind this page. */
   onClose?: () => void
+  /** A text typed in here isn't in use yet: ask before leaving. */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 /**
@@ -147,6 +150,7 @@ export function ConsoleSettingsTab({
   theme,
   onThemeChange,
   onClose,
+  onDirtyChange,
 }: ConsoleSettingsTabProps) {
   // The permissions section only applies when the optional approval-gate worker
   // is connected (it owns `approval::*` + the config entry). Absent → hide the
@@ -354,6 +358,7 @@ export function ConsoleSettingsTab({
           <AppearanceRows />
           <ChatPictureRow />
           <DateTimeRows />
+          <OwnCssRow onDirtyChange={onDirtyChange} />
         </SettingsList>
       </SettingsSection>
 

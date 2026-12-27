@@ -33,6 +33,7 @@ export const SHARED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   'iii-appearance',
   // Read by index.html, which knows nothing of engines.
   'iii-theme-paint',
+  'iii-own-css',
   'iii-send-key',
   'iii-ui-sounds-enabled',
   'iii-completion-bell-enabled',

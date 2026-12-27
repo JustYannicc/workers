@@ -18,6 +18,7 @@ export const GENERAL_ANCHOR = {
   panelSpeed: 'settings-general-panel-speed',
   menuOpacity: 'settings-general-menu-opacity',
   chatPicture: 'settings-general-chat-picture',
+  ownCss: 'settings-general-own-css',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -151,6 +152,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'One of your own, behind the messages.',
     keywords: ['background', 'image', 'wallpaper', 'photo', 'chat'],
     anchor: A.chatPicture,
+  },
+  {
+    key: 'own-css',
+    label: 'Your own CSS',
+    trail: ['Appearance'],
+    description: 'For the text of the chat and the list of chats.',
+    keywords: ['custom css', 'style', 'font', 'colors', 'stylesheet'],
+    anchor: A.ownCss,
   },
   {
     key: 'date',

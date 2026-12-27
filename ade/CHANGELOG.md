@@ -149,6 +149,11 @@
   in this browser and nowhere else, without the place and camera a photo carries. The page's colour
   lies over it, as thick as the picture's own colours need for text to be readable, and contrast is
   More while it is there. Approvals and opened calls lie on a solid card.
+- **Your own CSS, in Settings, Appearance.** Typed in by hand, for this device: colours, borders,
+  corners, letters and shadows for replies, your messages, the list of chats and the text you are
+  writing. Nothing else can be reached or set, so approvals, questions and dialogs always keep their
+  look, and nothing in it loads an address. The settings say how many rules are in use, and why a part
+  was left out. It needs a browser that knows `@scope`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

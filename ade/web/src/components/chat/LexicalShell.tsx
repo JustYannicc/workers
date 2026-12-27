@@ -881,6 +881,7 @@ export function LexicalShell({
                   </div>
                 }
                 className="composer-editor px-3 py-2"
+                data-own-css="composer"
               />
             }
             ErrorBoundary={LexicalErrorBoundary}

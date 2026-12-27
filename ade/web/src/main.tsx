@@ -27,6 +27,7 @@ import { startChatPicture } from '@/lib/chat-picture/chat-picture'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
+import { startOwnCss } from '@/lib/own-css/own-css'
 import { partKinds } from '@/lib/parts/kinds'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
@@ -61,6 +62,7 @@ subscribeColors(() => {
 })
 styleKind.subscribe(repaintStyle)
 startChatPicture()
+startOwnCss()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()
