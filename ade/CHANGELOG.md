@@ -82,6 +82,8 @@
 - **A phone's keyboard leaves names, commands and addresses as typed.** The console's one-line fields,
   and those of the worker pages, no longer start with a capital or get corrected: `npx` became `Npx`,
   and the command failed. Text areas and the message box keep both.
+- **On an Android phone, Back closes what is open.** A picture, dialog, sheet, menu or the page
+  sidebar's drawer goes first, the topmost one, and the page stays. Back left the page before.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
