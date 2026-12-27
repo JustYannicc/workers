@@ -5,6 +5,7 @@
       "auto_merge": false,
       "close": true,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -62,6 +63,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "I_billing_205",
     "problems": [],
     "pull": null,
     "read_at": "2026-12-18T17:26:00Z",
@@ -70,8 +72,11 @@
       {
         "at": "2026-12-16T19:20:00Z",
         "body": "I have it. The order in the example is 10418.",
+        "can_delete": true,
+        "can_edit": true,
         "id": 9042,
         "kind": "comment",
+        "node_id": "IC_9042",
         "url": "https://github.com/acme/billing/issues/205#issuecomment-9042",
         "who": {
           "bot": false,
@@ -93,6 +98,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": true,
       "triage": true,
@@ -133,6 +139,7 @@
         "head_sha": "0199dec000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
+        "unread": [],
         "waits_for": [
           {
             "bot": false,
@@ -170,6 +177,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "PR_billing_212",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -207,6 +215,7 @@
       "fork": false,
       "head": "acme-agent/212",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -262,6 +271,7 @@
       "auto_merge": false,
       "close": false,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -310,6 +320,7 @@
         "head_sha": "0396575000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
+        "unread": [],
         "waits_for": []
       },
       "repo": "acme/shop",
@@ -332,6 +343,7 @@
       "open": 3,
       "title": "Release 2.4"
     },
+    "node_id": "PR_shop_475",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -387,6 +399,7 @@
       "fork": false,
       "head": "leo/475",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": "2026-12-17T17:26:00Z",
@@ -432,6 +445,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": true,
       "triage": true,
@@ -477,6 +491,7 @@
         "head_sha": "039a353000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
+        "unread": [],
         "waits_for": [
           {
             "bot": false,
@@ -514,6 +529,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "PR_shop_477",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -569,6 +585,7 @@
       "fork": false,
       "head": "mira/477",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -624,6 +641,7 @@
       "auto_merge": false,
       "close": true,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -695,6 +713,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "I_shop_478",
     "problems": [],
     "pull": null,
     "read_at": "2026-12-18T17:26:00Z",
@@ -705,6 +724,7 @@
         "body": "Me too, twice, always around noon. And the address is gone when I go back.",
         "id": 9016,
         "kind": "comment",
+        "node_id": "IC_9016",
         "url": "https://github.com/acme/shop/issues/478#issuecomment-9016",
         "who": {
           "bot": false,
@@ -717,6 +737,7 @@
         "body": "I opened #482. The page keeps what was typed, tries 5 times and says what it is waiting for. Pictures and a recording are in its artifacts.",
         "id": 9017,
         "kind": "comment",
+        "node_id": "IC_9017",
         "url": "https://github.com/acme/shop/issues/478#issuecomment-9017",
         "who": {
           "bot": true,
@@ -729,6 +750,7 @@
         "body": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
         "id": 9018,
         "kind": "comment",
+        "node_id": "IC_9018",
         "url": "https://github.com/acme/shop/issues/478#issuecomment-9018",
         "who": {
           "bot": false,
@@ -758,6 +780,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": true,
       "triage": true,
@@ -836,6 +859,7 @@
           }
         ],
         "ready": false,
+        "unread": [],
         "waits_for": []
       },
       "repo": "acme/shop",
@@ -869,6 +893,7 @@
       "open": 3,
       "title": "Release 2.4"
     },
+    "node_id": "PR_shop_482",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -924,6 +949,7 @@
       "fork": false,
       "head": "warehouse-backoff",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -955,6 +981,7 @@
         "at": "2026-12-18T15:31:00Z",
         "id": 9004,
         "kind": "review",
+        "node_id": "PRR_9004",
         "state": "COMMENTED",
         "threads": [
           {
@@ -964,6 +991,7 @@
                 "at": "2026-12-18T15:31:00Z",
                 "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
                 "id": 9008,
+                "node_id": "PRRC_9008",
                 "who": {
                   "bot": false,
                   "login": "mira",
@@ -974,6 +1002,7 @@
                 "at": "2026-12-18T15:40:00Z",
                 "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
                 "id": 9009,
+                "node_id": "PRRC_9009",
                 "who": {
                   "bot": true,
                   "login": "acme-agent",
@@ -984,6 +1013,7 @@
             "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
             "line": 46,
             "more": 0,
+            "node_id": "PRRT_shop_482_9008",
             "original_line": 46,
             "outdated": false,
             "path": "inventory/src/sync.ts",
@@ -1019,6 +1049,7 @@
         "body": "About [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 2:\n\nThe button must stay on while we wait. People think that the page is stuck.",
         "id": 9002,
         "kind": "review",
+        "node_id": "PRR_9002",
         "state": "CHANGES_REQUESTED",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9002",
         "who": {
@@ -1047,6 +1078,7 @@
         "body": "Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 3.",
         "id": 9006,
         "kind": "comment",
+        "node_id": "IC_9006",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9006",
         "who": {
           "bot": true,
@@ -1059,6 +1091,7 @@
         "body": "Much better. I tried it with the warehouse off and on, on my phone.",
         "id": 9003,
         "kind": "review",
+        "node_id": "PRR_9003",
         "state": "APPROVED",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9003",
         "who": {
@@ -1072,6 +1105,7 @@
         "body": "2.4 waits for this, #481 and #470. The freeze starts at 16:00.",
         "id": 9007,
         "kind": "comment",
+        "node_id": "IC_9007",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9007",
         "who": {
           "bot": false,
@@ -1101,6 +1135,7 @@
       "auto_merge": false,
       "close": true,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -1160,6 +1195,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "I_mailer_95",
     "problems": [],
     "pull": null,
     "read_at": "2026-12-18T17:26:00Z",
@@ -1168,8 +1204,11 @@
       {
         "at": "2026-12-18T16:41:00Z",
         "body": "It opens one for each e-mail. I am on it.",
+        "can_delete": true,
+        "can_edit": true,
         "id": 9044,
         "kind": "comment",
+        "node_id": "IC_9044",
         "url": "https://github.com/acme/mailer/issues/95#issuecomment-9044",
         "who": {
           "bot": false,
@@ -1182,6 +1221,7 @@
         "body": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
         "id": 9045,
         "kind": "comment",
+        "node_id": "IC_9045",
         "url": "https://github.com/acme/mailer/issues/95#issuecomment-9045",
         "who": {
           "bot": false,
@@ -1203,6 +1243,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -1258,6 +1299,7 @@
           }
         ],
         "ready": false,
+        "unread": [],
         "waits_for": []
       },
       "repo": "acme/mailer",
@@ -1289,6 +1331,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "PR_mailer_96",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -1335,6 +1378,7 @@
       "fork": false,
       "head": "ana/96",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -1366,6 +1410,7 @@
         "at": "2026-12-18T17:05:00Z",
         "id": 9005,
         "kind": "review",
+        "node_id": "PRR_9005",
         "state": "CHANGES_REQUESTED",
         "threads": [
           {
@@ -1375,6 +1420,7 @@
                 "at": "2026-12-18T17:05:00Z",
                 "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
                 "id": 9011,
+                "node_id": "PRRC_9011",
                 "who": {
                   "bot": false,
                   "login": "leo",
@@ -1385,6 +1431,7 @@
             "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
             "line": 31,
             "more": 0,
+            "node_id": "PRRT_mailer_96_9011",
             "original_line": 31,
             "outdated": false,
             "path": "mailer/src/smtp.ts",
@@ -1527,6 +1574,7 @@
                 }
               ],
               "ready": false,
+              "unread": [],
               "waits_for": []
             },
             "repo": "acme/shop",
@@ -1648,6 +1696,7 @@
               "head_sha": "039a353000000000000000000000000000000000",
               "opinions": [],
               "ready": false,
+              "unread": [],
               "waits_for": [
                 {
                   "bot": false,
@@ -1736,6 +1785,7 @@
                 }
               ],
               "ready": false,
+              "unread": [],
               "waits_for": []
             },
             "repo": "acme/mailer",
@@ -1851,6 +1901,7 @@
               "head_sha": "0199dec000000000000000000000000000000000",
               "opinions": [],
               "ready": false,
+              "unread": [],
               "waits_for": [
                 {
                   "bot": false,
@@ -1954,6 +2005,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [
@@ -2021,7 +2073,12 @@
         },
         "version": 3
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":1,\"number\":482,\"repo\":\"acme/shop\",\"version\":2}": {
     "body": "Now it says what is going on, and the form stays as it was. The button still waits for the stock.\n\n## On a phone\n\n| Before | After |\n|---|---|\n| ![A blank page: the cart and the address were gone](https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101) | ![A sentence instead of a code. The button is off](https://github.com/user-attachments/assets/83d1f2da-7194-4586-8cbb-d92918415909) |\n\n![It came back on the fourth try](https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303)\n\n![It never came. The order is kept](https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404)\n",
@@ -2031,6 +2088,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [
@@ -2112,7 +2170,12 @@
         },
         "version": 3
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":1,\"number\":482,\"repo\":\"acme/shop\"}": {
     "body": "Recorded on staging with the warehouse off for 7 seconds. The same cart in every picture: two mugs and a lamp.\n\n## On a phone\n\n| Before | After |\n|---|---|\n| ![A blank page: the cart and the address were gone](https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101) | ![The address stays, and the button stays on](https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202) |\n\n![It came back on the fourth try](https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303)\n\n![It never came. The order is kept](https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404)\n\n## On a computer\n\n| Before | After |\n|---|---|\n| ![The same blank page](https://github.com/user-attachments/assets/4f9dbe96-3d50-4142-8e77-95e5d4071505) | ![The same message on a computer](https://github.com/user-attachments/assets/50aecfa7-4e61-4253-9f88-a6f6e5182606) |\n\n## The recording\n\nhttps://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a\n",
@@ -2122,6 +2185,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [
@@ -2224,7 +2288,12 @@
         },
         "version": 3
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":2,\"number\":482,\"repo\":\"acme/shop\"}": {
     "body": null,
@@ -2234,6 +2303,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "html",
     "late": null,
     "media": [],
@@ -2258,7 +2328,12 @@
         },
         "version": 1
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":3,\"number\":482,\"repo\":\"acme/shop\"}": {
     "body": "| Suite | Passed | New | Took |\n|---|---|---|---|\n| Unit | 212 | 4 | 0:58 |\n| Integration | 38 | 1 | 2:21 |\n| By hand, staging | 6 of 6 | 6 | 14:00 |\n\nThe new integration test turns the warehouse off for **7 seconds** and checks that the fourth try saves the stock.\n\nNot tested: a warehouse that answers slowly but answers. It behaves as before.\n",
@@ -2268,6 +2343,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [],
@@ -2306,7 +2382,12 @@
         },
         "version": 2
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifacts {\"number\":482,\"repo\":\"acme/shop\"}": {
     "artifacts": [
@@ -2403,8 +2484,14 @@
     ],
     "available": true,
     "head_sha": "9f2c1ab000000000000000000000000000000000",
+    "host": "github.com",
     "late": null,
     "read_at": "2026-12-18T17:26:00Z",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    },
     "why": null
   },
   "github::pr::files {\"number\":212,\"patches\":true,\"repo\":\"acme/billing\"}": {
@@ -2514,6 +2601,7 @@
             "at": "2026-12-18T15:31:00Z",
             "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
             "id": 9008,
+            "node_id": "PRRC_9008",
             "who": {
               "bot": false,
               "login": "mira",
@@ -2524,6 +2612,7 @@
             "at": "2026-12-18T15:40:00Z",
             "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
             "id": 9009,
+            "node_id": "PRRC_9009",
             "who": {
               "bot": true,
               "login": "acme-agent",
@@ -2534,6 +2623,7 @@
         "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
         "line": 46,
         "more": 0,
+        "node_id": "PRRT_shop_482_9008",
         "original_line": 46,
         "outdated": false,
         "path": "inventory/src/sync.ts",
@@ -2582,6 +2672,7 @@
             "at": "2026-12-18T17:05:00Z",
             "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
             "id": 9011,
+            "node_id": "PRRC_9011",
             "who": {
               "bot": false,
               "login": "leo",
@@ -2592,6 +2683,7 @@
         "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
         "line": 31,
         "more": 0,
+        "node_id": "PRRT_mailer_96_9011",
         "original_line": 31,
         "outdated": false,
         "path": "mailer/src/smtp.ts",
@@ -2689,7 +2781,8 @@
         "login": "mira",
         "name": "Mira"
       }
-    ]
+    ],
+    "suggested": []
   },
   "github::repo::options {}": {
     "options": [
@@ -2852,6 +2945,7 @@
           "head_sha": "0396575000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -2897,6 +2991,7 @@
           "head_sha": "038e9b9000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -3132,6 +3227,7 @@
           "head_sha": "0199dec000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -3208,6 +3304,7 @@
           "head_sha": "019411f000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/billing",
@@ -3253,6 +3350,7 @@
           "head_sha": "018e452000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -3414,6 +3512,7 @@
           "head_sha": "0070226000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -3643,6 +3742,7 @@
             }
           ],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/mailer",
@@ -3718,6 +3818,7 @@
             }
           ],
           "ready": true,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/mailer",
@@ -3962,6 +4063,7 @@
             }
           ],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4023,6 +4125,7 @@
           "head_sha": "039a353000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -4104,6 +4207,7 @@
             }
           ],
           "ready": true,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4641,6 +4745,7 @@
             }
           ],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4709,6 +4814,7 @@
           "head_sha": "03a1f0f000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -4765,6 +4871,7 @@
           "head_sha": "039a353000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -4836,6 +4943,7 @@
           "head_sha": "0394686000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4896,6 +5004,7 @@
             }
           ],
           "ready": true,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4949,6 +5058,7 @@
           "head_sha": "038caca000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
