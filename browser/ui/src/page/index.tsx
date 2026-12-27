@@ -527,6 +527,7 @@ export function BrowserPage({
             chat={chat}
             tabId={tabId}
             actionsRef={sessionActionsRef}
+            commands={commands}
             onSessionsRefresh={refresh}
             onNewTab={(incognito) => void handleNewTab(incognito)}
             onLoadingChange={onLoadingChange}

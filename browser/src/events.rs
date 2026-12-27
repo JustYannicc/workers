@@ -20,6 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::appearance::Appearance;
+
 pub const ON_SESSION_STARTED_FN: &str = "browser::on-session-started";
 pub const ON_SESSION_STOPPED_FN: &str = "browser::on-session-stopped";
 pub const ON_SESSION_UPDATED_FN: &str = "browser::on-session-updated";
@@ -110,7 +112,7 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 its page's title changed, or it started or stopped waiting for a dev server. \
+                 its page's title changed, its appearance was set, or it started or stopped waiting for a dev server. \
                  Returns the SessionUpdatedEvent it is called with. No args; filter on \
                  input.session_id. Private: only the browser worker calls it."
             }
@@ -284,8 +286,8 @@ pub struct SessionStoppedEvent {
 /// `browser::on-session-updated` — a tab woke up (`active: true`, its page is
 /// open again), went to sleep (`active: false`, page closed, tab kept), or
 /// its live page's title changed (`active: true`; reported by an in-page
-/// title watcher the page cannot see). The tab strip re-reads
-/// `browser::sessions::list` on this; URL moves arrive as
+/// title watcher the page cannot see), or its appearance was set. The tab
+/// strip re-reads `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionUpdatedEvent {
@@ -293,6 +295,8 @@ pub struct SessionUpdatedEvent {
     pub active: bool,
     pub url: String,
     pub title: String,
+    /// What the tab's pages read from `prefers-color-scheme`.
+    pub appearance: Appearance,
     pub timestamp: i64,
 }
 

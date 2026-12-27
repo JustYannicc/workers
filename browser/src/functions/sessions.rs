@@ -6,6 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::appearance::Appearance;
 use crate::config::{WorkerConfig, normalize_proxy};
 use crate::local_server::AwaitedServer;
 use crate::session::{TabProxy, proxy_engine_check};
@@ -126,6 +127,10 @@ pub struct SessionInfo {
     pub loaded_ms: i64,
     /// The page on show is an error page: `url` did not load.
     pub unreachable: bool,
+    /// What the tab's pages read from `prefers-color-scheme`; set it with
+    /// `browser::appearance`. Absent on an engine that can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.

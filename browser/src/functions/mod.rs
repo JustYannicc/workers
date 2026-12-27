@@ -3,6 +3,7 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod appearance;
 pub mod attach;
 pub mod chromium;
 pub mod clear_data;
@@ -324,6 +325,10 @@ pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels)
      pane resizes so the streamed frame fills the pane with no letterboxing and clicks map \
      1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
      phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
+pub const APPEARANCE_ID: &str = "browser::appearance";
+pub const APPEARANCE_DESC: &str = "Show a tab's pages light or dark, or as the browser itself says (system). It only sets \
+     prefers-color-scheme: a page with a switch of its own keeps it. The choice is the tab's and \
+     holds over navigation, sleep and a restart. Chromium only.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
 pub const COOKIES_LIST_DESC: &str = "List the cookies the current page and its frames would send, or with urls those a request to \
      each URL would send. On Obscura it always lists the whole profile. Cookie values are \
@@ -482,6 +487,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<upload::UploadInput, upload::UploadOutput>(UPLOAD_ID, UPLOAD_DESC),
         spec::<resize::ResizeInput, resize::ResizeOutput>(RESIZE_ID, RESIZE_DESC),
+        spec::<appearance::AppearanceInput, appearance::AppearanceOutput>(
+            APPEARANCE_ID,
+            APPEARANCE_DESC,
+        ),
         spec::<cookies::CookiesListInput, cookies::CookiesListOutput>(
             COOKIES_LIST_ID,
             COOKIES_LIST_DESC,
@@ -546,6 +555,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_download_remove(iii, sessions);
     register_upload(iii, sessions);
     register_resize(iii, sessions);
+    register_appearance(iii, sessions);
     register_cookies_list(iii, sessions);
     register_cookies_set(iii, sessions);
     register_cookies_clear(iii, sessions);
@@ -605,12 +615,16 @@ fn live_session(sessions: &Sessions, id: &str) -> Result<Option<Arc<Session>>, E
 /// navigation stay available on a read-only session; anything that dispatches
 /// input or runs script is rejected here.
 fn ensure_writable(session: &Session, what: &str) -> Result<(), Error> {
-    if session.read_only {
+    ensure_writable_tab(&session.tab, what)
+}
+
+fn ensure_writable_tab(tab: &Tab, what: &str) -> Result<(), Error> {
+    if tab.read_only {
         return Err(handler_err(format!(
             "session '{}' is read-only: {what} is rejected. Navigation, snapshot, dom/styles \
              reads, console/network reads, and screenshots still work; start a writable session \
              with browser::sessions::start.",
-            session.id
+            tab.id
         )));
     }
     Ok(())
@@ -751,6 +765,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
+                let next_engine = sx.config.load().engine;
                 let sx = &sx;
                 let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
@@ -779,6 +794,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             }
                             None => (headless_default, 0),
                         };
+                        let engine = live.as_ref().map_or(next_engine, |s| s.engine());
                         let title = tab.title();
                         let favicon = tab.favicon();
                         sessions::SessionInfo {
@@ -796,6 +812,8 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             last_used_ms: tab.last_used_ms(),
                             loaded_ms: tab.loaded_ms(),
                             unreachable: live.is_some() && tab.unreachable(),
+                            appearance: crate::appearance::supported(engine)
+                                .then(|| tab.appearance()),
                             console_entries,
                             handoffs: Vec::new(),
                             other_localhost: !tab.shares_localhost(),
@@ -3110,6 +3128,28 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(COOKIES_CLEAR_DESC),
+    );
+}
+
+fn register_appearance(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        APPEARANCE_ID,
+        RegisterFunction::new_async(move |req: appearance::AppearanceInput| {
+            let sx = sx.clone();
+            async move {
+                let tab = get_tab(&sx, &req.session_id)?;
+                ensure_writable_tab(&tab, "browser::appearance")?;
+                sx.set_appearance(&tab, req.appearance)
+                    .await
+                    .map_err(handler_err)?;
+                Ok::<_, Error>(appearance::AppearanceOutput {
+                    ok: true,
+                    appearance: tab.appearance(),
+                })
+            }
+        })
+        .description(APPEARANCE_DESC),
     );
 }
 

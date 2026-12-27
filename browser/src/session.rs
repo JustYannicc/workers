@@ -35,6 +35,7 @@ use futures::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::appearance::Appearance;
 use crate::config::{
     BrowserEngine, LiveView, SharedConfig, WorkerConfig, origin_label,
     origin_policy_config_key_for, origin_policy_for,
@@ -563,6 +564,8 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+    /// Light, dark or the browser's own; see `appearance`.
+    pub(crate) appearance: Mutex<Appearance>,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -597,6 +600,8 @@ struct TabRecord {
     history: Vec<HistoryVisit>,
     #[serde(default)]
     nav: NavStack,
+    #[serde(default)]
+    appearance: Appearance,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -840,6 +845,7 @@ impl Tab {
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
             nav: self.nav.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            appearance: self.appearance(),
         }
     }
 }
@@ -2021,6 +2027,7 @@ impl Session {
     /// never closed. Idempotent at the caller level: `Sessions` removes the
     /// session from the live map first, so a second stop never reaches here.
     pub async fn shutdown(&self) {
+        crate::appearance::on_release(self).await;
         self.detach().await;
         match (&self.backing, self.kind) {
             (Backing::Shared(shared), SessionKind::Launched) => {
@@ -2281,6 +2288,7 @@ impl Sessions {
                 downloads: Mutex::new(Vec::new()),
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
+                appearance: Mutex::new(record.appearance),
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2410,6 +2418,7 @@ impl Sessions {
             downloads: Mutex::new(Vec::new()),
             downloads_dir,
             proxy: request.proxy,
+            appearance: Mutex::default(),
         });
         self.tabs
             .lock()
@@ -2655,6 +2664,8 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
+        // Once the tab is live, so a change made while it woke is not lost.
+        crate::appearance::on_wake(&session).await;
         self.emit_updated(tab, true).await;
         Ok(session)
     }
@@ -2937,6 +2948,7 @@ impl Sessions {
                     active,
                     url: tab.url(),
                     title: tab.title(),
+                    appearance: tab.appearance(),
                     timestamp: now_ms(),
                 },
             )
@@ -3085,6 +3097,7 @@ impl Sessions {
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
             proxy: None,
+            appearance: Mutex::default(),
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -6470,6 +6483,7 @@ mod tests {
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
             proxy: None,
+            appearance: Mutex::default(),
         }
     }
 
@@ -6570,6 +6584,7 @@ mod tests {
                 index: 0,
                 pending: None,
             },
+            appearance: Appearance::Dark,
         };
         let json = serde_json::to_string(&TabStore {
             next_slot: 7,
@@ -6583,6 +6598,7 @@ mod tests {
         assert_eq!(back.tabs[0].nav.urls, ["https://a.test/"]);
         assert_eq!(back.tabs[0].favicon, "data:image/png;base64,AAAA");
         assert_eq!(back.tabs[0].conversation_id.as_deref(), Some("chat-a"));
+        assert_eq!(back.tabs[0].appearance, Appearance::Dark);
     }
 
     #[test]
@@ -6603,6 +6619,15 @@ mod tests {
         let store: TabStore = serde_json::from_str(old).unwrap();
         assert_eq!(store.tabs[0].id, "b3");
         assert_eq!(store.tabs[0].conversation_id, None);
+    }
+
+    #[test]
+    fn a_tab_store_from_before_appearance_still_loads() {
+        let old = r#"{ "next_slot": 1, "tabs": [
+            { "id": "b1", "url": "https://a.test/", "title": "A", "created_ms": 1 }
+        ] }"#;
+        let store: TabStore = serde_json::from_str(old).unwrap();
+        assert_eq!(store.tabs[0].appearance, Appearance::System);
     }
 }
 
