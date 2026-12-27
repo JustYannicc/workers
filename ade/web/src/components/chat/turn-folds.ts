@@ -9,7 +9,7 @@ import type {
   FunctionCallMessage,
   Message,
 } from '@/types/chat'
-import { earlierAnswer, isProgressNote } from './earlier-answer'
+import { earlierAnswers, isProgressNote } from './earlier-answer'
 import { type FlatTimelineRow, rowEntryIds } from './transcript-window'
 
 /**
@@ -236,8 +236,7 @@ function readTurn(turn: Turn): TurnFacts {
     if (answer) kept.add(answer)
     end = messages.length
   }
-  const earlier = earlierAnswer(messages, end)
-  if (earlier) kept.add(earlier)
+  for (const reply of earlierAnswers(messages, end)) kept.add(reply)
   let next: Message | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
