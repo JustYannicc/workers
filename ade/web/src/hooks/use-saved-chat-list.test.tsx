@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { act, renderHook } from '@testing-library/react'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
 import { openSavedCopy, type SavedCopy } from '@/lib/saved-copy/store'
@@ -12,7 +13,29 @@ vi.mock('@/lib/saved-copy/current', () => ({
   forgetSavedChats: () => {},
 }))
 
-import { useSavedChatList } from './use-saved-chat-list'
+import { type SavedChatList, useSavedChatList } from './use-saved-chat-list'
+
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+type Props = Parameters<typeof useSavedChatList>[0]
+
+type Shown = Omit<Props, 'conversations'> & Partial<Props>
+
+function mount() {
+  const result: { current: SavedChatList | null } = { current: null }
+  function Probe(props: Props) {
+    result.current = useSavedChatList(props)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  // The same array every time, as the store hands it out.
+  const none: Conversation[] = []
+  const show = (props: Shown) =>
+    act(async () => root.render(<Probe conversations={none} {...props} />))
+  return { result, show, unmount: () => act(async () => root.unmount()) }
+}
 
 const chat = (id: string, extra: Partial<Conversation> = {}) =>
   ({
@@ -40,19 +63,16 @@ afterEach(() => {
 })
 
 const save = async (conversations: Conversation[]) => {
-  const first = renderHook(() =>
-    useSavedChatList({ ...answered, conversations }),
-  )
+  const visit = mount()
+  await visit.show({ ...answered, conversations })
   await settle(1_500)
-  first.unmount()
+  await visit.unmount()
 }
 
 it('shows the last list until the engine has answered, and then never again', async () => {
   await save([chat('a', { status: 'working' }), chat('b')])
-  const { result, rerender } = renderHook(
-    (props) => useSavedChatList({ ...props, conversations: [] }),
-    { initialProps: loading },
-  )
+  const { result, show } = mount()
+  await show(loading)
   await settle()
   expect(result.current?.conversations.map((each) => each.id)).toEqual([
     'a',
@@ -60,18 +80,16 @@ it('shows the last list until the engine has answered, and then never again', as
   ])
   expect(result.current?.conversations[0]?.status).toBe('idle')
 
-  rerender(answered)
+  await show(answered)
   expect(result.current).toBeNull()
-  rerender(loading)
+  await show(loading)
   expect(result.current).toBeNull()
 })
 
 it('keeps the copy, on screen and saved, when the list cannot be read', async () => {
   await save([chat('a')])
-  const failed = { enabled: true, loading: false, failed: true }
-  const { result } = renderHook(() =>
-    useSavedChatList({ ...failed, conversations: [] }),
-  )
+  const { result, show } = mount()
+  await show({ enabled: true, loading: false, failed: true })
   await settle(5_000)
   expect(result.current?.conversations).toHaveLength(1)
   expect((await copy.readList())?.value).toHaveLength(1)
@@ -83,11 +101,9 @@ it('shows nothing that comes after the answer', async () => {
   current.copy = new Promise<SavedCopy>((resolve) => {
     give = resolve
   })
-  const { result, rerender } = renderHook(
-    (props) => useSavedChatList({ ...props, conversations: [] }),
-    { initialProps: loading },
-  )
-  rerender(answered)
+  const { result, show } = mount()
+  await show(loading)
+  await show(answered)
   give(copy)
   await settle()
   expect(result.current).toBeNull()
@@ -95,9 +111,8 @@ it('shows nothing that comes after the answer', async () => {
 
 it('is not there without a copy', async () => {
   current.copy = null
-  const { result } = renderHook(() =>
-    useSavedChatList({ ...loading, conversations: [] }),
-  )
+  const { result, show } = mount()
+  await show(loading)
   await settle(5_000)
   expect(result.current).toBeNull()
 })
