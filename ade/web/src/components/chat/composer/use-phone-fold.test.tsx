@@ -81,7 +81,8 @@ describe('the message box of a phone', () => {
     await open()
     await act(async () => {
       find('p').dispatchEvent(new Event('pointerdown', { bubbles: true }))
-      find('p').dispatchEvent(new Event('touchstart', { bubbles: true }))
+      const touch = new Event('touchstart', { bubbles: true })
+      find('p').dispatchEvent(Object.assign(touch, { touches: [{}] }))
       find('textarea').blur()
     })
     expect(folded()).toBe(false)

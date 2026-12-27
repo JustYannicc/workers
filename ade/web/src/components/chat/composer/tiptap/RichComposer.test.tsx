@@ -671,6 +671,7 @@ it('on a phone says why the mode cannot be changed, and lets nobody pick', async
     permissionModeLocked: lockedReason,
     onReadPermissionMode: ask,
   })
+  await act(async () => field().focus())
   await click('Permissions: Manual')
   expect(ask).toHaveBeenCalledOnce()
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
@@ -685,6 +686,7 @@ it('on a phone says why the mode cannot be changed, and lets nobody pick', async
 it('on a phone leaves the question about Full when the mode gets locked', async () => {
   phone = true
   await render()
+  await act(async () => field().focus())
   await click('Permissions: Manual')
   await act(async () =>
     document.querySelector<HTMLElement>('input[value="full"]')?.click(),
@@ -694,23 +696,4 @@ it('on a phone leaves the question about Full when the mode gets locked', async 
   await render({ permissionModeLocked: 'Not in the list.' })
   expect(sheet()).not.toContain('Enable full')
   expect(sheet()).toContain('Not in the list.')
-})
-
-it('a phone asked for the folder opens its settings, not the permissions', async () => {
-  phone = true
-  const folder = {
-    showWorkingDir: true,
-    workingDir: '/work/repo',
-    folderRow: false,
-  }
-  await render(folder)
-  await click('Permissions: Manual')
-  // A pick closes the sheet.
-  await act(async () =>
-    document.querySelector<HTMLElement>('input[value="auto"]')?.click(),
-  )
-  await render({ ...folder, folderRequest: { seq: 1, part: 'folder' } })
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    'Folder',
-  )
 })

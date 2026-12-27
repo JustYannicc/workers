@@ -982,8 +982,9 @@ export function Composer({
     [setAttachments, onAttachmentsChange, setPending],
   )
 
-  // The narrowest panes keep the model picker in the settings sheet only: a
-  // request to open it opens that.
+  // The narrowest panes and a phone's one line have the model in the settings
+  // sheet only: a request to open it opens that.
+  const oneLineRef = useRef(false)
   const pickerRequestRef = useRef(modelPickerOpenRequest)
   useEffect(() => {
     if (pickerRequestRef.current === modelPickerOpenRequest) return
@@ -991,14 +992,14 @@ export function Composer({
     const pickers = [
       ...(shell.current?.querySelectorAll('.composer-mobile-model') ?? []),
     ]
-    const hidden = pickers.some(
-      (picker) => getComputedStyle(picker).display === 'none',
-    )
+    const hidden =
+      oneLineRef.current ||
+      pickers.some((picker) => getComputedStyle(picker).display === 'none')
     const toolbar = shell.current?.querySelector('.composer-mobile-toolbar')
     if (hidden && toolbar && getComputedStyle(toolbar).display !== 'none') {
-      setSettingsOpen(true)
+      openSettings('settings')
     }
-  }, [modelPickerOpenRequest])
+  }, [modelPickerOpenRequest, openSettings])
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const submitDisabled = inputDisabled || submitBlocked
@@ -1807,6 +1808,9 @@ export function Composer({
     held: hasContent || lock?.on === true || attachNotice !== null,
   })
   const oneLine = mobileLayout && (compact === true || folded)
+  useLayoutEffect(() => {
+    oneLineRef.current = oneLine
+  }, [oneLine])
   const quiet = useQuietControls(sessionId ?? '')
   const [agentName, setAgentName] = useState<string | null>(null)
   const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)

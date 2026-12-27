@@ -124,18 +124,18 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     setSettingsPage(page)
     setSettingsOpen(true)
   }, [])
-  // The narrowest panes keep the model picker in the settings sheet only: a
-  // request to open it opens that.
+  // The narrowest panes and a phone's one line have the model in the settings
+  // sheet only: a request to open it opens that.
   const { openRequest } = models
   const answered = useRef(openRequest)
   useEffect(() => {
     if (answered.current === openRequest) return
     answered.current = openRequest
     const picker = shellRef.current?.querySelector('.composer-mobile-model')
-    if (picker && getComputedStyle(picker).display === 'none') {
+    if (picker ? getComputedStyle(picker).display === 'none' : phone) {
       openSettings('settings')
     }
-  }, [openRequest, openSettings])
+  }, [openRequest, openSettings, phone])
 
   const lock = useSendLock(answering ? undefined : chat.sessionId)
   const sendLocked = lock?.on === true

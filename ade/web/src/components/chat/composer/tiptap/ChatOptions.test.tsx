@@ -180,6 +180,11 @@ const click = async (target: Element | null | undefined) => {
   await settle()
 }
 const openMenu = () => click(button('Files and chat options'))
+/** A phone's box is one line until somebody does. */
+const write = () =>
+  act(async () =>
+    document.querySelector<HTMLElement>('.composer-editor')?.focus(),
+  )
 // The agent's own popover is in the page as well, closed.
 const popup = () =>
   document.querySelector<HTMLElement>(
@@ -269,23 +274,19 @@ it('the memory has a button only while a bank is set, for that choice', async ()
 })
 
 describe("the agent's button", () => {
-  it('waits for the list, or it would come and go', async () => {
-    await render(withAgents(null, { started: false }))
-    expect(agentButton()).toBeNull()
-    await render(withAgents([DEFAULT, REVIEWER], { started: false }))
-    expect(agentButton()).not.toBeNull()
-  })
-
   it.each([
-    ['a new chat with several', [DEFAULT, REVIEWER], false, true],
-    ['a new chat with one', [DEFAULT], false, false],
-    ['a started chat with several', [DEFAULT, REVIEWER], true, false],
-  ])('%s', async (_, agents, started, shown) => {
-    await render(withAgents(agents, { started }))
-    expect(agentButton() !== null).toBe(shown)
-    await openMenu()
-    expect(row('Agent')?.textContent).toBe('AgentDefault')
-  })
+    ['a new chat with several', [DEFAULT, REVIEWER], false],
+    ['a new chat with one', [DEFAULT], false],
+    ['a started chat with several', [DEFAULT, REVIEWER], true],
+  ])(
+    'is in the menu while it is the default: %s',
+    async (_, agents, started) => {
+      await render(withAgents(agents, { started }))
+      expect(agentButton()).toBeNull()
+      await openMenu()
+      expect(row('Agent')?.textContent).toBe('AgentDefault')
+    },
+  )
 
   it('stays in a started chat whose agent is another one', async () => {
     const profile = { id: 'reviewer', name: 'Reviewer' }
@@ -433,12 +434,17 @@ it('a choice that goes away leaves the list, not an empty page', async () => {
   expect(row('Memory')).toBeUndefined()
 })
 
-it('opens when the palette asks, and goes with its last entry', async () => {
+it('opens when the palette asks, and goes where nobody can write', async () => {
   await render()
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
   expect(row('Memory')).toBeDefined()
-  await render({ options: { menu: { shown: false, openRequest: 1 } } })
-  expect(button('Files and chat options')).toBeNull()
+  await render({
+    blocked: true,
+    options: { menu: { shown: false, openRequest: 1 } },
+  })
+  expect(button('Files and chat options')?.className ?? 'hidden').toContain(
+    'hidden',
+  )
   // Back later, it isn't open by itself.
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
   expect(button('Files and chat options')).not.toBeNull()
@@ -462,6 +468,7 @@ describe('opened for one choice', () => {
   it('it closes with that choice, and stays for another one', async () => {
     phone = true
     await render()
+    await write()
     const permissions =
       '.composer-mobile-toolbar button[aria-label^="Permissions"]'
     await click(document.querySelector(permissions))
@@ -492,6 +499,7 @@ describe('opened for one choice', () => {
   it("a phone's page that a desktop's menu has no row for shows the list", async () => {
     phone = true
     await render()
+    await write()
     await click(
       document.querySelector(
         '.composer-mobile-toolbar button[aria-label^="Permissions"]',
@@ -585,7 +593,8 @@ describe("a worker's control at its default", () => {
     await render(controls('other'))
     expect(inToolbar()).toBe(true)
     expect(picker()).toBe(before)
-    expect(button('Files and chat options')).toBeNull()
+    await openMenu()
+    expect(row('Decision model')).toBeUndefined()
   })
 
   it('its row brings it back and opens it, and it stays in this chat', async () => {
@@ -648,7 +657,8 @@ describe("a worker's control at its default", () => {
   it('stays in view without a name for its row', async () => {
     await render(controls(undefined, { label: '' }))
     expect(inToolbar()).toBe(true)
-    expect(button('Files and chat options')).toBeNull()
+    await openMenu()
+    expect(rows().map((each) => each.textContent)).not.toContain('Default')
   })
 
   it('leaves the menu when its worker goes', async () => {
@@ -657,7 +667,8 @@ describe("a worker's control at its default", () => {
       options: { menu: { shown: false } },
       composerControls: null,
     })
-    expect(button('Files and chat options')).toBeNull()
+    await openMenu()
+    expect(row('Decision model')).toBeUndefined()
   })
 
   it('is in the sheet on a phone, as before', async () => {

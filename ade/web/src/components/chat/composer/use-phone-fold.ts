@@ -26,7 +26,8 @@ export function usePhoneFold(
 
   useEffect(() => {
     const shell = shellRef.current
-    const pane = shell?.closest<HTMLElement>(PANE)
+    // Without a pane around it, the page: a box that folds has to open again.
+    const pane = shell?.closest<HTMLElement>(PANE) ?? shell?.ownerDocument.body
     if (!enabled || !shell || !pane) return
     const outside = (event: Event) =>
       event.target instanceof Node && !shell.contains(event.target)
