@@ -2017,6 +2017,12 @@ where
     }
 }
 
+/// Registration metadata that says whether a person must allow each call an agent
+/// makes of the function.
+fn needs_human(needed: bool) -> Option<Value> {
+    Some(serde_json::json!({ "needs_human": needed }))
+}
+
 /// Registration metadata of the mention search function: console plumbing,
 /// hidden from agents and traces like the get function that declares it.
 pub fn mention_search_metadata() -> Value {
@@ -2024,10 +2030,11 @@ pub fn mention_search_metadata() -> Value {
 }
 
 pub fn register_functions(ctx: &Arc<Ctx>) {
-    register(
+    register_with(
         ctx,
         "kanban::config::info",
         "Resolved kanban settings: the folder the board file lives in, the columns, and the numbering prefix.",
+        needs_human(false),
         config_info,
     );
     register(
@@ -2055,10 +2062,11 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Read one ticket with its comments and activity, its parent, its live subtasks and their progress. The activity is bounded to keep the result small: every comment.created entry plus the newest 50 other entries (activity_total says how many exist), and a changed text longer than 200 chars (a description edit) is cut to a prefix ending in [truncated, N chars; ...]. kanban::activity::list returns the full history and the full text. The id accepts the internal uuid or the human-readable key.",
         ticket_get,
     );
-    register(
+    register_with(
         ctx,
         "kanban::ticket::lookup",
         "Confirm many ticket keys in one call: keys (1 to 100, KAN-1, case-insensitive) answer the tickets that exist, each once, with the canonical key, id, title, status (column id) and status_label (its name on the board), priority, assignee and created_at, and missing: the keys, exactly as asked (a blank one too), that name no ticket, each once. A soft-deleted ticket is missing unless include_deleted, which answers it with deleted_at. No keys or more than 100 is invalid_request. kanban::ticket::get reads one ticket in full.",
+        needs_human(false),
         ticket_lookup,
     );
     register(
@@ -2129,10 +2137,11 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Read activity narrowed by types, since and limit: one ticket oldest first, or omit ticket_id for the whole board newest first.",
         activity_list,
     );
-    register(
+    register_with(
         ctx,
         "kanban::question::answer",
         "Answer or dismiss a harness question from its ticket; forwards to the harness with by.channel kanban, or records not_delivered when the harness entry is gone. People only.",
+        needs_human(true),
         crate::questions::answer,
     );
     register(
@@ -2153,16 +2162,18 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.",
         sessions_links,
     );
-    register(
+    register_with(
         ctx,
         "kanban::agent::list",
         "List assignable agent profiles, resolved through iii-directory with a fallback to the configured agents folder.",
+        needs_human(false),
         agent_list,
     );
-    register(
+    register_with(
         ctx,
         "kanban::project::list",
         "List projects with their repositories, open_questions and live ticket counts (total, done, per column). Archived projects only with include_archived.",
+        needs_human(false),
         project_list,
     );
     register(
@@ -2196,18 +2207,22 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything.",
         said(limits::project_agents),
     );
-    register_titled(
+    register_with(
         ctx,
         "kanban::milestone::list",
-        "See the milestones of a project",
         "List milestones, the steps of a project in their order, each with its due date, when it lands at the project's pace and how many days that is off (off_days, above 0 = late), its state (planned, active, ready: every ticket done and waiting for a person to complete it, completed) and its tickets by stage. Of one project (id or name), or of every project that is not archived. Completed ones only with include_completed.",
+        Some(
+            serde_json::json!({ "title": "See the milestones of a project", "needs_human": false }),
+        ),
         milestones::milestone_list,
     );
-    register_titled(
+    register_with(
         ctx,
         "kanban::milestone::get",
-        "See one milestone and its tickets",
         "Read one milestone with its tickets, as compact rows: the ones still to be done, or every one with tickets: \"all\". Give its id, or its name with the project.",
+        Some(
+            serde_json::json!({ "title": "See one milestone and its tickets", "needs_human": false }),
+        ),
         milestones::milestone_get,
     );
     register_titled(
@@ -2245,10 +2260,11 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Delete a milestone and take its tickets out of it; they stay in the project. A person decides this, never an agent. A completed one is reopened first.",
         said(milestones::milestone_delete),
     );
-    register(
+    register_with(
         ctx,
         "kanban::release::list",
         "List releases by target date then name, each with open_questions and its derived status (planned, active, released), live ticket counts, how many tickets were reopened after shipping, and a per-project breakdown.",
+        needs_human(false),
         release_list,
     );
     register(
