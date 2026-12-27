@@ -61,9 +61,8 @@ async fn fork(
     ensure!(
         meta["forked_from"] == original
             && meta["draft"] == *words
-            && meta["title"]
-                .as_str()
-                .is_some_and(|title| title.ends_with(" (fork)")),
+            // The original has no title.
+            && meta["title"] == "Fork",
         "not a fork with its words: {record}"
     );
     let copied = call("session::messages", all(copy)).await?;
