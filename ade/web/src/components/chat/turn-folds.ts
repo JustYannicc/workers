@@ -35,10 +35,6 @@ const QUESTION_IDS: ReadonlySet<string> = new Set([
   'ade::working-directory::propose',
 ])
 
-/** From here on a reply is worth keeping when somebody wrote into the turn
- *  after it: it is what they had read. */
-const MIN_REPLY_KEPT = 120
-
 const IMAGE_RE = /!\[[^\]]*\]/
 const LINK_RE = /\]\(\s*<?([^)\s>]+)/g
 /** As `parseStorageLink` reads it. */
@@ -320,9 +316,9 @@ function readTurn(turn: Turn, chatTellsSteps: boolean): TurnFacts {
   for (const reply of answersOnTheWay(withOpeners, chatTellsSteps))
     kept.add(reply)
   for (const part of turn.slice(0, -1)) {
-    // Somebody read it, and wrote the message under it.
+    // The message under it may answer it: "I'll rename it unless you object".
     const read = part.rows.flatMap(messagesOf).filter(isWords).at(-1)
-    if (read && read.content.trim().length >= MIN_REPLY_KEPT) kept.add(read)
+    if (read) kept.add(read)
   }
   return {
     messages,
