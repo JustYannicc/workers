@@ -179,26 +179,13 @@ describe('a finished turn', () => {
   })
 
   it('takes the time that is known by the first call', () => {
-    const c1 = of('t1', 0)
-    const labels = (ms: number | null, opener: Message, id = c1) =>
-      turnFolds(rowsOf([opener, call(id), say(of('t1', 1), 9)]), {
-        times: new Map([[id, ms]]),
+    const labels = (ms: number | null) =>
+      turnFolds(rowsOf([ask('ask'), call('c1'), say('answer', 9)]), {
+        times: new Map([['c1', ms]]),
       }).map(({ label, firstCall }) => [label, firstCall])
-    expect(labels(4_000, ask('ask'))).toEqual([['Worked for 4s', c1]])
+    expect(labels(4_000)).toEqual([['Worked for 4s', 'c1']])
     // Known not to be known: no time that would be wrong.
-    expect(labels(null, ask('ask'))).toEqual([['Worked', c1]])
-    // But it knows nothing of a turn that a notice began.
-    const woken = notice('e_idem_cc_wake_0b1c-9f')
-    expect(labels(null, woken)).toEqual([['Worked for 9s', c1]])
-  })
-
-  it('measures a turn without a name by itself', () => {
-    // There the time runs on through what woke the agent afterwards.
-    const folds = turnFolds(
-      rowsOf([ask('ask'), call('c1'), say('answer', 9)]),
-      { times: new Map([['c1', 60_000]]) },
-    )
-    expect(folds.map(({ label }) => label)).toEqual(['Worked for 9s'])
+    expect(labels(null)).toEqual([['Worked', 'c1']])
   })
 
   it('says only "Worked" where nobody knows for how long', () => {

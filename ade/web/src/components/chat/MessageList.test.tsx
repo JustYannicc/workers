@@ -398,7 +398,7 @@ describe('MessageList paged history', () => {
           turnVisualPhase={phase}
           foldTurns={foldTurns}
         />,
-      ).match(/(data-turn-worked="">)?Worked for[^<]*/g)
+      ).match(/(data-turn-worked="")?>Worked for[^<]*/g)
     expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
     expect(shown('calling')).toBeNull()
     // tool-group.css keeps the line of a single call for it.
@@ -415,7 +415,7 @@ describe('MessageList paged history', () => {
       ),
     ).toMatch(/data-function-call-count="1" data-worked=""/)
     // Folded, the turn's own line says it, and nothing else does.
-    expect(shown('idle', true)).toEqual(['Worked for 48s'])
+    expect(shown('idle', true)).toEqual(['>Worked for 48s'])
   })
 
   it('says it on a batch that opens with observer records', () => {

@@ -425,8 +425,8 @@ function foldsOf(
   return folds
 }
 
-/** For what `TurnTimes` doesn't say: a turn without calls or a name, one that a
- *  notice began or that was stopped, and the part after a message sent into it. */
+/** For what `TurnTimes` doesn't say: a turn without calls or a name, one that was
+ *  stopped, and the part after a message sent into it. */
 function msBetween(
   opener: Message | null,
   end: Message | null | undefined,
@@ -527,10 +527,7 @@ export function createTurnFolds() {
       const before = known.get(id)
       const same = before !== undefined && sameTurn(before.turn, turn)
       const facts = same ? before.facts : readTurn(turn)
-      const time = name ? times?.get(firstCallOf(facts) ?? '') : undefined
-      // It doesn't take a notice for a beginning.
-      const worked =
-        time === null && opener?.role === 'system' ? undefined : time
+      const worked = times?.get(firstCallOf(facts) ?? '')
       const isLast = index === turns.length - 1
       const over = isLast
         ? !facts.stopped &&
