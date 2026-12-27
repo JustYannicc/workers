@@ -312,7 +312,12 @@ async fn judge(
     }
     let policy = CompiledPolicy::from(policy);
     // A tool of the turn, which reaches nothing but it.
-    if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
+    if [
+        crate::todo::TODO_ID,
+        crate::description::SET_DESCRIPTION_ID,
+        crate::archive_after_turn::ID,
+    ]
+    .contains(&function_id)
         && call_card::is_here(function_id, namespace)
         && policy.permits_own(function_id)
     {
