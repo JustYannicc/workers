@@ -45,6 +45,8 @@ export interface ProviderModelPickerProps
   triggerClassName?: string
   /** In place of the model's name, such as the choice that stores none. */
   triggerLabel?: string
+  /** Says the model in a row too narrow for its name. */
+  modelLogo?: ReactNode
   /** Shown after the model name inside the same trigger, such as the effort level. */
   triggerSuffix?: ReactNode
   /** Names the suffix for the tooltip and screen readers. */
@@ -62,6 +64,7 @@ export function ProviderModelPicker({
   onOpenChange,
   triggerClassName,
   triggerLabel,
+  modelLogo,
   triggerSuffix,
   triggerDetail,
   openedAt = 0,
@@ -157,12 +160,17 @@ export function ProviderModelPicker({
       >
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {activeEntry && triggerLabel === undefined ? (
-            // Narrow composers hide the harness's logo before cutting the name.
+            // Narrow composers show the model's logo in its place.
             <span data-model-picker-trigger-icon className="contents">
               <HarnessMark
                 harness={activeEntry.harness}
                 className="mx-0! size-4"
               />
+            </span>
+          ) : null}
+          {modelLogo && triggerLabel === undefined ? (
+            <span data-model-picker-name-logo className="hidden">
+              {modelLogo}
             </span>
           ) : null}
           {/* Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer. */}
@@ -173,7 +181,11 @@ export function ProviderModelPicker({
             {title}
           </span>
           {triggerSuffix}
-          {unavailable ? <Badge variant="outline">Unavailable</Badge> : null}
+          {unavailable ? (
+            <Badge variant="outline" data-model-picker-unavailable>
+              Unavailable
+            </Badge>
+          ) : null}
         </span>
       </PopoverTrigger>
       <PopoverContent

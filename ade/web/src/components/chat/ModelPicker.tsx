@@ -70,7 +70,7 @@ export function ModelPicker({
   const anchorRef = useRef<HTMLSpanElement>(null)
   const pickerDisabled = disabled || (loading && !choice)
   const lockedReason = input.lockedReason ?? input.pausedReason
-  const { picker, suffix, detail } = usePickerBridge(input, {
+  const { picker, logo, suffix, detail } = usePickerBridge(input, {
     open,
     onClose: () => setOpen(false),
   })
@@ -156,6 +156,7 @@ export function ModelPicker({
         disabled={pickerDisabled}
         lockedReason={lockedReason}
         triggerLabel={triggerLabel}
+        modelLogo={logo}
         triggerSuffix={suffix}
         triggerDetail={detail}
         triggerClassName={cn(
