@@ -23,6 +23,7 @@ import {
 } from './cloud'
 import { markComputerGone } from './cloud-gone'
 import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
+import { engineSwitcherOn } from './engine-switcher'
 import {
   type EngineChoice,
   engineSocketUrl,
@@ -36,7 +37,6 @@ import {
   takeArriving,
   upsertSavedEngine,
 } from './engines'
-import { engineSwitcherOn } from './engine-switcher'
 
 export const ENGINE_CHECK_TIMEOUT_MS = 8_000
 /** How long "Connected" shows before the page reloads onto the engine. */

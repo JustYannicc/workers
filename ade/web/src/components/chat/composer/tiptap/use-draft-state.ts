@@ -28,6 +28,7 @@ import {
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
 import {
+  claimHeldFiles,
   onComposerAttach,
   onComposerFocusRequest,
   onComposerInsert,
@@ -97,6 +98,8 @@ interface HeldSend {
 export function useDraftState(
   host: ComposerHost,
   editorRef: RefObject<DraftEditorHandle | null>,
+  /** The whole box, to tell whether anybody can see it. */
+  shellRef: RefObject<HTMLDivElement | null>,
   /** The send lock is closed: nothing written here goes out. */
   sendLocked: boolean,
 ) {
@@ -702,6 +705,11 @@ export function useDraftState(
     [],
   )
 
+  // Mounted, but in a tab behind another: `inert` keeps it out of reach.
+  const isHidden = useCallback(
+    () => Boolean(shellRef.current?.closest('[inert]')),
+    [shellRef],
+  )
   // The insert bus: IDE, browser, voice, question cards and worker pages.
   const { composerId, externalInput, sessionId } = chat
   // Dictation goes where the caret was (`lib/composer-place`). A side chat has
@@ -737,7 +745,7 @@ export function useDraftState(
       stay = true
     }
     const off = [
-      registerComposer(composerId, sessionId),
+      registerComposer(composerId, sessionId, isHidden),
       onComposerAttach((picked) => void attachFiles(picked), composerId),
       onComposerFocusRequest(
         ({ atEnd }) => editorRef.current?.focus(atEnd),
@@ -784,7 +792,21 @@ export function useDraftState(
       write()
       for (const stop of off) stop()
     }
-  }, [attachFiles, composerId, editorRef, externalInput, sessionId, hold])
+  }, [
+    attachFiles,
+    composerId,
+    editorRef,
+    externalInput,
+    isHidden,
+    sessionId,
+    hold,
+  ])
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && sessionId && !isHidden())
+      void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, isHidden, sessionId])
 
   const stash = useCallback(async () => {
     if (browsedRef.current !== null) {

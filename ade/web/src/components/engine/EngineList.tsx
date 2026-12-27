@@ -8,6 +8,7 @@ import {
   markComputerGone,
   useGoneEngines,
 } from '@/lib/cloud-gone'
+import { engineSwitcherOn } from '@/lib/engine-switcher'
 import {
   ENGINE_KIND_LABEL,
   type EngineChoice,
@@ -16,7 +17,6 @@ import {
   loadSavedEngines,
   subscribeEngines,
 } from '@/lib/engines'
-import { engineSwitcherOn } from '@/lib/engine-switcher'
 import { cn } from '@/lib/utils'
 
 /** One glyph per kind: this machine, an iii cloud engine, any other host. */

@@ -122,7 +122,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   const lock = useSendLock(answering ? undefined : chat.sessionId)
   const sendLocked = lock?.on === true
-  const state = useDraftState(host, editorRef, sendLocked)
+  const state = useDraftState(host, editorRef, shellRef, sendLocked)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)

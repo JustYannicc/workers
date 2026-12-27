@@ -189,6 +189,15 @@ it('attaches a long pasted text, and keeps it with Shift', async () => {
   expect(editor()).toContain('word word')
 })
 
+it('takes the files that waited for its chat', async () => {
+  const waiting = () => attachToChat('chat-1', [new File(['x'], 'waiting.txt')])
+  expect(waiting()).toBe(false)
+  await render({ sessionId: 'chat-1', externalInput: true })
+  await act(later)
+  expect(editor()).toContain('waiting.txt')
+  expect(claimHeldFiles('chat-1')).toHaveLength(0)
+})
+
 it('leaves files for its chat to a composer somebody sees', async () => {
   const tab = document.body.firstElementChild as HTMLElement
   const drop = (name: string) => attachToChat('chat-1', [new File(['x'], name)])

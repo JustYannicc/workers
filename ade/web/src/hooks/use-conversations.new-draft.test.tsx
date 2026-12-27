@@ -709,12 +709,7 @@ describe('unsent text in a started chat', () => {
     await sentElsewhere('and by twelve')
     await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
     expect(api.getDraftText('s_1')).toBe('and by two')
-    expect(setSessionDraft).toHaveBeenCalledWith(
-      's_1',
-      'and by two',
-      [],
-      {},
-    )
+    expect(setSessionDraft).toHaveBeenCalledWith('s_1', 'and by two', [], {})
   })
 
   const parked = (id: string) => ({

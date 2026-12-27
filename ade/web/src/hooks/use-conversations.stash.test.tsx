@@ -167,6 +167,8 @@ async function newChatOnItsWay() {
   })
   let sent: Promise<unknown> = Promise.resolve()
   await act(async () => {
+    // As the chat does it: a first send says so.
+    api.beginFirstSend?.(id)
     sent = api.ensureSession(id, 'hello')
   })
   return {
