@@ -147,16 +147,25 @@ it('reads what stands in or around such JSON', () => {
   // The code in front of a service's answer isn't lost with it.
   expect(said(`unavailable: ${status}`)).toEqual({
     code: 'unavailable',
-    message: 'Bad gateway.',
+    message: 'HTTP 502: Bad gateway.',
   })
   expect(
     said(JSON.stringify({ failure: {}, message: `forbidden: ${status}` })),
-  ).toEqual({ code: 'forbidden', message: 'Bad gateway.' })
+  ).toEqual({ code: 'forbidden', message: 'HTTP 502: Bad gateway.' })
   expect(said('{"error":"Not yours."}').message).toBe('Not yours.')
   expect(problemOf(new Error('{"message":"Not yours."}')).message).toBe(
     'Not yours.',
   )
   expect(said('It answered: {"a":1}').message).toBe('It answered')
+  // What was done stands in front of what the service said.
+  const half = 'The comment is there, closing it failed'
+  expect(said(`half_done: ${half}: {"message":"Not valid."}`)).toEqual({
+    code: 'half_done',
+    message: `${half}: Not valid.`,
+  })
+  expect(
+    problemOf({ code: 'half_done', message: 'It failed: invalid: No label.' }),
+  ).toEqual({ code: 'half_done', message: 'It failed: invalid: No label.' })
 })
 
 it('takes no time-out from a sentence with a code of its own', () => {
@@ -174,6 +183,16 @@ it('never takes a write that was cut off for refused', () => {
   expect(
     failed('handler error: {"failure":{"code":"unavailable","said":"Gone."}}'),
   ).toBe(true)
+  expect(failed('service::comment: interrupted: The worker stops.')).toBe(true)
+  expect(failed('{"failure":"It broke."}')).toBe(true)
+  // The one around it knows that nobody heard an answer.
+  const around = 'HTTP 422: {"code":"bad_gateway","message":"No."}'
+  for (const code of ['unavailable', 'TIMEOUT', 'invocation_stopped'])
+    expect(gotNoAnswer({ code, message: around })).toBe(true)
+  for (const code of ['ETIMEDOUT', 'gateway_timeout', 'ECONNRESET'])
+    expect(gotNoAnswer(packed({ failure: { code, said: 'No.' } }))).toBe(true)
+  const last = 'Last step: not_found: x'
+  expect(gotNoAnswer({ code: 'interrupted', message: last })).toBe(true)
   // The function broke in the middle of it, or says no code at all.
   const broke = { code: 'invocation_failed', message: 'x is undefined' }
   expect(gotNoAnswer(packed({ error: broke }))).toBe(true)
