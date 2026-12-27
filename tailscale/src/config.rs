@@ -300,6 +300,77 @@ mod tests {
         assert_eq!(config.console_url, "http://127.0.0.1:3114");
     }
 
+    /// Everything an earlier build of this worker stored, settings included that this one no
+    /// longer has. Each of the others means what it meant there.
+    #[test]
+    fn the_settings_an_earlier_build_stored_are_read_as_they_were_meant() {
+        use crate::egress::config::{EgressConfig, OnDown, RouteConfig};
+        let stored = serde_json::json!({
+            "allow_funnel": false,
+            "api": {
+                "api_key": "", "auth_provider": "tailscale", "base_url": "https://api.tailscale.com",
+                "body_secrets": [], "oauth_client_id": "", "oauth_client_secret": "",
+                "oauth_scopes": "", "policy_required_tests": [], "tailnet": "-", "timeout_ms": 20000
+            },
+            "command_timeout_ms": 20000,
+            "console_url": "",
+            "default_https_port": 0,
+            "egress": {
+                "assignments": {},
+                "check_seconds": 5,
+                "check_url": "https://api.ipify.org",
+                "restart_timeout_seconds": 60,
+                "routes": {
+                    "office": {
+                        "auth_key": "secret://OFFICE_KEY",
+                        "direct_http_port": 0,
+                        "direct_socks5_port": 0,
+                        "exit_nodes": ["first", "second"],
+                        "expect_addresses": ["203.0.113.10", "198.51.100.20"],
+                        "hostname": "office-route",
+                        "http_port": 0,
+                        "on_down": "fail-over",
+                        "probe_failures": 3,
+                        "probe_seconds": 60,
+                        "socks5_port": 19080,
+                        "switch_back_minutes": 15,
+                        "wireguard_port": 41650
+                    }
+                },
+                "state_dir": "",
+                "tailscaled_binary": "tailscaled",
+                "unroutable": {}
+            },
+            "node_guard": { "allow": [], "ports": [] },
+            "tailscale_binary": "tailscale"
+        });
+        let office = RouteConfig {
+            exit_nodes: vec!["first".into(), "second".into()],
+            on_down: OnDown::FailOver,
+            switch_back_minutes: 15,
+            socks5_port: 19080,
+            wireguard_port: 41650,
+            probe_seconds: 60,
+            probe_failures: 3,
+            auth_key: "secret://OFFICE_KEY".into(),
+            hostname: "office-route".into(),
+            expect_addresses: vec!["203.0.113.10".into(), "198.51.100.20".into()],
+            ..RouteConfig::default()
+        };
+        let expected = WorkerConfig {
+            // A publish request must name its port.
+            default_https_port: 0,
+            // Guarded, and nothing is allowed.
+            node_guard: Some(crate::guard::NodeGuard::default()),
+            egress: EgressConfig {
+                routes: [("office".to_string(), office)].into(),
+                ..EgressConfig::default()
+            },
+            ..WorkerConfig::default()
+        };
+        assert_eq!(WorkerConfig::from_json(&stored).unwrap(), expected);
+    }
+
     #[test]
     fn wrapped_configuration_round_trips() {
         let value = serde_json::json!({"tailscale": {"allow_funnel": true}});

@@ -95,6 +95,10 @@ async fn a_change_keeps_every_setting_it_does_not_name() {
     before["egress"]["routes"]["far"] = json!({"exit_nodes": ["${FAR:far}"], "socks5_port": 1090});
     before["egress"]["routes"]["home"]["hostname"] = json!("${HOME_NAME:home-egress}");
     before["egress"]["routes"]["home"]["auth_key"] = json!("${HOME_KEY:secret://HOME_KEY}");
+    // Settings of an earlier build, which goes on reading them if it is started again.
+    before["default_https_port"] = json!(0);
+    before["egress"]["assignments"] = json!({});
+    before["egress"]["routes"]["home"]["direct_http_port"] = json!(0);
     rig.engine.lock().unwrap().config = Some(before.clone());
 
     let changed = routes::set(&rig.egress, set_input("home", None))
