@@ -71,11 +71,11 @@ export function offscreenQuestions(
   const from = after ? ids.indexOf(after) : -1
   const target = from >= 0 ? ids[(from + 1) % ids.length] : hidden[0]
   const span = spans.get(target) ?? null
-  const from = Math.max(viewport.top, span?.list?.top ?? viewport.top)
+  const top = Math.max(viewport.top, span?.list?.top ?? viewport.top)
   return {
     count: hidden.length,
     target,
-    direction: span && span.top > from ? 'down' : 'up',
+    direction: span && span.top > top ? 'down' : 'up',
   }
 }
 

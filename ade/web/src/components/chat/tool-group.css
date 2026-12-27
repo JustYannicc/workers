@@ -272,8 +272,7 @@
 }
 
 /* The shimmer paints the text through its own box, which has to hold it. */
-.chat-tool-row__title
-  > .function-call-shimmer:has(> .chat-tool-row__sentence) {
+.chat-tool-row__title > .function-call-shimmer:has(> .chat-tool-row__sentence) {
   display: block;
 }
 
@@ -336,8 +335,7 @@
     [data-function-status="running"],
     [data-function-status="error"],
     [data-function-status="pending"]
-  )
-  > :not(.chat-tool-row__body)
+  ) > :not(.chat-tool-row__body)
   .chat-tool-row__title {
   color: var(--color-ink);
 }

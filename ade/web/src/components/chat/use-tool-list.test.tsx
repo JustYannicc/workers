@@ -118,7 +118,10 @@ const layOut = () => {
   for (const [index, row] of Array.from(list().children).entries()) {
     row.getBoundingClientRect = () => {
       const above = Array.from(list().children).slice(0, index)
-      const top = above.reduce((sum, one) => sum + Number((one as HTMLElement).dataset.px), 0)
+      const top = above.reduce(
+        (sum, one) => sum + Number((one as HTMLElement).dataset.px),
+        0,
+      )
       return { top: top - list().scrollTop } as DOMRect
     }
   }

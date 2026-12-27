@@ -1420,7 +1420,8 @@ export function MessageList({
     (event: WheelEvent<HTMLElement>) => {
       if (event.deltaY >= 0) return
       // A list of calls that scrolls by itself: the chat doesn't move.
-      if (!scrollsUpInside(event.target, containerRef.current)) pauseTailFollow()
+      if (!scrollsUpInside(event.target, containerRef.current))
+        pauseTailFollow()
     },
     [pauseTailFollow],
   )
