@@ -93,7 +93,6 @@ describe('spaceAbove', () => {
     expect(spaceAbove(reply, batch)).toBe(0.625)
     expect(spaceAbove(batch, batch)).toBe(0)
     expect(spaceAbove(batch, 'waiting')).toBe(0)
-    expect(spaceAbove(ask, 'waiting')).toBeUndefined()
     const line: FlatTimelineRow = {
       kind: 'fold',
       key: 'f',
@@ -103,9 +102,12 @@ describe('spaceAbove', () => {
     }
     expect(spaceAbove(line, batch)).toBe(0.375)
     expect(spaceAbove(line, reply)).toBe(0.5)
-    expect(spaceAbove(ask, line)).toBeUndefined()
-    // A question keeps the stack's own space, and the first row has none.
-    expect(spaceAbove(ask, batch)).toBeUndefined()
+    // Under a question it is the same whatever comes first.
+    for (const next of [line, batch, reply, 'waiting'] as const) {
+      expect(spaceAbove(ask, next)).toBe(1.75)
+    }
+    // Two questions, and what is over one, keep the stack's own space.
+    expect(spaceAbove(ask, ask)).toBeUndefined()
     expect(spaceAbove(reply, ask)).toBeUndefined()
     expect(spaceAbove(undefined, batch)).toBeUndefined()
   })

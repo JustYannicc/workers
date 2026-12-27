@@ -141,13 +141,18 @@ export function isWorkRow(
 }
 
 /**
- * The space between two rows, in rem, where it is less than the stack's own:
- * what belongs together stands closer. The distances are T3 Code's.
+ * The space between two rows, in rem, where it isn't the stack's own: what
+ * belongs together stands closer. The distances are T3 Code's, but for a
+ * question: there it keeps 44 px, for a line of buttons that ours has on the
+ * bubble.
  */
 export function spaceAbove(
   above: FlatTimelineRow | undefined,
   below: FlatTimelineRow | 'waiting' | undefined,
 ): number | undefined {
+  if (isOwnMessageRow(above) && below !== undefined) {
+    return below !== 'waiting' && isOwnMessageRow(below) ? undefined : 1.75
+  }
   // The hairline of a fold parts the way from the answer.
   if (above?.kind === 'fold') {
     if (isWorkRow(below)) return 0.375
