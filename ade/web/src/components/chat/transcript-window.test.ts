@@ -93,9 +93,17 @@ describe('spaceAbove', () => {
     expect(spaceAbove(reply, batch)).toBe(0.625)
     expect(spaceAbove(batch, batch)).toBe(0)
     expect(spaceAbove(batch, 'waiting')).toBe(0)
-    expect(spaceAbove(reply, 'waiting')).toBe(0.625)
+    const line: FlatTimelineRow = {
+      kind: 'fold',
+      key: 'f',
+      label: 'Worked for 9s',
+      open: false,
+      staggerIndex: 0,
+    }
+    expect(spaceAbove(line, batch)).toBe(0.375)
+    expect(spaceAbove(line, reply)).toBe(0.5)
     // Under a question it is the same whatever comes first.
-    for (const next of [batch, reply, 'waiting'] as const) {
+    for (const next of [line, batch, reply, 'waiting'] as const) {
       expect(spaceAbove(ask, next)).toBe(1.75)
     }
     // Two questions, and what is over one, keep the stack's own space.
@@ -136,6 +144,24 @@ describe('flattenTimelineRows', () => {
     ])
     const [row] = flattenTimelineRows([merged], new Set(['fc_head']))
     expect(row.key).toBe('fc_head')
+  })
+
+  it('parts the events of a batch from the calls they set off', () => {
+    const batch = groupRow('event', [
+      call('c1', { functionCallId: 'fc_1' }),
+      call('c2', { functionCallId: 'fc_2' }),
+    ])
+    const event = {
+      kind: 'observer-activity' as const,
+      id: 'event',
+      message: user('event'),
+    }
+    const mixed = { ...batch, items: [event, ...batch.items] }
+    const parts = flat([mixed])
+    expect(parts.map((row) => row.key)).toEqual(['event', 'fc_1'])
+    // An older page can put a call before the first one of the batch.
+    const known = flattenTimelineRows([mixed], new Set(['fc_2']))
+    expect(known.map((row) => row.key)).toEqual(['event', 'fc_2'])
   })
 
   it('keys a batch by its first item when nothing about it is known', () => {

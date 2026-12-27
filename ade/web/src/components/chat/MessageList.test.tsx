@@ -94,8 +94,11 @@ describe('MessageList function-call groups', () => {
     expect(html).not.toContain('data-function-display-slot=""')
   })
 
+  // While the turn runs: once it is over its steps are behind one line.
   it('keeps lightweight call shells while mounting only the latest calls', () => {
-    const html = renderToStaticMarkup(<MessageList messages={transcript()} />)
+    const html = renderToStaticMarkup(
+      <MessageList messages={transcript()} turnVisualPhase="answering" />,
+    )
 
     expect(html.match(/data-message-role="function-call"/g)).toHaveLength(2)
     expect(
@@ -388,9 +391,13 @@ describe('MessageList paged history', () => {
       step(1, 3_000, 'shell::run'),
       step(2, 49_000),
     ]
-    const shown = (phase: 'idle' | 'calling') =>
+    const shown = (phase: 'idle' | 'calling', foldTurns = false) =>
       renderToStaticMarkup(
-        <MessageList messages={messages} turnVisualPhase={phase} />,
+        <MessageList
+          messages={messages}
+          turnVisualPhase={phase}
+          foldTurns={foldTurns}
+        />,
       ).match(/(data-turn-worked="")?>Worked for[^<]*/g)
     expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
     expect(shown('calling')).toBeNull()
@@ -403,9 +410,12 @@ describe('MessageList paged history', () => {
             step(0, 2_000, 'shell::run'),
             step(2, 49_000),
           ]}
+          foldTurns={false}
         />,
       ),
     ).toMatch(/data-function-call-count="1" data-worked=""/)
+    // Folded, the turn's own line says it, and nothing else does.
+    expect(shown('idle', true)).toEqual(['>Worked for 48s'])
   })
 
   it('says it on a batch that opens with observer records', () => {
@@ -434,6 +444,7 @@ describe('MessageList paged history', () => {
     ]
     const html = renderToStaticMarkup(
       <MessageList
+        foldTurns={false}
         messages={[
           ...fired(1),
           ...fired(2),

@@ -43,7 +43,8 @@
 /* One call needs no line that counts it, unless that says how long the turn
    took. */
 .chat-tool-group[data-function-call-count="1"]:not([data-worked])
-> .chat-tool-group__head {
+> .chat-tool-group__head,
+.chat-tool-group[data-kept] > .chat-tool-group__head {
   display: none;
 }
 
@@ -143,7 +144,8 @@
 }
 
 .chat-tool-group[data-function-call-count="1"]:not([data-worked])
-  > .chat-tool-group__list {
+  > .chat-tool-group__list,
+.chat-tool-group[data-kept] > .chat-tool-group__list {
   padding-left: 0;
 }
 
