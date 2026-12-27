@@ -1,4 +1,4 @@
-//! The day, for the model: "Today is Sunday, 27 December 2026 (Europe/Paris)."
+//! The day, for the model: "NOTE: today is Sunday, 27 December 2026 (Europe/Paris)."
 //!
 //! A model doesn't know the date. It is told once in a chat and once more on
 //! every later day, as a notice where the chat is then. The system prompt and
@@ -69,7 +69,7 @@ fn text(options: &TurnOptions, now: DateTime<Utc>) -> String {
         .and_then(|zone| zone.parse().ok())
         .unwrap_or(Tz::UTC);
     let day = now.with_timezone(&zone).format("%A, %-d %B %Y");
-    format!("Today is {day} ({}).", zone.name())
+    format!("NOTE: today is {day} ({}).", zone.name())
 }
 
 /// The day, unless the notice still in the window says it.
@@ -138,8 +138,8 @@ mod tests {
     #[test]
     fn it_is_told_once_a_day_in_the_persons_zone() {
         let record = turn(Some("Europe/Paris"));
-        let sunday = "Today is Sunday, 27 December 2026 (Europe/Paris).";
-        let monday = "Today is Monday, 28 December 2026 (Europe/Paris).";
+        let sunday = "NOTE: today is Sunday, 27 December 2026 (Europe/Paris).";
+        let monday = "NOTE: today is Monday, 28 December 2026 (Europe/Paris).";
         assert_eq!(told(&record, &[], "2026-12-27T17:30:00Z").unwrap(), sunday);
         assert_eq!(told(&record, &[sunday], "2026-12-27T22:59:59Z"), None);
         // Midnight in Paris, not in UTC.
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn it_is_told_again_when_a_summary_took_it() {
         let record = turn(Some("Europe/Paris"));
-        let sunday = "Today is Sunday, 27 December 2026 (Europe/Paris).";
+        let sunday = "NOTE: today is Sunday, 27 December 2026 (Europe/Paris).";
         let (entries, _) = log(&[sunday]);
         let (_, summarized) = log(&[]);
         assert!(notice(&record, &entries, &summarized, at("2026-12-27T17:30:00Z")).is_some());
@@ -167,7 +167,7 @@ mod tests {
         for zone in [None, Some("Middle/Earth"), Some("")] {
             assert_eq!(
                 told(&turn(zone), &[], "2026-12-27T23:30:00Z").unwrap(),
-                "Today is Sunday, 27 December 2026 (UTC)."
+                "NOTE: today is Sunday, 27 December 2026 (UTC)."
             );
         }
     }
