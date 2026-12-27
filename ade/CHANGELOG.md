@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **The way to an answer is one line.** Once a turn is over, its thoughts, calls and words in
+  between stand behind "Worked for 9s" above the answer; a click shows them. What needs you stays in
+  sight: an approval, a question, a failed call, a card such as a sub-agent's or a picture, and a
+  turn that failed. A turn you were reading, or opened a call in, stays open.
 - **The new message box shows only what still has to be decided.** One button, "Chat options", lists
   the chat's agent and memory with their values, and the folder and branch while the Context pane
   is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
@@ -128,7 +132,8 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **A reply shows the reply.** The agent and model head a reply only where either changes, no longer
   a first one the composer already speaks for, and by name ("Codex", "GPT-6.0 Astra") instead of by id. Under a reply are copy and the time, on hover or keyboard focus and always on a
-  touch screen. How long the turn worked moved to its first batch of calls ("Worked for 39s").
+  touch screen. How long the turn worked stands on the line
+  above the answer, and on its first batch of calls where a turn has no such line.
   Gone: the side chat button (select text, or New under Sidechats in the context pane), "Download
   as Markdown", the ⋯ menu, the changed-file chips (the calls and the context pane's Changes name
   the files) and the words "beginning of conversation".
