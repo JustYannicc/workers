@@ -110,6 +110,15 @@ test("without a microphone the place is Send's alone", async ({ page }) => {
     ),
   )
   await expect(button(page, 'send message')).toBeVisible()
+  // The bow of the send lock is whole there: what is cut off gets no tap.
+  await expect(folded(page)).toHaveCount(1)
+  const bow = await button(page, 'Lock sending').boundingBox()
+  const top = await page.evaluate(
+    ([x, y]) =>
+      document.elementFromPoint(x, y)?.closest('button')?.ariaLabel ?? null,
+    [(bow?.x ?? 0) + (bow?.width ?? 0) / 2, (bow?.y ?? 0) + 1] as const,
+  )
+  expect(top).toBe('Lock sending')
   await field(page).tap()
   await expect(button(page, 'send message')).toBeVisible()
   await expect(button(page, 'Dictate')).toHaveCount(0)

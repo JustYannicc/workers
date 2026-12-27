@@ -1043,6 +1043,11 @@
   padding: 0.25rem;
 }
 
+/* The bow of the send lock stands over Send, and the line has no room above it. */
+.composer-card:has(> * > .composer-one-line:first-child) {
+  overflow: visible;
+}
+
 .composer-one-line > .composer-mobile-toolbar {
   display: contents;
 }
