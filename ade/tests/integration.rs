@@ -885,15 +885,22 @@ async fn saved_views_are_kept_renamed_and_deleted_through_the_engine() {
     };
     assert_eq!(none, json!({ "views": [] }));
 
-    let bugs = json!({ "id": "a", "kind": "issue", "name": "Bugs", "view": { "query": "label:bug" } });
+    let bugs =
+        json!({ "id": "a", "kind": "issue", "name": "Bugs", "view": { "query": "label:bug" } });
     assert_eq!(call("save", bugs).await.unwrap(), json!({ "ok": true }));
     // Only the name is given: the filters stay.
     let renamed = json!({ "id": "a", "kind": "issue", "name": "All bugs" });
-    assert_eq!(call("change", renamed).await.unwrap(), json!({ "ok": true }));
-    let kept = json!({ "id": "a", "kind": "issue", "name": "All bugs", "view": { "query": "label:bug" } });
+    assert_eq!(
+        call("change", renamed).await.unwrap(),
+        json!({ "ok": true })
+    );
+    let kept =
+        json!({ "id": "a", "kind": "issue", "name": "All bugs", "view": { "query": "label:bug" } });
     let listed = call("list", json!({ "kind": "issue" })).await.unwrap();
     assert_eq!(listed, json!({ "views": [kept] }));
-    let others = call("list", json!({ "kind": "pull_request" })).await.unwrap();
+    let others = call("list", json!({ "kind": "pull_request" }))
+        .await
+        .unwrap();
     assert_eq!(others, json!({ "views": [] }));
 
     let nameless = json!({ "id": "b", "kind": "issue", "name": " ", "view": {} });
@@ -908,7 +915,10 @@ async fn saved_views_are_kept_renamed_and_deleted_through_the_engine() {
     assert!(call("save", odd).await.is_err());
 
     let it = json!({ "id": "a", "kind": "issue" });
-    assert_eq!(call("delete", it.clone()).await.unwrap(), json!({ "ok": true }));
+    assert_eq!(
+        call("delete", it.clone()).await.unwrap(),
+        json!({ "ok": true })
+    );
     assert_eq!(call("delete", it).await.unwrap(), json!({ "ok": false }));
     harness.client.shutdown_async().await;
 }
