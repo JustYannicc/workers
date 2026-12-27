@@ -108,7 +108,7 @@ export function commentSteps(
  */
 export function reviewSteps(
   can: readonly ItemAction[],
-  { action, fixed }: Verdict,
+  { id, action, fixed }: Verdict,
   text: string,
   comments: readonly DraftComment[],
 ): Step[] {
@@ -134,7 +134,6 @@ export function reviewSteps(
   const before =
     way && !way.action.blocked ? commentSteps(way, comments, only?.fixed) : []
   // A plain comment without a word has nothing left to send.
-  const last =
-    text || action.action === 'approve' ? [{ action, extra, sent: [] }] : []
+  const last = text || id !== 'comment' ? [{ action, extra, sent: [] }] : []
   return [...before, ...last]
 }

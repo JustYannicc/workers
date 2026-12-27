@@ -161,7 +161,8 @@ function ApproveAction({ onFinishReview }: { onFinishReview: () => void }) {
       </span>
     </Button>
   )
-  return why ? <Hint label={why}>{button}</Hint> : button
+  // On a narrow page only the tick is left of it.
+  return <Hint label={why ?? 'Approve'}>{button}</Hint>
 }
 
 function MenuAction({ action }: { action: ItemAction }) {

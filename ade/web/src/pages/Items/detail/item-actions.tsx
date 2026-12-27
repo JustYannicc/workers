@@ -16,8 +16,8 @@ import { dropSent, keepWords } from './drafts'
 import { draftsKey } from './files/review-drafts'
 import {
   addOpen,
+  changeOpenWrite,
   dropOpen,
-  failOpen,
   findLeft,
   type OpenWrite,
   useOpen,
@@ -165,7 +165,10 @@ export function ItemActionsProvider({
       outcome = outcomeOf({ ...facts, failure, said, after, me })
       if (outcome.became === 'unsure') {
         const { code, message } = problemOf(failure)
-        failOpen(key, id, {
+        const posted = isThere(outcome)
+        if (posted) onDone?.()
+        changeOpenWrite(key, id, {
+          posted,
           failure: { code, message },
           // Too early a reading leaves it open; a later one may be of the same
           // second.
@@ -197,7 +200,7 @@ export function ItemActionsProvider({
       if (left.length === 0) return
       for (const one of left) {
         keepWords(key, one)
-        failOpen(key, one.id, {
+        changeOpenWrite(key, one.id, {
           failure: { code: 'timeout', message: 'The page was closed.' },
           since: one.since,
           text: `“${wordsOf(one.action).label}” may have been done: the page was closed before an answer came. Look before you repeat it.`,
@@ -224,8 +227,13 @@ export function ItemActionsProvider({
       const after = readingAfter(one, latest, code)
       if (!failure || !after) continue
       const outcome = outcomeOf({ ...one, failure, after, me })
-      if (outcome.became === 'unsure') continue
-      if (isThere(outcome)) dropSent(key, one)
+      // Once: the same words may be written anew.
+      const isNew = !one.posted && isThere(outcome)
+      if (isNew) dropSent(key, one)
+      if (outcome.became === 'unsure') {
+        if (isNew) changeOpenWrite(key, one.id, { posted: true })
+        continue
+      }
       dropOpen(key, one.id)
       setLast(key, outcome)
       // Asked once more meanwhile: it has to know what became of it.

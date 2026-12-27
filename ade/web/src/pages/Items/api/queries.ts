@@ -24,15 +24,19 @@ import { idsOf } from './read-list'
 
 const ROOT = 'items'
 const NO_WORKERS: string[] = []
-/** Those that had lists, and have none at the moment. */
-const away = new Set<string>()
+/** Those that had lists, and have none at the moment: since when. */
+const away = new Map<string, number>()
+/** One that is away for longer was taken out, and doesn't only restart. */
+const AWAY_MS = 5 * 60_000
+const mayComeBack = (worker: string) =>
+  Date.now() - (away.get(worker) ?? 0) < AWAY_MS
 
 const WORKERS = [ROOT, 'workers']
 
 /**
  * The workers that have lists. One that goes away stays among them, since it
- * mostly only restarts: its rows stay, its calls say that it is away, and all
- * is read again once it is back.
+ * mostly only restarts: its rows stay for some minutes, its calls say that it
+ * is away, and all is read again once it is back.
  */
 export function useItemWorkers() {
   const queries = useQueryClient()
@@ -42,15 +46,21 @@ export function useItemWorkers() {
       const there = await findItemWorkers()
       const known = queries.getQueryData<string[]>(WORKERS) ?? NO_WORKERS
       const back = there.filter((worker) => away.delete(worker))
-      for (const worker of known) if (!there.includes(worker)) away.add(worker)
+      for (const worker of known)
+        if (!there.includes(worker) && !away.has(worker))
+          away.set(worker, Date.now())
       if (back.length > 0)
         void queries.invalidateQueries({
           queryKey: [ROOT],
           predicate: ({ queryKey }) => queryKey[1] !== WORKERS[1],
         })
-      return [...new Set([...known, ...there])].sort()
+      return [...new Set([...known.filter(mayComeBack), ...there])].sort()
     },
     staleTime: 60_000,
+    // Its functions may come later than the word that it is back.
+    // And one that doesn't come back leaves with one of these readings.
+    refetchInterval: ({ state }) =>
+      state.data?.some((worker) => away.has(worker)) ? 10_000 : false,
   })
   useWorkersChanged({
     enabled: true,

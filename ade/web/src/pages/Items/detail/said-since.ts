@@ -56,13 +56,28 @@ export function beforeOf(answer: ItemAnswer): Before {
   }
 }
 
+const ownField = (action: ItemAction) =>
+  ['comment', 'review', 'approve'].includes(action.action)
+    ? textField(action)
+    : NOTE
+
+/** The same write, without what `saidWith` finds in it. */
+export const withoutWords = (
+  action: ItemAction,
+  extra: Record<string, unknown>,
+): Record<string, unknown> => ({
+  ...Object.fromEntries(
+    Object.entries(extra).filter(([, value]) => !isLines(value)),
+  ),
+  [ownField(action)]: '',
+})
+
 /** Everything a write says to others: its own words, and those on lines. */
 export function saidWith(
   action: ItemAction,
   extra: Record<string, unknown>,
 ): { body: string; on?: OnLines }[] {
-  const isWords = ['comment', 'review', 'approve'].includes(action.action)
-  const own = text(extra[isWords ? textField(action) : NOTE])
+  const own = text(extra[ownField(action)])
   const on = Object.values(extra).find(
     (value): value is OnLines =>
       !!value && typeof value === 'object' && 'path' in value,

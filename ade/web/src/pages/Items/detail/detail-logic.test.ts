@@ -8,7 +8,7 @@ import { missingWords, noticesOf } from './notice-words'
 import { outcomeOf as outcome } from './outcome'
 import { adfText, readableMarkdown } from './readable-markdown'
 import { reviewSteps, verdictsOf } from './review-steps'
-import { beforeOf } from './said-since'
+import { beforeOf, withoutWords } from './said-since'
 import { keepSeen, movedTo } from './seen-commit'
 import { newestFirst, timelineRows } from './talk-order'
 
@@ -832,6 +832,38 @@ describe('a review', () => {
       { action: say, extra: { on: comment.on, body: 'Why?' }, sent: ['one'] },
       { action: approve, extra: {}, sent: [] },
     ])
+  })
+
+  it('asks for changes also without a summary, after the lines', () => {
+    const on = {
+      field: 'on',
+      name: 'Line',
+      required: false,
+      of: 'line' as const,
+    }
+    const body = { field: 'body', name: 'Comment', required: true }
+    const verdict = act('review', {
+      choices: [
+        { id: 'comment', name: 'Comment' },
+        { id: 'request_changes', name: 'Ask for changes' },
+      ],
+      needs: [{ ...event, values: ['comment', 'request_changes'] }],
+    })
+    const can = [act('comment', { needs: [body, on] }), verdict]
+    const [plain, changes] = verdictsOf(can)
+    const names = (one: typeof plain) =>
+      reviewSteps(can, one, '', [comment]).map(({ extra }) => extra.event)
+    expect(names(plain)).toEqual([undefined])
+    expect(names(changes)).toEqual([undefined, 'request_changes'])
+  })
+
+  it('leaves out the words and the lines that are there', () => {
+    const extra = {
+      event: 'comment',
+      body: 'Good',
+      comments: [{ on: comment.on, body: 'Why?' }],
+    }
+    expect(withoutWords(review, extra)).toEqual({ event: 'comment', body: '' })
   })
 })
 
