@@ -206,8 +206,8 @@ import {
 } from '@/lib/limit-card'
 import {
   type FolderProblem,
+  isAnswered,
   isSettled,
-  latestWritten,
   loadLostFolder,
   saveLostFolder,
 } from '@/lib/lost-folder'
@@ -1231,11 +1231,15 @@ export function ChatView({
     !isSettled(folderProblem, conversation.messages)
       ? folderProblem.message
       : null
+  // Not over with a message that is only on its way: it may still be refused.
+  const folderLost =
+    folderProblem?.moved === true &&
+    folderProblem.dir === conversationWorkingDir &&
+    !isAnswered(folderProblem, conversation.messages)
   useEffect(() => {
     if (!messagesKnown) return
-    const lost = folderError !== null && folderProblem?.moved
-    saveLostFolder(conversation.id, lost ? folderProblem : null)
-  }, [conversation.id, folderProblem, folderError, messagesKnown])
+    saveLostFolder(conversation.id, folderLost ? folderProblem : null)
+  }, [conversation.id, folderProblem, folderLost, messagesKnown])
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -2904,8 +2908,12 @@ export function ChatView({
                 : "This folder can't be reached.",
             }
             // A check that fails for a moment doesn't answer for the person.
+            // What they have answered says nothing about this one.
             setFolderProblem((current) =>
-              current?.moved && current.dir === dir && !result.missing
+              current?.moved &&
+              current.dir === dir &&
+              !result.missing &&
+              !isSettled(current, messagesRef.current)
                 ? current
                 : problem,
             )
@@ -2920,7 +2928,7 @@ export function ChatView({
                   ? `${basename(dir)} is gone. Choose a folder.`
                   : `${basename(dir)} is gone. The chat works here now.`,
               moved: true,
-              seen: [latestWritten(messagesRef.current) ?? ''],
+              at: Date.now(),
             })
           } else
             setFolderProblem((current) => (current?.moved ? current : null))
@@ -3527,7 +3535,7 @@ export function ChatView({
       // Found gone only now: this message doesn't go on there knowingly.
       setFolderProblem((current) =>
         current?.moved && current !== saidBefore
-          ? { ...current, seen: [...(current.seen ?? []), userMsg.id] }
+          ? { ...current, foundBy: userMsg.id }
           : current,
       )
 
