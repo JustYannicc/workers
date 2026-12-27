@@ -3,7 +3,6 @@
 //! account and holds the launch's lock.
 
 use super::args::{Options, Session};
-use super::connection::Failed;
 use super::open::Open;
 use super::own_skills::{Places, brings_one, content};
 use super::process::{self, Launch as Program, NotStarted, Running};
@@ -131,8 +130,9 @@ impl Worker {
                 return;
             };
             let kind = failed.kind();
-            // One that says no has nothing to stop, or goes on with it.
-            if failed == Failed::Silent || open.stopping() {
+            // One that says no, or nothing, may be through with it already,
+            // and at the next message.
+            if open.stopping() {
                 tracing::warn!(session = %id, kind, "Claude Code did not take the Stop: it ends");
                 open.end().await;
             } else {

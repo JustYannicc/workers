@@ -114,6 +114,8 @@ struct Course {
     /// The permission mode Claude Code runs in, once it said so.
     mode: Option<String>,
     said: Said,
+    /// The Chat is being told what [`Open::read`] found.
+    telling: bool,
 }
 
 impl Course {
@@ -251,6 +253,7 @@ impl Open {
     }
 
     /// Whether the message of the Chat's turn `turn` still waits for its answer.
+    #[cfg(test)]
     pub fn waits(&self, turn: &str) -> bool {
         let course = self.course();
         let sent = course.sent.values().map(|sent| &sent.turn);
@@ -272,9 +275,10 @@ impl Open {
         async move { link.ask("interrupt", fields, STOP).await }
     }
 
-    /// Whether what [`Open::stop`] was called for still runs.
+    /// Whether what [`Open::stop`] was called for still runs, or waits.
     pub fn stopping(&self) -> bool {
-        self.course().turns.stopping()
+        let course = self.course();
+        course.turns.stopping() || course.sent.values().any(|sent| sent.stopped)
     }
 
     /// The answer to a card ends the turn that asked, with no [`Open::stop`].
@@ -292,6 +296,18 @@ impl Open {
         self.course().turns.running()
     }
 
+    /// Whether Claude Code is through with everything, and the Chat knows
+    /// ([`Open::told`]): the next message is not taken for one before it.
+    pub fn free(&self) -> bool {
+        let course = self.course();
+        !course.telling && !course.turns.running()
+    }
+
+    /// The Chat knows what [`Open::read`] found.
+    pub fn told(&self) {
+        self.course().telling = false;
+    }
+
     /// Takes in what Claude Code said. A message it dropped unread goes out
     /// again.
     pub fn read(&self, message: &Value) -> Vec<News> {
@@ -306,6 +322,7 @@ impl Open {
         for line in lines {
             let _ = self.link.write(line);
         }
+        course.telling = !news.is_empty();
         news
     }
 
@@ -411,6 +428,10 @@ mod tests {
             [News::Ended(Some("t1".into()), End::Done)]
         );
         assert!(!claude.open.at_work());
+        // Until the Chat knows, the next one waits.
+        assert!(!claude.open.free());
+        claude.open.told();
+        assert!(claude.open.free());
         assert!(claude.open.course().sent.is_empty());
         // Kept back: its turn was stopped, or Claude Code is ending.
         assert_eq!(claude.open.say(Some("t2"), "bake", || false), Ok(false));
