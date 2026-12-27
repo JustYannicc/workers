@@ -2316,6 +2316,7 @@ fn restore_checkpoints(
                     child_turn_id: None,
                     child_session_reused: false,
                     held_by: None,
+                    ran: false,
                     held_arguments: None,
                     reconciled: None,
                     pending_timeout_ms: None,
@@ -2711,6 +2712,12 @@ async fn finish_step(
                     &call.id,
                     Vec::new(),
                 );
+                deps.hooks.tell_post_call_refused(
+                    &record,
+                    (&call.id, &call.function_id, &namespace, &call.arguments),
+                    (crate::hooks::RefusedBy::Rule, None),
+                    &data,
+                );
                 mark_done(&mut record, &call.id, &entry_id);
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                 continue;
@@ -3038,7 +3045,15 @@ async fn finish_step(
             };
             let refusal =
                 match call::old_gate_refusal(&call.function_id, &namespace, &implicit, gate) {
-                    Some(data) => Some(data),
+                    Some(data) => {
+                        deps.hooks.tell_post_call_refused(
+                            &record,
+                            (&call.id, &call.function_id, &namespace, call_args),
+                            (crate::hooks::RefusedBy::Rule, None),
+                            &data,
+                        );
+                        Some(data)
+                    }
                     None => {
                         let data = Box::pin(unregistered_refusal(
                             deps,
@@ -3152,6 +3167,12 @@ async fn finish_step(
                         &call.id,
                         Vec::new(),
                     );
+                    deps.hooks.tell_post_call_refused(
+                        &record,
+                        (&call.id, &call.function_id, &namespace, &trusted_call_args),
+                        (crate::hooks::RefusedBy::Hook, None),
+                        &data,
+                    );
                     mark_done(&mut record, &call.id, &entry_id);
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                     continue;
@@ -3232,6 +3253,7 @@ async fn finish_step(
                         child_turn_id: child.as_ref().map(|c| c.turn_id.clone()),
                         child_session_reused: child.as_ref().is_some_and(|c| c.reused),
                         held_by: None,
+                        ran: false,
                         held_arguments: None,
                         reconciled: None,
                         pending_timeout_ms: None,
@@ -3260,6 +3282,7 @@ async fn finish_step(
                     child_turn_id: None,
                     child_session_reused: false,
                     held_by: None,
+                    ran: false,
                     held_arguments: None,
                     reconciled: None,
                     pending_timeout_ms: None,
@@ -3319,6 +3342,9 @@ async fn finish_step(
                         child_turn_id: None,
                     };
                     checkpoint_pending(&mut record, &call.id, call, &info);
+                    if let Some(checkpoint) = record.calls.get_mut(&call.id) {
+                        checkpoint.ran = true;
+                    }
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                     continue;
                 }
@@ -4799,6 +4825,8 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
+    deps.hooks
+        .tell_post_turn_failed(record, record.result_error.as_deref());
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5207,6 +5235,8 @@ pub(crate) async fn finalize_cancelled(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    // Before the event, whose count of open questions may not be readable.
+    deps.hooks.tell_post_turn_failed(record, Some(reason));
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5385,6 +5415,9 @@ pub(crate) async fn end_stopped_exchange(
         record.status = TurnStatus::Cancelled;
         record.updated_at = now;
         crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+        // One that failed or was stopped before was told then.
+        deps.hooks
+            .tell_post_turn_failed(record, Some("cancelled by user"));
     }
     if record.status == TurnStatus::Cancelled {
         append_stopped_notice(&session, record).await;
@@ -5505,6 +5538,7 @@ fn checkpoint_pending(
             child_turn_id: info.child_turn_id.clone(),
             child_session_reused: false,
             held_by: info.held_by.clone(),
+            ran: false,
             held_arguments: info.held_arguments.clone(),
             reconciled: info.reconciled.clone(),
             pending_timeout_ms: info.pending_timeout_ms,
@@ -5528,6 +5562,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             child_turn_id: None,
             child_session_reused: false,
             held_by: None,
+            ran: false,
             held_arguments: None,
             reconciled: None,
             pending_timeout_ms: None,
