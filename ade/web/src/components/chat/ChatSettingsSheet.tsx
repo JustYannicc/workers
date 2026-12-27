@@ -5,7 +5,7 @@ import {
   Command,
   Mic,
   Paperclip,
-  Shield,
+  ShieldQuestion,
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
@@ -327,7 +327,7 @@ export function ChatSettingsSheet({
   }
   const menu = presentation === 'menu'
   const ModeIcon = permissionModeLoading
-    ? Shield
+    ? ShieldQuestion
     : PERMISSION_MODE_ICONS[permissionMode]
   const backLabel = menu ? 'Back to chat options' : 'Back to chat settings'
 

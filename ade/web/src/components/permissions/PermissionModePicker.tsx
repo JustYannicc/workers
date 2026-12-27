@@ -1,4 +1,4 @@
-import { Settings2, Shield } from '@iii-workers/icons'
+import { Settings2, ShieldQuestion } from '@iii-workers/icons'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
@@ -69,7 +69,7 @@ export function PermissionModePicker({
   const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
   // Alone in a narrow composer, it has to tell the modes apart.
-  const ModeIcon = loading ? Shield : PERMISSION_MODE_ICONS[value]
+  const ModeIcon = loading ? ShieldQuestion : PERMISSION_MODE_ICONS[value]
 
   // The lock and the picker take each other's place, also under the keyboard.
   const boxRef = useRef<HTMLSpanElement>(null)

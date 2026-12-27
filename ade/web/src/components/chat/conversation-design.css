@@ -1039,7 +1039,6 @@
   position: relative;
   display: flex;
   align-items: flex-end;
-  gap: 0.25rem;
   padding: 0.25rem;
 }
 
@@ -1056,6 +1055,15 @@
   order: 1;
   flex: 1;
   min-width: 0;
+}
+
+/* Right behind "+", whose button is wider than what it shows. */
+.composer-shell
+  .composer-card
+  .composer-one-line
+  > .composer-editor-slot
+  :is(.composer-editor, .composer-placeholder) {
+  padding-inline-start: 0;
 }
 
 /* Each stands in the middle of the last line, and "+" as lightly as they do. */

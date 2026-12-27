@@ -567,7 +567,7 @@ it("the phone's row for the permissions has the mode's own icon", async () => {
     row('Permissions')?.querySelector('svg')?.getAttribute('data-iii-icon')
   await render()
   await click(button('attach files, model and settings'))
-  expect(icon()).toBe('lock')
+  expect(icon()).toBe('shield')
   await render({ permissionMode: 'auto' })
   expect(icon()).toBe('shield-check')
   await render({ permissionMode: 'full' })

@@ -1,9 +1,9 @@
 import {
   type IconProps,
-  Lock,
   Shield,
   ShieldCheck,
   ShieldOff,
+  ShieldQuestion,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -12,11 +12,14 @@ import type { PermissionNote } from '@/lib/chat-permissions'
 import { cn } from '@/lib/utils'
 import { PermissionNoteIcon } from './PermissionNotePill'
 
-/** One icon per mode, T3 Code's: they have to tell the modes apart alone. */
+/**
+ * One shield per mode: they have to tell the modes apart alone. No lock, which
+ * T3 Code has for Manual: here that is the one over Send.
+ */
 export const PERMISSION_MODE_ICONS: Record<
   PermissionMode,
   ComponentType<IconProps>
-> = { manual: Lock, auto: ShieldCheck, full: ShieldOff }
+> = { manual: Shield, auto: ShieldCheck, full: ShieldOff }
 
 const MODE_LABELS: Record<PermissionMode, string> = {
   manual: 'Manual',
@@ -38,7 +41,7 @@ export function PermissionButton({
   mode: PermissionMode | null
   onOpen: () => void
 }) {
-  const ModeIcon = mode === null ? Shield : PERMISSION_MODE_ICONS[mode]
+  const ModeIcon = mode === null ? ShieldQuestion : PERMISSION_MODE_ICONS[mode]
   const label = note?.label ?? (mode === null ? 'loading' : MODE_LABELS[mode])
   return (
     <Button
