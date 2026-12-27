@@ -1,3 +1,5 @@
+import { parseMarkdownFileLink } from '@/lib/markdown-file-link'
+import { parseStorageLink } from '@/lib/storage-link'
 import { turnStartedAt } from '@/lib/turn-starts'
 import {
   formatTurnDuration,
@@ -9,15 +11,15 @@ import type {
   FunctionCallMessage,
   Message,
 } from '@/types/chat'
-import { answerBefore } from './answer-before'
+import { earlierAnswer } from './earlier-answer'
 import { type FlatTimelineRow, rowEntryIds } from './transcript-window'
 
 /**
- * Which rows of a chat stand behind one line. `turnFolds` says it for a
- * finished turn: the way to an answer is "Worked for 9s". The rule is T3 Code's
- * (`deriveTurnFolds`, see ade/NOTICE), read from iii's rows. Any other rule can
- * make folds of its own: `foldRows` only asks what a fold hides, and where its
- * line stands.
+ * Which rows of a chat stand behind one line. `createTurnFolds` says it for
+ * finished turns: the way to an answer is "Worked for 9s". The rule is T3
+ * Code's (`deriveTurnFolds`, see ade/NOTICE), read from iii's rows. Any other
+ * rule can make folds of its own: `foldRows` only asks what a fold hides, and
+ * where its line stands.
  */
 export interface Fold {
   /** Stays the same while the fold grows and older pages load. */
@@ -38,11 +40,14 @@ const QUESTION_IDS: ReadonlySet<string> = new Set([
   'ade::working-directory::propose',
 ])
 
-/** From here on a reply is an answer of its own, also when somebody wrote
- *  into the turn after it. */
+/** From here on a reply is worth keeping when somebody wrote into the turn
+ *  after it: it is what they had read. */
 const MIN_REPLY_KEPT = 120
 
 const IMAGE_RE = /!\[[^\]]*\]/
+const LINK_RE = /\]\(\s*<?([^)\s>]+)/g
+/** It may still wait for an answer. */
+const QUESTION_RE = /[?？؟]["'”’)*_]*$/
 
 /** What one message or event set off, down to the next one. */
 interface Stretch {
@@ -72,13 +77,26 @@ function openerOf(row: FlatTimelineRow): Message | null {
     return null
   }
   if (row.kind !== 'message' || row.message.role !== 'user') return null
-  // The harness sent the reply back for its form: the turn goes on.
-  return row.message.validation ? null : row.message
+  // The harness sent the reply back for its form, or somebody typed
+  // `/compact`: the turn goes on.
+  return row.message.validation || row.message.command ? null : row.message
+}
+
+const turnNames = new WeakMap<Message, string | null>()
+function turnNameOf(message: Message): string | null {
+  let name = turnNames.get(message)
+  if (name === undefined) {
+    name = harnessTurnOf(message.id)
+    turnNames.set(message, name)
+  }
+  return name
 }
 
 function turnOf(row: FlatTimelineRow): string | null {
-  for (const message of messagesOf(row)) {
-    const turn = harnessTurnOf(message.id)
+  if (row.kind === 'fold') return null
+  if (row.kind !== 'activity-group') return turnNameOf(row.message)
+  for (const { message } of row.row.items) {
+    const turn = turnNameOf(message)
     if (turn) return turn
   }
   return null
@@ -118,11 +136,11 @@ function turnsOf(rows: readonly FlatTimelineRow[]): Turn[] {
       continue
     }
     const { opener } = stretch
-    if (opener?.role === 'user' && !opener.notification && !opener.command) {
+    if (opener?.role === 'user' && !opener.notification) {
       turn.push(stretch)
       continue
     }
-    // An event or `/compact` in the middle of a turn begins nothing new.
+    // An event in the middle of a turn begins nothing new.
     if (opening) part.rows.push(opening)
     part.rows.push(...stretch.rows)
   }
@@ -136,64 +154,118 @@ const isAgents = (message: Message) =>
 const isStopNotice = (message: Message) =>
   message.role === 'system' && message.id.endsWith('_stopped')
 
-/** Nothing was said: a reply that is only calls has empty words. */
-const isBlank = (message: AssistantMessage) =>
-  !message.content.trim() && !message.pictures?.length
+const isCompaction = (message: Message) =>
+  message.role === 'system' && message.kind === 'compaction'
 
-interface Replies {
-  /** The turn's last words, which are its answer. */
-  answer: AssistantMessage | null
-  /** They closed the turn: no call came after them. */
-  closed: boolean
-  kept: Set<string>
+const isCommand = (message: Message) =>
+  message.role === 'user' && message.command === true
+
+/** A reply that says something: one that is only calls has empty words. */
+const isWords = (message: Message): message is AssistantMessage =>
+  message.role === 'assistant' &&
+  (message.content.trim() !== '' || Boolean(message.pictures?.length))
+
+/** The agent goes on after this: with a call, or with a reply in the form the
+ *  harness asked for. */
+const goesOn = (message: Message) =>
+  message.role === 'function-call' ||
+  (message.role === 'user' && message.validation === true)
+
+/** A reply with something in it that the person may want to have. */
+function holdsMore({ content, pictures }: AssistantMessage): boolean {
+  if (pictures?.length || IMAGE_RE.test(content)) return true
+  if (QUESTION_RE.test(content.trim())) return true
+  for (const [, href] of content.matchAll(LINK_RE)) {
+    if (parseMarkdownFileLink(href) || parseStorageLink(href)) return true
+  }
+  return false
 }
 
-/** The replies that never fold. */
-function repliesOf(turn: Turn): Replies {
-  const kept = new Set<string>()
-  let answer: AssistantMessage | null = null
-  let closed = false
-  for (const part of [...turn].reverse()) {
-    const messages = part.rows.flatMap(messagesOf)
-    let nextCall: FunctionCallMessage | null = null
-    let last: AssistantMessage | null = null
-    for (const message of [...messages].reverse()) {
-      if (message.role === 'function-call') nextCall = message
-      if (message.role !== 'assistant' || isBlank(message)) continue
-      const asks = QUESTION_IDS.has(nextCall?.functionId ?? '')
-      if (!last) {
-        last = message
-        const goesOn =
-          nextCall !== null || message.stopReason === 'function_call'
-        if (!answer) {
-          answer = message
-          closed = !goesOn && !message.streaming
-          kept.add(message.id)
-          const before = closed
-            ? answerBefore(messages, message, QUESTION_IDS)
-            : null
-          if (before) kept.add(before.id)
-        } else if (!goesOn || message.content.trim().length >= MIN_REPLY_KEPT) {
-          // Somebody read it, and wrote the message under it.
-          kept.add(message.id)
-        }
-      }
-      if (asks || message.pictures?.length || IMAGE_RE.test(message.content)) {
-        kept.add(message.id)
-      }
-      nextCall = null
+interface TurnFacts {
+  messages: Message[]
+  /** Nothing from here on folds: the answer, and what comes after it. */
+  end: number
+  /** The last of the words that `end` begins. */
+  answer: AssistantMessage | null
+  /** The agent is done: it said so, and called nothing after its last words. */
+  closed: boolean
+  stopped: boolean
+  /** Failed, or still being written. */
+  stays: boolean
+  /** Replies above `end` that don't fold. */
+  kept: ReadonlySet<Message>
+}
+
+function readTurn(turn: Turn): TurnFacts {
+  const messages = turn.flatMap((part) => part.rows.flatMap(messagesOf))
+  const lastStep = messages.reduce(
+    (last, message, index) => (goesOn(message) ? index : last),
+    -1,
+  )
+  const words = messages.flatMap((m, index) => (isWords(m) ? [index] : []))
+  const closing = words.filter((index) => index > lastStep)
+  const last = words.at(-1)
+  const answer =
+    last === undefined ? null : (messages[last] as AssistantMessage)
+  const stopped =
+    messages.some(isStopNotice) || answer?.stopReason === 'aborted'
+  const closed =
+    closing.length > 0 &&
+    (answer?.stopReason === 'end' || answer?.stopReason === 'length')
+
+  const kept = new Set<Message>()
+  let end = closing[0] ?? last ?? messages.length
+  if (stopped && closing.length === 0) {
+    // It never came to an answer. Its last words stand in for one.
+    if (answer) kept.add(answer)
+    end = messages.length
+  }
+  const earlier = earlierAnswer(messages, end)
+  if (earlier) kept.add(earlier)
+  let next: Message | undefined
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (isWords(message)) {
+      const asks =
+        next?.role === 'function-call' && QUESTION_IDS.has(next.functionId)
+      if (asks || holdsMore(message)) kept.add(message)
+      next = undefined
+    } else if (message.role === 'function-call') next = message
+  }
+  for (const part of turn.slice(0, -1)) {
+    // Somebody read it, and wrote the message under it.
+    const read = part.rows.flatMap(messagesOf).filter(isWords).at(-1)
+    if (
+      read &&
+      (read.stopReason === 'end' ||
+        read.content.trim().length >= MIN_REPLY_KEPT)
+    ) {
+      kept.add(read)
     }
   }
-  return { answer, closed, kept }
+  return {
+    messages,
+    end,
+    answer,
+    closed,
+    stopped,
+    stays:
+      answer?.stopReason === 'error' ||
+      messages.some(
+        (m) =>
+          (m.role === 'system' && m.kind === 'turn-failure') ||
+          ((m.role === 'assistant' || m.role === 'thought') && m.streaming),
+      ),
+    kept,
+  }
 }
 
 /** Whether a message is a step on the way. Calls are asked one by one. */
-function isStep(message: Message, kept: ReadonlySet<string>): boolean {
+function isStep(message: Message): boolean {
   switch (message.role) {
     case 'thought':
-      return true
     case 'assistant':
-      return !kept.has(message.id)
+      return true
     case 'user':
       return message.validation === true
     case 'system':
@@ -211,130 +283,74 @@ function isStep(message: Message, kept: ReadonlySet<string>): boolean {
   }
 }
 
-const isCompaction = (message: Message) =>
-  message.role === 'system' && message.kind === 'compaction'
+const firstCallOf = ({ messages }: TurnFacts) =>
+  messages.find((m) => m.role === 'function-call')?.id
 
-/**
- * The folds of every turn that is over and has its answer. A turn that failed
- * has none, and neither has the last one when the person stopped it: there is
- * something to look at.
- *
- * `keepsInSight` is the list's word on a call: it failed, still runs in the
- * background, or shows a card.
- */
-export function turnFolds(
-  rows: readonly FlatTimelineRow[],
-  {
-    idle,
-    keepsInSight = () => false,
-    wasFolded = () => false,
-    worked = new Map(),
-  }: {
-    idle: boolean
-    keepsInSight?: (call: FunctionCallMessage) => boolean
-    /** By key: the turn was over once, with the chat at rest. */
-    wasFolded?: (key: string) => boolean
-    /** By a turn's first call: how long it took, `null` when unknown. */
-    worked?: TurnTimes['worked']
-  },
+function foldsOf(
+  turn: Turn,
+  facts: TurnFacts,
+  keepsInSight: (call: FunctionCallMessage) => boolean,
+  worked: number | null | undefined,
 ): Fold[] {
-  const turns = turnsOf(rows)
-  const folds: Fold[] = []
-  // Right after a message is sent nothing says yet whether it starts a turn or
-  // lands in the running one: until then the one above is at work too.
-  let atWork = !idle
-  for (let index = turns.length - 1; index >= 0; index--) {
-    const turn = turns[index]
-    const isLast = index === turns.length - 1
-    const messages = turn.flatMap((part) => part.rows.flatMap(messagesOf))
-    const { answer, closed, kept } = repliesOf(turn)
-    const [first] = turn
-    const id =
-      first.turn ?? first.opener?.id ?? answer?.id ?? messages[0]?.id ?? ''
-    const stopped =
-      messages.some(isStopNotice) || answer?.stopReason === 'aborted'
-    const over =
-      !atWork || (!isLast && (stopped || closed || wasFolded(`turn:${id}`)))
-    if (messages.some(isAgents)) atWork = false
-    // The chat rests while an approval waits, and the turn goes on after it.
-    const waits =
-      !closed &&
-      !stopped &&
-      messages.some(
-        (m) => m.role === 'function-call' && (m.pendingApproval || m.running),
-      )
-    if (!over || waits || (stopped ? isLast : !answer)) continue
-    if (
-      answer?.stopReason === 'error' ||
-      messages.some(
-        (m) =>
-          (m.role === 'system' && m.kind === 'turn-failure') ||
-          ((m.role === 'assistant' || m.role === 'thought') && m.streaming),
-      )
-    ) {
-      continue
-    }
-
-    const lastCompaction = messages.filter(isCompaction).at(-1)
-    const hides = (message: Message) =>
-      message.role === 'function-call'
-        ? !message.pendingApproval &&
-          !message.running &&
-          !QUESTION_IDS.has(message.functionId) &&
-          !keepsInSight(message)
-        : isCompaction(message)
-          ? message !== lastCompaction
-          : isStep(message, kept)
-
-    const end = stopped ? messages.filter(isAgents).at(-1) : answer
-    const firstCall = messages.find((m) => m.role === 'function-call')?.id
-    turn.forEach((part, partIndex) => {
-      const hidden = new Set<string>()
-      let steps = 0
-      for (const row of part.rows) {
-        const behind = messagesOf(row).filter(hides)
-        steps += behind.filter((message) => !isCompaction(message)).length
-        // A thought that stands for a run of them takes the others along.
-        const ids =
-          row.kind === 'activity-group'
-            ? behind.map((message) => message.id)
-            : behind.length > 0
-              ? rowEntryIds(row)
-              : []
-        for (const entry of ids) hidden.add(entry)
-      }
-      if (steps === 0) return
-      const partEnd =
-        partIndex === 0 || partIndex === turn.length - 1
-          ? end
-          : part.rows.flatMap(messagesOf).filter(isAgents).at(-1)
-      const known =
-        partIndex === 0 && !stopped && firstCall !== undefined
-          ? worked.get(firstCall)
-          : undefined
-      const ms = known === undefined ? msBetween(part.opener, partEnd) : known
-      const time = ms === null ? null : formatTurnDuration(ms)
-      folds.push({
-        key: partIndex === 0 ? `turn:${id}` : `turn:${id}:${part.opener?.id}`,
-        label:
-          partIndex > 0
-            ? time
-              ? `Continued for ${time}`
-              : 'Continued'
-            : stopped
-              ? time
-                ? `You stopped after ${time}`
-                : 'You stopped this response'
-              : time
-                ? `Worked for ${time}`
-                : 'Worked',
-        anchor: part.rows[0].key,
-        hidden,
-        ...(partIndex === 0 && firstCall !== undefined ? { firstCall } : {}),
-      })
-    })
+  const { messages, end, answer, stopped, kept } = facts
+  const firstCall = firstCallOf(facts)
+  const lastCompaction = messages.filter(isCompaction).at(-1)
+  const hides = (message: Message, index: number) => {
+    if (index >= end || kept.has(message)) return false
+    if (isCompaction(message)) return message !== lastCompaction
+    if (message.role !== 'function-call') return isStep(message)
+    return (
+      !message.pendingApproval &&
+      !message.running &&
+      !QUESTION_IDS.has(message.functionId) &&
+      !keepsInSight(message)
+    )
   }
-  return folds.reverse()
+
+  const [first] = turn
+  const id =
+    first.turn ?? first.opener?.id ?? answer?.id ?? messages[0]?.id ?? ''
+  const over = stopped ? messages.filter(isAgents).at(-1) : answer
+  const folds: Fold[] = []
+  let index = 0
+  turn.forEach((part, partIndex) => {
+    const hidden = new Set<string>()
+    let steps = 0
+    for (const row of part.rows) {
+      const behind = messagesOf(row).filter((m) => hides(m, index++))
+      steps += behind.filter((message) => !isCompaction(message)).length
+      // A thought that stands for a run of them takes the others along.
+      const ids =
+        row.kind === 'activity-group'
+          ? behind.map((message) => message.id)
+          : behind.length > 0
+            ? rowEntryIds(row)
+            : []
+      for (const entry of ids) hidden.add(entry)
+    }
+    if (steps === 0) return
+    const partEnd =
+      partIndex === 0 || partIndex === turn.length - 1
+        ? over
+        : part.rows.flatMap(messagesOf).filter(isAgents).at(-1)
+    const ms =
+      worked === undefined || partIndex > 0 || stopped
+        ? msBetween(part.opener, partEnd)
+        : worked
+    const time = ms === null ? null : formatTurnDuration(ms)
+    // Not "You stopped": another chat or a limit can do it as well.
+    const did = partIndex > 0 ? 'Continued' : stopped ? 'Stopped' : 'Worked'
+    folds.push({
+      key: partIndex === 0 ? `turn:${id}` : `turn:${id}:${part.opener?.id}`,
+      label: !time
+        ? did
+        : `${did} ${did === 'Stopped' ? 'after' : 'for'} ${time}`,
+      anchor: part.rows[0].key,
+      hidden,
+      ...(partIndex === 0 && firstCall !== undefined ? { firstCall } : {}),
+    })
+  })
+  return folds
 }
 
 /** For what `TurnTimes` doesn't say: a turn without calls, one that was stopped,
@@ -353,43 +369,123 @@ function msBetween(
     : null
 }
 
-/**
- * The rows with each fold's line in its place, and without what a closed one
- * hides. A batch that keeps some of its calls in sight stays, and names them.
- * The rows of a closed fold that `isLeaving` are still there, marked as going.
- */
-export function foldRows(
-  rows: readonly FlatTimelineRow[],
-  folds: readonly Fold[],
-  isOpen: (key: string) => boolean,
-  isLeaving: (key: string) => boolean = () => false,
-): FlatTimelineRow[] {
-  const lines = new Map(folds.map((fold) => [fold.anchor, fold]))
-  const closed = closedEntries(folds, isOpen)
-  const gone = closedEntries(folds, (key) => isOpen(key) || isLeaving(key))
-  return rows.flatMap((row): FlatTimelineRow[] => {
-    const line = lines.get(row.key)
-    const output: FlatTimelineRow[] = line
-      ? [
-          {
-            kind: 'fold',
-            key: line.key,
-            label: line.label,
-            open: isOpen(line.key),
-            staggerIndex: row.staggerIndex,
-          },
-        ]
-      : []
-    const ids = rowEntryIds(row)
-    const kept = ids.filter((id) => !closed.has(id))
-    if (kept.length === ids.length) output.push(row)
-    else if (kept.length > 0 && row.kind === 'activity-group') {
-      output.push({ ...row, kept: new Set(kept) })
-    } else if (row.kind !== 'fold' && !ids.some((id) => gone.has(id))) {
-      output.push({ ...row, leaving: true })
-    }
-    return output
+/** The rows are made anew on every word, and a run of thoughts is too. */
+function sameRow(a: FlatTimelineRow, b: FlatTimelineRow): boolean {
+  if (a.kind !== b.kind || a.key !== b.key) return false
+  if (a.kind === 'activity-group' && b.kind === 'activity-group') {
+    const other = b.row.items
+    return (
+      a.row.items.length === other.length &&
+      a.row.items.every((item, index) => item.message === other[index].message)
+    )
+  }
+  if (a.kind === 'message' && b.kind === 'message') {
+    return (
+      a.message === b.message ||
+      (a.message.role === 'thought' &&
+        b.message.role === 'thought' &&
+        a.message.streaming === b.message.streaming &&
+        a.absorbedIds?.length === b.absorbedIds?.length)
+    )
+  }
+  return a.kind === 'summary' && b.kind === 'summary' && a.message === b.message
+}
+
+const sameTurn = (a: Turn, b: Turn) =>
+  a.length === b.length &&
+  a.every((part, index) => {
+    const { opener, rows } = b[index]
+    return (
+      part.opener === opener &&
+      part.rows.length === rows.length &&
+      part.rows.every((row, at) => sameRow(row, rows[at]))
+    )
   })
+
+interface KnownTurn {
+  turn: Turn
+  facts: TurnFacts
+  folds?: readonly Fold[]
+  /** What `folds` were told the turn took. */
+  worked?: number | null
+}
+
+const NO_FOLDS: readonly Fold[] = []
+
+/**
+ * The folds of every turn that is over. The last one is when the agent closed
+ * it: the chat rests a moment before the last rows arrive, and also while a
+ * turn waits for an approval or a sub-agent. A turn that failed has none, and
+ * neither has the last one when it was stopped: there is something to look at.
+ *
+ * A list asks on every word of a reply, so it has its own of these: a turn whose
+ * messages are the same is not read again, and the folds are the same array
+ * until one of them is another one.
+ *
+ * `keepsInSight` is the list's word on a call: it failed, still runs in the
+ * background, or shows a card.
+ */
+export function createTurnFolds() {
+  let known = new Map<string, KnownTurn>()
+  let askedWith: ((call: FunctionCallMessage) => boolean) | undefined
+  let previous = NO_FOLDS
+  return (
+    rows: readonly FlatTimelineRow[],
+    {
+      idle,
+      keepsInSight,
+      times,
+    }: {
+      idle: boolean
+      keepsInSight: (call: FunctionCallMessage) => boolean
+      /** By a turn's first call: how long it took, `null` when unknown. */
+      times?: TurnTimes['worked']
+    },
+  ): readonly Fold[] => {
+    const turns = turnsOf(rows)
+    const next = new Map<string, KnownTurn>()
+    const found: (readonly Fold[])[] = []
+    // Right after a message is sent nothing says yet whether it starts a turn
+    // or lands in the running one: until then the one above may be at work.
+    let atWork = !idle
+    for (let index = turns.length - 1; index >= 0; index--) {
+      const turn = turns[index]
+      const [{ turn: name, opener, rows: own }] = turn
+      const id = name ?? opener?.id ?? own[0]?.key ?? ''
+      let entry = known.get(id)
+      if (!entry || !sameTurn(entry.turn, turn)) {
+        entry = { turn, facts: readTurn(turn) }
+      } else if (askedWith !== keepsInSight) {
+        entry = { ...entry, folds: undefined }
+      }
+      const worked = times?.get(firstCallOf(entry.facts) ?? '')
+      if (entry.worked !== worked)
+        entry = { ...entry, worked, folds: undefined }
+      next.set(id, entry)
+      const { facts } = entry
+      const isLast = index === turns.length - 1
+      const over = isLast
+        ? !facts.stopped &&
+          facts.closed &&
+          // `/compact` keeps the chat busy and the turn above it as it was.
+          (idle || facts.messages.slice(facts.end).some(isCommand))
+        : facts.stopped || facts.closed || !atWork
+      if (facts.messages.some(isAgents)) atWork = false
+      if (!over || facts.stays || !(facts.answer || facts.stopped)) continue
+      entry.folds ??= foldsOf(turn, facts, keepsInSight, worked)
+      found.push(entry.folds)
+    }
+    const folds = found.reverse().flat()
+    known = next
+    askedWith = keepsInSight
+    if (
+      folds.length !== previous.length ||
+      folds.some((fold, index) => fold !== previous[index])
+    ) {
+      previous = folds
+    }
+    return previous
+  }
 }
 
 /** The entries that are behind a closed line. */
@@ -403,4 +499,78 @@ export function closedEntries(
     for (const id of fold.hidden) closed.add(id)
   }
   return closed
+}
+
+/** What `foldRows` has to know, apart from the rows. */
+export interface FoldView {
+  /** By the key of the row they stand above. */
+  lines: ReadonlyMap<
+    string,
+    readonly Extract<FlatTimelineRow, { kind: 'fold' }>[]
+  >
+  closed: ReadonlySet<string>
+  gone: ReadonlySet<string>
+}
+
+export function foldView(
+  folds: readonly Fold[],
+  isOpen: (key: string) => boolean,
+  isLeaving: (key: string) => boolean = () => false,
+): FoldView {
+  const behind = new Map<string, number>()
+  for (const fold of folds) {
+    if (isOpen(fold.key)) continue
+    for (const id of fold.hidden) behind.set(id, (behind.get(id) ?? 0) + 1)
+  }
+  const lines = new Map<string, Extract<FlatTimelineRow, { kind: 'fold' }>[]>()
+  for (const { key, label, anchor, hidden } of folds) {
+    const open = isOpen(key)
+    // Another closed fold hides all of it: the line would open nothing.
+    const others = open ? 0 : 1
+    if ([...hidden].every((id) => (behind.get(id) ?? 0) > others)) continue
+    const line = { kind: 'fold' as const, key, label, open, staggerIndex: 0 }
+    const there = lines.get(anchor)
+    if (there) there.push(line)
+    else lines.set(anchor, [line])
+  }
+  return {
+    lines,
+    closed: new Set(behind.keys()),
+    gone: closedEntries(folds, (key) => isOpen(key) || isLeaving(key)),
+  }
+}
+
+/**
+ * The rows with each fold's line in its place, and without what a closed one
+ * hides. A batch that keeps some of its calls in sight stays, and names them.
+ * The rows of a closed fold that is leaving are still there, marked as going.
+ */
+export function foldRows(
+  rows: readonly FlatTimelineRow[],
+  { lines, closed, gone }: FoldView,
+): FlatTimelineRow[] {
+  const output: FlatTimelineRow[] = []
+  for (const row of rows) {
+    const above = lines.get(row.key)
+    if (above) output.push(...above)
+    if (row.kind === 'fold') continue
+    if (row.kind !== 'activity-group') {
+      if (!closed.has(row.message.id)) output.push(row)
+      else if (!gone.has(row.message.id)) {
+        output.push({ ...row, leaving: true })
+      }
+      continue
+    }
+    const { items } = row.row
+    const hidden = items.filter((item) => closed.has(item.message.id))
+    if (hidden.length === 0) output.push(row)
+    else if (hidden.length < items.length) {
+      const kept = new Set(items.map((item) => item.message.id))
+      for (const item of hidden) kept.delete(item.message.id)
+      output.push({ ...row, kept })
+    } else if (!items.some((item) => gone.has(item.message.id))) {
+      output.push({ ...row, leaving: true })
+    }
+  }
+  return output
 }

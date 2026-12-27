@@ -63,6 +63,6 @@ judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
 
-What the chat takes for an answer before a short sign-off follows T3 Code too
-(commit 14479b1e6ae), under the license above:
-web/src/components/chat/answer-before.ts.
+What a progress note looks like, and what an agent calls once it has answered,
+follows T3 Code too (commit 14479b1e6ae), under the license above:
+web/src/components/chat/earlier-answer.ts.
