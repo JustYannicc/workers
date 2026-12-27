@@ -127,7 +127,10 @@ pub(crate) async fn state_set(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::todo::SCOPE
+                | crate::functions::waiting::PERSON_SCOPE
         )
     {
         for _ in 0..8 {
@@ -173,7 +176,10 @@ pub(crate) async fn state_delete(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::todo::SCOPE
+                | crate::functions::waiting::PERSON_SCOPE
         )
     {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
@@ -1027,7 +1033,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 11] = [
+const PRIVATE_SCOPES: [&str; 12] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1045,6 +1051,9 @@ const PRIVATE_SCOPES: [&str; 11] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // What an agent says the person has to do is shown as it is: only what
+    // `harness::waiting::needs-person` took gets there.
+    crate::functions::waiting::PERSON_SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -1938,6 +1947,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::functions::waiting::PERSON_SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),
