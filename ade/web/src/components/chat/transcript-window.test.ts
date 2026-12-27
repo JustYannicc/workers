@@ -94,6 +94,16 @@ describe('spaceAbove', () => {
     expect(spaceAbove(batch, batch)).toBe(0)
     expect(spaceAbove(batch, 'waiting')).toBe(0)
     expect(spaceAbove(ask, 'waiting')).toBeUndefined()
+    const line: FlatTimelineRow = {
+      kind: 'fold',
+      key: 'f',
+      label: 'Worked for 9s',
+      open: false,
+      staggerIndex: 0,
+    }
+    expect(spaceAbove(line, batch)).toBe(0.375)
+    expect(spaceAbove(line, reply)).toBe(0.5)
+    expect(spaceAbove(ask, line)).toBeUndefined()
     // A question keeps the stack's own space, and the first row has none.
     expect(spaceAbove(ask, batch)).toBeUndefined()
     expect(spaceAbove(reply, ask)).toBeUndefined()

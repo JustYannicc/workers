@@ -1915,6 +1915,15 @@ export function MessageList({
     below: FlatTimelineRow | undefined,
   ): boolean =>
     bubbleOf(above)?.last === true && bubbleOf(below)?.first === true
+  // What stays doesn't count the rows on their way out, or it would move once
+  // more when they are gone.
+  const isLeaving = (flat: FlatTimelineRow | undefined) =>
+    flat !== undefined && flat.kind !== 'fold' && flat.leaving === true
+  const rowAbove = (index: number) => {
+    let above = index - 1
+    if (!isLeaving(flatRows[index])) while (isLeaving(flatRows[above])) above--
+    return flatRows[above]
+  }
   const measureRow = windowed ? virtualizer.measureElement : undefined
   const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
     if (flat.kind === 'fold') {
@@ -1945,7 +1954,7 @@ export function MessageList({
           rowRef={measureRow}
           rowIndex={index}
           leaving={flat.leaving}
-          space={spaceAbove(flatRows[index - 1], flat)}
+          space={spaceAbove(rowAbove(index), flat)}
           messageRow={flat.key}
           // Activity children own their stagger; animating the whole
           // group too would double-transform rich worker surfaces.
@@ -1996,7 +2005,7 @@ export function MessageList({
           rowRef={measureRow}
           rowIndex={index}
           leaving={flat.leaving}
-          space={spaceAbove(flatRows[index - 1], flat)}
+          space={spaceAbove(rowAbove(index), flat)}
           goesOn={isWorkRow(flatRows[index + 1])}
           messageRow={flat.key}
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
@@ -2034,7 +2043,7 @@ export function MessageList({
         rowRef={measureRow}
         rowIndex={index}
         leaving={flat.leaving}
-        space={spaceAbove(flatRows[index - 1], flat)}
+        space={spaceAbove(rowAbove(index), flat)}
         goesOn={isProseRow(flat) && isWorkRow(flatRows[index + 1])}
         afterOwn={joined(flatRows[index - 1], flat)}
         beforeOwn={joined(flat, flatRows[index + 1])}

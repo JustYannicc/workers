@@ -148,6 +148,11 @@ export function spaceAbove(
   above: FlatTimelineRow | undefined,
   below: FlatTimelineRow | 'waiting' | undefined,
 ): number | undefined {
+  // The hairline of a fold parts the way from the answer.
+  if (above?.kind === 'fold') {
+    if (isWorkRow(below)) return 0.375
+    if (below !== 'waiting' && isProseRow(below)) return 0.5
+  }
   // Lines of one height, like the calls in a list.
   if (isWorkRow(above) && isWorkRow(below)) return 0
   if (isProseRow(above) && isWorkRow(below)) return 0.625
