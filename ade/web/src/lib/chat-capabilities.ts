@@ -26,7 +26,7 @@
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `servers`        | `shell::servers::list`      | no Servers in the chat's side panel          |
- * | `accountUsage`   | `harness::accounts::usage::read` | no Limits in the chat's side panel      |
+ * | `accountUsage`   | `harness::accounts::list`   | no Limits in the chat's side panel            |
  * | `pullRequestItem` | `github::item`             | a merge is always squashed, and only GitHub says who may |
  * | `pullRequestWatch` | `github::pr::watch`        | no "Watch for changes" on a pull request     |
  * | `failedLog`      | `github::run::failed-log`   | "Fix" names the checks without their logs     |
@@ -90,7 +90,7 @@ export interface ChatCapabilities {
   agentSignIn: boolean
   /** `shell::servers::list`: an ide worker that lists running servers. */
   servers: boolean
-  /** `harness::accounts::usage::read`: every harness's limits in one shape. */
+  /** `harness::accounts::list`: every harness's limits in one shape. */
   accountUsage: boolean
   /** `github::item`: who may merge a pull request, and how. */
   pullRequestItem: boolean
@@ -150,7 +150,7 @@ export const CAPABILITY_FUNCTIONS = {
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
   servers: 'shell::servers::list',
-  accountUsage: 'harness::accounts::usage::read',
+  accountUsage: 'harness::accounts::list',
   pullRequestItem: 'github::item',
   pullRequestWatch: 'github::pr::watch',
   failedLog: 'github::run::failed-log',

@@ -42,7 +42,7 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **A chat's running servers.** Its side panel lists the programs that listen on a port and were
   started from the chat or its sub-agents. A click opens one in iii's browser beside the chat, its
-  button stops it, and what no chat started is only stopped after a question. One that ended by
+  button stops it; what this chat didn't start is only stopped after a question. One that ended by
   itself stays with its last lines until you close it. Archiving a chat says which servers go on;
   deleting it stops them too, unless you take the tick away. Needs an IDE worker with
   `shell::servers::list`.
@@ -66,9 +66,9 @@
   in settings search.
 - **What is left of the limits, and of the context, in a chat's side panel.** Two more sections, off
   until you tick them in the "Sections" list: "Limits" says what is left of the week, and opened of
-  the five hours, with the time each starts again, for the account the chat runs on, whichever
-  harness that is. "Context window" shows the number of the header's chip, and the two stay the same
-  while a turn runs. Limits need a harness with `harness::accounts::usage::read`.
+  the five hours, with the time each starts again, for the account the chat runs on, Claude Code's
+  and Codex's alike. "Context window" shows the number of the header's chip, and the two stay the same
+  while a turn runs. Limits need a harness with `harness::accounts::list`.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **One button for what comes next on a pull request.** Its row in a chat's side panel offers

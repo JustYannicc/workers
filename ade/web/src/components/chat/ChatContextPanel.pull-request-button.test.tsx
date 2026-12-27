@@ -35,6 +35,7 @@ const github = vi.hoisted(() => ({
   /** The number this chat's watch is on; null when it can't be read. */
   watched: null as number | null,
   unwatch: null as string | null,
+  dispose: null as string | null,
   calls: [] as string[],
 }))
 
@@ -66,7 +67,10 @@ vi.mock('@/lib/iii-client', () => ({
           snapshot: {},
         }
       }
-      if (fn === 'harness::observers::dispose') return { removed: true }
+      if (fn === 'harness::observers::dispose') {
+        if (github.dispose) throw new Error(github.dispose)
+        return { removed: true }
+      }
       if (fn === 'github::run::failed-log') return { steps: github.steps }
       if (fn !== 'github::exec' || github.down) throw new Error(fn)
       const said = (value: unknown) => ({
@@ -257,6 +261,7 @@ beforeEach(() => {
     after: { state: 'MERGED' },
     watched: null,
     unwatch: null,
+    dispose: null,
     calls: [],
   })
 })
@@ -664,6 +669,22 @@ describe('"Merge when ready" beside the button', () => {
     expect(wrote()).toEqual([])
   })
 
+  it("is not held up by a fork's branch of the same name", async () => {
+    github.below = {
+      ...github.pr,
+      number: 8,
+      title: 'From a fork',
+      url: 'https://github.com/o/r/pull/8',
+      headRefName: 'main',
+      isCrossRepository: true,
+    }
+    await render()
+    expect(section()?.textContent).toContain('From a fork')
+    expect(button('Merge #9')?.getAttribute('aria-disabled')).toBeNull()
+    await press('Merge #9')
+    expect(question()).not.toBeNull()
+  })
+
   it('is about how it stands after the button was refused', async () => {
     await render()
     // A check nobody requires has failed since the list was read.
@@ -741,6 +762,8 @@ describe('watching', () => {
     github.watched = 9
     await render()
     expect(next()).toEqual(['Merge #9'])
+    // Seen at rest: a row's own actions show only under the pointer.
+    expect(button(EYE)?.closest('.iii-ui-tree-item__action')).toBeNull()
     await press(EYE)
     expect(question()).toBeNull()
     // The watch first, then what listened to it.
@@ -762,7 +785,18 @@ describe('watching', () => {
     await render()
     await press(EYE)
     expect(section()?.textContent).toContain('no network')
+    expect(section()?.textContent).toContain('Still watching')
+    expect(section()?.textContent).not.toContain('Pull request not changed')
     expect(button(EYE)).toBeDefined()
+  })
+
+  it("doesn't say it still watches when only its observer stayed", async () => {
+    github.watched = 9
+    github.dispose = 'no network'
+    await render()
+    await press(EYE)
+    expect(section()?.textContent).toContain('No longer watching')
+    expect(button(EYE)).toBeUndefined()
   })
 
   it('is asked of the agent from the menu, and not sent', async () => {
@@ -775,7 +809,7 @@ describe('watching', () => {
     await act(async () => watch()?.click())
     await settle()
     expect(ask).toHaveBeenCalledExactlyOnceWith(
-      'Babysit https://github.com/o/r/pull/9 until it is merged.',
+      'Watch https://github.com/o/r/pull/9 with `github::pr::watch` and tell me here what changes, until it is merged or closed.',
       false,
     )
   })
@@ -804,6 +838,10 @@ describe('dismissed pull requests', () => {
     expect(view.textContent).not.toContain('Nothing gathered yet')
     await press('Show dismissed · 2')
     expect(section()?.textContent).toContain('Fix the till')
+    // One button each, not two that do the same.
+    expect(
+      section()?.querySelectorAll('[aria-label*="o/other#3"]'),
+    ).toHaveLength(1)
     await press('Show o/other#3 again')
     expect(restore).toHaveBeenCalledExactlyOnceWith('o/other#3')
   })

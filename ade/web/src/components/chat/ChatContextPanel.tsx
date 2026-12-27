@@ -77,7 +77,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { useChatLimits } from '@/hooks/use-chat-limits'
+import { type LimitsRunOn, useChatLimits } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import { useDocumentVisible } from '@/hooks/use-document-visible'
@@ -85,7 +85,7 @@ import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
-import { type ChatWatch, useWatches } from '@/hooks/use-watches'
+import { type ChatWatch, useWatches, WATCH_IS_OFF } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -252,6 +252,7 @@ import { WorktreeOf } from './WorktreeOf'
 const SUBAGENT_CAP = 5
 const SECTION_CAP = 3
 const CHECKLIST_CAP = 5
+const UNKNOWN_ACCOUNT: LimitsRunOn = { provider: null }
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
 
@@ -306,8 +307,8 @@ interface ChatContextPanelProps {
     entryId?: string
     messageId?: string
   }) => void
-  /** The Claude Code account the chat runs on, for its limits. */
-  claudeAccount?: string
+  /** What decides the account the chat runs on, for its limits. */
+  limitsRunOn?: LimitsRunOn
   /** Open the list of what the panel shows: at the pointer, or at a button. */
   onChooseSections?: (at: { x: number; y: number }) => void
   /** The sections and rows with nothing to show right now, for that list. */
@@ -434,7 +435,7 @@ export function ChatContextPanel({
   items = null,
   finishedChecklists = [],
   onShowInConversation,
-  claudeAccount,
+  limitsRunOn = UNKNOWN_ACCOUNT,
   onChooseSections,
   onEmptySections,
   phone = false,
@@ -885,9 +886,15 @@ export function ChatContextPanel({
     /** The pull request it is about; an issue has none. */
     key?: string
     text: string
+    /** Where it isn't about a change of the pull request. */
+    headline?: string
   } | null>(null)
-  const notice = (pr: PullRequestRef, text: string) =>
-    setPrNotice({ key: pullRequestKey(pr), text: `#${pr.number}: ${text}` })
+  const notice = (pr: PullRequestRef, text: string, headline?: string) =>
+    setPrNotice({
+      key: pullRequestKey(pr),
+      text: `#${pr.number}: ${text}`,
+      headline,
+    })
   // "Not merged yet" goes once it is.
   const prError =
     prNotice?.text.endsWith(NOT_YET) &&
@@ -1108,7 +1115,7 @@ export function ChatContextPanel({
   const serversKnown = order.some(({ id }) => id === 'servers')
   const limits = useChatLimits(
     conversation,
-    claudeAccount,
+    limitsRunOn,
     inSight &&
       !hiddenSections.has('limits') &&
       order.some(({ id }) => id === 'limits'),
@@ -1235,9 +1242,11 @@ export function ChatContextPanel({
   const { pullRequestWatch: canWatch } = useKnownChatCapabilities()
   const stopWatching = async (pr: PullRequestRow, watch: ChatWatch) => {
     setPrNotice(null)
-    await watches
-      .turnOff(watch)
-      .catch((error: unknown) => notice(pr, errText(error)))
+    await watches.turnOff(watch).catch((error: unknown) => {
+      const text = errText(error)
+      const isOff = text.startsWith(WATCH_IS_OFF)
+      notice(pr, text, isOff ? 'No longer watching' : 'Still watching')
+    })
   }
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
@@ -1912,11 +1921,12 @@ export function ChatContextPanel({
               role="alert"
               className="mx-2 mt-1"
               headline={
-                prError.endsWith(NO_ANSWER)
+                prNotice?.headline ??
+                (prError.endsWith(NO_ANSWER)
                   ? 'No answer from GitHub'
                   : prError.endsWith(NOT_YET)
                     ? 'Not merged yet'
-                    : 'Not changed'
+                    : 'Not changed')
               }
               detail={prError}
               action={
@@ -2865,21 +2875,6 @@ function DismissedPullRequests({
               suffix={title ? key : undefined}
               ariaLabel={`Show ${key} again`}
               onActivate={() => onRestore(key)}
-              actions={
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <TreeItemAction
-                        aria-label={`Show ${key} in the list again`}
-                        onClick={() => onRestore(key)}
-                      >
-                        <Eye aria-hidden />
-                      </TreeItemAction>
-                    }
-                  />
-                  <TooltipContent side="bottom">Show again</TooltipContent>
-                </Tooltip>
-              }
             />
           ))
         : null}
