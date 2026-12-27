@@ -1,13 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  act,
-  type ComponentProps,
-  useEffect,
-  useLayoutEffect,
-  useState,
-} from 'react'
+import { act, type ComponentProps, useLayoutEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -185,11 +179,16 @@ const click = async (target: Element | null | undefined) => {
   await act(async () => (target as HTMLElement).click())
   await settle()
 }
-const openMenu = () => click(button('Chat options'))
+const openMenu = () => click(button('Files and chat options'))
+/** A phone's box is one line until somebody does. */
+const write = () =>
+  act(async () =>
+    document.querySelector<HTMLElement>('.composer-editor')?.focus(),
+  )
 // The agent's own popover is in the page as well, closed.
 const popup = () =>
   document.querySelector<HTMLElement>(
-    `[role="dialog"]${phone ? '' : '[aria-label="Chat options"]'}`,
+    `[role="dialog"]${phone ? '' : '[aria-label="Files and chat options"]'}`,
   )
 const rows = () =>
   [
@@ -218,12 +217,9 @@ it('shows nothing else while everything is at its default', async () => {
     composerActions: <button type="button">Dictate</button>,
   })
   expect(labels()).toEqual([
-    'attach files',
-    'Chat options',
-    expect.stringMatching(/^model:/),
-    // The model picker's own second button.
-    expect.stringMatching(/show details$/),
+    'Files and chat options',
     'Judge',
+    expect.stringMatching(/^model:/),
     'approval mode',
     'Dictate',
     'Lock sending',
@@ -274,27 +270,23 @@ it('the memory has a button only while a bank is set, for that choice', async ()
   await settle()
   expect(onMemory).toHaveBeenCalledExactlyOnceWith(null)
   expect(button('memory bank')).toBeNull()
-  expect(document.activeElement).toBe(button('Chat options'))
+  expect(document.activeElement).toBe(button('Files and chat options'))
 })
 
 describe("the agent's button", () => {
-  it('waits for the list, or it would come and go', async () => {
-    await render(withAgents(null, { started: false }))
-    expect(agentButton()).toBeNull()
-    await render(withAgents([DEFAULT, REVIEWER], { started: false }))
-    expect(agentButton()).not.toBeNull()
-  })
-
   it.each([
-    ['a new chat with several', [DEFAULT, REVIEWER], false, true],
-    ['a new chat with one', [DEFAULT], false, false],
-    ['a started chat with several', [DEFAULT, REVIEWER], true, false],
-  ])('%s', async (_, agents, started, shown) => {
-    await render(withAgents(agents, { started }))
-    expect(agentButton() !== null).toBe(shown)
-    await openMenu()
-    expect(row('Agent')?.textContent).toBe('AgentDefault')
-  })
+    ['a new chat with several', [DEFAULT, REVIEWER], false],
+    ['a new chat with one', [DEFAULT], false],
+    ['a started chat with several', [DEFAULT, REVIEWER], true],
+  ])(
+    'is in the menu while it is the default: %s',
+    async (_, agents, started) => {
+      await render(withAgents(agents, { started }))
+      expect(agentButton()).toBeNull()
+      await openMenu()
+      expect(row('Agent')?.textContent).toBe('AgentDefault')
+    },
+  )
 
   it('stays in a started chat whose agent is another one', async () => {
     const profile = { id: 'reviewer', name: 'Reviewer' }
@@ -308,15 +300,12 @@ describe('each entry leads to its choice and back', () => {
     showWorkingDir: true,
     workingDir: '/work/repo',
     folderRow: false,
-    folderInPane: false,
-    folderButton: true,
     ...withAgents([DEFAULT, REVIEWER], { started: true }),
   }
 
   it.each([
     ['Agent', '[aria-label="Use Reviewer agent profile"]'],
     ['Memory', 'input[value="blog"]'],
-    ['Working directory', 'button[title="/work/other"]'],
   ])('%s, and the focus is where it was', async (name, choice) => {
     await render(everything)
     await openMenu()
@@ -365,16 +354,17 @@ describe('each entry leads to its choice and back', () => {
     expect(labels()).toContain('Agent mode: Plan')
     await openMenu()
     expect(names()).toEqual([
+      'Attach files',
       'AgentDefault',
       'MemoryAuto',
-      'Working directoryrepo',
+      'Commands and skills',
     ])
     await act(async () => root.unmount())
     document.body.innerHTML = ''
     root = createRoot(document.body.appendChild(document.createElement('div')))
     phone = true
     await render(chat)
-    expect(button('Chat options')).toBeNull()
+    expect(button('Files and chat options')).toBeNull()
     await click(button('attach files, model and settings'))
     expect(names()).toEqual([
       'Attach files',
@@ -384,26 +374,80 @@ describe('each entry leads to its choice and back', () => {
       'AgentDefault',
       'MemoryAuto',
       'ModePlan',
-      'Working directoryrepo',
+      'Commands and skills',
     ])
   })
 })
 
-it('leaves the folder to the row above and to an open Context pane', async () => {
-  const folder = { showWorkingDir: true, workingDir: '/work/repo' }
-  await render({ ...folder, folderRow: true, folderButton: true })
+// The microphone has given its place to Send by then.
+it('dictates more into a message that has words already', async () => {
+  const speak = vi.fn()
+  const onDictate = { run: speak, installs: false }
+  await render({ onDictate })
   await openMenu()
-  expect(row('Working directory')).toBeUndefined()
-  await render({ ...folder, folderRow: false, folderInPane: true })
-  expect(row('Working directory')).toBeUndefined()
-  // Closed, or with a side chat in it, the pane has it out of sight.
+  expect(row('Dictate')).toBeUndefined()
+  await key('Escape')
+  await settle()
+  await act(async () => root.unmount())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await render({ onDictate, initialText: 'Fix the export' })
+  await openMenu()
+  await click(row('Dictate'))
+  await settle()
+  expect(popup()).toBeNull()
+  expect(speak).toHaveBeenCalledOnce()
+  // Switched off, or nobody to listen: there is no command to run.
+  await render({ onDictate: undefined, initialText: 'Fix the export' })
+  await openMenu()
+  expect(row('Dictate')).toBeUndefined()
+})
+
+// Prevents: a space in front of a command where nothing or a space is.
+it.each([
+  ['', '/'],
+  ['fix ', 'fix /'],
+  ['fix', 'fix /'],
+])(
+  '"Commands" goes behind all of "%s", selected as it is',
+  async (text, then) => {
+    await render({ initialText: text })
+    const { editor } = document.querySelector(
+      '.composer-editor',
+    ) as unknown as {
+      editor: { commands: { selectAll(): boolean }; getText(): string }
+    }
+    await act(async () => void editor.commands.selectAll())
+    await openMenu()
+    await click(row('Commands'))
+    expect(editor.getText()).toBe(then)
+  },
+)
+
+// Prevents: a recording lost because the phone was turned.
+it("a side chat's one row keeps the microphone's part, the same one", async () => {
   await render({
-    ...folder,
-    folderRow: false,
-    folderInPane: true,
-    folderButton: true,
+    compact: true,
+    composerActions: <button type="button" aria-label="Recording" />,
   })
-  expect(row('Working directory')).toBeDefined()
+  const before = button('Recording')
+  expect(before).not.toBeNull()
+  phone = true
+  await act(async () => {
+    for (const changed of widths) changed()
+  })
+  await settle()
+  expect(document.querySelector('.composer-one-line')).not.toBeNull()
+  expect(button('Recording')).toBe(before)
+})
+
+it('offers to install what dictating takes, with an empty box too', async () => {
+  const install = vi.fn()
+  await render({ onDictate: { run: install, installs: true } })
+  await openMenu()
+  expect(row('Dictate')?.textContent).toContain('Install Voice')
+  await click(row('Dictate'))
+  await settle()
+  expect(install).toHaveBeenCalledOnce()
 })
 
 it('what the agent works with is off, and says why', async () => {
@@ -428,62 +472,19 @@ it('a choice that goes away leaves the list, not an empty page', async () => {
   expect(row('Memory')).toBeUndefined()
 })
 
-it('opens when the palette asks, and goes with its last entry', async () => {
+it('opens when the palette asks, and goes where nobody can write', async () => {
   await render()
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
   expect(row('Memory')).toBeDefined()
-  await render({ options: { menu: { shown: false, openRequest: 1 } } })
-  expect(button('Chat options')).toBeNull()
+  await render({
+    blocked: true,
+    options: { menu: { shown: false, openRequest: 1 } },
+  })
+  expect(button('Files and chat options')).toBeNull()
   // Back later, it isn't open by itself.
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
-  expect(button('Chat options')).not.toBeNull()
+  expect(button('Files and chat options')).not.toBeNull()
   expect(popup()).toBeNull()
-})
-
-// Prevents: a worktree made from the menu, and a chat that never moves there
-// because the Context pane opened meanwhile and took the folder off the list.
-it("keeps a worker's control that is at work, whatever takes the folder off the list", async () => {
-  const gone = vi.fn()
-  function Branch() {
-    useEffect(() => gone, [])
-    return (
-      <button type="button" data-branch="">
-        main
-      </button>
-    )
-  }
-  const branch = <Branch />
-  const chat: Partial<Props> = {
-    showWorkingDir: true,
-    workingDir: '/work/repo',
-    folderRow: false,
-    folderInPane: true,
-    folderButton: true,
-    showMemoryBank: false,
-    projectControls: branch,
-  }
-  await render(chat)
-  await openMenu()
-  expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
-  await act(async () => popup()?.querySelector('button')?.focus())
-  // The pane opens: the folder was the last entry, and the menu goes.
-  await render({
-    ...chat,
-    folderButton: false,
-    options: { menu: { shown: false } },
-  })
-  expect(button('Chat options')?.className).toContain('hidden')
-  expect(rows()).toEqual([])
-  // Or something else is left in it.
-  await render({ ...chat, folderButton: false, showMemoryBank: true })
-  await openMenu()
-  expect(row('Working directory')).toBeUndefined()
-  expect(row('Memory')).toBeDefined()
-  // What is only kept takes no part in the arrows' round.
-  await act(async () => row('Memory')?.focus())
-  await key('ArrowDown')
-  expect(document.activeElement).toBe(row('Memory'))
-  expect(gone).not.toHaveBeenCalled()
 })
 
 describe('opened for one choice', () => {
@@ -491,8 +492,6 @@ describe('opened for one choice', () => {
     showWorkingDir: true,
     workingDir: '/work/repo',
     folderRow: false,
-    folderInPane: false,
-    folderButton: true,
     projectControls: (
       <button type="button" data-branch="">
         main
@@ -505,6 +504,7 @@ describe('opened for one choice', () => {
   it('it closes with that choice, and stays for another one', async () => {
     phone = true
     await render()
+    await write()
     const permissions =
       '.composer-mobile-toolbar button[aria-label^="Permissions"]'
     await click(document.querySelector(permissions))
@@ -517,48 +517,6 @@ describe('opened for one choice', () => {
     await click(option('auto'))
     expect(onPermission).toHaveBeenCalledExactlyOnceWith('auto')
     expect(popup()).toBeNull()
-  })
-
-  it('the branch has the focus once, not after every way back', async () => {
-    await render(chat)
-    await render({ ...chat, folderRequest: { part: 'branch', seq: 1 } })
-    expect(document.activeElement).toBe(popup()?.querySelector('[data-branch]'))
-    await click(row('Memory'))
-    await back()
-    expect(document.activeElement).toBe(row('Memory'))
-  })
-
-  // Prevents: "Change branch" that leads beside it, while its control still
-  // draws itself.
-  it('waits for the branch to be drawn, unless they go on by hand', async () => {
-    const drawing = { ...chat, projectControls: <span>reading</span> }
-    const asked = { folderRequest: { part: 'branch', seq: 1 } } as const
-    await render(drawing)
-    await render({ ...drawing, ...asked })
-    await render({ ...chat, ...asked })
-    expect(document.activeElement).toBe(popup()?.querySelector('[data-branch]'))
-    await key('Escape')
-    await settle()
-    const again = { folderRequest: { part: 'branch', seq: 2 } } as const
-    await render({ ...drawing, ...again })
-    await act(async () => row('Memory')?.focus())
-    await key('ArrowDown')
-    await render({ ...chat, ...again })
-    expect(document.activeElement).toBe(row('Working directory'))
-  })
-
-  // Prevents: arrows that do nothing after Back from the palette's page.
-  it('back from the page it was opened on, the first choice has the focus', async () => {
-    await render(chat)
-    await render({ ...chat, folderRequest: { part: 'folder', seq: 1 } })
-    expect(row('Memory')).toBeUndefined()
-    await back()
-    const first = popup()?.querySelector('[data-sheet-choice]:not(:disabled)')
-    expect(first).toBeTruthy()
-    expect(document.activeElement).toBe(first)
-    await key('ArrowDown')
-    expect(document.activeElement).not.toBe(first)
-    expect(popup()?.contains(document.activeElement)).toBe(true)
   })
 
   it('back to a row that is off meanwhile, the first choice has the focus', async () => {
@@ -574,39 +532,10 @@ describe('opened for one choice', () => {
     expect(document.activeElement).toBe(first)
   })
 
-  it('another dialog keeps the focus when the branch is drawn late', async () => {
-    const drawing = { ...chat, projectControls: <span>reading</span> }
-    const asked = { folderRequest: { part: 'branch', seq: 1 } } as const
-    await render(drawing)
-    await render({ ...drawing, ...asked })
-    const other = document.createElement('div')
-    other.setAttribute('role', 'dialog')
-    other.innerHTML = '<button type="button">OK</button>'
-    document.body.append(other)
-    const ok = other.querySelector('button')
-    await act(async () => ok?.focus())
-    await render({ ...chat, ...asked })
-    await settle()
-    expect(popup()?.querySelector('[data-branch]')).toBeTruthy()
-    expect(document.activeElement).toBe(ok)
-    other.remove()
-  })
-
-  // Prevents: a button that leads to what the palette asked for last.
-  it("the menu's own button opens the list after the palette", async () => {
-    await render(chat)
-    await render({ ...chat, folderRequest: { part: 'folder', seq: 1 } })
-    expect(row('Memory')).toBeUndefined()
-    await key('Escape')
-    await settle()
-    expect(button('Chat options')?.ariaExpanded).toBe('false')
-    await openMenu()
-    expect(row('Memory')).toBeDefined()
-  })
-
   it("a phone's page that a desktop's menu has no row for shows the list", async () => {
     phone = true
     await render()
+    await write()
     await click(
       document.querySelector(
         '.composer-mobile-toolbar button[aria-label^="Permissions"]',
@@ -638,7 +567,7 @@ it("the phone's row for the permissions has the mode's own icon", async () => {
     row('Permissions')?.querySelector('svg')?.getAttribute('data-iii-icon')
   await render()
   await click(button('attach files, model and settings'))
-  expect(icon()).toBe('lock')
+  expect(icon()).toBe('shield')
   await render({ permissionMode: 'auto' })
   expect(icon()).toBe('shield-check')
   await render({ permissionMode: 'full' })
@@ -700,7 +629,8 @@ describe("a worker's control at its default", () => {
     await render(controls('other'))
     expect(inToolbar()).toBe(true)
     expect(picker()).toBe(before)
-    expect(button('Chat options')).toBeNull()
+    await openMenu()
+    expect(row('Decision model')).toBeUndefined()
   })
 
   it('its row brings it back and opens it, and it stays in this chat', async () => {
@@ -763,7 +693,8 @@ describe("a worker's control at its default", () => {
   it('stays in view without a name for its row', async () => {
     await render(controls(undefined, { label: '' }))
     expect(inToolbar()).toBe(true)
-    expect(button('Chat options')).toBeNull()
+    await openMenu()
+    expect(rows().map((each) => each.textContent)).not.toContain('Default')
   })
 
   it('leaves the menu when its worker goes', async () => {
@@ -772,7 +703,8 @@ describe("a worker's control at its default", () => {
       options: { menu: { shown: false } },
       composerControls: null,
     })
-    expect(button('Chat options')).toBeNull()
+    await openMenu()
+    expect(row('Decision model')).toBeUndefined()
   })
 
   it('is in the sheet on a phone, as before', async () => {

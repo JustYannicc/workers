@@ -49,6 +49,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     catalogLoading: models.loading,
     modelProviders: models.providers,
     modelPickerOpenRequest: models.openRequest,
+    settingsRequest: host.options.menu.openRequest,
     modelPickerOpenQuery: models.openQuery,
     modelLocked: models.locked,
     lockedModel: models.fixed,
@@ -81,8 +82,6 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     workingDirLocked: false,
     workingDirError: files.folder.error,
     folderRow: files.folder.row,
-    folderInPane: files.folder.inPane,
-    folderButton: files.folder.button,
     folderRequest: files.folder.request,
 
     onSubmit: send.submit,
@@ -117,9 +116,10 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     memoryBank: memory.bank,
     onMemoryBankChange: memory.onChange,
     agentOptions: host.options.agent,
-    agentPicker: host.options.agentPicker?.(),
+    agentPicker: host.options.agentPicker,
 
     composerActions: host.workers.actions,
+    onDictate: host.workers.dictate,
     composerControls: host.workers.controls,
     projectControls: host.workers.projectControls,
   }

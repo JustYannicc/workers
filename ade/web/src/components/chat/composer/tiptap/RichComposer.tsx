@@ -1,6 +1,7 @@
 import { Plus, TriangleAlert, X } from '@iii-workers/icons'
+import { Selection } from '@tiptap/pm/state'
 import {
-  type PointerEvent,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -32,17 +33,18 @@ import {
   ChatSettingsSheet,
   type ChatSettingsStart,
 } from '../../ChatSettingsSheet'
-import { focusProjectControl } from '../../ComposerFolderButton'
 import { ComposerModelPicker } from '../../ComposerModelPicker'
 import { CiteDraftContext } from '../../cites/context'
 import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker, type FolderPickerProps } from '../../DirectoryPicker'
+import { focusProjectControl } from '../../folder-request'
 import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import { MicOrSend } from '../MicOrSend'
 import {
   suggestionPlaceholder,
   UseSuggestion,
@@ -56,6 +58,8 @@ import {
 import { useSendLock } from '../send-lock/use-send-lock'
 import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
+import { usePhoneFold } from '../use-phone-fold'
+import { useRowFocus } from '../use-row-focus'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -65,11 +69,26 @@ import { useDraftState } from './use-draft-state'
 import '../../conversation-design.css'
 
 /** A control that folds to its icon in a narrow pane (`.composer-fold`). */
-function Fold({ name, children }: { name: string; children: ReactNode }) {
+function Fold({
+  name,
+  quiet,
+  hidden,
+  children,
+}: {
+  name: string
+  /** At its default: its icon says enough, however wide the pane is. */
+  quiet?: boolean
+  hidden?: boolean
+  children: ReactNode
+}) {
   return (
     <span
-      className="composer-fold flex shrink-0 items-center gap-1"
+      className={cn(
+        'composer-fold shrink-0 items-center gap-1',
+        hidden ? 'hidden' : 'flex',
+      )}
       data-fold={name}
+      data-quiet={quiet || undefined}
     >
       {children}
     </span>
@@ -80,8 +99,11 @@ function Fold({ name, children }: { name: string; children: ReactNode }) {
  * A finger on a button must not take the caret: that drops the keyboard and
  * moves the button away. A press in something the button opened, which React
  * hands up here too, is that thing's own.
+ *
+ * On the mouse event a browser makes of a tap: that one moves the focus, and
+ * stopping it never costs the tap its click.
  */
-function keepCaret(event: PointerEvent<HTMLElement>): void {
+function keepCaret(event: MouseEvent<HTMLElement>): void {
   if (event.currentTarget.contains(event.target as Node)) event.preventDefault()
 }
 
@@ -107,18 +129,18 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     setSettingsPage(page)
     setSettingsOpen(true)
   }, [])
-  // The narrowest panes keep the model picker in the settings sheet only: a
-  // request to open it opens that.
+  // The narrowest panes and a phone's one line have the model in the settings
+  // sheet only: a request to open it opens that.
   const { openRequest } = models
   const answered = useRef(openRequest)
   useEffect(() => {
     if (answered.current === openRequest) return
     answered.current = openRequest
     const picker = shellRef.current?.querySelector('.composer-mobile-model')
-    if (picker && getComputedStyle(picker).display === 'none') {
+    if (picker ? getComputedStyle(picker).display === 'none' : phone) {
       openSettings('settings')
     }
-  }, [openRequest, openSettings])
+  }, [openRequest, openSettings, phone])
 
   const lock = useSendLock(answering ? undefined : chat.sessionId)
   const sendLocked = lock?.on === true
@@ -227,17 +249,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   useEffect(() => {
     if (!request || handledRequest.current === request) return
     handledRequest.current = request
-    if (!tray) {
-      openSettings(request.part === 'folder' ? 'directory' : 'branch')
-    } else if (request.part === 'branch') {
+    if (tray && request.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [request, tray, openSettings])
+  }, [request, tray])
 
   const { menu } = options
   const quiet = useQuietControls(chat.sessionId)
-  const menuShown = menu.shown || quiet.list.length > 0
+  // A desktop's "+" lists at least the files and the commands.
+  const menuShown = !state.blocked || menu.shown || quiet.list.length > 0
   const showQuietControl = (id: string) => {
     quiet.keep(id)
     // After the menu has given the focus back.
@@ -263,7 +284,20 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   })
 
   const { permissions, memory } = options
-  const oneRow = phone && chat.compact === true
+  // Anything but iii asking first is said in words, and on the folded line.
+  const permissionsStandOut =
+    Boolean(permissions.note) ||
+    (permissions.shown && !permissions.loading && permissions.mode !== 'manual')
+  const { folded } = usePhoneFold(shellRef, {
+    enabled: phone && !chat.compact && !chat.showSuggestions && !answering,
+    held: state.hasContent || sendLocked || state.notice !== null,
+  })
+  // A side chat's one row on a phone keeps the place for Send; "+" dictates.
+  const sideRow = phone && chat.compact === true
+  const oneRow = sideRow || folded
+  const sends = state.hasContent || sendLocked || answering || sideRow
+  useRowFocus(shellRef)
+  const listsMore = menuShown || agentName !== null
 
   const { change } = state
   const sendRef = useRef(submit)
@@ -329,7 +363,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     <Button
       variant="secondary"
       size={oneRow ? 'icon-touch' : 'icon-lg'}
-      onPointerDown={keepCaret}
+      onMouseDown={keepCaret}
       onClick={() => openSettings('settings')}
       aria-label="attach files, model and settings"
     >
@@ -359,21 +393,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     />
   )
 
-  // Where the row above or an open Context pane has the folder, a desktop
-  // doesn't list it again.
-  const listsFolder = folder.shown && (phone || (folder.button && !tray))
-  // The same for the menu, once it was open on the folder: it can be the last
-  // entry, and go when the pane opens.
-  const hadControls = useRef(false)
-  if (settingsOpen && listsFolder && workers.projectControls)
-    hadControls.current = true
-  const mountsMenu =
-    menuShown || (hadControls.current && Boolean(workers.projectControls))
   // Behind the phone's "+", or the desktop's "Chat options".
   const settings = (
     <ChatSettingsSheet
       presentation={phone ? 'sheet' : 'menu'}
-      hidden={!phone && !menuShown}
       open={settingsOpen}
       openAt={settingsPage}
       // Its own button opens the list, wherever the palette led to before.
@@ -402,17 +425,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       modelOptionChoices={models.modelOptions}
       onModelOptionsChange={models.onModelOptionsChange}
       modelOptionsError={models.optionsError}
-      showWorkingDir={listsFolder}
-      workingDir={folder.value}
       showMemoryBank={memory.shown}
       memoryBank={memory.bank}
-      defaultWorkingDir={folder.fallback}
-      worktreePicker={folder.worktrees}
-      workingDirNoProject={folder.noProject}
       disabled={locked}
       offReason={
         // The agent alone is never off.
-        !(phone || memory.shown || listsFolder)
+        !(phone || memory.shown)
           ? undefined
           : send.streaming
             ? "What's off can't be changed while the agent works."
@@ -427,7 +445,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       modelDisabled={models.locked || models.fixed !== undefined}
       onModelChange={models.onSelect}
       onMemoryBankChange={memory.onChange}
-      onWorkingDirChange={folder.onChange}
       onThinkingLevelChange={models.onThinkingLevelChange}
       onPermissionModeChange={permissions.onChange}
       stash={
@@ -451,12 +468,45 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ? { name: agentName, pageRef: setAgentPage }
           : undefined
       }
-      projectControls={workers.projectControls}
+      // Where Send has the microphone's place, or there is none.
+      onDictate={
+        workers.dictate && (sends || workers.dictate.installs) && !state.blocked
+          ? () => {
+              // It writes where the caret is.
+              editorRef.current?.focus()
+              workers.dictate?.run()
+            }
+          : undefined
+      }
+      dictateInstalls={workers.dictate?.installs}
+      onCommands={
+        state.blocked || answering
+          ? undefined
+          : () => {
+              // Focus first: the menu follows the caret.
+              editorRef.current?.focus()
+              const view = editorRef.current?.editor()?.view
+              if (!view) return
+              // Behind what is selected, not in its place.
+              const { tr, doc, selection } = view.state
+              const end = doc.resolve(selection.to)
+              // Words only: a selected divider would be replaced.
+              const caret =
+                Selection.findFrom(end, 1, true) ??
+                Selection.findFrom(end, -1, true)
+              if (!caret) return
+              const before = caret.$to.nodeBefore
+              const joins = before && !/\s$/.test(before.text ?? '')
+              view.dispatch(
+                tr.setSelection(caret).insertText(joins ? ' /' : '/'),
+              )
+            }
+      }
       agentOptions={phone ? options.agent : null}
       running={send.streaming}
       agentOptionsDisabled={chat.blocked}
       onAttachFiles={
-        phone && capabilities.attachments
+        capabilities.attachments
           ? () => {
               // Inside the tap, so the browser lets the picker open.
               fileInputRef.current?.click()
@@ -475,6 +525,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       data-composer-id={chat.composerId}
       data-composer-streaming={send.streaming || undefined}
       data-composer-compact={oneRow || undefined}
+      data-composer-folded={folded || undefined}
       data-composer-answering={answering || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
@@ -582,21 +633,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             </div>
           ) : null}
           {chat.header}
-          {/* The editor keeps its place in both layouts, or it would start
-              over when a phone is turned. */}
-          <div className={oneRow ? 'flex items-end gap-1 p-1' : undefined}>
-            {oneRow ? (
-              <>
-                {settingsButton}
-                <span className="flex" onPointerDown={keepCaret}>
-                  {permissionButton}
-                </span>
-              </>
-            ) : null}
-            <div
-              ref={slotRef}
-              className={cn('composer-editor-slot', oneRow && 'min-w-0 flex-1')}
-            >
+          {/* One line on a phone while nobody writes, else the text with its
+              row below. Both are the same elements in the same places: a field
+              or a microphone that is built anew loses its text or its
+              recording. */}
+          <div className={oneRow ? 'composer-one-line' : undefined}>
+            <div ref={slotRef} className="composer-editor-slot">
               {draftEditor}
               <UseSuggestion
                 suggestion={suggestion}
@@ -604,97 +646,97 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 accept={acceptSuggestion}
               />
             </div>
-            {oneRow ? (
-              // Room for the send lock's shackle: the card cuts off what
-              // stands out of it.
-              <span
-                className="flex items-center gap-1 pt-1.5"
-                onPointerDown={keepCaret}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the caret in the text; its buttons are the controls */}
+            <div
+              className={cn(
+                'flex min-w-0 items-center gap-1 px-2 pb-2',
+                // The desktop's controls fold to icons as the pane narrows.
+                phone ? 'composer-mobile-toolbar' : 'composer-desktop-toolbar',
+              )}
+              onMouseDown={phone ? keepCaret : undefined}
+            >
+              {phone ? settingsButton : null}
+              {!phone && !listsMore && capabilities.attachments ? (
+                <AttachmentButton
+                  onAttach={state.attach}
+                  disabled={state.blocked}
+                />
+              ) : null}
+              {!phone && listsMore ? settings : null}
+              {/* What this chat has changed, by name. */}
+              {!phone && workers.controls ? (
+                <QuietControlsContext.Provider value={quiet}>
+                  <Fold name="controls">{workers.controls}</Fold>
+                </QuietControlsContext.Provider>
+              ) : null}
+              {agentPicker ? (
+                <Fold name="agent" hidden={oneRow}>
+                  {agentPicker}
+                </Fold>
+              ) : null}
+              {!phone && memory.shown && memory.bank !== null ? (
+                <Fold name="memory">
+                  <BankPicker
+                    value={memory.bank}
+                    onChange={(bank) => {
+                      memory.onChange(bank)
+                      // This button goes with its bank: on to the options,
+                      // which list the memory too.
+                      if (bank === null)
+                        requestAnimationFrame(() =>
+                          shellRef.current
+                            ?.querySelector<HTMLElement>(
+                              '[data-chat-options-trigger]',
+                            )
+                            ?.focus(),
+                        )
+                    }}
+                    disabled={locked}
+                  />
+                </Fold>
+              ) : null}
+              {!phone && options.agent ? (
+                <Fold name="agent-options">
+                  <AgentOptionsMenu
+                    options={options.agent}
+                    running={send.streaming}
+                    disabled={chat.blocked}
+                  />
+                </Fold>
+              ) : null}
+              {phone ? null : <span aria-hidden className="min-w-0 flex-1" />}
+              {oneRow ? null : modelPicker}
+              {phone ? (
+                folded && !permissionsStandOut ? null : (
+                  permissionButton
+                )
+              ) : permissions.note ? (
+                <Fold name="permission-note">
+                  <PermissionNotePill note={permissions.note} />
+                </Fold>
+              ) : permissions.shown ? (
+                <Fold name="permissions" quiet={!permissionsStandOut}>
+                  <PermissionModePicker
+                    value={permissions.mode}
+                    onChange={permissions.onChange}
+                    lockedReason={permissions.lockedReason}
+                    onReadAgain={permissions.readAgain}
+                    disabled={locked}
+                    loading={permissions.loading}
+                  />
+                </Fold>
+              ) : null}
+              {phone && !oneRow ? (
+                <span aria-hidden className="min-w-0 flex-1" />
+              ) : null}
+              <MicOrSend
+                sends={sends}
+                stops={send.streaming}
+                actions={workers.actions}
               >
                 {sendButton}
-              </span>
-            ) : (
-              <div
-                className={cn(
-                  'flex min-w-0 items-center gap-1 px-2 pb-2',
-                  // The desktop's controls fold to icons as the pane narrows.
-                  phone
-                    ? 'composer-mobile-toolbar'
-                    : 'composer-desktop-toolbar',
-                )}
-                onPointerDown={phone ? keepCaret : undefined}
-              >
-                {phone ? (
-                  <>
-                    {settingsButton}
-                    {permissionButton}
-                  </>
-                ) : capabilities.attachments ? (
-                  <AttachmentButton
-                    onAttach={state.attach}
-                    disabled={state.blocked}
-                  />
-                ) : null}
-                {!phone && mountsMenu ? settings : null}
-                {modelPicker}
-                {!phone && workers.controls ? (
-                  <QuietControlsContext.Provider value={quiet}>
-                    <Fold name="controls">{workers.controls}</Fold>
-                  </QuietControlsContext.Provider>
-                ) : null}
-                {agentPicker ? <Fold name="agent">{agentPicker}</Fold> : null}
-                {!phone && memory.shown && memory.bank !== null ? (
-                  <Fold name="memory">
-                    <BankPicker
-                      value={memory.bank}
-                      onChange={(bank) => {
-                        memory.onChange(bank)
-                        // This button goes with its bank: on to the options,
-                        // which list the memory too.
-                        if (bank === null)
-                          requestAnimationFrame(() =>
-                            shellRef.current
-                              ?.querySelector<HTMLElement>(
-                                '[data-chat-options-trigger]',
-                              )
-                              ?.focus(),
-                          )
-                      }}
-                      disabled={locked}
-                    />
-                  </Fold>
-                ) : null}
-                {!phone && options.agent ? (
-                  <Fold name="agent-options">
-                    <AgentOptionsMenu
-                      options={options.agent}
-                      running={send.streaming}
-                      disabled={chat.blocked}
-                    />
-                  </Fold>
-                ) : null}
-                {phone ? null : permissions.note ? (
-                  <Fold name="permission-note">
-                    <PermissionNotePill note={permissions.note} />
-                  </Fold>
-                ) : permissions.shown ? (
-                  <Fold name="permissions">
-                    <PermissionModePicker
-                      value={permissions.mode}
-                      onChange={permissions.onChange}
-                      lockedReason={permissions.lockedReason}
-                      onReadAgain={permissions.readAgain}
-                      disabled={locked}
-                      loading={permissions.loading}
-                    />
-                  </Fold>
-                ) : null}
-                <span className="ml-auto flex shrink-0 items-center gap-1">
-                  {workers.actions}
-                  {sendButton}
-                </span>
-              </div>
-            )}
+              </MicOrSend>
+            </div>
           </div>
         </div>
       </div>

@@ -53,6 +53,11 @@ const sheetIsOpen = () =>
   /Control when functions require your approval|Chat settings/.test(
     document.body.textContent ?? '',
   )
+/** Folded, the box says only what stands out. */
+const open = () =>
+  act(async () =>
+    document.querySelector<HTMLElement>('.composer-editor')?.focus(),
+  )
 const press = async (label: string) => {
   const button = [
     ...document.querySelectorAll<HTMLElement>('button, label, [role="radio"]'),
@@ -70,14 +75,25 @@ it.each([false, true])(
   'shows the mode beside the field, one-row layout %s',
   async (compact) => {
     await render({ compact })
+    await open()
     expect(shown()).toBe('Permissions: Manual')
     await render({ compact, permissionMode: 'full' })
     expect(shown()).toBe('Permissions: Full')
   },
 )
 
+it('folded, it shows the mode only when that lets more through', async () => {
+  await render()
+  expect(shown()).toBeNull()
+  await render({ permissionMode: 'auto' })
+  expect(shown()).toBe('Permissions: Auto')
+  await render({ permissionMode: 'full' })
+  expect(shown()).toBe('Permissions: Full')
+})
+
 it('opens on the choice, and is done once it is made', async () => {
   await render()
+  await open()
   await press('Permissions: Manual')
   expect(document.body.textContent).toContain(
     'Control when functions require your approval.',
@@ -89,6 +105,7 @@ it('opens on the choice, and is done once it is made', async () => {
 
 it('is done with the mode that holds already, too', async () => {
   await render()
+  await open()
   await press('Permissions: Manual')
   await act(async () =>
     document
@@ -101,6 +118,7 @@ it('is done with the mode that holds already, too', async () => {
 
 it('says that the mode is loading instead of guessing it', async () => {
   await render({ permissionModeLoading: true })
+  await open()
   expect(shown()).toBe('Permissions: loading')
   await press('Permissions: loading')
   const choices = [
@@ -117,7 +135,7 @@ it('says that the mode is loading instead of guessing it', async () => {
 // Prevents: a tap that closes the keyboard over a message being written.
 it('leaves the caret in the message', async () => {
   await render({ compact: true })
-  const down = new MouseEvent('pointerdown', {
+  const down = new MouseEvent('mousedown', {
     bubbles: true,
     cancelable: true,
   })

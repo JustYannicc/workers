@@ -653,7 +653,8 @@ export function JudgeSessionPicker({
 
   // Following the default without a warning, there is nothing to see in the
   // toolbar. A list that could not be read may hide a problem, so it stays.
-  const atDefault = stored === undefined && !warning && !listError
+  // Nobody having set one up is no problem of this chat: the menu offers it.
+  const atDefault = stored === undefined && (!warning || noneAnswers) && !listError
   // Not while the menu is open: its trigger would go from under it. Before the
   // paint, so a new chat doesn't show the control for a moment.
   useLayoutEffect(() => {

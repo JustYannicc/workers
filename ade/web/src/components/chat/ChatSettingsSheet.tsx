@@ -2,8 +2,10 @@ import {
   Bookmark,
   Bot,
   Brain,
+  Command,
+  Mic,
   Paperclip,
-  Shield,
+  ShieldQuestion,
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
@@ -22,7 +24,6 @@ import {
   openPermissionNote,
   PermissionNoteIcon,
 } from '@/components/permissions/PermissionNotePill'
-import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
   SheetDensityContext,
@@ -52,11 +53,7 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
 import { ChatOptionsMenu } from './ChatOptionsMenu'
 import type { QuietControl } from './composer/quiet-controls'
-import {
-  DirectoryPicker,
-  type FolderPickerProps,
-  type WorktreePickerOptions,
-} from './DirectoryPicker'
+import { ComposerPickerListContext } from './composer/worker-controls'
 import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
@@ -79,10 +76,6 @@ type ChatSettingsPage =
   | 'agent'
   | 'memory'
   | 'agent-options'
-  | 'directory'
-
-/** How long a worker's control may take to draw what the caret is meant for. */
-const TARGET_COMES_MS = 2000
 
 const MODEL_PAGES: ReadonlySet<ChatSettingsPage> = new Set([
   'model',
@@ -90,12 +83,8 @@ const MODEL_PAGES: ReadonlySet<ChatSettingsPage> = new Set([
   'provider-config',
 ])
 
-/** Where the settings open: the list, one choice, or the list at the branch. */
-export type ChatSettingsStart =
-  | 'settings'
-  | 'permissions'
-  | 'directory'
-  | 'branch'
+/** Where the settings open: the list, or the permissions, which have a button. */
+export type ChatSettingsStart = 'settings' | 'permissions'
 
 interface ChatSettingsSheetProps {
   open: boolean
@@ -104,8 +93,6 @@ interface ChatSettingsSheetProps {
    * own "Chat options" button. The list and its pages are the same.
    */
   presentation?: 'sheet' | 'menu'
-  /** The menu's button is gone with its last entry; what it holds may stay. */
-  hidden?: boolean
   /** Opened for one choice, it closes once that is made. */
   openAt?: ChatSettingsStart
   onOpenChange: (open: boolean) => void
@@ -140,15 +127,8 @@ interface ChatSettingsSheetProps {
   modelOptionChoices?: ProviderOptionSelection[]
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
   modelOptionsError?: string | null
-  showWorkingDir?: boolean
-  workingDir?: string | null
   showMemoryBank?: boolean
   memoryBank?: string | null
-  workingDirLocked?: boolean
-  workingDirError?: string | null
-  defaultWorkingDir?: string | null
-  worktreePicker?: WorktreePickerOptions
-  workingDirNoProject?: FolderPickerProps['noProject']
   disabled?: boolean
   /** Why some of it is off right now. */
   offReason?: string
@@ -158,7 +138,6 @@ interface ChatSettingsSheetProps {
   modelDisabled?: boolean
   onModelChange: (next: ModelId, thinkingLevel?: ThinkingLevel) => unknown
   onMemoryBankChange?: (next: string | null) => void
-  onWorkingDirChange?: (next: string) => void
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
   /** A phone composer has no attach button of its own: it lives here. */
@@ -176,10 +155,14 @@ interface ChatSettingsSheetProps {
   /** Those of them that only follow their default, on a desktop. */
   quietControls?: readonly QuietControl[]
   onQuietControl?: (id: string) => void
-  /** A worker's controls that belong to the folder (its branch). */
-  projectControls?: ReactNode
   /** The chat's agent profile; its picker draws the page into `pageRef`. */
   agent?: { name: string; pageRef: (page: HTMLElement | null) => void }
+  /** Starts the "/" menu in the message; absent while nothing can be typed. */
+  onCommands?: () => void
+  /** Speaks into the message, or installs what that takes. */
+  onDictate?: () => void
+  /** Dictating needs a worker that isn't there yet. */
+  dictateInstalls?: boolean
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -205,26 +188,21 @@ function SettingsSection({
   return (
     <section
       aria-labelledby={id}
-      className={cn(menu && 'not-first:border-t border-edge p-1', className)}
+      className={cn(
+        menu ? 'not-first:border-t border-edge p-1' : 'divide-y divide-edge',
+        className,
+      )}
     >
       <h3
         id={id}
-        className={
-          menu
-            ? 'sr-only'
-            : 'mb-2 px-1 font-sans text-meta font-medium text-ink-ghost'
-        }
+        // Heard, not seen: a row says what it is.
+        className="sr-only"
       >
         {label}
       </h3>
-      <SheetMenuGroup>{children}</SheetMenuGroup>
+      {children}
     </section>
   )
-}
-
-function directoryName(path: string | null | undefined): string {
-  if (!path) return 'Choose directory'
-  return path.split('/').filter(Boolean).at(-1) ?? path
 }
 
 /**
@@ -236,7 +214,6 @@ function directoryName(path: string | null | undefined): string {
 export function ChatSettingsSheet({
   open,
   presentation = 'sheet',
-  hidden = false,
   openAt = 'settings',
   onOpenChange,
   model,
@@ -260,22 +237,14 @@ export function ChatSettingsSheet({
   modelOptionChoices,
   onModelOptionsChange,
   modelOptionsError,
-  showWorkingDir,
-  workingDir,
   showMemoryBank,
   memoryBank,
-  workingDirLocked,
-  workingDirError,
-  defaultWorkingDir,
-  worktreePicker,
-  workingDirNoProject,
   disabled,
   offReason,
   showModel = true,
   modelDisabled,
   onModelChange,
   onMemoryBankChange,
-  onWorkingDirChange,
   onThinkingLevelChange,
   onPermissionModeChange,
   stash,
@@ -284,7 +253,9 @@ export function ChatSettingsSheet({
   controls,
   quietControls = [],
   onQuietControl,
-  projectControls,
+  onCommands,
+  onDictate,
+  dictateInstalls,
   agent,
   agentOptions,
   running = false,
@@ -304,8 +275,7 @@ export function ChatSettingsSheet({
     if (confirms && locked) back()
   }, [confirms, locked, back])
   useLayoutEffect(() => {
-    if (open && (openAt === 'permissions' || openAt === 'directory'))
-      push(openAt)
+    if (open && openAt === 'permissions') push(openAt)
     else reset()
   }, [open, openAt, push, reset])
   // A choice that is gone meanwhile leaves the list, not an empty page.
@@ -313,49 +283,12 @@ export function ChatSettingsSheet({
     (navigation.page === 'agent' && !agent) ||
     (MODEL_PAGES.has(navigation.page) && !showModel) ||
     (navigation.page.endsWith('permissions') && !showPermissionMode) ||
-    (navigation.page === 'memory' && !showMemoryBank) ||
-    (navigation.page === 'directory' && !showWorkingDir)
+    (navigation.page === 'memory' && !showMemoryBank)
   const page = gone ? 'settings' : navigation.page
-  const contentRef = useRef<HTMLDivElement>(null)
   // The row stays and its control waits until the menu has closed: a closing
   // menu takes back the focus that a vanished row or an opening control took.
   const chosenControl = useRef<string | null>(null)
-  const branchDone = useRef(false)
-  /** What the caret goes to, where it was opened for one choice. */
-  const target =
-    openAt === 'directory' && page === 'directory'
-      ? 'input'
-      : openAt === 'branch' && page === 'settings'
-        ? '[data-project-controls] button'
-        : null
-  useEffect(() => {
-    if (!open) branchDone.current = false
-    // Back in the list from another choice, the branch isn't asked for again.
-    if (!open || !target || branchDone.current) return
-    const until = performance.now() + TARGET_COMES_MS
-    let frame = 0
-    const take = () => {
-      const content = contentRef.current
-      const found = content?.querySelector<HTMLElement>(target)
-      const dialog = document.activeElement?.closest('[role="dialog"]')
-      branchDone.current = openAt === 'branch'
-      // A worker's control can still be drawing itself, and another dialog
-      // keeps the focus it has.
-      if (found && (!dialog || dialog.contains(content))) found.focus()
-      else if (performance.now() < until) frame = requestAnimationFrame(take)
-    }
-    // Whoever goes on by hand meanwhile keeps the place they went to.
-    const stop = () => cancelAnimationFrame(frame)
-    // After the palette has given the focus back.
-    frame = requestAnimationFrame(take)
-    document.addEventListener('keydown', stop, true)
-    document.addEventListener('pointerdown', stop, true)
-    return () => {
-      stop()
-      document.removeEventListener('keydown', stop, true)
-      document.removeEventListener('pointerdown', stop, true)
-    }
-  }, [open, openAt, target])
+  const afterClosing = useRef<(() => void) | null>(null)
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
@@ -392,15 +325,9 @@ export function ChatSettingsSheet({
     if (page === openAt) handleOpenChange(false)
     else navigation.back()
   }
-  const listsFolder = Boolean(showWorkingDir && onWorkingDirChange)
-  // Once a worker's control was here it stays, whatever page is shown and also
-  // after this closes: one that is making a worktree still moves the chat.
-  const hadControls = useRef(false)
-  if (open && listsFolder && projectControls) hadControls.current = true
-  const keeps = hadControls.current && Boolean(projectControls)
   const menu = presentation === 'menu'
   const ModeIcon = permissionModeLoading
-    ? Shield
+    ? ShieldQuestion
     : PERMISSION_MODE_ICONS[permissionMode]
   const backLabel = menu ? 'Back to chat options' : 'Back to chat settings'
 
@@ -411,6 +338,7 @@ export function ChatSettingsSheet({
           <SheetMenuRow
             label="Attach files"
             icon={<Paperclip className="size-4.5" aria-hidden />}
+            showChevron={false}
             disabled={attachDisabled ?? disabled}
             onClick={onAttachFiles}
           />
@@ -455,8 +383,10 @@ export function ChatSettingsSheet({
       ) : null}
       {controls ? (
         <SettingsSection id="chat-settings-session" label="Session">
-          <div className="flex flex-wrap items-center gap-2 px-1 py-1">
-            {controls}
+          <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 px-3 py-2 [&>:first-child]:font-medium [&>:first-child]:text-base [&>:first-child]:text-ink">
+            <ComposerPickerListContext.Provider value={true}>
+              {controls}
+            </ComposerPickerListContext.Provider>
           </div>
         </SettingsSection>
       ) : null}
@@ -549,32 +479,31 @@ export function ChatSettingsSheet({
         </SettingsSection>
       ) : null}
 
-      {listsFolder || keeps ? (
-        <SettingsSection
-          id="chat-settings-environment"
-          label="Environment"
-          // The folder is in sight elsewhere, and a control still at work here.
-          className={listsFolder ? undefined : 'hidden'}
-        >
+      {onDictate ? (
+        <SettingsSection id="chat-settings-dictate" label="Dictation">
           <SheetMenuRow
-            label="Working directory"
-            value={
-              workingDirNoProject?.selected
-                ? 'No project'
-                : directoryName(workingDir)
-            }
-            icon={<FolderGlyph className="size-4.5" />}
-            disabled={disabled || workingDirLocked}
-            onClick={() => navigation.push('directory')}
+            label="Dictate"
+            value={dictateInstalls ? 'Install Voice' : undefined}
+            icon={<Mic className="size-4.5" aria-hidden />}
+            showChevron={false}
+            onClick={() => {
+              afterClosing.current = onDictate
+              handleOpenChange(false)
+            }}
           />
-          {projectControls ? (
-            <div
-              data-project-controls=""
-              className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 has-[>[data-iii-ui]:only-child:empty]:hidden"
-            >
-              {projectControls}
-            </div>
-          ) : null}
+        </SettingsSection>
+      ) : null}
+      {onCommands ? (
+        <SettingsSection id="chat-settings-commands" label="Commands">
+          <SheetMenuRow
+            label="Commands and skills"
+            icon={<Command className="size-4.5" aria-hidden />}
+            showChevron={false}
+            onClick={() => {
+              afterClosing.current = onCommands
+              handleOpenChange(false)
+            }}
+          />
         </SettingsSection>
       ) : null}
     </>
@@ -776,100 +705,67 @@ export function ChatSettingsSheet({
           )}
         </SheetPage>
       ) : null}
-
-      {page === 'directory' && onWorkingDirChange ? (
-        <SheetPage
-          title="Working directory"
-          description={
-            worktreePicker?.enabled
-              ? 'Choose a saved folder, browse for one, or pick a managed worktree.'
-              : 'Choose a saved folder or browse for one.'
-          }
-          onBack={navigation.back}
-          backLabel={backLabel}
-          // Opened for this alone, it starts in its search field.
-          focusBack={openAt !== 'directory'}
-          contentClassName="overflow-hidden"
-        >
-          <DirectoryPicker
-            value={workingDir ?? null}
-            onChange={onWorkingDirChange}
-            onSelect={leave}
-            presentation="embedded"
-            locked={workingDirLocked}
-            disabled={disabled || workingDirLocked}
-            externalError={workingDirError}
-            defaultDir={defaultWorkingDir}
-            worktrees={worktreePicker}
-            noProject={workingDirNoProject}
-          />
-        </SheetPage>
-      ) : null}
     </>
   )
+
+  // What its rows lead to outside waits until it no longer holds the focus.
+  const onClosed = () => {
+    const id = chosenControl.current
+    chosenControl.current = null
+    if (id !== null) onQuietControl?.(id)
+    const next = afterClosing.current
+    afterClosing.current = null
+    next?.()
+  }
 
   if (menu) {
     return (
       <ChatOptionsMenu
-        open={open && !hidden}
-        hidden={hidden}
+        open={open}
         onOpenChange={handleOpenChange}
-        onClosed={() => {
-          const id = chosenControl.current
-          chosenControl.current = null
-          if (id !== null) onQuietControl?.(id)
-        }}
+        onClosed={onClosed}
         atList={page === 'settings'}
-        keepMounted={keeps}
-        className={
-          page === 'directory' ? 'h-[min(24rem,var(--available-height))]' : ''
-        }
       >
-        <div ref={contentRef} className="contents">
-          <div
-            hidden={page !== 'settings'}
-            className="min-h-0 overflow-y-auto overscroll-contain"
-          >
-            {offReason ? (
-              <p className="px-3 pt-2 pb-1 text-xs text-ink-faint">
-                {offReason}
-              </p>
-            ) : null}
-            {list}
-          </div>
-          {pages}
+        <div
+          hidden={page !== 'settings'}
+          className="min-h-0 overflow-y-auto overscroll-contain"
+        >
+          {offReason ? (
+            <p className="px-3 pt-2 pb-1 text-xs text-ink-faint">{offReason}</p>
+          ) : null}
+          {list}
         </div>
+        {pages}
       </ChatOptionsMenu>
     )
   }
 
   return (
-    <BottomSheet open={open} onOpenChange={handleOpenChange}>
+    <BottomSheet
+      open={open}
+      onOpenChange={handleOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClosed()
+      }}
+    >
       <BottomSheetContent
-        keepMounted={keeps}
         className={cn(
           'mx-auto max-w-115',
-          page === 'directory' && 'h-[min(36rem,calc(100dvh-1.5rem))]',
           // The composer's model sheet, and like it one height on all three
           // pages: a search or a short list does not resize it.
           MODEL_PAGES.has(page) && 'h-[min(82dvh,720px)]',
         )}
       >
-        <div ref={contentRef} className="contents">
-          {page === 'settings' || keeps ? (
-            <SheetPage
-              className={page === 'settings' ? undefined : 'hidden'}
-              // The page in sight names the sheet.
-              dialogSemantics={page === 'settings'}
-              title="Chat settings"
-              description={offReason ?? 'Applies to your next message.'}
-              contentClassName="space-y-5 px-4 pb-1"
-            >
-              {list}
-            </SheetPage>
-          ) : null}
-          {pages}
-        </div>
+        {page === 'settings' ? (
+          <SheetPage
+            title="Chat settings"
+            description={offReason ?? 'Applies to your next message.'}
+            contentClassName="px-4 pb-1"
+          >
+            <SheetMenuGroup>{list}</SheetMenuGroup>
+          </SheetPage>
+        ) : null}
+        {pages}
       </BottomSheetContent>
     </BottomSheet>
   )
