@@ -18,6 +18,10 @@ logos/t3.ts aside, come from T3 Code too, at commit
 9f25a242a26098cc7a69a983939773242b1d06ce: the chat's rich text composer. They
 were split into smaller modules and use ADE's own tokens and types.
 
+web/src/lib/mentions/at-trigger.ts comes from T3 Code too, at commit
+65724f4a03df1a436826866855f44e2f082834e8: how the composer's @ menu stays open
+across the spaces in a name. It uses ADE's own types and results.
+
 T3 Code is under this license:
 
 MIT License

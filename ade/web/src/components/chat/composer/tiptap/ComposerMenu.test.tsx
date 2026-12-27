@@ -2,10 +2,16 @@
 import type { Editor } from '@tiptap/core'
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { FileHit } from '@/lib/file-search'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import {
+  getMentionRuntime,
+  type MentionRuntime,
+  setMentionRuntime,
+} from '@/lib/mentions/runtime'
+import type { MentionItem, MentionProvider } from '@/lib/mentions/types'
 import type { PullRequestHit } from '@/lib/pull-request-search'
 import type { SlashCommand } from '@/lib/slash-commands'
 import { RichComposerFromProps } from './like-classic/props.fixture'
@@ -504,6 +510,113 @@ it.each([
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
     'review could not be read',
   )
+})
+
+const TICKET = '6ac4f6df-ec84-83e9-b480-4b54b9931ce0'
+const kanban: MentionProvider = {
+  v: 1,
+  name: 'kanban',
+  label: 'Tickets',
+  search: 'kanban::mention::search',
+  getFunctionId: 'kanban::mention::get',
+}
+
+// `lib/mentions/at-trigger` has the rule; `MentionsPlugin.test` tests it.
+describe('names with spaces behind @', () => {
+  const own = getMentionRuntime()
+  const search = vi.fn<MentionRuntime['search']>()
+  const chip = `@kanban(id="${TICKET}")`
+  const fix = { id: TICKET, label: 'Fix login redirect' }
+  /** Key by key, each drawn before the next. */
+  const keys = async (text: string) => {
+    for (const char of text) await type(char)
+  }
+  const wait = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    })
+  const listed = () =>
+    options().some((row) => row.textContent?.includes(fix.label))
+
+  beforeEach(async () => {
+    search.mockReset().mockImplementation(async () => [fix])
+    setMentionRuntime({
+      listProviders: async () => [kanban],
+      search,
+      get: async () => fix,
+    })
+    await render()
+  })
+  afterEach(() => setMentionRuntime(own))
+
+  it('finds one by its whole name and replaces all of it', async () => {
+    const onTextChange = vi.fn()
+    await render(undefined, undefined, { onTextChange })
+    await keys('see @fix login re')
+    await wait()
+    expect(listed()).toBe(true)
+    await press('Enter')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onTextChange.mock.lastCall?.[0]).toBe(`see ${chip} `)
+  })
+
+  it.each(['@fix the tests', 'ask @anna about it'])(
+    'sends the sentence %j as it is',
+    async (text) => {
+      if (text.includes('anna')) search.mockImplementation(async () => [])
+      await keys(text)
+      await wait()
+      expect(options()).toHaveLength(0)
+      await press('Enter')
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text }),
+      )
+    },
+  )
+
+  it.each([
+    [' login', true],
+    [' the tests', false],
+  ])('holds a slow answer against "@fix%s"', async (rest, fits) => {
+    let answer = (_: MentionItem[]) => {}
+    search.mockImplementation((_provider, { query }) =>
+      query === 'fix'
+        ? new Promise((resolve) => (answer = resolve))
+        : Promise.resolve([fix]),
+    )
+    await keys('@fix')
+    await wait()
+    await keys(rest)
+    expect(listed()).toBe(false)
+    await act(async () => answer([fix]))
+    await wait()
+    expect(listed()).toBe(fits)
+    await press('Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(fits ? 0 : 1)
+  })
+
+  it('stays closed past a space after Escape', async () => {
+    await keys('@fix ')
+    await wait()
+    expect(listed()).toBe(true)
+    await press('Escape')
+    await keys('login')
+    await wait()
+    expect(options()).toHaveLength(0)
+    await press('Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends where another sign begins, and in code', async () => {
+    answers = { [SKILLS]: () => skills('review') }
+    await keys('@fix $rev')
+    expect(rows()).toEqual(['review'])
+    await press('Escape')
+    await act(async () => editor().commands.clearContent())
+    await keys('`@fix login')
+    await wait()
+    expect(listed()).toBe(false)
+  })
 })
 
 it('lists skills behind a name with a colon that is no worker', async () => {

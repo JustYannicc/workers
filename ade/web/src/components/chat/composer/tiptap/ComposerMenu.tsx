@@ -7,11 +7,13 @@ import {
   useId,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
+  fullText,
   type MentionCandidate,
   mentionDetail,
   mentionKey,
@@ -19,6 +21,7 @@ import {
   paginateMentions,
   rankMentions,
 } from '@/lib/mention-search'
+import { useAtNames, useAtTrigger } from '@/lib/mentions/at-trigger'
 import {
   buildGlobalMenu,
   buildScopedMenu,
@@ -47,7 +50,7 @@ import type { MenuContent, MenuItem } from './menu-content'
 import { useHighlight } from './menu-highlight'
 import { insertDraftText } from './paste'
 import { RowInFull, type RowText } from './RowInFull'
-import { type ComposerTrigger, findTrigger } from './trigger'
+import { atCaret, type ComposerTrigger, findTrigger } from './trigger'
 import { useHashItems } from './use-hash-items'
 import { useSkillItems } from './use-skill-items'
 import { useSkillText } from './use-skill-text'
@@ -86,7 +89,11 @@ export function ComposerMenu({
   files,
   onNotice,
 }: ComposerMenuProps) {
-  const [trigger, setTrigger] = useState<ComposerTrigger | null>(null)
+  const at = useAtTrigger()
+  const { follow: followAt, drop: dropAt } = at
+  const [caught, setTrigger] = useState<ComposerTrigger | null>(null)
+  // A name with spaces can end by what the search found, without a key.
+  const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
   // Escape closes the menu until another trigger is typed.
   const dismissed = useRef<number | null>(null)
   const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
@@ -95,9 +102,31 @@ export function ComposerMenu({
   useEffect(() => {
     if (!editor) return
     const follow = () => {
-      const next = editor.isFocused
+      let next = editor.isFocused
         ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
         : null
+      const caret = editor.isFocused ? atCaret(editor.state) : null
+      if (!caret || (next && next.kind !== 'mention')) {
+        dropAt()
+      } else {
+        // `@` alone goes on past a space, while a name fits.
+        const { start, ...place } = caret
+        const match = followAt(
+          next && {
+            leadOffset: next.from - start,
+            matchingString: next.query,
+            replaceableString: `@${next.query}`,
+          },
+          place,
+        )
+        next = match && {
+          kind: 'mention',
+          query: match.matchingString,
+          from: start + match.leadOffset,
+          to: start + place.caret,
+          leads: false,
+        }
+      }
       if (next?.from !== dismissed.current) dismissed.current = null
       const shown = dismissed.current === null ? next : null
       setTrigger((current) =>
@@ -115,7 +144,7 @@ export function ComposerMenu({
       editor.off('transaction', follow)
       editor.off('blur', follow)
     }
-  }, [editor, ownCommands, hasFiles, hasPulls])
+  }, [editor, ownCommands, hasFiles, hasPulls, followAt, dropAt])
 
   const replace = (text: string) => {
     if (!editor || !trigger) return
@@ -137,7 +166,15 @@ export function ComposerMenu({
       queueMicrotask(act)
     },
   })
-  const mentions = useMentionItems(trigger, commands, files.search, replace)
+  const mentions = useMentionItems(
+    // Closed with Escape it isn't searched for either.
+    trigger?.kind === 'mention'
+      ? at
+      : { ...at, trigger: null, searchQuery: null },
+    commands,
+    files.search,
+    replace,
+  )
   const hash = useHashItems(trigger, files)
   const place = placeOf(trigger)
   const skillText = useSkillText({
@@ -341,35 +378,55 @@ function mentionText(row: MentionMenuRow): RowText | undefined {
   }
 }
 
+const NO_FUNCTIONS: NonNullable<ComposerCommandsHost['functions']> = []
+
 function useMentionItems(
-  trigger: ComposerTrigger | null,
-  { functions = [], mentionContext }: ComposerCommandsHost,
+  at: ReturnType<typeof useAtTrigger>,
+  { functions = NO_FUNCTIONS, mentionContext }: ComposerCommandsHost,
   search: ComposerFilesHost['search'],
   replace: (text: string) => void,
 ): MenuContent {
-  const query = trigger?.kind === 'mention' ? trigger.query : null
-  const { providers, byName } = useMentionProviders()
+  const query = at.trigger?.matchingString ?? null
+  const { searchQuery } = at
+  const known = useMentionProviders()
+  const { providers, byName } = known
   // A list that could not be read when the chat opened is asked for again.
   const reads = query !== null
   useEffect(() => {
     if (reads) void loadMentionProviders()
   }, [reads])
   const scoped = query === null ? null : parseScopedQuery(query, byName)
-  const files = useFileSearch(search, scoped ? null : query)
+  const files = useFileSearch(search, scoped ? null : searchQuery)
   const results = useMentionSearch({
     providers: scoped ? [scoped.provider] : providers,
-    query: scoped ? scoped.query : query,
+    query: scoped ? scoped.query : searchQuery,
     limit: scoped ? SCOPED_PROVIDER_ROWS : GLOBAL_PROVIDER_LIMIT,
     context: mentionContext,
     minQueryLength: scoped ? 0 : PROVIDER_MIN_QUERY,
+  })
+  const isScoped = scoped !== null
+  const ranked = useMemo(
+    () =>
+      isScoped || searchQuery === null
+        ? []
+        : rankMentions(searchQuery, functions, files.files),
+    [isScoped, searchQuery, functions, files.files],
+  )
+  const fits = useAtNames(at, {
+    providers: known,
+    catalog: ranked,
+    results,
+    loading: files.loading,
   })
   const [page, setPage] = useState({ query, count: 0 })
   const shown = page.query === query ? page.count : 0
   if (query === null) return { items: [] }
 
   const more = () => setPage({ query, count: shown + 1 })
-  const ranked = rankMentions(query, functions, files.files)
-  const { visible, remaining } = paginateMentions(ranked, shown)
+  const { visible, remaining } = paginateMentions(
+    ranked.filter((candidate) => fits(fullText(candidate))),
+    shown,
+  )
   const entries = scoped
     ? buildScopedMenu(scoped, results)
     : buildGlobalMenu({
@@ -379,6 +436,7 @@ function useMentionItems(
         catalogRemaining: remaining,
         catalogKey: mentionKey,
         results,
+        fits,
       })
   const sectioned = !scoped && showsSectionHeaders(entries)
   const pickOf = (row: MentionMenuRow): MenuItem['pick'] => {
