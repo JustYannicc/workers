@@ -311,8 +311,13 @@ async fn a_refused_handover_writes_nothing_and_the_pick_stays() {
     let said = removed["message"].as_str().unwrap();
     assert!(said.starts_with("No harness called \"Two\""), "{said}");
     nothing_moved(&stack, "go on");
-    // The same message goes once it can.
+    // Two doesn't say that it holds a chat to what asks the person first.
     stack.data.lock().unwrap().describe.clear();
+    let asks = json!({"options": {"functions": {"allow": ["*"], "ask": ["shell::exec"]}}});
+    let error = handle_call(&stack.deps, message("go on", asks)).await;
+    assert_eq!(body(error.unwrap_err())["code"], "limits_not_held");
+    nothing_moved(&stack, "go on");
+    // The same message goes once it can.
     handle_call(&stack.deps, message("go on", json!({})))
         .await
         .unwrap();

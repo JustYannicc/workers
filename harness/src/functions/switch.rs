@@ -455,6 +455,17 @@ pub(super) async fn check(
             ),
         ));
     }
+    if last_turn
+        .as_ref()
+        .is_some_and(|record| record.limits.is_some())
+    {
+        return Err(not_switchable(
+            "limited",
+            format!(
+                "What this chat may do was set where it started, so its harness can't change here. Start a new chat in {to_name} instead."
+            ),
+        ));
+    }
     // Before the running turn: an agent that asked is held up by the person,
     // and "still working" would have them wait for it.
     if let Some(card) = crate::ask_store::open_cards(deps, id).await?.first() {
@@ -798,6 +809,8 @@ pub(super) async fn hand_over(
     if ended.any {
         handover::approvals_ended(deps, id).await;
     }
+    // What was said is in the transcript, which the next harness is given.
+    crate::said::told(deps, id).await;
     // One write moves the chat, ends the pick and stores what was picked: a
     // stop before it leaves the chat and the pick as they were, and a stop
     // after it leaves the chat with its new agent.

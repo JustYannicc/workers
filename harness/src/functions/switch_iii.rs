@@ -75,6 +75,8 @@ pub(super) async fn last_turn(
             || options.budget_ledger.is_some()
         {
             "has a limit on its tokens or its cost"
+        } else if options.functions.as_ref().is_some_and(FunctionPolicy::asks) {
+            "asks you first about some functions"
         } else {
             match is_limited(deps, options.functions.as_ref()).await {
                 Ok(false) => "",

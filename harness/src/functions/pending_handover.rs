@@ -365,6 +365,13 @@ pub(super) async fn send(
     super::send::refuse_spoken_command(&req, &pick.harness, &pick.name)?;
     let target = switch::target(deps, id, &pick.harness, Some(&pick.name)).await?;
     check_model(deps, id, &pick, &target).await?;
+    // Before the chat moves: once it has, the message would be refused there.
+    let functions = req.options.as_ref().and_then(|o| o.functions.as_ref());
+    if let Some(limits) = functions.filter(|functions| functions.asks())
+        && let Route::Foreign(to) = resolve_route(deps, Some(&pick.harness), None).await?.0
+    {
+        ext_turn::refuse_unheld(deps, &to, Some(limits)).await?;
+    }
 
     let guard = deps.locks.guard(id).await;
     let chat = switch::chat(deps, id).await?;
@@ -401,7 +408,8 @@ pub(super) async fn send(
             pick.harness
         )));
     };
-    let sent = ext_turn::send(deps, req, to, chat, None, Some(guard));
+    let person = !super::send::spoken(&req);
+    let sent = ext_turn::send(deps, req, to, chat, person, None, Some(guard));
     let sent = Box::pin(sent).await?;
     // One that came just now found no turn yet, and noted itself first.
     if deps.cancels.stopped_since(id, written_at).is_some() {
