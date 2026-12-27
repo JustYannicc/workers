@@ -71,6 +71,9 @@
 - **Code wraps** instead of running out of the block, with a button per block to switch it off.
   The language and the buttons stay in view while a long block scrolls by.
 - **A long message of yours folds** to its first lines, with "Show full message" to open it.
+- **On a phone, Return starts a new line, and the send button sends.** The on-screen keyboard has no
+  Shift + Enter, so a message could only ever have one paragraph, and half-written ones went out. A
+  keyboard attached to a phone or tablet still follows the send key chosen in Settings.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
