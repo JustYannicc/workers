@@ -982,6 +982,59 @@
   }
 }
 
+/* At its default a control is its icon, however much room there is. */
+.composer-fold[data-quiet]
+  :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+  display: none;
+}
+
+/* The microphone and Send share one place. Without a microphone Send stays,
+   and one that records keeps its button: letting go of it ends the recording. */
+.composer-end:not([data-sends], [data-stops]):has(
+    :is(.voice-composer-btn, [data-voice-setup])
+  )
+  .composer-send,
+.composer-end[data-sends]
+  .voice-composer-action:not([data-recording])
+  .voice-composer-btn,
+.composer-end[data-sends] [data-voice-setup="idle"] {
+  display: none;
+}
+
+/* A phone's message box while nobody writes: "+", the words and the end of the
+   row on one line. The row's own box is gone, so that its buttons stand to the
+   left and right of the text without leaving their place in the page. */
+.composer-one-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.25rem;
+  padding: 0.25rem;
+}
+
+.composer-one-line > .composer-mobile-toolbar {
+  display: contents;
+}
+
+.composer-one-line > .composer-editor-slot {
+  order: 1;
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-one-line .composer-end {
+  order: 2;
+  min-height: 44px;
+  padding-inline-end: 0.25rem;
+}
+
+/* A finger gets 44px for whatever stands in the row. */
+@media (pointer: coarse) {
+  .composer-mobile-toolbar button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
 /* The buttons of an answer need the room of three. What is about the next
    message steps aside for them, but for the model and the permissions. */
 @container (max-width: 44rem) {
@@ -1180,6 +1233,14 @@
   }
 }
 
+/* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
+   chat's header has it, for any harness but iii. */
+@container (max-width: 21rem) {
+  .composer-mobile-toolbar [data-model-picker-trigger-icon] {
+    display: none;
+  }
+}
+
 /* No room for every button of the new composer: the agent and the memory are
    under "Chat options" too. */
 @container (max-width: 20rem) {
@@ -1360,10 +1421,7 @@
 }
 
 @container (max-width: 480px) {
-  /* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
-     chat's header has it, for any harness but iii. */
-  .composer-mobile-toolbar
-  :is([data-composer-secondary-trait], [data-model-picker-trigger-icon]) {
+  .composer-mobile-toolbar [data-composer-secondary-trait] {
     display: none;
   }
 

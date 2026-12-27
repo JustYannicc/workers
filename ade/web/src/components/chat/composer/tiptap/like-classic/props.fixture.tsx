@@ -123,7 +123,7 @@ export function RichComposerFromProps({
         onChange: props.onMemoryBankChange ?? nothing,
       },
       agent: props.agentOptions,
-      agentPicker: props.agentPicker ? () => props.agentPicker : undefined,
+      agentPicker: props.agentPicker,
       ...options,
     },
     workers: {

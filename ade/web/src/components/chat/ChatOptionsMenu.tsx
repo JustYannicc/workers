@@ -1,4 +1,4 @@
-import { Ellipsis } from '@iii-workers/icons'
+import { Plus } from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -46,7 +46,7 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   choices.at((choices.indexOf(from) + step) % choices.length)?.focus()
 }
 
-/** The desktop composer's "Chat options": its button, and what it opens. */
+/** The desktop composer's "+": files and this chat's other choices. */
 export function ChatOptionsMenu({
   open,
   hidden,
@@ -104,19 +104,19 @@ export function ChatOptionsMenu({
             <PopoverTrigger
               render={
                 <Button
-                  variant="quiet"
+                  variant="secondary"
                   size="icon"
                   className={hidden ? 'hidden' : 'shrink-0'}
                   data-chat-options-trigger=""
-                  aria-label="Chat options"
+                  aria-label="Files and chat options"
                 />
               }
             />
           }
         >
-          <Ellipsis aria-hidden className="size-4" />
+          <Plus aria-hidden className="size-4" />
         </TooltipTrigger>
-        <TooltipContent side="top">Chat options</TooltipContent>
+        <TooltipContent side="top">Files and chat options</TooltipContent>
       </Tooltip>
       <PopoverContent
         flush
@@ -125,7 +125,7 @@ export function ChatOptionsMenu({
         align="start"
         sideOffset={8}
         collisionPadding={12}
-        aria-label="Chat options"
+        aria-label="Files and chat options"
         onKeyDown={onKeyDown}
         onClickCapture={onClickCapture}
         className={cn(

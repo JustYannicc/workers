@@ -2510,10 +2510,16 @@ export function ChatView({
     if (!setSessionMetadata) return null
     // The judge worker's picker appears only once its hub runs; until then
     // the Judge row offers to set one up, so there is always a way in.
+    // Only iii's own turns ask it: another harness's chat has it only where
+    // somebody chose one, to take that back.
+    const judged =
+      harnessId === DEFAULT_HARNESS_ID ||
+      conversation.sessionMetadata?.judge_provider !== undefined
     const controls: ComposerControlRegistration[] = [
       ...[...extComposerControls].sort(compareChips),
-    ]
+    ].filter((control) => judged || control.id !== JUDGE_CONTROL_ID)
     if (
+      judged &&
       backend.id === 'real' &&
       !controls.some((control) => control.id === JUDGE_CONTROL_ID)
     ) {
@@ -2547,6 +2553,7 @@ export function ChatView({
     streamingIndicator,
     harnessBlocked,
     hasAgentPicker,
+    harnessId,
   ])
 
   const extComposerActions = useExtComposerActions()

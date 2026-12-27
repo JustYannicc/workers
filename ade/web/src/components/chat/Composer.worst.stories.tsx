@@ -261,8 +261,7 @@ function ComposerCaseView({ c }: { c: ComposerCase }) {
         },
         onOpen: () => {},
       }}
-      agentPicker={
-        <AgentProfilePicker
+      agentPicker={() => <AgentProfilePicker
           systemPrompt={PROMPT}
           onSystemPromptChange={() => {}}
           agentEntries={c.agents}

@@ -2,6 +2,7 @@ import {
   Bookmark,
   Bot,
   Brain,
+  Command,
   Paperclip,
   Shield,
   SlidersHorizontal,
@@ -52,6 +53,7 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
 import { ChatOptionsMenu } from './ChatOptionsMenu'
 import type { QuietControl } from './composer/quiet-controls'
+import { ComposerPickerListContext } from './composer/worker-controls'
 import {
   DirectoryPicker,
   type FolderPickerProps,
@@ -180,6 +182,8 @@ interface ChatSettingsSheetProps {
   projectControls?: ReactNode
   /** The chat's agent profile; its picker draws the page into `pageRef`. */
   agent?: { name: string; pageRef: (page: HTMLElement | null) => void }
+  /** Starts the "/" menu in the message; absent while nothing can be typed. */
+  onCommands?: () => void
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -209,11 +213,8 @@ function SettingsSection({
     >
       <h3
         id={id}
-        className={
-          menu
-            ? 'sr-only'
-            : 'mb-2 px-1 font-sans text-meta font-medium text-ink-ghost'
-        }
+        // Heard, not seen: a row says what it is.
+        className="sr-only"
       >
         {label}
       </h3>
@@ -284,6 +285,7 @@ export function ChatSettingsSheet({
   controls,
   quietControls = [],
   onQuietControl,
+  onCommands,
   projectControls,
   agent,
   agentOptions,
@@ -320,6 +322,7 @@ export function ChatSettingsSheet({
   // The row stays and its control waits until the menu has closed: a closing
   // menu takes back the focus that a vanished row or an opening control took.
   const chosenControl = useRef<string | null>(null)
+  const startsCommands = useRef(false)
   const branchDone = useRef(false)
   /** What the caret goes to, where it was opened for one choice. */
   const target =
@@ -455,8 +458,10 @@ export function ChatSettingsSheet({
       ) : null}
       {controls ? (
         <SettingsSection id="chat-settings-session" label="Session">
-          <div className="flex flex-wrap items-center gap-2 px-1 py-1">
-            {controls}
+          <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 px-3 py-2 [&>:first-child]:font-medium [&>:first-child]:text-base [&>:first-child]:text-ink">
+            <ComposerPickerListContext.Provider value={true}>
+              {controls}
+            </ComposerPickerListContext.Provider>
           </div>
         </SettingsSection>
       ) : null}
@@ -557,7 +562,7 @@ export function ChatSettingsSheet({
           className={listsFolder ? undefined : 'hidden'}
         >
           <SheetMenuRow
-            label="Working directory"
+            label="Folder"
             value={
               workingDirNoProject?.selected
                 ? 'No project'
@@ -575,6 +580,19 @@ export function ChatSettingsSheet({
               {projectControls}
             </div>
           ) : null}
+        </SettingsSection>
+      ) : null}
+      {onCommands ? (
+        <SettingsSection id="chat-settings-commands" label="Commands">
+          <SheetMenuRow
+            label="Commands and skills"
+            icon={<Command className="size-4.5" aria-hidden />}
+            showChevron={false}
+            onClick={() => {
+              startsCommands.current = true
+              handleOpenChange(false)
+            }}
+          />
         </SettingsSection>
       ) : null}
     </>
@@ -808,17 +826,22 @@ export function ChatSettingsSheet({
     </>
   )
 
+  // What its rows lead to outside waits until it no longer holds the focus.
+  const onClosed = () => {
+    const id = chosenControl.current
+    chosenControl.current = null
+    if (id !== null) onQuietControl?.(id)
+    if (startsCommands.current) onCommands?.()
+    startsCommands.current = false
+  }
+
   if (menu) {
     return (
       <ChatOptionsMenu
         open={open && !hidden}
         hidden={hidden}
         onOpenChange={handleOpenChange}
-        onClosed={() => {
-          const id = chosenControl.current
-          chosenControl.current = null
-          if (id !== null) onQuietControl?.(id)
-        }}
+        onClosed={onClosed}
         atList={page === 'settings'}
         keepMounted={keeps}
         className={
@@ -844,7 +867,13 @@ export function ChatSettingsSheet({
   }
 
   return (
-    <BottomSheet open={open} onOpenChange={handleOpenChange}>
+    <BottomSheet
+      open={open}
+      onOpenChange={handleOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClosed()
+      }}
+    >
       <BottomSheetContent
         keepMounted={keeps}
         className={cn(
@@ -863,7 +892,7 @@ export function ChatSettingsSheet({
               dialogSemantics={page === 'settings'}
               title="Chat settings"
               description={offReason ?? 'Applies to your next message.'}
-              contentClassName="space-y-5 px-4 pb-1"
+              contentClassName="space-y-2 px-4 pb-1"
             >
               {list}
             </SheetPage>
