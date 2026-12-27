@@ -108,7 +108,10 @@ describe('the way to an answer', () => {
     // Its steps ride out of the way of the answer, and are gone.
     expect(row('note')?.dataset.leaving).toBe('')
     expect(row('answer')?.dataset.leaving).toBeUndefined()
+    // It stands under the line from the start, not once they are gone.
+    expect(row('answer')?.dataset.spaceAbove).toBe('0.5')
     await gone()
+    expect(row('answer')?.dataset.spaceAbove).toBe('0.5')
     expect(row('note')).toBeNull()
     expect(row('c2')).toBeNull()
   })
