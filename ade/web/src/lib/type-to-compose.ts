@@ -10,7 +10,7 @@
  * page can keep things for itself:
  *
  * - `data-page-keys="1 2 3"`: while it is shown, these keys are its own,
- *   wherever the focus is (a question card's answers).
+ *   wherever the focus is.
  * - `aria-keyshortcuts`: the same, only with the focus in it.
  * - `data-private-entry`: a card that asks for a secret; nothing from in it goes
  *   to a composer. While the pane shows its field, or any for a password,

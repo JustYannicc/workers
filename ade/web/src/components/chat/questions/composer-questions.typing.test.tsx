@@ -3,6 +3,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import { saveSendKey } from '@/lib/send-key'
+import { typeToCompose } from '@/lib/type-to-compose'
 
 /** A question never takes the composer from under the person's hands. */
 
@@ -94,6 +95,28 @@ const press = async (key: string, ms = 0, init: KeyboardEventInit = {}) => {
   await settled()
 }
 const footer = () => document.querySelector('footer')?.textContent
+
+// Prevents: "3 beds of 2 kg" loses its 3 to the question that just came up.
+it('takes a digit typed with the caret nowhere into the box', async () => {
+  vi.stubGlobal('CSS', { escape: (value: string) => value })
+  Element.prototype.checkVisibility ??= () => true
+  const stop = typeToCompose()
+  await show()
+  await arrives(ask())
+  expect(panels()).toHaveLength(1)
+  const event = new KeyboardEvent('keydown', {
+    key: '1',
+    code: 'Digit1',
+    bubbles: true,
+    cancelable: true,
+  })
+  await act(async () => void document.body.dispatchEvent(event))
+  stop()
+  // The browser writes the key where the caret is by now.
+  expect(event.defaultPrevented).toBe(false)
+  expect(field().contains(document.activeElement)).toBe(true)
+  expect(answer).not.toHaveBeenCalled()
+})
 
 // Prevents: the rest of a message that goes to the agent as the answer.
 describe('somebody who types on without looking', () => {

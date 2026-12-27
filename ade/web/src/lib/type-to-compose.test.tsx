@@ -262,7 +262,7 @@ describe('leaves the key where it is', () => {
     expect(caret()).toBe('a')
   })
 
-  it("a question's digits, and only those", async () => {
+  it('the keys a part of the page names, and only those', async () => {
     put('<div data-page-keys="1 2 3"></div>')
     await press('2')
     expect(caret()).toBeNull()

@@ -144,38 +144,6 @@ it('folds to one row, and opens by itself at the next question', async () => {
   expect(row.getAttribute('aria-expanded')).toBe('true')
 })
 
-it('names the digits it takes from the page, and none it leaves', async () => {
-  const taken = () =>
-    chat
-      .querySelector('[data-question-panel]')
-      ?.getAttribute('data-page-keys') ?? null
-  const [one, two] = prompt().questions
-  const [first] = two.options
-  const longer = {
-    ...two,
-    options: Array.from({ length: 11 }, (_, i) => ({
-      ...first,
-      label: `Way ${i}`,
-      value: `Way ${i}`,
-    })),
-  }
-  const asked = prompt({ questions: [one, longer, { ...two, options: [] }] })
-  await show(asked)
-  expect(taken()).toBe('1 2')
-  await show(asked, true)
-  expect(taken()).toBeNull()
-  await show(asked)
-  const row = chat.querySelector('[aria-expanded]') as HTMLElement
-  await act(async () => row.click())
-  expect(taken()).toBeNull()
-  index = 1
-  await show(asked)
-  expect(taken()).toBe('1 2 3 4 5 6 7 8 9')
-  index = 2
-  await show(asked)
-  expect(taken()).toBeNull()
-})
-
 it('has an X only where the question can be dismissed', async () => {
   await show(prompt({ dismissible: false }))
   expect(button('Dismiss question')).toBeUndefined()
@@ -195,12 +163,12 @@ const key = (target: Element, init: KeyboardEventInit) =>
     )
   })
 
-it('says on the caps which keys pick, by where the caret is', async () => {
+it('says on the caps which keys pick, by where the focus is', async () => {
   vi.stubGlobal('navigator', { userAgent: 'Macintosh' })
   await show(prompt())
   const box = chat.querySelector<HTMLElement>('footer div') as HTMLElement
   const cap = () => chat.querySelector('kbd')?.textContent
-  expect(cap()).toBe('1')
+  expect(cap()).toBeUndefined()
   await act(async () => box.focus())
   expect(cap()).toBe('⌥1')
   await key(box, { key: '1', code: 'Digit1' })
@@ -208,19 +176,42 @@ it('says on the caps which keys pick, by where the caret is', async () => {
   await key(box, { key: '¡', code: 'Digit1', altKey: true })
   expect(button('Incremental').getAttribute('aria-pressed')).toBe('true')
   await act(async () => box.blur())
+  expect(cap()).toBeUndefined()
+  await act(async () => button('Incremental').focus())
   expect(cap()).toBe('1')
+  await show(prompt(), true)
+  expect(cap()).toBeUndefined()
 })
 
-it('leaves the focus where it is when a digit picks', async () => {
+it('picks with a digit while the focus is in the question', async () => {
   await show(prompt())
-  const elsewhere = document.createElement('button')
-  chat.append(elsewhere)
-  elsewhere.focus()
-  await key(elsewhere, { key: '1', code: 'Digit1' })
+  button('Dismiss question').focus()
+  await key(button('Dismiss question'), { key: '1', code: 'Digit1' })
   await later()
   expect(chat.textContent).toContain('Choose for question 2')
-  expect(document.activeElement).toBe(elsewhere)
 })
+
+// Prevents: a message somebody begins as the question comes up answers it.
+it.each([
+  ['1', 'Digit1', 49],
+  ['Enter', 'Enter', 13],
+  [' ', 'Space', 32],
+])(
+  'leaves %j alone with the caret nowhere, or in the box',
+  async (...typed) => {
+    const [name, code, keyCode] = typed
+    await show(prompt())
+    const box = chat.querySelector<HTMLElement>('footer div') as HTMLElement
+    for (const target of [document.body, box]) {
+      target.focus()
+      await key(target, { key: name, code, keyCode })
+      await later()
+    }
+    expect(button('Incremental').getAttribute('aria-pressed')).toBe('false')
+    expect(onAdvance).not.toHaveBeenCalled()
+    expect(chat.textContent).toContain('Choose for question 1')
+  },
+)
 
 it('shows the next question from its top', async () => {
   await show(prompt())

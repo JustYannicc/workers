@@ -178,9 +178,9 @@
 - **A chat whose agent goes on beside its question reads as working.** A card with
   `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A question from the agent takes the composer's place.** It sits on top of the message box, so
-  it can't scroll away. Pick an option (number keys work, on a Mac with Option while you type) and
-  the next question follows; the last one sends. What you type in the box answers the question on
-  screen instead. The X closes a question without an answer, and the row folds away. A message you
+  it can't scroll away. Pick an option (the number keys work with the focus in the question, on a
+  Mac with Option while you type) and the next question follows; the last one sends. What you type
+  in the box answers the question on screen instead. The X closes a question without an answer, and the row folds away. A message you
   were writing is set aside and comes back afterwards, with anything you typed as an answer and
   didn't send. While iii's own agent waits for an answer, no message goes out by itself: it would be
   taken for one. A question that arrives while you type waits until you pause or press send; if you
