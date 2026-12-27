@@ -30,7 +30,12 @@ import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/attachments/store', async (original) => ({
   ...(await original<typeof import('@/lib/attachments/store')>()),
-  uploadAttachments: vi.fn(),
+  // As the real one: an answer always, also when the store took nothing.
+  uploadAttachments: vi.fn(async () => ({
+    blocks: [],
+    uploaded: [],
+    failures: [],
+  })),
 }))
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
