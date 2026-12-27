@@ -37,7 +37,7 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
-import { useConversationsCtx } from '@/lib/conversations-context'
+import { useDrawnConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   bindingsFor,
@@ -186,7 +186,7 @@ export function PaletteHost({
     active,
     backend,
     presentProviders,
-  } = useConversationsCtx()
+  } = useDrawnConversationsCtx()
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()

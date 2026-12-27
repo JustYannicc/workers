@@ -28,6 +28,7 @@ import {
   isHarnessAvailable,
   useHarnessStatus,
 } from '@/hooks/use-harness-status'
+import { useHeldWhileHidden } from '@/hooks/use-held-while-hidden'
 import { isMemoryAvailable, useMemoryStatus } from '@/hooks/use-memory-status'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
@@ -141,6 +142,10 @@ interface ConversationsContextValue extends ConversationsApi {
 const ConversationsContext = createContext<ConversationsContextValue | null>(
   null,
 )
+
+/** The same, a few seconds behind in a window nobody sees. */
+const DrawnConversationsContext =
+  createContext<ConversationsContextValue | null>(null)
 
 export interface InjectableUiRuntime {
   client: IiiClient
@@ -453,10 +458,13 @@ export function ConversationsProvider({
     kanbanAvailable,
     openConversationInPanel,
   }
+  const drawn = useHeldWhileHidden(value)
 
   return (
     <ConversationsContext.Provider value={value}>
-      {children}
+      <DrawnConversationsContext.Provider value={drawn}>
+        {children}
+      </DrawnConversationsContext.Provider>
     </ConversationsContext.Provider>
   )
 }
@@ -466,6 +474,22 @@ export function useConversationsCtx(): ConversationsContextValue {
   if (!ctx) {
     throw new Error(
       'useConversationsCtx must be used inside <ConversationsProvider>',
+    )
+  }
+  return ctx
+}
+
+/**
+ * For what only draws the conversations: every event of any chat makes a new
+ * value, and in a hidden window this one passes it on every few seconds
+ * (`useHeldWhileHidden`). Whatever acts on them, as a chat does on its
+ * approvals and its queue, needs `useConversationsCtx`.
+ */
+export function useDrawnConversationsCtx(): ConversationsContextValue {
+  const ctx = useContext(DrawnConversationsContext)
+  if (!ctx) {
+    throw new Error(
+      'useDrawnConversationsCtx must be used inside <ConversationsProvider>',
     )
   }
   return ctx

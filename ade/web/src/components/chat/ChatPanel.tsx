@@ -17,6 +17,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
+import { DrawnWhileSeen } from '@/hooks/use-held-while-hidden'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   useConversationsWithWaiting,
@@ -745,38 +746,41 @@ export function ChatPanel({
               </IconButton>
             }
           >
-            <ConversationSidebar
-              conversations={listedConversations}
-              finishedUnseen={finishedUnseen}
-              activeId={displayedId ?? null}
-              narrow={narrow}
-              toggleGutter={!narrow}
-              onCreate={openNewChat}
-              onClose={
-                narrow && !pinned && displayedConversation
-                  ? () => setNarrowView('chat')
-                  : undefined
-              }
-              onAddProject={() => setAddProjectOpen(true)}
-              onCreateInProject={handleProjectAdded}
-              onImport={() => setImportOpen(true)}
-              onSelect={handleSelect}
-              onRename={rename}
-              onRemove={requestRemoval}
-              chatProjects={
-                chatProjects.available && chatProjects.loaded
-                  ? chatProjects.projects
-                  : undefined
-              }
-              defaultFolder={defaultFolder}
-              onSaveDetails={saveDetails}
-              onMoveToProject={moveToProject}
-              agentSwitch={agentSwitch}
-              onNewProject={() => requestProjectDialog({ mode: 'new' })}
-              onEditProject={(projectId) =>
-                requestProjectDialog({ mode: 'edit', projectId })
-              }
-            />
+            {/* Draws the list; what the chat does with it is outside. */}
+            <DrawnWhileSeen>
+              <ConversationSidebar
+                conversations={listedConversations}
+                finishedUnseen={finishedUnseen}
+                activeId={displayedId ?? null}
+                narrow={narrow}
+                toggleGutter={!narrow}
+                onCreate={openNewChat}
+                onClose={
+                  narrow && !pinned && displayedConversation
+                    ? () => setNarrowView('chat')
+                    : undefined
+                }
+                onAddProject={() => setAddProjectOpen(true)}
+                onCreateInProject={handleProjectAdded}
+                onImport={() => setImportOpen(true)}
+                onSelect={handleSelect}
+                onRename={rename}
+                onRemove={requestRemoval}
+                chatProjects={
+                  chatProjects.available && chatProjects.loaded
+                    ? chatProjects.projects
+                    : undefined
+                }
+                defaultFolder={defaultFolder}
+                onSaveDetails={saveDetails}
+                onMoveToProject={moveToProject}
+                agentSwitch={agentSwitch}
+                onNewProject={() => requestProjectDialog({ mode: 'new' })}
+                onEditProject={(projectId) =>
+                  requestProjectDialog({ mode: 'edit', projectId })
+                }
+              />
+            </DrawnWhileSeen>
           </PageSidebar>
         ) : null}
 

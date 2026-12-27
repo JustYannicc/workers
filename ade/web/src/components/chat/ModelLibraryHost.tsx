@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useConversationsCtx } from '@/lib/conversations-context'
+import { useDrawnConversationsCtx } from '@/lib/conversations-context'
 import {
   type ModelLibraryRequest,
   onModelLibraryRequest,
@@ -23,7 +23,7 @@ import { type LibraryView, ModelLibraryDialog } from './ModelLibraryDialog'
  * picker edits, opened on the page the request names.
  */
 export function ModelLibraryHost() {
-  const { modelOptions, presentProviders } = useConversationsCtx()
+  const { modelOptions, presentProviders } = useDrawnConversationsCtx()
   const [request, setRequest] = useState<ModelLibraryRequest | null>(null)
   useEffect(() => onModelLibraryRequest(setRequest), [])
 
