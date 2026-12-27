@@ -17,6 +17,8 @@ export interface PermissionNote {
   description: string
   /** Nothing is asked here. */
   asksNothing: boolean
+  /** Asks before anything changes, as iii's Manual does. */
+  asksFirst?: boolean
   /** Where a click leads: to what decides here. */
   opens: { settings: string[] } | { project: string } | { workers: true }
 }
@@ -24,10 +26,14 @@ export interface PermissionNote {
 const DECIDES = 'Claude Code decides itself what it asks.'
 
 /** Claude Code's permission modes, as its settings name them. */
-const CLAUDE_MODES: Record<string, { label: string; description: string }> = {
+const CLAUDE_MODES: Record<
+  string,
+  { label: string; description: string; asksFirst?: boolean }
+> = {
   default: {
     label: 'Claude Code asks',
     description: 'Claude Code asks before it edits files or runs commands.',
+    asksFirst: true,
   },
   acceptEdits: {
     label: 'Accepts edits',
@@ -42,6 +48,7 @@ const CLAUDE_MODES: Record<string, { label: string; description: string }> = {
     label: 'Plans first',
     description:
       'Claude Code starts with a plan. Once you accept it, it goes on and may change files.',
+    asksFirst: true,
   },
   dontAsk: {
     label: 'Allowed only',
@@ -107,6 +114,7 @@ export function claudeCodePermissions(
     label: known?.label ?? 'Claude Code decides',
     description: `${NOT_III} ${known?.description ?? DECIDES}`,
     asksNothing: false,
+    asksFirst: known?.asksFirst,
     opens,
   }
 }
