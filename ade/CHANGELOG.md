@@ -20,6 +20,13 @@
 
 ### Added
 
+- **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
+  assigned to you, on every connected service, in one list: grouped, searchable, in the order you
+  choose, with one word for what holds a pull request up. A service that can't be read says why above
+  the list and keeps its last rows. A row opens on its service. The pages show whatever a worker
+  offers as `<worker>::items::list`; without such a worker they say so. Filters come from a menu or
+  are typed (`label:bug author:me -label:later`), and a set of them can be saved under a name, the
+  same in every browser. What a service can't filter by is grey and says so.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
