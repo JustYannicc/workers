@@ -114,6 +114,7 @@ import {
   composerNames,
   ReplyHarnessContext,
 } from './reply-harness'
+import { TimelineActivityTrail } from './TimelineActivityTrail'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -2860,6 +2861,9 @@ function FunctionCallGroup({
         tabIndex={canCollapse ? undefined : -1}
         className="chat-tool-group__head"
       >
+        <TimelineActivityTrail
+          kind={observedOnly ? 'observer-fired' : 'function'}
+        />
         <span className="chat-tool-group__label">
           <span className="chat-call-disclosure-label">
             <span data-active={live} aria-hidden={!live}>
