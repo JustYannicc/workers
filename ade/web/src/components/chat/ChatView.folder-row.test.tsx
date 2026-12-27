@@ -171,15 +171,15 @@ const button = () =>
 // The classic composer has a button for the two, the new one its options.
 const popup = () =>
   document.querySelector<HTMLElement>(
-    '[role="dialog"]:is([aria-label="Folder and branch"], [aria-label="Chat options"])',
+    '[role="dialog"]:is([aria-label="Folder and branch"], [aria-label="Files and chat options"])',
   )
 /** In the options the folder is one of the choices. */
 const folderEntry = () =>
   [...(popup()?.querySelectorAll('button') ?? [])].find((row) =>
-    row.textContent?.startsWith('Working directory'),
+    row.textContent?.startsWith('Folder'),
   )
 const optionsButton = () =>
-  host.querySelector<HTMLElement>('button[aria-label="Chat options"]')
+  host.querySelector<HTMLElement>('button[aria-label="Files and chat options"]')
 const openPopup = async () => {
   await act(async () => (button() ?? optionsButton())?.click())
   await settle()
@@ -637,7 +637,7 @@ describe('once the row is gone, with the Project section hidden', () => {
     )
     await settle()
     const sheet = document.querySelector('[role="dialog"]')
-    expect(sheet?.textContent).toContain('Working directory')
+    expect(sheet?.textContent).toContain('Folder')
     expect(sheet?.querySelector('[data-branch]')).not.toBeNull()
     // Another page of it, or closed: a control that is making a worktree stays.
     const press = async (what: string) => {
@@ -648,7 +648,7 @@ describe('once the row is gone, with the Project section hidden', () => {
       )
       await settle()
     }
-    await press('Working directory')
+    await press('Folder')
     expect(
       sheet?.querySelector('[aria-label="Back to chat settings"]'),
     ).not.toBeNull()

@@ -271,6 +271,8 @@ interface ComposerProps {
   catalogLoading?: boolean
   /** Increment to open the visible model picker from an external CTA. */
   modelPickerOpenRequest?: number
+  /** Goes up to open what is behind "+": the palette's "Chat options". */
+  settingsRequest?: number
   /** What the picker then searches for (`/model opus`). */
   modelPickerOpenQuery?: string
   /** The model can't be changed now: a switch or the first read is under way. */
@@ -629,6 +631,7 @@ export function Composer({
   modelOptions,
   catalogLoading,
   modelPickerOpenRequest,
+  settingsRequest,
   modelPickerOpenQuery,
   modelLocked,
   lockedModel,
@@ -737,6 +740,12 @@ export function Composer({
     setSettingsPage(page)
     setSettingsOpen(true)
   }, [])
+  const handledSettingsRequest = useRef(settingsRequest)
+  useEffect(() => {
+    if (handledSettingsRequest.current === settingsRequest) return
+    handledSettingsRequest.current = settingsRequest
+    openSettings('settings')
+  }, [settingsRequest, openSettings])
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
   const workingDirShown = Boolean(

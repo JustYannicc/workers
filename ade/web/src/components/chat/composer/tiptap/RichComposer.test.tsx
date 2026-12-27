@@ -711,6 +711,6 @@ it('a phone asked for the folder opens its settings, not the permissions', async
   )
   await render({ ...folder, folderRequest: { seq: 1, part: 'folder' } })
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    'Working directory',
+    'Folder',
   )
 })

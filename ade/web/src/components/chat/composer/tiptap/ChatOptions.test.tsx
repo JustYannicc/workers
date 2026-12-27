@@ -185,11 +185,11 @@ const click = async (target: Element | null | undefined) => {
   await act(async () => (target as HTMLElement).click())
   await settle()
 }
-const openMenu = () => click(button('Chat options'))
+const openMenu = () => click(button('Files and chat options'))
 // The agent's own popover is in the page as well, closed.
 const popup = () =>
   document.querySelector<HTMLElement>(
-    `[role="dialog"]${phone ? '' : '[aria-label="Chat options"]'}`,
+    `[role="dialog"]${phone ? '' : '[aria-label="Files and chat options"]'}`,
   )
 const rows = () =>
   [
@@ -274,7 +274,7 @@ it('the memory has a button only while a bank is set, for that choice', async ()
   await settle()
   expect(onMemory).toHaveBeenCalledExactlyOnceWith(null)
   expect(button('memory bank')).toBeNull()
-  expect(document.activeElement).toBe(button('Chat options'))
+  expect(document.activeElement).toBe(button('Files and chat options'))
 })
 
 describe("the agent's button", () => {
@@ -316,7 +316,7 @@ describe('each entry leads to its choice and back', () => {
   it.each([
     ['Agent', '[aria-label="Use Reviewer agent profile"]'],
     ['Memory', 'input[value="blog"]'],
-    ['Working directory', 'button[title="/work/other"]'],
+    ['Folder', 'button[title="/work/other"]'],
   ])('%s, and the focus is where it was', async (name, choice) => {
     await render(everything)
     await openMenu()
@@ -367,14 +367,14 @@ describe('each entry leads to its choice and back', () => {
     expect(names()).toEqual([
       'AgentDefault',
       'MemoryAuto',
-      'Working directoryrepo',
+      'Folderrepo',
     ])
     await act(async () => root.unmount())
     document.body.innerHTML = ''
     root = createRoot(document.body.appendChild(document.createElement('div')))
     phone = true
     await render(chat)
-    expect(button('Chat options')).toBeNull()
+    expect(button('Files and chat options')).toBeNull()
     await click(button('attach files, model and settings'))
     expect(names()).toEqual([
       'Attach files',
@@ -384,7 +384,7 @@ describe('each entry leads to its choice and back', () => {
       'AgentDefault',
       'MemoryAuto',
       'ModePlan',
-      'Working directoryrepo',
+      'Folderrepo',
     ])
   })
 })
@@ -393,9 +393,9 @@ it('leaves the folder to the row above and to an open Context pane', async () =>
   const folder = { showWorkingDir: true, workingDir: '/work/repo' }
   await render({ ...folder, folderRow: true, folderButton: true })
   await openMenu()
-  expect(row('Working directory')).toBeUndefined()
+  expect(row('Folder')).toBeUndefined()
   await render({ ...folder, folderRow: false, folderInPane: true })
-  expect(row('Working directory')).toBeUndefined()
+  expect(row('Folder')).toBeUndefined()
   // Closed, or with a side chat in it, the pane has it out of sight.
   await render({
     ...folder,
@@ -403,7 +403,7 @@ it('leaves the folder to the row above and to an open Context pane', async () =>
     folderInPane: true,
     folderButton: true,
   })
-  expect(row('Working directory')).toBeDefined()
+  expect(row('Folder')).toBeDefined()
 })
 
 it('what the agent works with is off, and says why', async () => {
@@ -433,10 +433,10 @@ it('opens when the palette asks, and goes with its last entry', async () => {
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
   expect(row('Memory')).toBeDefined()
   await render({ options: { menu: { shown: false, openRequest: 1 } } })
-  expect(button('Chat options')).toBeNull()
+  expect(button('Files and chat options')).toBeNull()
   // Back later, it isn't open by itself.
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
-  expect(button('Chat options')).not.toBeNull()
+  expect(button('Files and chat options')).not.toBeNull()
   expect(popup()).toBeNull()
 })
 
@@ -472,12 +472,12 @@ it("keeps a worker's control that is at work, whatever takes the folder off the 
     folderButton: false,
     options: { menu: { shown: false } },
   })
-  expect(button('Chat options')?.className).toContain('hidden')
+  expect(button('Files and chat options')?.className).toContain('hidden')
   expect(rows()).toEqual([])
   // Or something else is left in it.
   await render({ ...chat, folderButton: false, showMemoryBank: true })
   await openMenu()
-  expect(row('Working directory')).toBeUndefined()
+  expect(row('Folder')).toBeUndefined()
   expect(row('Memory')).toBeDefined()
   // What is only kept takes no part in the arrows' round.
   await act(async () => row('Memory')?.focus())
@@ -544,7 +544,7 @@ describe('opened for one choice', () => {
     await act(async () => row('Memory')?.focus())
     await key('ArrowDown')
     await render({ ...chat, ...again })
-    expect(document.activeElement).toBe(row('Working directory'))
+    expect(document.activeElement).toBe(row('Folder'))
   })
 
   // Prevents: arrows that do nothing after Back from the palette's page.
@@ -599,7 +599,7 @@ describe('opened for one choice', () => {
     expect(row('Memory')).toBeUndefined()
     await key('Escape')
     await settle()
-    expect(button('Chat options')?.ariaExpanded).toBe('false')
+    expect(button('Files and chat options')?.ariaExpanded).toBe('false')
     await openMenu()
     expect(row('Memory')).toBeDefined()
   })
@@ -700,7 +700,7 @@ describe("a worker's control at its default", () => {
     await render(controls('other'))
     expect(inToolbar()).toBe(true)
     expect(picker()).toBe(before)
-    expect(button('Chat options')).toBeNull()
+    expect(button('Files and chat options')).toBeNull()
   })
 
   it('its row brings it back and opens it, and it stays in this chat', async () => {
@@ -763,7 +763,7 @@ describe("a worker's control at its default", () => {
   it('stays in view without a name for its row', async () => {
     await render(controls(undefined, { label: '' }))
     expect(inToolbar()).toBe(true)
-    expect(button('Chat options')).toBeNull()
+    expect(button('Files and chat options')).toBeNull()
   })
 
   it('leaves the menu when its worker goes', async () => {
@@ -772,7 +772,7 @@ describe("a worker's control at its default", () => {
       options: { menu: { shown: false } },
       composerControls: null,
     })
-    expect(button('Chat options')).toBeNull()
+    expect(button('Files and chat options')).toBeNull()
   })
 
   it('is in the sheet on a phone, as before', async () => {

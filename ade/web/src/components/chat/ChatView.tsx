@@ -5142,15 +5142,8 @@ export function ChatView({
     conversationsCtx !== null && !side && harnessControls.profiles
   const offersMemory =
     !side && realBackend && (conversationsCtx?.memoryAvailable ?? false)
-  // The new composer alone has "Chat options". On a desktop they list what has
-  // no button of its own there; a phone's sheet always has something.
-  const offersOptions =
-    composerChoice === 'rich' &&
-    !side &&
-    (phoneViewport ||
-      offersAgent ||
-      offersMemory ||
-      (offersFolder && !folderRow && folderButton))
+  // Behind the message box's "+", in every chat somebody can write in.
+  const offersOptions = !side && !readOnly
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
@@ -5374,7 +5367,7 @@ export function ChatView({
               id: 'options',
               title: 'Chat options',
               enabled: () => !readOnly,
-              detail: "This chat's agent, memory and other choices",
+              detail: "Files, and this chat's agent, memory and other choices",
               keywords: ['settings', 'agent', 'memory', 'permissions', 'menu'],
               run: () => setChatOptionsRequest((n = 0) => n + 1),
             },

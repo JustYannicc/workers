@@ -254,7 +254,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   const { menu } = options
   const quiet = useQuietControls(chat.sessionId)
-  const menuShown = menu.shown || quiet.list.length > 0
+  // A desktop's "+" lists at least the files and the commands.
+  const menuShown = !state.blocked || menu.shown || quiet.list.length > 0
   const showQuietControl = (id: string) => {
     quiet.keep(id)
     // After the menu has given the focus back.
@@ -289,8 +290,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     held: state.hasContent || sendLocked || state.notice !== null,
   })
   const oneRow = phone && (chat.compact === true || folded)
-  // A desktop's "+" lists at least the files and the commands.
-  const listsMore = !state.blocked || menuShown || agentName !== null
+  const listsMore = menuShown || agentName !== null
 
   const { change } = state
   const sendRef = useRef(submit)
