@@ -4,16 +4,19 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
+import { setSavedCopyOn } from '@/lib/saved-copy/setting'
 import { openSavedCopy, type SavedCopy } from '@/lib/saved-copy/store'
 import type { Conversation } from '@/types/chat'
 
 const current = vi.hoisted(() => ({ copy: null as unknown }))
 vi.mock('@/lib/saved-copy/current', () => ({
-  currentSavedCopy: async () => current.copy,
+  savedCopyToShow: async () => current.copy,
   writeSavedCopy: async (write: (copy: SavedCopy) => Promise<void>) => {
-    if (current.copy) await write((await current.copy) as SavedCopy)
+    if (!current.copy) return false
+    await write((await current.copy) as SavedCopy)
+    return true
   },
-  savedCopyMayHaveChanged: () => {},
+  watchSavedCopy: () => {},
   tidySavedCopy: () => {},
   forgetSavedChats: () => {},
 }))
@@ -53,7 +56,11 @@ const chat = (id: string, extra: Partial<Conversation> = {}) =>
     ...extra,
   }) as unknown as Conversation
 
-const base = { enabled: true, connected: true, failed: false }
+const base = {
+  enabled: true,
+  connectionState: 'connected' as const,
+  failed: false,
+}
 const loading = { ...base, loading: true }
 const answered = { ...base, loading: false }
 const failed = { ...answered, failed: true }
@@ -151,6 +158,48 @@ it('saves right after the answer, and goes on while a reply streams', async () =
     await settle(100)
   }
   expect((await copy.readList())?.value).toHaveLength(2)
+})
+
+it('goes as soon as the address says that it is another project now', async () => {
+  await save([chat('a')])
+  const { result, show } = mount()
+  await show(loading)
+  await settle()
+  expect(result.current?.conversations).toHaveLength(1)
+
+  // The engine has said nothing yet.
+  current.copy = null
+  await show({ ...loading, connectionState: 'reconnecting' })
+  await settle()
+  expect(result.current).toBeNull()
+})
+
+it('comes back when it is turned off and on again, without a change', async () => {
+  const { result, show } = mount()
+  await save([chat('a')])
+  await show(loading)
+  await settle()
+  expect(result.current).not.toBeNull()
+  await act(() => setSavedCopyOn(false))
+  expect(result.current).toBeNull()
+
+  const conversations = [chat('a')]
+  await show({ ...answered, conversations })
+  await act(() => setSavedCopyOn(true))
+  await settle(3_000)
+  expect((await copy.readList())?.value).toHaveLength(1)
+})
+
+it('is saved later when it could not be saved at once', async () => {
+  const { show } = mount()
+  current.copy = null
+  await show(loading)
+  await show({ ...answered, conversations: [chat('a')] })
+  await settle(3_000)
+  current.copy = copy
+  await show({ ...answered, conversations: [chat('a')] })
+  await settle(3_000)
+  expect((await copy.readList())?.value).toHaveLength(1)
 })
 
 it('is not there without a copy', async () => {

@@ -639,6 +639,18 @@ export function ChatPanel({
     conversations,
     observerWaiting,
   )
+  // Under the last visit's rows: what was started since, less what is gone.
+  const sidebarConversations = useMemo(() => {
+    if (!savedList) return listedConversations
+    const since = listedConversations.filter((each) => !each.draft)
+    const known = new Set(since.map((each) => each.id))
+    return [
+      ...since,
+      ...savedList.conversations.filter(
+        ({ id }) => !known.has(id) && !missingConversationIds.has(id),
+      ),
+    ]
+  }, [savedList, listedConversations, missingConversationIds])
   // A reply that landed while the reader was elsewhere stays marked until
   // they open the chat (the list's green check).
   const onScreen = useMemo(
@@ -749,7 +761,7 @@ export function ChatPanel({
             }
           >
             <ConversationSidebar
-              conversations={savedList?.conversations ?? listedConversations}
+              conversations={sidebarConversations}
               savedAt={savedList?.savedAt}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}

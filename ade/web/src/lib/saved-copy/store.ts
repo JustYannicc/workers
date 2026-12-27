@@ -23,11 +23,8 @@ const VALUES = 'values'
 const ENGINE_KEY = 'engine'
 
 export const SAVED_COPY_LIMITS = {
-  /** The chat list aside. */
-  chats: 10,
-  /** One value, as JSON. */
-  valueLength: 256 * 1024,
-  totalLength: 4 * 1024 * 1024,
+  /** The list, as JSON. */
+  length: 256 * 1024,
   ageMs: 30 * 24 * 60 * 60_000,
   /** Ids of deleted chats that are remembered. */
   deleted: 500,
@@ -36,7 +33,6 @@ export const SAVED_COPY_LIMITS = {
 interface IndexRecord {
   key: string
   savedAt: number
-  length: number
 }
 
 export interface Saved<T> {
@@ -46,10 +42,8 @@ export interface Saved<T> {
 
 export interface SavedCopy {
   readList<T extends SavedRow>(): Promise<Saved<T[]> | null>
-  readChat<T>(sessionId: string): Promise<Saved<T> | null>
   /** `value` as of `savedAt`; an older one never replaces a newer one. */
   writeList(rows: readonly SavedRow[], savedAt: number): Promise<void>
-  writeChat(sessionId: string, value: unknown, savedAt: number): Promise<void>
   /** Chats the engine no longer has: gone now, and not to be written again. */
   deleteChats(sessionIds: readonly string[], at: number): Promise<void>
 }
@@ -59,9 +53,7 @@ export interface SavedRow {
 }
 
 const LIST_KEY = 'list'
-const CHAT = 'chat:'
 const DELETED = 'deleted:'
-const chatKey = (sessionId: string) => `${CHAT}${sessionId}`
 const deletedKey = (sessionId: string) => `${DELETED}${sessionId}`
 
 function openDatabase(
@@ -157,66 +149,41 @@ export function openSavedCopy(
     stores.values.put(engine, ENGINE_KEY)
   }
 
-  const read = <T>(key: string) =>
-    run<Saved<T> | null>('readonly', null, async (stores) => {
-      if (!(await own(stores))) return null
-      const [record, value] = await Promise.all([
-        answer<IndexRecord | undefined>(stores.index.get(key)),
-        answer<T | undefined>(stores.values.get(key)),
-      ])
-      if (!record || value === undefined) return null
-      if (!current(record)) return null
-      return { value, savedAt: record.savedAt }
-    })
-
-  /** `value` sees what is there, and gives nothing to save nothing. */
-  const write = (
-    key: string,
-    savedAt: number,
-    value: (records: readonly IndexRecord[]) => unknown,
-  ) =>
-    run('readwrite', undefined, async (stores) => {
-      await claim(stores)
-      const records: IndexRecord[] = await answer(stores.index.getAll())
-      const before = records.find((record) => record.key === key)
-      if (before && current(before) && before.savedAt > savedAt) return
-      const next = value(records)
-      if (next === undefined) return
-      const length = JSON.stringify(next).length
-      const others = records.filter((record) => record.key !== key)
-      const record: IndexRecord = { key, savedAt, length }
-      // Too long to keep: better none than one that is out of date.
-      const keep = withinLimits(
-        length > SAVED_COPY_LIMITS.valueLength ? others : [...others, record],
-      )
-      if (keep.has(key)) {
-        stores.values.put(next, key)
-        stores.index.put(record)
-      }
-      for (const { key: old } of records) {
-        if (keep.has(old)) continue
-        stores.values.delete(old)
-        stores.index.delete(old)
-      }
-    })
-
   return {
-    readList: () => read(LIST_KEY),
-    readChat: (sessionId) => read(chatKey(sessionId)),
-    writeList: (rows, savedAt) =>
-      write(LIST_KEY, savedAt, (records) => {
-        const there = new Set(records.map((record) => record.key))
-        return rows.filter((row) => !there.has(deletedKey(row.session_id)))
+    readList: <T extends SavedRow>() =>
+      run<Saved<T[]> | null>('readonly', null, async (stores) => {
+        if (!(await own(stores))) return null
+        const [record, value] = await Promise.all([
+          answer<IndexRecord | undefined>(stores.index.get(LIST_KEY)),
+          answer<T[] | undefined>(stores.values.get(LIST_KEY)),
+        ])
+        if (!record || !value || !current(record)) return null
+        return { value, savedAt: record.savedAt }
       }),
-    writeChat: (sessionId, value, savedAt) =>
-      write(chatKey(sessionId), savedAt, (records) =>
-        records.some((record) => record.key === deletedKey(sessionId))
-          ? undefined
-          : value,
-      ),
-    deleteChats: (sessionIds, at) =>
+    writeList: (rows, savedAt) =>
       run('readwrite', undefined, async (stores) => {
         await claim(stores)
+        const records: IndexRecord[] = await answer(stores.index.getAll())
+        const before = records.find((record) => record.key === LIST_KEY)
+        if (before && current(before) && before.savedAt > savedAt) return
+        const gone = remembered(records)
+        for (const { key } of records) {
+          if (key !== LIST_KEY && !gone.has(key)) stores.index.delete(key)
+        }
+        const kept = rows.filter((row) => !gone.has(deletedKey(row.session_id)))
+        // Too long to keep: better none than one that is out of date.
+        if (JSON.stringify(kept).length > SAVED_COPY_LIMITS.length) {
+          stores.values.delete(LIST_KEY)
+          stores.index.delete(LIST_KEY)
+          return
+        }
+        stores.values.put(kept, LIST_KEY)
+        stores.index.put({ key: LIST_KEY, savedAt } satisfies IndexRecord)
+      }),
+    deleteChats: (sessionIds, at) =>
+      run('readwrite', undefined, async (stores) => {
+        // Nothing is saved: nothing to take out, and nothing to say whose it is.
+        if (!(await answer(stores.values.get(ENGINE_KEY)))) return
         const gone = new Set(sessionIds)
         const rows = await answer<SavedRow[] | undefined>(
           stores.values.get(LIST_KEY),
@@ -227,12 +194,9 @@ export function openSavedCopy(
             LIST_KEY,
           )
         for (const sessionId of gone) {
-          stores.values.delete(chatKey(sessionId))
-          stores.index.delete(chatKey(sessionId))
           stores.index.put({
             key: deletedKey(sessionId),
             savedAt: at,
-            length: 0,
           } satisfies IndexRecord)
         }
       }),
@@ -245,31 +209,15 @@ function current({ savedAt }: IndexRecord): boolean {
   return age >= 0 && age <= SAVED_COPY_LIMITS.ageMs
 }
 
-/** The keys that stay: the chat list first, then the newest, up to each limit. */
-function withinLimits(records: readonly IndexRecord[]): ReadonlySet<string> {
-  const keep = new Set<string>()
-  let chats = 0
-  let deleted = 0
-  let total = 0
-  const first = (record: IndexRecord) => (record.key === LIST_KEY ? 0 : 1)
-  for (const record of [...records].sort(
-    (a, b) => first(a) - first(b) || b.savedAt - a.savedAt,
-  )) {
-    if (!current(record)) continue
-    if (record.key.startsWith(DELETED)) {
-      if (deleted >= SAVED_COPY_LIMITS.deleted) continue
-      deleted += 1
-    } else {
-      if (record.key.startsWith(CHAT)) {
-        if (chats >= SAVED_COPY_LIMITS.chats) continue
-        chats += 1
-      }
-      if (total + record.length > SAVED_COPY_LIMITS.totalLength) continue
-      total += record.length
-    }
-    keep.add(record.key)
-  }
-  return keep
+/** The marks of deleted chats that stay: the newest, up to the limit. */
+function remembered(records: readonly IndexRecord[]): ReadonlySet<string> {
+  return new Set(
+    records
+      .filter((record) => record.key !== LIST_KEY && current(record))
+      .sort((a, b) => b.savedAt - a.savedAt)
+      .slice(0, SAVED_COPY_LIMITS.deleted)
+      .map((record) => record.key),
+  )
 }
 
 /** Delete everything that was saved: the switch is off, or nobody is signed in. */

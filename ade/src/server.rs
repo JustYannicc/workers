@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -135,8 +136,8 @@ pub fn router(state: AppState) -> Router {
         .route("/icons/{*path}", get(assets::icon_handler))
         .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
-        .route("/copy-id", get(copy_id_handler))
         .route("/ws", get(proxy::ws_proxy))
+        .route("/ws/copy-id", get(copy_id_handler))
         // The doubled `/ws`: the browser SDK appends `/ws/channels/<id>` to
         // its socket address, which is `<origin>/ws`.
         .route("/ws/ws/channels/{channel_id}", get(proxy::channel_proxy));
@@ -205,6 +206,28 @@ async fn not_found() -> (StatusCode, &'static str) {
     (StatusCode::NOT_FOUND, "not found")
 }
 
+/// `GET /ws/copy-id`: whose chats this browser may show from its own copy, as
+/// one text message (empty: nobody's), then the end.
+///
+/// A socket and not a request, because it is always a new connection. After
+/// another project took over the address, a browser goes on using a connection
+/// to the old one for its requests, and would get the old one's answer.
+/// A page of another site can open a socket too, hence the `Origin` check.
+async fn copy_id_handler(
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> Response {
+    if !crate::origin::socket_admitted(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin WebSocket denied").into_response();
+    }
+    ws.on_upgrade(move |mut socket| async move {
+        let id = state.copy_id.as_deref().unwrap_or_default();
+        let _ = socket.send(Message::Text(id.into())).await;
+        let _ = socket.send(Message::Close(None)).await;
+    })
+}
+
 /// `GET /runtime` — connection settings that cannot be baked into the SPA.
 /// A browser has no process environment, so it needs the ADE worker to
 /// tell it which namespace its proxied engine connection must join, which
@@ -213,14 +236,6 @@ async fn not_found() -> (StatusCode, &'static str) {
 /// project's when the project joined another project's daemon), this
 /// worker's compose file (where installs from the page belong), and
 /// whether telemetry may run (see [`crate::telemetry`]).
-/// `GET /copy-id`: whose chats this browser may show from its own copy.
-/// Apart from `/runtime`, which waits for the engine: the page asks before the
-/// engine answers, and again after every reconnect.
-async fn copy_id_handler(State(state): State<AppState>) -> Response {
-    let body = Json(serde_json::json!({ "id": state.copy_id.as_deref() }));
-    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
-}
-
 async fn runtime_handler(State(state): State<AppState>) -> Response {
     let mut response = Json(serde_json::json!({
         "namespace": state.namespace,
@@ -827,20 +842,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn copy_id_says_whose_copy_a_browser_may_show() {
-        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None)
-            .with_copy_id(Some("garden".to_string()));
-        for (state, id) in [
-            (state.clone(), serde_json::json!("garden")),
-            (state.with_copy_id(None), serde_json::Value::Null),
-        ] {
-            let response = get_response(router(state), "/copy-id", &[]).await;
-            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(value["id"], id);
+    async fn the_copy_id_socket_answers_its_own_page_alone() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        for id in [Some("garden".to_string()), None] {
+            let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None)
+                .with_copy_id(id.clone());
+            let (_stop, stopped) = oneshot::channel();
+            let (bound, address) = oneshot::channel();
+            tokio::spawn(serve(0, state, stopped, Some(bound)));
+            let port = address.await.unwrap().port();
+            let ask = |origin: String| async move {
+                let url = format!("ws://127.0.0.1:{port}/ws/copy-id");
+                let mut request = url.into_client_request().unwrap();
+                let origin = HeaderValue::from_str(&origin).unwrap();
+                request.headers_mut().insert(header::ORIGIN, origin);
+                tokio_tungstenite::connect_async(request).await
+            };
+            let (mut socket, _) = ask(format!("http://127.0.0.1:{port}")).await.unwrap();
+            let said = socket.next().await.unwrap().unwrap();
+            assert_eq!(said.to_text().unwrap(), id.unwrap_or_default());
+            assert!(ask("https://elsewhere.example".to_string()).await.is_err());
         }
     }
 

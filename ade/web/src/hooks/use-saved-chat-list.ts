@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import type { IIIConnectionState } from '@/lib/iii-client'
 import {
-  currentSavedCopy,
-  savedCopyMayHaveChanged,
+  savedCopyToShow,
   tidySavedCopy,
+  watchSavedCopy,
   writeSavedCopy,
 } from '@/lib/saved-copy/current'
 import {
@@ -10,6 +11,7 @@ import {
   type SavedListRow,
   savedListRows,
 } from '@/lib/saved-copy/list'
+import { useSavedCopyOn } from '@/lib/saved-copy/setting'
 import type { Conversation } from '@/types/chat'
 import { conversationFromMeta } from './use-conversations'
 
@@ -32,19 +34,20 @@ export interface SavedChatList {
  */
 export function useSavedChatList({
   enabled,
-  connected,
+  connectionState,
   loading,
   failed,
   conversations,
 }: {
   /** On an engine with a session-manager. */
   enabled: boolean
-  connected: boolean
+  connectionState: IIIConnectionState
   loading: boolean
   /** The list could not be read: what is on screen is not the engine's list. */
   failed: boolean
   conversations: readonly Conversation[]
 }): SavedChatList | null {
+  const on = useSavedCopyOn()
   const [saved, setSaved] = useState<SavedChatList | null>(null)
   const [answeredOnce, setAnsweredOnce] = useState(false)
   // "Not loading" is an answer only after a question: without a
@@ -56,40 +59,47 @@ export function useSavedChatList({
   if (answered && !answeredOnce) setAnsweredOnce(true)
 
   useEffect(() => {
-    // Lost or back: read again who answers.
-    void connected
-    savedCopyMayHaveChanged()
-  }, [connected])
-  useEffect(() => tidySavedCopy(), [])
+    tidySavedCopy()
+    if (enabled) watchSavedCopy()
+  }, [enabled])
 
   const waiting = enabled && !answeredOnce
   useEffect(() => {
     if (!waiting) return
+    // Every change of the connection may be another project's doing: the copy
+    // stays only while the address still says that it is this one's.
+    void connectionState
     let active = true
-    currentSavedCopy()
+    savedCopyToShow()
       .then((copy) => copy?.readList<SavedListRow>())
       .then((list) => {
-        if (!active || !list) return
-        setSaved({
-          conversations: list.value.map((row) =>
-            conversationFromMeta(metaFromSavedRow(row)),
-          ),
-          savedAt: list.savedAt,
-        })
+        if (!active) return
+        setSaved(
+          list
+            ? {
+                conversations: list.value.map((row) =>
+                  conversationFromMeta(metaFromSavedRow(row)),
+                ),
+                savedAt: list.savedAt,
+              }
+            : null,
+        )
       })
       // Rows another version of this page wrote: as if there were none.
       .catch(() => {})
     return () => {
       active = false
     }
-  }, [waiting])
+  }, [waiting, connectionState])
 
   const latest = useRef(conversations)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSave = useRef({ at: Number.NEGATIVE_INFINITY, rows: '' })
   useEffect(() => {
     latest.current = conversations
-    if (!answered || timer.current) return
+    // Turned off, the copy is gone: the same rows are news again after that.
+    if (!on) lastSave.current.rows = ''
+    if (!on || !answered || timer.current) return
     const since = Date.now() - lastSave.current.at
     const wait = since >= 0 ? Math.max(0, SAVE_EVERY_MS - since) : 0
     timer.current = setTimeout(() => {
@@ -97,11 +107,13 @@ export function useSavedChatList({
       const rows = savedListRows(latest.current)
       const text = JSON.stringify(rows)
       const now = Date.now()
-      const unchanged = text === lastSave.current.rows
-      lastSave.current = { at: now, rows: text }
-      if (!unchanged) void writeSavedCopy((copy) => copy.writeList(rows, now))
+      lastSave.current.at = now
+      if (text === lastSave.current.rows) return
+      void writeSavedCopy((copy) => copy.writeList(rows, now)).then((done) => {
+        if (done) lastSave.current.rows = text
+      })
     }, wait)
-  }, [answered, conversations])
+  }, [on, answered, conversations])
   useEffect(() => {
     // An answer that is taken back was somebody's who is gone.
     if (answered || !timer.current) return
@@ -111,9 +123,10 @@ export function useSavedChatList({
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current)
+      timer.current = null
     },
     [],
   )
 
-  return waiting && (loading || failed) ? saved : null
+  return on && waiting && (loading || failed) ? saved : null
 }

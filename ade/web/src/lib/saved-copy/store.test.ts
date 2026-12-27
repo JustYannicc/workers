@@ -21,32 +21,24 @@ describe('the saved copy', () => {
     const { factory } = memoryIndexedDb()
     const copy = openSavedCopy('garden', factory)
     await copy.writeList([row('a'), row('b')], NOW - 5)
-    await copy.writeChat('a', { messages: ['Hello'] }, NOW - 4)
 
     const next = openSavedCopy('garden', factory)
     expect(await next.readList()).toEqual({
       value: [row('a'), row('b')],
       savedAt: NOW - 5,
     })
-    expect(await next.readChat('a')).toEqual({
-      value: { messages: ['Hello'] },
-      savedAt: NOW - 4,
-    })
-    expect(await next.readChat('b')).toBeNull()
   })
 
   it('shows nothing of another engine, and drops it at the first write', async () => {
     const memory = memoryIndexedDb()
     const old = openSavedCopy('garden', memory.factory)
     await old.writeList([row('a')], NOW)
-    await old.writeChat('a', { messages: ['Hello'] }, NOW)
 
     const other = openSavedCopy('kitchen', memory.factory)
     expect(await other.readList()).toBeNull()
-    expect(await other.readChat('a')).toBeNull()
 
     await other.writeList([row('z')], NOW)
-    expect(JSON.stringify(memory.dump())).not.toContain('Hello')
+    expect(JSON.stringify(memory.dump())).not.toContain('"a"')
     expect(await openSavedCopy('garden', memory.factory).readList()).toBeNull()
   })
 
@@ -55,15 +47,11 @@ describe('the saved copy', () => {
     const here = openSavedCopy('garden', factory)
     const otherTab = openSavedCopy('garden', factory)
     await here.writeList([row('a'), row('b')], NOW - 9)
-    await here.writeChat('a', { messages: ['Hello'] }, NOW - 9)
 
     await here.deleteChats(['a'], NOW - 5)
     expect(ids(await otherTab.readList())).toEqual(['b'])
-    expect(await otherTab.readChat('a')).toBeNull()
 
-    await otherTab.writeChat('a', { messages: ['Hello again'] }, NOW)
     await otherTab.writeList([row('a'), row('b')], NOW)
-    expect(await here.readChat('a')).toBeNull()
     expect(ids(await here.readList())).toEqual(['b'])
   })
 
@@ -78,31 +66,35 @@ describe('the saved copy', () => {
   it('starts over when the clock was wrong', async () => {
     const { factory } = memoryIndexedDb()
     const copy = openSavedCopy('garden', factory)
-    await copy.writeList([row('from a month ahead')], NOW + 2_600_000_000)
+    const ahead = NOW + SAVED_COPY_LIMITS.ageMs / 2
+    vi.mocked(Date.now).mockReturnValue(ahead)
+    await copy.writeList([row('from a month ahead')], ahead)
+    expect(ids(await copy.readList())).toEqual(['from a month ahead'])
+
+    vi.mocked(Date.now).mockReturnValue(NOW)
     expect(await copy.readList()).toBeNull()
     await copy.writeList([row('now')], NOW)
     expect(ids(await copy.readList())).toEqual(['now'])
   })
 
-  it('keeps the newest chats up to the limit, and the list with them', async () => {
+  it('keeps no list that is too long, nor the one from before', async () => {
     const { factory } = memoryIndexedDb()
     const copy = openSavedCopy('garden', factory)
-    await copy.writeList([row('list')], NOW - 1_000)
-    const last = SAVED_COPY_LIMITS.chats
-    for (let n = 0; n <= last; n += 1)
-      await copy.writeChat(`c${n}`, n, NOW - 100 + n)
-    expect(await copy.readChat('c0')).toBeNull()
-    expect((await copy.readChat('c1'))?.value).toBe(1)
-    expect((await copy.readChat(`c${last}`))?.value).toBe(last)
-    expect(ids(await copy.readList())).toEqual(['list'])
+    await copy.writeList([row('a')], NOW - 1)
+    await copy.writeList([row('x'.repeat(SAVED_COPY_LIMITS.length))], NOW)
+    expect(await copy.readList()).toBeNull()
   })
 
-  it('keeps no chat that is too long, nor its copy from before', async () => {
-    const { factory } = memoryIndexedDb()
-    const copy = openSavedCopy('garden', factory)
-    await copy.writeChat('a', 'short', NOW - 1)
-    await copy.writeChat('a', 'x'.repeat(SAVED_COPY_LIMITS.valueLength), NOW)
-    expect(await copy.readChat('a')).toBeNull()
+  it('remembers the chats that were deleted last, up to the limit', async () => {
+    const memory = memoryIndexedDb()
+    const copy = openSavedCopy('garden', memory.factory)
+    await copy.writeList([row('a')], NOW - 1)
+    const many = SAVED_COPY_LIMITS.deleted + 1
+    for (let n = 0; n < many; n += 1)
+      await copy.deleteChats([`d${n}`], NOW - many + n)
+    await copy.writeList([row('d0'), row('d1'), row('b')], NOW)
+    expect(ids(await copy.readList())).toEqual(['d0', 'b'])
+    expect(Object.keys(memory.dump().index ?? {})).toHaveLength(many)
   })
 
   it('shows nothing that is older than the limit', async () => {

@@ -1279,14 +1279,16 @@ export function ConversationSidebar({
                 {/* Every chat is hidden by the kind filter, not missing:
  say so, and put the way back one click away. */}
                 No chats match these filters.
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  className="-ml-2.5"
-                  onClick={() => changeView(viewDefaults)}
-                >
-                  Clear filters
-                </Button>
+                {saved ? null : (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    className="-ml-2.5"
+                    onClick={() => changeView(viewDefaults)}
+                  >
+                    Clear filters
+                  </Button>
+                )}
               </>
             )}
           </div>

@@ -235,7 +235,7 @@ export function ConversationsProvider({
   )
   const savedChatList = useSavedChatList({
     enabled: backend.id === 'real' && sessionManagerAvailable,
-    connected: api.connectionState === 'connected',
+    connectionState: api.connectionState,
     loading: api.conversationsLoading,
     failed: Boolean(api.conversationsError),
     conversations: api.conversations,

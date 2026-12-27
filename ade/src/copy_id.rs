@@ -3,8 +3,10 @@
 //! The page keeps the last chat list and chats in the browser, to show them
 //! before the engine has answered. It may do that only for the engine they
 //! came from, and the page's own address doesn't say which one that is: the
-//! same port can serve another project tomorrow. So `GET /copy-id` hands out
-//! an id, and the page shows its copy only when the id is still the same.
+//! same port can serve another project tomorrow. So this worker hands out an
+//! id. The page shows its copy only while the address has that id, asked over
+//! a new connection (`GET /ws/copy-id`), and saves a list only when the same id
+//! came over the engine connection the list came by (`ade::copy-id`).
 //!
 //! It is made of a random part, kept in `<data_dir>/copy-id` (a data
 //! directory that is deleted or replaced gives a new id), the engine's
@@ -49,7 +51,9 @@ pub async fn load(data_dir: &Path, engine_url: &str, namespace: Option<&str>) ->
 }
 
 /// The random part, made on first use. Of two ADEs that start on one data
-/// directory at the same moment, both read what the first one wrote.
+/// directory at the same moment, both read what the first one wrote. (Without
+/// links the later one's may stay: the other has another id until it restarts,
+/// and its pages save nothing beside the first one's.)
 async fn kept(data_dir: &Path) -> std::io::Result<String> {
     let path = data_dir.join(FILE);
     if let Some(id) = read(&path).await? {

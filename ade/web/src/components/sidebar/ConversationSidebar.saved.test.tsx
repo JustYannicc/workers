@@ -23,7 +23,8 @@ describe("ConversationSidebar with the last visit's list", () => {
         <ConversationSidebar
           conversations={[
             { ...conversation('a', 'Beans'), workingDir: '/work/garden' },
-            { ...conversation('b', 'Peas'), workingDir: '/work/kitchen' },
+            { ...conversation('b', 'Peas'), workingDir: '/work/garden' },
+            { ...conversation('c', 'Pans'), workingDir: '/work/kitchen' },
           ]}
           activeId={null}
           savedAt={savedAt}
@@ -52,6 +53,8 @@ describe("ConversationSidebar with the last visit's list", () => {
       true,
     )
 
+    expect(live).toContain('draggable="true"')
+
     const saved = sidebar(Date.now() - 5 * 60_000)
     expect(saved).toContain('>saved 5m<')
     expect(sidebar(Date.now())).toContain('>saved<')
@@ -60,5 +63,15 @@ describe("ConversationSidebar with the last visit's list", () => {
     expect(saved.match(acts)).toBeNull()
     expect(saved).not.toContain('draggable="true"')
     expect(saved).toContain('inert')
+  })
+
+  it('offers no other view while the chosen one may not be known yet', () => {
+    localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['e2e'], grouping: 'recent', sort: 'updated' }),
+    )
+    expect(sidebar()).toContain('Clear filters')
+    expect(sidebar(Date.now())).toContain('No chats match these filters.')
+    expect(sidebar(Date.now())).not.toContain('Clear filters')
   })
 })
