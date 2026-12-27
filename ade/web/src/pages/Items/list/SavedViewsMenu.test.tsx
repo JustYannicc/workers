@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { settled } from '../api/settled.fixtures'
 import { SavedViewsMenu } from './SavedViewsMenu'
 import { defaultView, type View } from './view'
 ;(
@@ -37,14 +38,16 @@ vi.mock('@/lib/iii-client', () => ({
 }))
 
 let root: Root
+let queries: QueryClient
 const onApply = vi.fn()
-const settle = () => act(() => new Promise((done) => setTimeout(done, 20)))
+const settle = () => settled(queries)
 const shown = () => document.body.textContent ?? ''
 
 beforeEach(() => {
   server.views = []
   server.down = false
   onApply.mockClear()
+  queries = new QueryClient()
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 afterEach(() => {
@@ -55,7 +58,7 @@ afterEach(() => {
 async function show(view: View) {
   await act(async () =>
     root.render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={queries}>
         <SavedViewsMenu kind="issue" view={view} onApply={onApply} />
       </QueryClientProvider>,
     ),
