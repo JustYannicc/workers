@@ -164,7 +164,8 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
 
 /**
  * The transcript entry ids a row shows. A batch shows its calls, and a call
- * that absorbed its observer notification shows that entry too.
+ * that absorbed its observer notification shows that entry too. What a closed
+ * fold hides of a batch, it doesn't show.
  */
 export function rowEntryIds(flat: FlatTimelineRow): string[] {
   if (flat.kind === 'fold') return []
@@ -172,11 +173,13 @@ export function rowEntryIds(flat: FlatTimelineRow): string[] {
     const absorbed = flat.kind === 'message' ? flat.absorbedIds : undefined
     return [flat.message.id, ...(absorbed ?? [])]
   }
-  return flat.row.items.flatMap((item) =>
-    item.kind === 'observer-activity' && item.notification
+  const { kept } = flat
+  return flat.row.items.flatMap((item) => {
+    if (kept && !kept.has(item.message.id)) return []
+    return item.kind === 'observer-activity' && item.notification
       ? [item.message.id, item.notification.id]
-      : [item.message.id],
-  )
+      : [item.message.id]
+  })
 }
 
 /** Every transcript entry id, and every row key, to the row showing it. */

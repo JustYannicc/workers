@@ -169,7 +169,11 @@ describe('the way to an answer', () => {
       question,
       call('c1'),
       call('f1', failed),
-      call('f2', failed),
+      // A command that ran and did not succeed is no error of the call.
+      call('f2', {
+        functionId: 'shell::exec',
+        output: { content: [], details: { exit_code: 1, stderr: 'no' } },
+      }),
       call('c2'),
       reply('answer'),
     ])

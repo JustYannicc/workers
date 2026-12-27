@@ -1,3 +1,4 @@
+import { commandFailure } from '@iii-dev/console-ui/row-words'
 import { ArrowDown, ChevronDown } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AnimatePresence, motion } from 'motion/react'
@@ -132,7 +133,7 @@ import {
   WINDOW_OVERSCAN_ROWS,
   windowedRowIndexes,
 } from './transcript-window'
-import { turnFolds } from './turn-folds'
+import { createTurnFolds, type Fold } from './turn-folds'
 import type { TurnVisualPhase } from './turn-visual-state'
 import { useFolds } from './use-folds'
 import {
@@ -275,6 +276,7 @@ interface MessageListProps {
 
 const ACTIVITY_RESULT_DWELL_MS = 250
 const NO_QUESTIONS: readonly string[] = []
+const NO_FOLDS: readonly Fold[] = []
 
 /**
  * How far above the viewport the top sentinel counts as "reached". A page is
@@ -774,33 +776,35 @@ export function MessageList({
     }
   }, [renderers])
   const liveBackgroundCalls = useLiveBackgroundCalls()
-  const keepsInSight = useMemo(() => {
+  const leavesACard = useMemo(() => {
     // Read once: a finished call no longer changes, and a reply that streams in
     // asks many times a second.
     const known = new WeakMap<FunctionCallMessage, boolean>()
     return (call: FunctionCallMessage) => {
-      if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
-        return true
-      const keeps =
+      const leaves =
         known.get(call) ??
-        (callFailed(renderers, call) || showsCard(renderers, call))
-      known.set(call, keeps)
-      return keeps
+        (callFailed(renderers, call) ||
+          commandFailure(
+            resultEnvelope(call.output)?.details ?? call.output,
+          ) !== undefined ||
+          (isDisplay(call.functionId) && showsCard(renderers, call)))
+      known.set(call, leaves)
+      return leaves
     }
-  }, [renderers, liveBackgroundCalls])
+  }, [renderers, isDisplay])
+  const keepsInSight = useCallback(
+    (call: FunctionCallMessage) =>
+      (call.functionCallId !== undefined &&
+        liveBackgroundCalls.has(call.functionCallId)) ||
+      leavesACard(call),
+    [liveBackgroundCalls, leavesACard],
+  )
   const idle = turnVisualPhase === 'idle'
-  // A turn that was over stays so when the next message is sent.
-  const foldedTurnsRef = useRef(new Set<string>())
+  const [turnFolds] = useState(createTurnFolds)
   const folds = useMemo(
     () =>
-      foldTurns
-        ? turnFolds(unfoldedRows, {
-            idle,
-            keepsInSight,
-            wasFolded: (key) => foldedTurnsRef.current.has(key),
-          })
-        : [],
-    [foldTurns, unfoldedRows, idle, keepsInSight],
+      foldTurns ? turnFolds(unfoldedRows, { idle, keepsInSight }) : NO_FOLDS,
+    [foldTurns, turnFolds, unfoldedRows, idle, keepsInSight],
   )
   // Rows somebody clicked in, by key. Answering an approval is not reading.
   const usedRowsRef = useRef(new Set<string>())
@@ -827,9 +831,6 @@ export function MessageList({
     focusMessageId,
     still: reducedMotion,
   })
-  useLayoutEffect(() => {
-    if (idle) for (const { key } of folds) foldedTurnsRef.current.add(key)
-  }, [idle, folds])
   // A turn names its agent and model once, on its first reply that is there.
   const headerIds = useMemo(
     () =>

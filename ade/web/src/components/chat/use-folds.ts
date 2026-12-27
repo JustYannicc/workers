@@ -7,10 +7,10 @@ import {
   useState,
 } from 'react'
 import { type FlatTimelineRow, rowEntryIds } from './transcript-window'
-import { closedEntries, type Fold, foldRows } from './turn-folds'
+import { closedEntries, type Fold, foldRows, foldView } from './turn-folds'
 
 const NO_KEYS: ReadonlySet<string> = new Set()
-const NONE_ENDED: ReadonlyMap<string, boolean> = new Map()
+const NO_CHOICE: ReadonlyMap<string, boolean> = new Map()
 
 /** How long the rows of a fold take to go, as in fold-line.css. */
 export const LEAVE_MS = 220
@@ -22,6 +22,7 @@ export const LEAVE_MS = 220
  */
 export function useFolds(
   rows: FlatTimelineRow[],
+  /** The same array as long as no fold is another one. */
   folds: readonly Fold[],
   {
     isInUse,
@@ -36,7 +37,7 @@ export function useFolds(
     still: boolean
   },
 ) {
-  const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(NONE_ENDED)
+  const [chosen, setChosen] = useState(NO_CHOICE)
   // Closed folds whose rows are still on their way out.
   const [leaving, setLeaving] = useState(NO_KEYS)
   const setOpen = useCallback(
@@ -59,26 +60,30 @@ export function useFolds(
   // As of the last commit.
   const shownRef = useRef<{
     rows: readonly FlatTimelineRow[]
-    folds: ReadonlySet<string>
-    open: ReadonlySet<string>
-  }>({ rows: [], folds: NO_KEYS, open: NO_KEYS })
+    folds: readonly Fold[]
+    isOpen: (key: string) => boolean
+  }>({ rows: [], folds: [], isOpen: () => false })
 
   // Folds whose rows were on screen a moment ago, and whether they stood under
   // an open line there. They stay for this one render, so that it can be seen
   // who is at them.
   const ended = useMemo(() => {
     const shown = shownRef.current
-    const fresh = folds.filter(
-      ({ key }) => !chosen.has(key) && !shown.folds.has(key),
-    )
-    if (fresh.length === 0 || shown.rows.length === 0) return NONE_ENDED
+    const known = new Set(shown.folds.map(({ key }) => key))
+    const fresh = folds.filter(({ key }) => !chosen.has(key) && !known.has(key))
+    if (fresh.length === 0 || shown.rows.length === 0) return NO_CHOICE
     const onScreen = new Set(shown.rows.flatMap(rowEntryIds))
+    const open = new Set(
+      shown.folds.flatMap((fold) =>
+        shown.isOpen(fold.key) ? [...fold.hidden] : [],
+      ),
+    )
     return new Map(
       fresh
         .filter(({ hidden }) => [...hidden].some((id) => onScreen.has(id)))
         .map(({ key, hidden }) => [
           key,
-          [...hidden].some((id) => shown.open.has(id)),
+          [...hidden].some((id) => open.has(id)),
         ]),
     )
   }, [folds, chosen])
@@ -87,26 +92,20 @@ export function useFolds(
     (key: string) => chosen.get(key) ?? ended.has(key),
     [chosen, ended],
   )
-  const visible = useMemo(
-    () =>
-      folds.length > 0
-        ? foldRows(rows, folds, isOpen, (key) => leaving.has(key))
-        : rows,
-    [rows, folds, isOpen, leaving],
+  const hidden = useMemo(() => closedEntries(folds, isOpen), [folds, isOpen])
+  const view = useMemo(
+    () => foldView(folds, isOpen, (key) => leaving.has(key)),
+    [folds, isOpen, leaving],
   )
-  const hidden = useMemo(
-    () => (folds.length > 0 ? closedEntries(folds, isOpen) : NO_KEYS),
-    [folds, isOpen],
+  const visible = useMemo(
+    () => (folds.length > 0 ? foldRows(rows, view) : rows),
+    [rows, folds, view],
   )
 
   useLayoutEffect(() => {
-    shownRef.current = {
-      rows: visible,
-      folds: new Set(folds.map(({ key }) => key)),
-      open: new Set(
-        folds.flatMap((fold) => (isOpen(fold.key) ? [...fold.hidden] : [])),
-      ),
-    }
+    shownRef.current = { rows: visible, folds, isOpen }
+  }, [visible, folds, isOpen])
+  useLayoutEffect(() => {
     if (ended.size === 0) return
     for (const fold of folds) {
       const wasOpen = ended.get(fold.key)
@@ -116,12 +115,21 @@ export function useFolds(
       )
       setOpen(fold.key, wasOpen || isInUse(behind.map(({ key }) => key)))
     }
-  }, [rows, folds, visible, ended, isOpen, isInUse, setOpen])
+  }, [rows, folds, ended, isInUse, setOpen])
+  // A turn that goes on after all has no fold. When it ends again, that is
+  // another time to ask who is at it.
+  useLayoutEffect(() => {
+    const keys = new Set(folds.map(({ key }) => key))
+    setChosen((current) => {
+      const left = [...current].filter(([key]) => keys.has(key))
+      return left.length === current.size ? current : new Map(left)
+    })
+  }, [folds])
 
   /** Opens the fold that hides an entry, for good. */
   const reveal = useCallback(
     (entryId: string) => {
-      const fold = folds.find(({ hidden }) => hidden.has(entryId))
+      const fold = folds.find((one) => one.hidden.has(entryId))
       if (fold) setOpen(fold.key, true)
     },
     [folds, setOpen],

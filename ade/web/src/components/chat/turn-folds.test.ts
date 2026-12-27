@@ -12,8 +12,12 @@ import type {
 } from '@/types/chat'
 import { functionCallGroups } from './function-call-groups'
 import { mergeThoughtRuns } from './thought-runs'
-import { type FlatTimelineRow, flattenTimelineRows } from './transcript-window'
-import { foldRows, turnFolds } from './turn-folds'
+import {
+  type FlatTimelineRow,
+  flattenTimelineRows,
+  rowEntryIds,
+} from './transcript-window'
+import { createTurnFolds, type Fold, foldRows, foldView } from './turn-folds'
 
 const ask = (
   id: string,
@@ -109,15 +113,22 @@ const words = (row: FlatTimelineRow) => {
     .filter((id) => !kept || kept.has(id))
     .join('+')
 }
-type Options = Partial<Parameters<typeof turnFolds>[1]> & { open?: boolean }
+type FoldOptions = Partial<Parameters<ReturnType<typeof createTurnFolds>>[1]>
+type Options = FoldOptions & { open?: boolean }
+const turnFolds = (rows: FlatTimelineRow[], options: FoldOptions = {}) =>
+  createTurnFolds()(rows, {
+    idle: true,
+    keepsInSight: () => false,
+    ...options,
+  })
 /** What the list draws: ids, a batch as `a+b`, a line as `[its label]`. */
 const drawn = (
   messages: Message[],
   { open = false, ...options }: Options = {},
 ) => {
   const rows = rowsOf(messages)
-  const folds = turnFolds(rows, { idle: true, ...options })
-  return foldRows(rows, folds, () => open).map(words)
+  const view = foldView(turnFolds(rows, options), () => open)
+  return foldRows(rows, view).map(words)
 }
 
 describe('a finished turn', () => {
@@ -172,6 +183,90 @@ describe('a finished turn', () => {
       '[Worked]',
       'answer',
     ])
+  })
+
+  it('is not over while the chat rests on an approval', () => {
+    const messages = [
+      ask('ask'),
+      call('c1'),
+      step('note'),
+      call('x', { pendingApproval: true }),
+    ]
+    expect(drawn(messages)).toEqual(['ask', 'c1', 'note', 'x'])
+  })
+
+  it('has no line without an answer', () => {
+    expect(drawn([ask('ask'), call('c1'), call('c2')])).toEqual([
+      'ask',
+      'c1+c2',
+    ])
+  })
+
+  it('hides nothing that was said after the last call', () => {
+    const picture = {
+      ...say('shot', 7),
+      content: '',
+      pictures: [{ id: 'p', name: 'a.png' } as never],
+    }
+    expect(
+      drawn([ask('ask'), call('c1'), say('one', 6), picture, say('two', 9)]),
+    ).toEqual(['ask', '[Worked for 9s]', 'one', 'shot', 'two'])
+    expect(
+      drawn([
+        ask('ask'),
+        thought('t1'),
+        call('c1'),
+        say('one', 6),
+        thought('t2'),
+        say('two', 9),
+      ]),
+    ).toEqual(['ask', '[Worked for 9s]', 'one', 't2', 'two'])
+  })
+
+  it('takes a reply that was sent back for no answer', () => {
+    const nudge = ask('nudge', 0, { validation: true })
+    expect(
+      drawn([ask('ask'), call('c1'), say('one', 6), nudge, say('two', 9)]),
+    ).toEqual(['ask', '[Worked for 9s]', 'two'])
+  })
+
+  it.each<[string, Message[]]>([
+    ['a call', [step('words', 4), call('c2')]],
+    ['words that a call follows', [call('c2'), step('words', 4)]],
+    ['words that are not finished', [say('x', 4, { stopReason: undefined })]],
+  ])('is not over at %s, though the chat rests', (_, rest) => {
+    // The last rows and the notice of a stop come after it does.
+    const messages = [ask('ask'), call('c1'), ...rest]
+    expect(drawn(messages)).toEqual(rowsOf(messages).map(words))
+  })
+
+  it('folds an older one that ended on a call only down to its last words', () => {
+    const older = [
+      ask('ask'),
+      call('c1'),
+      step('words', 4),
+      call('c2'),
+      ask('next'),
+    ]
+    const folded = ['ask', '[Worked for 4s]', 'words', 'c2', 'next']
+    expect(drawn(older)).toEqual(folded)
+    // Nothing says yet that the message isn't for the running turn.
+    expect(drawn(older, { idle: false })).toContain('c1')
+  })
+
+  it('stays as it is around `/compact`', () => {
+    const compact = ask('compact', 0, { command: true })
+    const done = notice('k', { kind: 'compaction' })
+    expect(drawn([...messages, compact, done], { idle: false })).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+      'compact',
+      'k',
+    ])
+    expect(
+      drawn([ask('ask'), call('c1'), compact, call('c2'), say('answer', 9)]),
+    ).toEqual(['ask', '[Worked for 9s]', 'compact', 'answer'])
   })
 
   it('is not over while the chat rests on an approval', () => {
@@ -239,6 +334,10 @@ describe('what is never behind the line', () => {
       { ...step('x'), pictures: [{ id: 'p', name: 'a.png' } as never] },
     ],
     ['a notice', notice('x')],
+    ['a question in words', step('x', 0, 'Is the API v2? Or **v3?**')],
+    ['a question in Chinese', step('x', 0, '可以合并吗？')],
+    ['a question in Arabic', step('x', 0, 'هل أدمجه الآن؟')],
+    ['a link to a file', step('x', 0, 'Wrote [the plan](docs/plan.md).')],
     ['another harness', notice('x', { kind: 'harness-switch' })],
   ])('keeps %s', (_, kept) => {
     expect(shown(kept)).toEqual(['ask', '[Worked for 9s]', 'x', 'answer'])
@@ -246,6 +345,7 @@ describe('what is never behind the line', () => {
 
   it.each<[string, Message]>([
     ['the checklist', notice('c0:checklist')],
+    ['a link to a page', step('x', 0, 'Read [this](https://example.com).')],
     ['what the model was told', notice('x', { kind: 'model-note' })],
     ['a nudge of the harness', ask('x', 0, { validation: true })],
   ])('takes %s for a step', (_, hidden) => {
@@ -275,6 +375,10 @@ describe('what is never behind the line', () => {
         say('answer', 9, { content: 'Watching #12.' }),
       ]),
     ).toEqual(['ask', '[Worked for 9s]', 'long', 'answer'])
+    const table = step('table', 5, '| a |\n| - |\n| 1 |')
+    expect(
+      drawn([ask('ask'), table, call('c1'), call('c2'), say('answer', 9)]),
+    ).toEqual(['ask', '[Worked for 9s]', 'table', 'answer'])
   })
 
   it('keeps only the newest of several compactions, and needs more to fold', () => {
@@ -313,16 +417,16 @@ describe('a turn that did not go well', () => {
     expect(drawn(stopped)).toEqual(['ask', 'c1', 'words', 'c2', 'e_t1_stopped'])
   })
 
-  it('says that the person stopped it once the chat went on', () => {
+  it('says that it was stopped once the chat went on', () => {
     expect(drawn([...stopped, ask('next')], { idle: false })).toEqual([
       'ask',
-      '[You stopped after 9s]',
+      '[Stopped after 9s]',
       'words',
       'next',
     ])
     expect(
       drawn([ask('ask'), thought('t'), stop, ask('next')]).slice(1, 2),
-    ).toEqual(['[You stopped this response]'])
+    ).toEqual(['[Stopped]'])
   })
 })
 
@@ -416,19 +520,77 @@ it('marks the rows of a fold that just closed, and names what stays', () => {
   ])
   const closing = foldRows(
     rows,
-    turnFolds(rows, { idle: true }),
-    () => false,
-    () => true,
+    foldView(
+      turnFolds(rows),
+      () => false,
+      () => true,
+    ),
   )
   const leaving = closing.filter((row) => 'leaving' in row && row.leaving)
   expect(leaving.map(({ key }) => key)).toEqual(['note'])
   expect(closing[1]).toMatchObject({ kind: 'fold', open: false })
   expect(closing[3]).toMatchObject({ kept: new Set(['x']) })
+  // It shows only that one, whoever asks.
+  expect(rowEntryIds(closing[3])).toEqual(['x'])
+})
+
+describe('a fold behind another one', () => {
+  const rows = rowsOf([ask('ask'), call('c1'), say('one'), say('two')])
+  const fold = (key: string, anchor: string, ...hidden: string[]): Fold => ({
+    key,
+    label: key,
+    anchor,
+    hidden: new Set(hidden),
+  })
+  const inner = fold('inner', 'c1', 'c1')
+  const outer = fold('outer', 'c1', 'c1', 'one')
+  const lines = (...open: string[]) =>
+    foldRows(
+      rows,
+      foldView([outer, inner], (key) => open.includes(key)),
+    ).map(words)
+
+  it('has no line of its own until that one is open', () => {
+    expect(lines()).toEqual(['ask', '[outer]', 'two'])
+    expect(lines('inner')).toEqual(['ask', '[outer]', 'two'])
+    expect(lines('outer')).toEqual(['ask', '[outer]', '[inner]', 'one', 'two'])
+  })
+})
+
+describe('on every word of a reply', () => {
+  const past = [ask('ask'), thought('t1'), call('c1'), say('answer', 9)]
+  const live = (content: string) =>
+    rowsOf([
+      ...past,
+      ask('next'),
+      say('live', 12, { content, streaming: true }),
+    ])
+
+  it('hands out the same folds, and reads no finished turn again', () => {
+    const folds = createTurnFolds()
+    let asked = 0
+    const keepsInSight = () => {
+      asked++
+      return false
+    }
+    const options = { idle: false, keepsInSight }
+    const before = folds(live('Wa'), options)
+    expect(before).toHaveLength(1)
+    expect(folds(live('Water'), options)).toBe(before)
+    expect(asked).toBe(1)
+    // A shell ended, say: what stays in sight can be something else now.
+    const after = folds(live('Water'), {
+      idle: false,
+      keepsInSight: () => true,
+    })
+    expect(after).not.toBe(before)
+    expect(after[0].hidden.has('c1')).toBe(false)
+  })
 })
 
 describe('the key of a line', () => {
   const keys = (messages: Message[]) =>
-    turnFolds(rowsOf(messages), { idle: true }).map(({ key }) => key)
+    turnFolds(rowsOf(messages)).map(({ key }) => key)
   const turn = [
     ask('ask'),
     call(of('t1', 0)),
