@@ -2662,6 +2662,7 @@ function FunctionCallGroup({
       className="chat-tool-group"
       data-function-call-group=""
       data-function-call-count={row.items.length}
+      data-worked={worked ? '' : undefined}
       data-mounted-settled={mountedSettled ? '' : undefined}
       data-expanded={expanded}
       data-can-collapse={canCollapse}
