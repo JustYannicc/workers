@@ -1,5 +1,7 @@
 //! `harness::archive-after-turn`: the call inside a turn, and what the end of
 //! that turn does with it.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 use crate::types::turn::{AfterTurn, ArchiveWish, StartedBy};
 
@@ -104,7 +106,12 @@ async fn a_reply_beside_the_call_stays_the_answer_of_the_turn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_that_cannot_be_met_is_refused_with_its_reason() {
-    let of = |metadata: Value| json!({ "session::get": { "meta": { "session_id": "s", "metadata": metadata } } });
+    let of = |metadata: Value| {
+        json!({
+            "session::get": { "meta": { "session_id": "s", "metadata": metadata } },
+            "session::get of s_root": { "meta": { "session_id": "s_root", "metadata": {} } },
+        })
+    };
     for (args, more, reason) in [
         (
             json!({ "session_id": "s_other" }),
@@ -834,8 +841,10 @@ async fn a_message_between_the_look_and_the_archive_keeps_it_open() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_that_fails_keeps_it_open() {
+    // The end of the turn reads the chat as well, and is not what this is about.
+    static LOOKS: AtomicBool = AtomicBool::new(false);
     let reads: [fn(&str, &Value) -> bool; 7] = [
-        |function, _| function == "session::get",
+        |function, _| function == "session::get" && LOOKS.load(Ordering::SeqCst),
         |function, _| function == "session::list",
         |function, _| function == "approval::list-pending",
         |function, data| function.ends_with("state::list") && data["scope"] == "harness_binding",
@@ -846,7 +855,10 @@ async fn a_read_that_fails_keeps_it_open() {
     for (n, refuse) in reads.into_iter().enumerate() {
         let (hooks, none) = (chat(json!({})), json!([]));
         let nothing = async |_: &Deps, _: &mut TurnRecord| {};
-        let (calls, _) = end(hooks, none, refuse, End::Completed, nothing, async |_| {}).await;
+        LOOKS.store(false, Ordering::SeqCst);
+        let looks = async |_: &Deps| LOOKS.store(true, Ordering::SeqCst);
+        let (calls, _) = end(hooks, none, refuse, End::Completed, nothing, looks).await;
+        assert!(LOOKS.load(Ordering::SeqCst), "{n}: nothing looked");
         let line = if n == 6 {
             "Not put away: archiving it failed."
         } else {

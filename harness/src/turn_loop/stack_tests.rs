@@ -4549,7 +4549,8 @@ async fn run_on_faulty_engine<T, F: std::future::Future<Output = T>>(
 }
 
 /// The hook points a test's `hooks` map observes. Any other key
-/// (`session::get`) only answers that function, the key
+/// (`session::get`) only answers that function (`session::get of <session>` for
+/// that one alone), the key
 /// `harness_filesystem_grants` holds the session's stored folder grants, `harness_ask` the
 /// stored cards and `turn of <session>` another session's turn. Kept out of
 /// `run_on_misleading_engine`, whose debug poll frame sits near the 2 MiB
@@ -4562,6 +4563,11 @@ fn observed_hook_points(hooks: &Value) -> Vec<String> {
         .filter(|id| id.starts_with("harness::hook::"))
         .cloned()
         .collect()
+}
+
+fn session_get_of(asked: &Value) -> String {
+    let session = asked["session_id"].as_str().unwrap_or_default();
+    format!("session::get of {session}")
 }
 
 /// The error a refused engine call answers unless a test names another.
@@ -4751,6 +4757,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 continue;
             }
             let result = match function.as_str() {
+                "session::get" if !hooks[session_get_of(&data)].is_null() => {
+                    hooks[session_get_of(&data)].clone()
+                }
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
