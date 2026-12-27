@@ -186,13 +186,23 @@ it('keeps one that came back while the chat got its session', async () => {
   const chat = await newChatOnItsWay()
   await act(async () => api.setDraftText(chat.id, 'pears'))
   expect(letGo).not.toHaveBeenCalled()
+  holdNext()
   await chat.made()
+  // On their way to the session, not there yet.
+  expect(setSessionDraft).toHaveBeenCalledOnce()
   expect(letGo).not.toHaveBeenCalled()
-  await act(async () => vi.advanceTimersByTimeAsync(500))
-  // Any words written in that moment are the session's draft.
-  // The last one: where its files stand, of which it has none.
-  expect(setSessionDraft).toHaveBeenCalledWith(chat.id, 'pears', undefined, {})
+  await answer()
+  expect(onServer).toBe('pears')
   expect(letGo).toHaveBeenCalledWith(chat.id)
+  await act(async () => vi.advanceTimersByTimeAsync(500))
+  // Any words written in that moment are the session's draft, saved once.
+  // The last one: where its files stand, of which it has none.
+  expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith(
+    chat.id,
+    'pears',
+    undefined,
+    {},
+  )
 })
 
 it('saves nothing of a second message that is sent in the same moment', async () => {
