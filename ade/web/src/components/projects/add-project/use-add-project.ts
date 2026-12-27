@@ -15,12 +15,18 @@ import { useEffect, useRef, useState } from 'react'
 import { stackedToast, toastManager } from '@/components/ui/Toast'
 import { projectErrorMessage } from '@/lib/backend/project-clones'
 import { tildePath } from '@/lib/backend/projects'
-import { type RepositoryInfo, viewRepository } from '@/lib/backend/repositories'
+import {
+  needsSignIn,
+  type RepositoryInfo,
+  viewRepository,
+} from '@/lib/backend/repositories'
+import { errMsg } from '@/lib/working-dir'
 import { addFolderProject, readyFolder } from './add-folder-project'
 import { type CloneAttempt, startProjectClone } from './clone-project'
 import {
   getCloneDirectoryName,
   normalizePastedCloneUrl,
+  repositoryAddress,
   repositoryNameIn,
   withoutPastedLogin,
 } from './clone-url'
@@ -35,6 +41,7 @@ import { createNamedProject } from './new-project'
 import {
   type AddProjectRemoteSource,
   addProjectRemoteSourceLabel,
+  addProjectRemoteSourcePathHint,
   getAddProjectInitialQuery,
   getCloneDestinationPath,
   githubIncompleteOwnerRepositoryMessage,
@@ -51,8 +58,12 @@ import {
   useAddProjectViews,
 } from './use-add-project-views'
 
-export function useAddProject(host: AddProjectHost) {
-  const views = useAddProjectViews(host)
+export function useAddProject(
+  host: AddProjectHost,
+  /** The source it begins at; `null` for the list of them. */
+  start: string | null,
+) {
+  const views = useAddProjectViews(host, start)
   const {
     query,
     step,
@@ -222,6 +233,8 @@ export function useAddProject(host: AddProjectHost) {
   const submitRepository = async (
     /** Where the service's repositories are, as far as it is known. */
     hosts: readonly string[],
+    /** Nobody can be asked about it: what was typed becomes an address. */
+    byAddress: boolean,
   ): Promise<void> => {
     if (addProjectCloneFlow?.step !== 'repository') return
     const { source } = addProjectCloneFlow
@@ -260,6 +273,21 @@ export function useAddProject(host: AddProjectHost) {
       )
       return
     }
+    /** Goes on without a lookup; false when what was typed is no address. */
+    const confirmAddress = (): boolean => {
+      const remoteUrl = repositoryAddress(source, url)
+      if (remoteUrl === null) return false
+      confirmRepository(source, repositoryInput, null, remoteUrl, loginRemoved)
+      return true
+    }
+    if (byAddress) {
+      if (!confirmAddress())
+        reportFailure(
+          'Repository name incomplete',
+          `Enter it as ${addProjectRemoteSourcePathHint(source)}, or enter its whole address.`,
+        )
+      return
+    }
 
     setIsRemoteProjectLookingUp(true)
     const tell = failureTeller()
@@ -278,7 +306,11 @@ export function useAddProject(host: AddProjectHost) {
     } catch (error) {
       if (lookupGeneration !== cloneLookupGeneration.current) return
       setIsRemoteProjectLookingUp(false)
-      tell('Repository lookup failed', projectErrorMessage(error))
+      // Not signed in, which only the lookup could say. Where the worker's own
+      // host is known, the public one would be another place.
+      const signedOut = hosts.length === 0 && needsSignIn(errMsg(error))
+      if (!signedOut || !confirmAddress())
+        tell('Repository lookup failed', projectErrorMessage(error))
     }
   }
 

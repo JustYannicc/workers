@@ -218,6 +218,11 @@ export function PaletteHost({
     },
     [openScreen],
   )
+  // One that isn't here can be added there.
+  const openWorkerToSetUp = (name: string) => {
+    setPendingWorkerSearch(name, { add: true })
+    openScreen('workers')
+  }
   const openFunction = useCallback(
     (functionId: string, worker: string) => {
       setPendingWorkerSearch(worker || functionId)
@@ -587,7 +592,7 @@ export function PaletteHost({
     screenOptions,
     openScreen,
     openChat,
-    openWorker,
+    openWorker: openWorkerToSetUp,
     onClose: closePalette,
     onExit: () => onPageChange?.(null),
   })
@@ -607,7 +612,13 @@ export function PaletteHost({
             ? {
                 label: 'Add project',
                 content: (
-                  <AddProjectPage ref={addProjectPage} {...addProject.host} />
+                  <AddProjectPage
+                    // Another source is another beginning.
+                    key={page.source ?? ''}
+                    ref={addProjectPage}
+                    source={page.source}
+                    {...addProject.host}
+                  />
                 ),
                 onEscape: () => addProjectPage.current?.back(),
               }
