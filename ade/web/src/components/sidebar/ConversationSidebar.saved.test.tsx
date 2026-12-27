@@ -53,7 +53,9 @@ describe("ConversationSidebar with the last visit's list", () => {
     )
 
     const saved = sidebar(Date.now() - 5 * 60_000)
-    expect(saved).toContain('saved 5m ago')
+    expect(saved).toContain('>saved 5m<')
+    expect(sidebar(Date.now())).toContain('>saved<')
+    expect(live).not.toContain('>saved')
     expect(saved).toContain('aria-label="open Beans"')
     expect(saved.match(acts)).toBeNull()
     expect(saved).not.toContain('draggable="true"')

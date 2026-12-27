@@ -262,9 +262,10 @@ function loadListView(): ConversationListView {
   }
 }
 
+/** Short, for a narrow list; the whole sentence is on hover. */
 function savedWords(at: number): string {
   const age = shortAge(at)
-  return age === 'now' ? 'saved just now' : `saved ${age} ago`
+  return age === 'now' ? 'saved' : `saved ${age}`
 }
 
 export function ConversationSidebar({
@@ -1220,14 +1221,18 @@ export function ConversationSidebar({
       </nav>
 
       <div className="flex items-center justify-between gap-2 px-2 pt-3 pb-1 pl-4.5">
-        <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
+        <h2 className="shrink-0 font-inter text-base font-medium text-muted-foreground sm:text-sm">
           Chats
         </h2>
         {/* In the heading's row, so no row moves when it goes. Always there, or
  a screen reader doesn't hear it. */}
         <span
           role="status"
-          title={saved ? 'The list from your last visit' : undefined}
+          title={
+            saved
+              ? 'The list from your last visit, until the engine answers'
+              : undefined
+          }
           className="mr-auto min-w-0 truncate text-xs text-muted-foreground"
         >
           {saved ? savedWords(savedAt) : null}
