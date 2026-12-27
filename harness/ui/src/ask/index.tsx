@@ -348,6 +348,8 @@ function QuestionFields({
               disabled={locked}
               onChange={setOther}
               placeholder="Type your answer"
+              autoCapitalize="sentences"
+              autoCorrect="on"
               aria-label="Your answer"
               autoComplete="off"
             />
@@ -380,6 +382,8 @@ function QuestionFields({
                   disabled={locked}
                   onChange={setOther}
                   placeholder="Type your own answer"
+                  autoCapitalize="sentences"
+                  autoCorrect="on"
                   aria-label="Your own answer"
                   autoComplete="off"
                   autoFocus={focusOther}
