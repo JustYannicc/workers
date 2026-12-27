@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- **A chat in a git worktree lists only its own changes.** "Changes" in the Context panel also named
+  the files somebody had changed in the project's own checkout, as if the chat had. Other
+  repositories of the project are still listed.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

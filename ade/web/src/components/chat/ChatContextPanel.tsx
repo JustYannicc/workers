@@ -494,9 +494,14 @@ export function ChatContextPanel({
       repos.push({ root, summary: read })
     }
     if (workingDir) add(workingDir, summary)
+    // Which checkout the working folder is a worktree of is not known yet.
+    if (gitLoading) return repos
+    // A chat in a worktree works beside that checkout, not in it: what is
+    // changed there is somebody else's, and it is mostly the project's folder.
+    if (summary?.worktreeOf) seen.add(summary.worktreeOf)
     for (const dir of otherDirs) add(dir, otherGit[dir])
     return repos
-  }, [workingDir, summary, otherDirs, otherGit])
+  }, [workingDir, summary, gitLoading, otherDirs, otherGit])
   const changedFiles = changedRepos.reduce(
     (total, repo) => total + repo.summary.files.length,
     0,
