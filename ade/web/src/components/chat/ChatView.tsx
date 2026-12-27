@@ -3313,7 +3313,9 @@ export function ChatView({
         showOpenQuestion(conversationId)
         return
       }
-      if (conversation.draft && payload.attachments.some(isNameOnly)) {
+      // Also right after it got its session: the bytes are the browser's until
+      // the session has them.
+      if (payload.attachments.some(isNameOnly)) {
         const read = await withBytes(conversationId, payload.attachments)
         if (read.lost.length > 0) {
           restoreDraft(payload)
