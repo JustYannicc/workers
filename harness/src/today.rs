@@ -100,12 +100,23 @@ pub fn notice(
     window: &Window,
     now: DateTime<Utc>,
 ) -> Option<String> {
+    #[cfg(test)]
+    if UNTOLD.try_with(|_| ()).is_ok() {
+        return None;
+    }
     if window.candidate.is_empty() {
         return None;
     }
     let text = text(&record.options, now);
     let told = crate::window::latest_notice_text(entries, window, NOTICE_KIND);
     (told != Some(text.as_str())).then_some(text)
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Set around a step whose request is compared with a fixture: it has to
+    /// be the same on every day.
+    pub(crate) static UNTOLD: ();
 }
 
 #[cfg(test)]

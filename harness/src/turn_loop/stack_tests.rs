@@ -4543,7 +4543,7 @@ async fn the_day_is_told_last_and_moves_nothing_before_it() {
     let again = asked(json!([first, note("e_t0_1_notice_0", &today)])).await;
     assert_eq!(
         again.iter().map(text).collect::<Vec<_>>(),
-        [foreign, &today]
+        ["hold", foreign, &today]
     );
 
     // Told on an earlier day: that note stays, the new one goes last.
