@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { AskProjectSurface } from '@/components/projects/AskProjectSurface'
+import { listProjectSources } from '@/components/projects/add-project/sources'
 import { PickedProjectNotice } from '@/components/projects/PickedProjectNotice'
 import { ProjectChoices } from '@/components/projects/ProjectChoices'
 import { useAskRequest, useSavedFoldersRead } from '@/hooks/use-ask-request'
@@ -49,6 +50,7 @@ import {
   type PaletteOpenRequest,
   requestPaletteOpen,
 } from '@/lib/palette/open-request'
+import { searchChoiceGroups } from '@/lib/project-choice-search'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import type { Conversation } from '@/types/chat'
 
@@ -180,6 +182,28 @@ export function AskProject({
     [places, marked, query],
   )
 
+  // "git" or "clone" typed here finds the way to add what isn't there yet.
+  const sources = useMemo(
+    () =>
+      query.trim() === ''
+        ? []
+        : searchChoiceGroups(
+            [
+              {
+                value: 'sources',
+                items: listProjectSources({ capabilities: caps }).map(
+                  (source) => ({
+                    ...source,
+                    searchTerms: [source.title, ...source.searchTerms],
+                  }),
+                ),
+              },
+            ],
+            query,
+          ).flatMap((group) => group.items),
+    [caps, query],
+  )
+
   const show = (chatId: string | null, always = false): boolean => {
     const next: Asked = {
       chatId,
@@ -304,10 +328,11 @@ export function AskProject({
       void addToDraft(chatId as string, pasted, drafts)
     else onStartAnother({ noProject: false, ...pasted })
   }
-  const addProject = () => {
+  const addProject = (source?: string) => {
     const { chatId } = asked
     leaveFor({
       page: 'add-project',
+      ...(source === undefined ? {} : { source }),
       ...(chatId === null ? {} : { chatId }),
       // Back leads here again, with the projects as they are then.
       onBack: () => latest.current.show(chatId, true),
@@ -351,7 +376,8 @@ export function AskProject({
         <ProjectChoices
           open={open}
           groups={groups}
-          matched={matched}
+          sources={sources}
+          matched={matched || sources.length > 0}
           query={query}
           onQueryChange={setQuery}
           onChoose={answer}
