@@ -2,15 +2,17 @@ import { gotNoAnswer, problemOf } from '../../api/calls'
 import type { ItemAction } from '../../types'
 import { findAction } from '../allowed-actions'
 
+const textsOf = ({ needs }: ItemAction) =>
+  needs?.filter(({ of, values }) => !values && (of ?? 'text') === 'text') ?? []
+
 /** The field that takes what the person wrote. */
-export function textField({ needs }: ItemAction): string {
-  const texts = needs?.filter(
-    ({ of, values }) => !values && (of ?? 'text') === 'text',
-  )
-  return (
-    (texts?.find(({ required }) => required) ?? texts?.[0])?.field ?? 'body'
-  )
+export function textField(action: ItemAction): string {
+  const texts = textsOf(action)
+  return (texts.find(({ required }) => required) ?? texts[0])?.field ?? 'body'
 }
+
+/** Whether it takes any words. One that doesn't may refuse them. */
+export const takesText = (action: ItemAction) => textsOf(action).length > 0
 
 /** The field for an item's own text: each service has its name for it. */
 export const descriptionField = ({ needs }: ItemAction): string | undefined =>
