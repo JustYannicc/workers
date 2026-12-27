@@ -208,6 +208,7 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
+import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -251,6 +252,7 @@ import {
   useExtSessionChips,
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
+import { isNameOnly, withBytes } from '@/lib/unsent-files'
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -1461,7 +1463,9 @@ export function ChatView({
     }
     const refills = composerRefills.get(conversation.id) ?? new Set()
     composerRefills.set(conversation.id, refills.add(refill))
+    const off = onDraftReplaced(conversation.id, refill)
     return () => {
+      off()
       refills.delete(refill)
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
@@ -3134,6 +3138,7 @@ export function ChatView({
       // A send the composer still has to make clears the draft: that comes
       // first, or it would clear this one.
       flushSync(() => {})
+      conversationsCtx.endFirstSend?.(conversation.id)
       const prefix = sendingQuoteRef.current?.prefix
       const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
       // Added to what is there: the composer may hold newer text, and a
@@ -3266,14 +3271,20 @@ export function ChatView({
   const sideLockedModel = side?.locked?.model ?? null
   /** Tells the composer that the send being prepared is with the harness. */
   const handedOverRef = useRef<() => void>(() => {})
+  const beginFirstSend = conversationsCtx?.beginFirstSend
   const sendMessage = useCallback(
     async (
-      payload: ComposerSubmitPayload,
+      submitted: ComposerSubmitPayload,
       /** The fresh session it starts, and whether it went out. */
       fresh: { taken: TakenFreshSession | null; sent: boolean },
     ) => {
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
+      const conversationId = conversation.id
+      let payload = submitted
+      // Before anything waits: the composer empties itself next, which is not
+      // the person throwing the unsent chat and its files away.
+      if (conversation.draft) beginFirstSend?.(conversationId)
       onUsed?.()
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
@@ -3287,12 +3298,26 @@ export function ChatView({
         )
         return
       }
-      const conversationId = conversation.id
       if (messageWouldAnswer(conversationId)) {
         await composerCleared()
         restoreDraft(payload)
         showOpenQuestion(conversationId)
         return
+      }
+      if (conversation.draft && payload.attachments.some(isNameOnly)) {
+        const read = await withBytes(conversationId, payload.attachments)
+        if (read.lost.length > 0) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `${read.lost.join(', ')} could not be read back, so nothing was sent. Remove it and attach it again.`,
+              'warn',
+            ),
+          )
+          return
+        }
+        payload = { ...payload, attachments: read.attachments }
       }
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
@@ -4334,6 +4359,8 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       onUsed,
+      beginFirstSend,
+      conversation.draft,
     ],
   )
 

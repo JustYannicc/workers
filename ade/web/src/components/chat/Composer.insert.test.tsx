@@ -2,7 +2,11 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { insertIntoComposer } from '@/lib/composer-insert'
+import {
+  attachToChat,
+  claimHeldFiles,
+  insertIntoComposer,
+} from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 
@@ -183,4 +187,22 @@ it('attaches a long pasted text, and keeps it with Shift', async () => {
   )
   await paste()
   expect(editor()).toContain('word word')
+})
+
+it('leaves files for its chat to a composer somebody sees', async () => {
+  const tab = document.body.firstElementChild as HTMLElement
+  const drop = (name: string) => attachToChat('chat-1', [new File(['x'], name)])
+  tab.setAttribute('inert', '')
+  await render({ sessionId: 'chat-1', externalInput: true })
+  expect(drop('behind.txt')).toBe(false)
+  await act(later)
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+  expect(claimHeldFiles('chat-1')).toHaveLength(1)
+  tab.removeAttribute('inert')
+  await act(async () => {
+    expect(drop('seen.txt')).toBe(true)
+    await later()
+  })
+  expect(editor()).toContain('seen.txt')
+  expect(editor()).not.toContain('behind.txt')
 })
