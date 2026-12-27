@@ -103,7 +103,11 @@ const rowsOf = (messages: Message[]) =>
 const words = (row: FlatTimelineRow) => {
   if (row.kind === 'fold') return `[${row.label}]`
   if (row.kind !== 'activity-group') return row.message.id
-  return row.row.items.map((item) => item.message.id).join('+')
+  const { kept } = row
+  return row.row.items
+    .map((item) => item.message.id)
+    .filter((id) => !kept || kept.has(id))
+    .join('+')
 }
 type Options = Partial<Parameters<typeof turnFolds>[1]> & { open?: boolean }
 /** What the list draws: ids, a batch as `a+b`, a line as `[its label]`. */
@@ -168,6 +172,24 @@ describe('a finished turn', () => {
       '[Worked]',
       'answer',
     ])
+  })
+
+  it('is not over while the chat rests on an approval', () => {
+    const messages = [
+      ask('ask'),
+      call('c1'),
+      step('note'),
+      call('x', { pendingApproval: true }),
+    ]
+    expect(drawn(messages)).toEqual(['ask', 'c1', 'note', 'x'])
+  })
+
+  it('stays over when the next message is sent, also without closing words', () => {
+    const messages = [ask('ask'), call('c1'), step('words'), call('c2')]
+    const next = [...messages, ask('next')]
+    expect(drawn(next, { idle: false })).toContain('c1')
+    const wasFolded = (key: string) => key === 'turn:ask'
+    expect(drawn(next, { idle: false, wasFolded })).not.toContain('c1')
   })
 
   it('has no line without an answer', () => {
@@ -382,6 +404,26 @@ describe('several stretches', () => {
       ]),
     ).toEqual(['ask', '[Worked for 5s]', of('t1', 1), '[Worked]', of('t2', 1)])
   })
+})
+
+it('marks the rows of a fold that just closed, and names what stays', () => {
+  const rows = rowsOf([
+    ask('ask'),
+    step('note'),
+    call('c1'),
+    call('x', { pendingApproval: true }),
+    say('answer', 9),
+  ])
+  const closing = foldRows(
+    rows,
+    turnFolds(rows, { idle: true }),
+    () => false,
+    () => true,
+  )
+  const leaving = closing.filter((row) => 'leaving' in row && row.leaving)
+  expect(leaving.map(({ key }) => key)).toEqual(['note'])
+  expect(closing[1]).toMatchObject({ kind: 'fold', open: false })
+  expect(closing[3]).toMatchObject({ kept: new Set(['x']) })
 })
 
 describe('the key of a line', () => {

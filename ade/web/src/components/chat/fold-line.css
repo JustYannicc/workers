@@ -44,6 +44,32 @@
   transform: rotate(90deg);
 }
 
+/* The rows of a fold that closes give their height back, and the gap that came
+   with it, so what stands under them rides up. `LEAVE_MS` takes them out. */
+.chat-message-stack > .chat-live-row[data-leaving] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  animation: chat-row-leave 220ms var(--chat-motion-ease) both;
+}
+
+.chat-message-stack > .chat-live-row[data-leaving] > * {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@keyframes chat-row-leave {
+  from {
+    grid-template-rows: 1fr;
+    margin-bottom: 0;
+    opacity: 1;
+  }
+  to {
+    grid-template-rows: 0fr;
+    margin-bottom: calc(var(--chat-stack-gap) * -1);
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat-fold-line__button,
   .chat-fold-line__button > svg {

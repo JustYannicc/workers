@@ -223,7 +223,13 @@ export function turnFolds(
   {
     idle,
     keepsInSight = () => false,
-  }: { idle: boolean; keepsInSight?: (call: FunctionCallMessage) => boolean },
+    wasFolded = () => false,
+  }: {
+    idle: boolean
+    keepsInSight?: (call: FunctionCallMessage) => boolean
+    /** By key: the turn was over once, with the chat at rest. */
+    wasFolded?: (key: string) => boolean
+  },
 ): Fold[] {
   const turns = turnsOf(rows)
   const folds: Fold[] = []
@@ -235,11 +241,22 @@ export function turnFolds(
     const isLast = index === turns.length - 1
     const messages = turn.flatMap((part) => part.rows.flatMap(messagesOf))
     const { answer, closed, kept } = repliesOf(turn)
+    const [first] = turn
+    const id =
+      first.turn ?? first.opener?.id ?? answer?.id ?? messages[0]?.id ?? ''
     const stopped =
       messages.some(isStopNotice) || answer?.stopReason === 'aborted'
-    const over = !atWork || (!isLast && (stopped || closed))
+    const over =
+      !atWork || (!isLast && (stopped || closed || wasFolded(`turn:${id}`)))
     if (messages.some(isAgents)) atWork = false
-    if (!over || (stopped ? isLast : !answer)) continue
+    // The chat rests while an approval waits, and the turn goes on after it.
+    const waits =
+      !closed &&
+      !stopped &&
+      messages.some(
+        (m) => m.role === 'function-call' && (m.pendingApproval || m.running),
+      )
+    if (!over || waits || (stopped ? isLast : !answer)) continue
     if (
       answer?.stopReason === 'error' ||
       messages.some(
@@ -262,9 +279,6 @@ export function turnFolds(
           ? message !== lastCompaction
           : isStep(message, kept)
 
-    const [first] = turn
-    const id =
-      first.turn ?? first.opener?.id ?? answer?.id ?? messages[0]?.id ?? ''
     const end = stopped ? messages.filter(isAgents).at(-1) : answer
     turn.forEach((part, partIndex) => {
       const hidden = new Set<string>()
@@ -320,15 +334,18 @@ function timeBetween(
 
 /**
  * The rows with each fold's line in its place, and without what a closed one
- * hides. A batch that keeps some of its calls in sight stays, with only those.
+ * hides. A batch that keeps some of its calls in sight stays, and names them.
+ * The rows of a closed fold that `isLeaving` are still there, marked as going.
  */
 export function foldRows(
   rows: readonly FlatTimelineRow[],
   folds: readonly Fold[],
   isOpen: (key: string) => boolean,
+  isLeaving: (key: string) => boolean = () => false,
 ): FlatTimelineRow[] {
   const lines = new Map(folds.map((fold) => [fold.anchor, fold]))
   const closed = closedEntries(folds, isOpen)
+  const gone = closedEntries(folds, (key) => isOpen(key) || isLeaving(key))
   return rows.flatMap((row): FlatTimelineRow[] => {
     const line = lines.get(row.key)
     const output: FlatTimelineRow[] = line
@@ -342,14 +359,13 @@ export function foldRows(
           },
         ]
       : []
-    if (row.kind === 'activity-group') {
-      const items = row.row.items.filter((item) => !closed.has(item.message.id))
-      if (items.length === row.row.items.length) output.push(row)
-      else if (items.length > 0) {
-        output.push({ ...row, row: { ...row.row, items }, kept: true })
-      }
-    } else if (!rowEntryIds(row).some((id) => closed.has(id))) {
-      output.push(row)
+    const ids = rowEntryIds(row)
+    const kept = ids.filter((id) => !closed.has(id))
+    if (kept.length === ids.length) output.push(row)
+    else if (kept.length > 0 && row.kind === 'activity-group') {
+      output.push({ ...row, kept: new Set(kept) })
+    } else if (row.kind !== 'fold' && !ids.some((id) => gone.has(id))) {
+      output.push({ ...row, leaving: true })
     }
     return output
   })

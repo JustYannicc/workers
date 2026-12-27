@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import { MessageList } from './MessageList'
+import { LEAVE_MS } from './use-folds'
 
 const call = (
   id: string,
@@ -45,6 +46,7 @@ let root: Root
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
   // jsdom has no scrolling; a landing scrolls to its row.
   Element.prototype.scrollTo ??= () => {}
   container = document.createElement('div')
@@ -55,6 +57,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount())
   container.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -66,6 +69,11 @@ const row = (id: string) =>
   container.querySelector<HTMLElement>(`[data-message-row~="${id}"]`)
 const line = () =>
   container.querySelector<HTMLButtonElement>('[data-fold-line] button')
+/** Until the rows of a fold that closed are gone. */
+const gone = () =>
+  act(async () => {
+    vi.advanceTimersByTime(LEAVE_MS)
+  })
 const working = { turnVisualPhase: 'calling' } as const
 
 describe('the way to an answer', () => {
@@ -81,6 +89,7 @@ describe('the way to an answer', () => {
     expect(row('note')).not.toBeNull()
     expect(row('c2')).not.toBeNull()
     await act(() => line()?.click())
+    await gone()
     expect(row('note')).toBeNull()
   })
 
@@ -96,18 +105,47 @@ describe('the way to an answer', () => {
     expect(row('c2')).not.toBeNull()
     await render(chat)
     expect(line()?.getAttribute('aria-expanded')).toBe('false')
+    // Its steps ride out of the way of the answer, and are gone.
+    expect(row('note')?.dataset.leaving).toBe('')
+    expect(row('answer')?.dataset.leaving).toBeUndefined()
+    await gone()
+    expect(row('note')).toBeNull()
     expect(row('c2')).toBeNull()
+  })
+
+  it('takes the steps away at once where less motion is asked for', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('reduce'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    await render(steps, working)
+    await render(chat)
+    expect(line()).not.toBeNull()
+    expect(row('note')).toBeNull()
+  })
+
+  it('does not fold under somebody who scrolled up to read', async () => {
+    // A landing leaves the list up there.
+    await render(steps, { ...working, focusMessageId: 'ask' })
+    await render(chat)
+    expect(line()?.getAttribute('aria-expanded')).toBe('true')
+    expect(row('note')).not.toBeNull()
   })
 
   it('stays open where somebody opened a call', async () => {
     await render(steps, working)
     const toggle = '[data-message-action="toggle"]'
     await act(() => row('c2')?.querySelector<HTMLElement>(toggle)?.click())
+    const read = row('c2')
     await render(chat)
     expect(line()?.getAttribute('aria-expanded')).toBe('true')
-    expect(row('c2')).not.toBeNull()
+    // The same row: it was never taken out, not for a moment either.
+    expect(row('c2')).toBe(read)
     // Until it is closed, whatever comes after it.
     await act(() => line()?.click())
+    await gone()
     expect(row('c2')).toBeNull()
     await render([...chat, { ...question, id: 'next' }], working)
     expect(row('c2')).toBeNull()
@@ -155,6 +193,54 @@ describe('the way to an answer', () => {
     await act(() => line()?.click())
     expect(named('note')).toBe(true)
     expect(named('answer')).toBe(false)
+  })
+
+  it('waits for the reader before each older page', async () => {
+    // The top of the list is in view all the time, and a browser says so a
+    // moment after it was asked.
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        private live = true
+        constructor(private readonly told: IntersectionObserverCallback) {}
+        observe() {
+          void Promise.resolve().then(() => {
+            const entry = { isIntersecting: true } as IntersectionObserverEntry
+            if (this.live) {
+              this.told([entry], this as unknown as IntersectionObserver)
+            }
+          })
+        }
+        disconnect() {
+          this.live = false
+        }
+      },
+    )
+    const onLoadOlder = vi.fn()
+    const older = [{ ...question, id: 'first' }, call('c0'), reply('before')]
+    const page = (messages: Message[], loadingOlder: boolean) =>
+      act(async () =>
+        root.render(
+          <MessageList
+            messages={messages}
+            // Lands up in the chat, so the list does not follow its end.
+            focusMessageId="answer"
+            history={{ hasMore: true, loadingOlder } as never}
+            onLoadOlder={onLoadOlder}
+          />,
+        ),
+      )
+    await page(chat, false)
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    await page(chat, true)
+    await page([...older, ...chat], false)
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      container
+        .querySelector('[data-message-list]')
+        ?.dispatchEvent(new WheelEvent('wheel', { deltaY: -10, bubbles: true }))
+    })
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
   })
 
   it('is not folded where the steps are what is shown', async () => {
