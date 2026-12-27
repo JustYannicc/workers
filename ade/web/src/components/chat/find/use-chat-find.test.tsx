@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranscriptItem } from '@/lib/sessions/types'
@@ -87,6 +88,22 @@ afterEach(() => {
 })
 
 describe('useChatFind', () => {
+  it('does not go to the hit of the search before when opened again at once', async () => {
+    await show({ messages: here, history: whole })
+    await act(async () => find.show())
+    await type('box')
+    gone = []
+    await act(async () => {
+      flushSync(() => find.close())
+      inView = ['m3']
+      flushSync(() => find.show())
+      // What was typed before the copy behind has caught up.
+      flushSync(() => find.setQuery('nothing'))
+    })
+    expect(gone.filter((one) => one.startsWith('box'))).toEqual([])
+    expect(find.marks?.active).toEqual({ messageId: 'm2', occurrence: 0 })
+  })
+
   it('draws nothing by itself while it is closed, and knows all when opened', async () => {
     await show({ messages: here.slice(0, 1), history: whole })
     draws = 0

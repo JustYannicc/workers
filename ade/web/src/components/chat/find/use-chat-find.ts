@@ -88,6 +88,8 @@ export function useChatFind({
   inView: () => readonly string[]
 }) {
   const [open, setOpen] = useState(false)
+  /** The first search since it was opened. */
+  const [openedAt, setOpenedAt] = useState(0)
   const [focusRequest, setFocusRequest] = useState(0)
   const [query, setQueryText] = useState('')
   const [typed, setSearch] = useState<Search>({
@@ -105,7 +107,8 @@ export function useChatFind({
   const search = useDeferredValue(typed)
   // Closed, it follows nothing: each new word would draw the chat view twice.
   const messages = useDeferredValue(open ? allMessages : NO_MESSAGES)
-  const needle = open ? search.needle : ''
+  // Opened again at once, the copy behind can still be the search before.
+  const needle = open && search.number >= openedAt ? search.needle : ''
 
   const entries = useMemo(
     () =>
@@ -301,6 +304,7 @@ export function useChatFind({
     /** The server can't look above what is loaded. */
     loadedOnly: asks && above?.anchor === anchor && above?.state === 'unknown',
     show: () => {
+      if (!open) setOpenedAt(typed.number + 1)
       setOpen(true)
       setFocusRequest((count) => count + 1)
       start(query)
