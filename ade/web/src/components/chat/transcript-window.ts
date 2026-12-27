@@ -11,12 +11,13 @@ import {
   type TimelineMessageListRow,
   timelineActivityPresentationKey,
 } from '@/components/observer-activity/grouping'
-import type { AssistantMessage, Message } from '@/types/chat'
+import type { AssistantMessage, Message, UserMessage } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
 export const WINDOW_MIN_ROWS = 20
-/** Rows kept mounted past each edge of the viewport. */
-export const WINDOW_OVERSCAN_ROWS = 6
+/** Rows kept mounted past each edge of the viewport. A line about a call is only
+ *  28 px high: with half as many, scrolling fast showed an empty chat. */
+export const WINDOW_OVERSCAN_ROWS = 12
 /** Rows mounted at the tail while there is no scroll offset to compute from. */
 export const WINDOW_OPENING_ROWS = 12
 /**
@@ -100,6 +101,49 @@ export function isProseRow(flat: FlatTimelineRow | undefined): boolean {
     flat?.kind === 'summary' ||
     (flat?.kind === 'message' && flat.message.role === 'assistant')
   )
+}
+
+/** What the agent did on the way: its calls, what it thought, and the line that
+ *  says it is at it. */
+export function isWorkRow(
+  flat: FlatTimelineRow | 'waiting' | undefined,
+): boolean {
+  if (flat === 'waiting') return true
+  return (
+    flat?.kind === 'activity-group' ||
+    (flat?.kind === 'message' && flat.message.role === 'thought')
+  )
+}
+
+/**
+ * The space between two rows, in rem, where it isn't the stack's own: what
+ * belongs together stands closer. The distances are T3 Code's, but for a
+ * question: there it keeps 44 px, for a line of buttons that ours has on the
+ * bubble.
+ */
+export function spaceAbove(
+  above: FlatTimelineRow | undefined,
+  below: FlatTimelineRow | 'waiting' | undefined,
+): number | undefined {
+  if (isOwnMessageRow(above) && below !== undefined) {
+    return below !== 'waiting' && isOwnMessageRow(below) ? undefined : 1.75
+  }
+  // Lines of one height, like the calls in a list.
+  if (isWorkRow(above) && isWorkRow(below)) return 0
+  if (isProseRow(above) && isWorkRow(below)) return 0.625
+  if (below !== 'waiting' && isWorkRow(above) && isProseRow(below)) return 0.625
+  return undefined
+}
+
+/** What the person wrote: the other user rows are a worker's. */
+export function isOwnMessageRow(
+  flat: FlatTimelineRow | undefined,
+): flat is Extract<FlatTimelineRow, { kind: 'message' }> & {
+  message: UserMessage
+} {
+  if (flat?.kind !== 'message' || flat.message.role !== 'user') return false
+  const { notification, reaction, spawn, validation } = flat.message
+  return !(notification || reaction || spawn || validation)
 }
 
 /** An observer fire notice: one compact row, stacked tight with its neighbors. */

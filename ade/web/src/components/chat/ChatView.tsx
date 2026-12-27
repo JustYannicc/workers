@@ -123,12 +123,12 @@ import type {
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
-  AskInSideChatContext,
   dismissedPullRequests,
   findSideChat,
   SIDE_CHAT_LOCK_HINT,
   SIDE_CHAT_QUOTES_KEY,
   type SideChatMark,
+  SideChatMarksContext,
   type SideChatQuote,
   SideChatQuotesContext,
   SideChatRepliesContext,
@@ -888,18 +888,10 @@ export function ChatView({
     conversation.id,
     harnessId,
   ])
-  // Each answer's footer reads "<harness> · <model>" (D7, D13).
+  // Where an answer names its agent and model, it does so from these (D7, D13).
   const replyHarness = useMemo<ReplyHarness | null>(
-    () =>
-      harnessUi
-        ? {
-            id: harnessId,
-            name: harness.name,
-            modelOptions,
-            catalog: harnessCatalog,
-          }
-        : null,
-    [harnessUi, harnessId, harness.name, modelOptions, harnessCatalog],
+    () => (harnessUi ? { modelOptions, catalog: harnessCatalog } : null),
+    [harnessUi, modelOptions, harnessCatalog],
   )
   const harnessSendRef = useRef<{ harness?: string; compact: boolean }>({
     compact: true,
@@ -1043,17 +1035,7 @@ export function ChatView({
     () => (pendingQuote ? [...sentQuotes, pendingQuote] : sentQuotes),
     [sentQuotes, pendingQuote],
   )
-  // Engine side chats (chat-projects §2.3.1): "Side chat" on a reply forks
-  // at it, and the mark under each forked message opens its side chat.
-  const forkSideChat = useCallback(
-    (entryId: string) =>
-      setAsideRequest((current) => ({
-        seq: (current?.seq ?? 0) + 1,
-        tab: 'side-chat',
-        fork: { entryId },
-      })),
-    [],
-  )
+  // The mark under each message a side chat was forked at opens it.
   const openSideChat = useCallback(
     (id: string) =>
       setAsideRequest((current) => ({
@@ -1097,26 +1079,16 @@ export function ChatView({
     () =>
       asideEnabled
         ? {
-            ask: askInSideChat,
             quotedIds: new Set(heldQuotes.map((quote) => quote.messageId)),
             ...(engineSideChats
               ? {
-                  fork: forkSideChat,
                   marks: sideChatMarks,
                   open: openSideChat,
                 }
               : {}),
           }
         : null,
-    [
-      asideEnabled,
-      askInSideChat,
-      heldQuotes,
-      engineSideChats,
-      forkSideChat,
-      sideChatMarks,
-      openSideChat,
-    ],
+    [asideEnabled, heldQuotes, engineSideChats, sideChatMarks, openSideChat],
   )
   // A quote card's way back: land this transcript on its source message.
   const [quoteFocusId, setQuoteFocusId] = useState<string | null>(null)
@@ -2706,6 +2678,7 @@ export function ChatView({
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
+          calledNamespace: event.calledNamespace,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -4045,6 +4018,7 @@ export function ChatView({
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
                 namespace: event.namespace,
+                calledNamespace: event.calledNamespace,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }
@@ -4931,9 +4905,10 @@ export function ChatView({
   const isDock = density === 'dock'
   const compact = isDock || onBack !== undefined
   const headerPad = compact ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
-  const footerPad = compact
+  // The list's own sides (`MessageList`): the composer lines up with it.
+  const footerPad = side
     ? 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-4 @2xl:pb-4'
-    : 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-6 @2xl:pb-5 @5xl:px-9 @5xl:pb-6'
+    : 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-12 @2xl:pb-4'
 
   // Model-switch progress belongs to the composer column, like every other
   // footer notice; outside it, the panel spanned the whole pane.
@@ -6231,7 +6206,7 @@ export function ChatView({
             loaded={observersSnapshotSessionId === conversation.id}
             observersById={observersById}
           >
-            <AskInSideChatContext.Provider value={sideChatValue}>
+            <SideChatMarksContext.Provider value={sideChatValue}>
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
                   <LockedAccountContext.Provider value={lockedAccount}>
@@ -6247,6 +6222,19 @@ export function ChatView({
                                 : undefined
                           }
                           agentName={conversation.agentProfile?.name}
+                          composer={
+                            readOnly
+                              ? undefined
+                              : {
+                                  // The chat's own, also before the engine
+                                  // lists its harnesses and in a side chat.
+                                  agent: conversation.harness ?? harnessId,
+                                  model:
+                                    effectiveModel ??
+                                    side?.locked?.model ??
+                                    null,
+                                }
+                          }
                           sessionId={conversation.id}
                           spawnContext={{
                             title: conversation.title,
@@ -6262,6 +6250,9 @@ export function ChatView({
                           isThinking={isThinking || showWaitingOnAnswer}
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}
+                          stopping={
+                            stopRequested && (isStreaming || serverWorking)
+                          }
                           turnKey={turnVisualState.turnKey}
                           thinkingDetail={
                             showWaitingOnAnswer
@@ -6272,6 +6263,7 @@ export function ChatView({
                                 : (phaseDetail ?? waitingFallback)
                           }
                           density={density}
+                          sideChat={side !== undefined}
                           onResolveApproval={resolveApproval}
                           onAlwaysAllow={handleAlwaysAllow}
                           onResolveFilesystemAccess={handleFilesystemResolve}
@@ -6308,7 +6300,7 @@ export function ChatView({
                   </LockedAccountContext.Provider>
                 </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
-            </AskInSideChatContext.Provider>
+            </SideChatMarksContext.Provider>
           </RegisteredObserverStatusProvider>
         </ChatFileNavigation>
         <LiveRegion announcement={announcer.announcement} />
@@ -6316,7 +6308,7 @@ export function ChatView({
         {harnessSwitch.dialog}
         {readOnly ? (
           <footer className={footerPad}>
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {permissionModePanel}
               {/* A sub-agent's transcript is read-only, and its
@@ -6336,12 +6328,12 @@ export function ChatView({
             {fileOpenError ? (
               <p
                 role="alert"
-                className="mx-auto max-w-190 break-words text-xs text-alert"
+                className="mx-auto max-w-(--chat-column) break-words text-xs text-alert"
               >
                 {fileOpenError}
               </p>
             ) : null}
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {permissionModePanel}
               {conversationsCtx ? (

@@ -63,6 +63,14 @@
 - **A new workspace opens with the chat alone.** Traces no longer opens beside it; it is still
   in the pane menus and the command palette. A saved layout stays as it is. A
   console whose layout was never changed has none saved, so it opens with the chat alone too.
+- **What the agent did reads as quiet lines.** One call is one line without a card around it; several
+  are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
+  What waits for your approval keeps its card, so it stands out.
+- **The chat is easier to read.** Text, headings, lists, tables and code have T3 Code's sizes and
+  spaces, and what belongs together stands together. Text follows the size set in the browser.
+- **Code wraps** instead of running out of the block, with a button per block to switch it off.
+  The language and the buttons stay in view while a long block scrolls by.
+- **A long message of yours folds** to its first lines, with "Show full message" to open it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -106,10 +114,24 @@
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"): the status is its sign there, and
   the word stands in what opens on hover, so that the title keeps the room. The words replace the dot glyph.
+- **A row in the chat says what happened in the worker's words, and links to the thing.** A
+  renderer's `rowSummary` title now leads over the agent's description, which moves to the line under
+  it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
+  whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
+  worker the state of a call (declined and stopped included) and the sentence for it.
+- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
+  turn ended first". One that ended while the chat was closed or offline is known to be over and
+  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A reply shows the reply.** The agent and model head a reply only where either changes, no longer
+  a first one the composer already speaks for, and by name ("Codex", "GPT-6.0 Astra") instead of by id. Under a reply are copy and the time, on hover or keyboard focus and always on a
+  touch screen. How long the turn worked moved to its first batch of calls ("Worked for 39s").
+  Gone: the side chat button (select text, or New under Sidechats in the context pane), "Download
+  as Markdown", the ⋯ menu, the changed-file chips (the calls and the context pane's Changes name
+  the files) and the words "beginning of conversation".
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -189,6 +211,10 @@
   active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in
   a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
   For such a panel the answer has no `tab_id` and no `column`.
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

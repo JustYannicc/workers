@@ -1102,7 +1102,9 @@ export const Markdown = memo(function Markdown({
   )
   return (
     <MermaidStreamingContext.Provider value={streaming}>
-      <div className={cn('text-ink', className)}>{tree}</div>
+      <div data-markdown="" className={cn('text-ink', className)}>
+        {tree}
+      </div>
     </MermaidStreamingContext.Provider>
   )
 })

@@ -268,6 +268,7 @@ export function LandingDemo({ active = true, loop = false }: LandingDemoProps) {
           <div ref={listWrapRef} className="flex min-h-0 flex-1 flex-col">
             <MessageList
               messages={player.messages}
+              composer={{ agent: 'iii', model: MODEL_ID }}
               spawnContext={
                 player.activeChild
                   ? {
@@ -294,7 +295,7 @@ export function LandingDemo({ active = true, loop = false }: LandingDemoProps) {
           />
 
           <footer className="px-5 pb-6 pt-2 lg:px-9">
-            <div className="mx-auto max-w-[760px]">
+            <div className="mx-auto max-w-(--chat-column)">
               <FakeComposer
                 typed={player.typed}
                 streaming={working}
@@ -596,7 +597,7 @@ function CalloutStrip({
       aria-live="polite"
     >
       {callout ? (
-        <div className="mx-auto max-w-[760px]">
+        <div className="mx-auto max-w-(--chat-column)">
           <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-accent-ink">
             {callout.title}
           </div>
