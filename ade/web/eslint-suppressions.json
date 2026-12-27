@@ -100,7 +100,7 @@
   },
   "src/components/chat/ConversationSkeleton.tsx": {
     "shadcn/no-restyle": {
-      "count": 5
+      "count": 4
     },
     "shadcn/require-static-classes": {
       "count": 2
