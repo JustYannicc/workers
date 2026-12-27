@@ -127,6 +127,8 @@ export function spaceAbove(
   if (isOwnMessageRow(above) && below !== undefined) {
     return below !== 'waiting' && isOwnMessageRow(below) ? undefined : 1.75
   }
+  // Lines of one height, like the calls in a list.
+  if (isWorkRow(above) && isWorkRow(below)) return 0
   if (isProseRow(above) && isWorkRow(below)) return 0.625
   if (below !== 'waiting' && isWorkRow(above) && isProseRow(below)) return 0.625
   return undefined

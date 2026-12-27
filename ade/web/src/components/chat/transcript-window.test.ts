@@ -91,6 +91,8 @@ describe('spaceAbove', () => {
     ])
     expect(spaceAbove(batch, reply)).toBe(0.625)
     expect(spaceAbove(reply, batch)).toBe(0.625)
+    expect(spaceAbove(batch, batch)).toBe(0)
+    expect(spaceAbove(batch, 'waiting')).toBe(0)
     expect(spaceAbove(reply, 'waiting')).toBe(0.625)
     // Under a question it is the same whatever comes first.
     for (const next of [batch, reply, 'waiting'] as const) {

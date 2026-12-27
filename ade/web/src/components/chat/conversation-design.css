@@ -698,12 +698,27 @@
   margin-top: 8px;
 }
 
+/* A line like a call's: as high, and its words start where a call's do. */
 .chat-thought__summary {
+  display: flex;
+  width: fit-content;
+  min-height: 28px;
+  padding: 0 6px 0 2px;
   font-family: var(--font-inter);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   color: var(--color-ink-faint);
   transition: color 160ms ease-out;
+}
+
+.chat-thought__summary > .iii-chev {
+  margin-inline: 4px;
+}
+
+@media (pointer: coarse) {
+  .chat-thought__summary {
+    min-height: 44px;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -713,8 +728,8 @@
 }
 
 .chat-thought__body {
-  margin-left: 7px;
-  padding-left: 14px;
+  margin-left: 13px;
+  padding-left: 18px;
   border-left: 1px solid var(--color-edge);
   font-family: var(--font-inter);
   font-size: 13px;
