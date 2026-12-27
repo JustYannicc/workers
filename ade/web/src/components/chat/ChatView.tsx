@@ -2565,7 +2565,9 @@ export function ChatView({
   }, [commands, extComposerActions])
 
   /* Without the voice worker there is no mic: "+" offers to install it, and
-   * the ADE's stand-in is here only while that runs, or says why it failed. */
+   * the ADE's stand-in is here only while that runs, or says why it failed.
+   * One that is there but has not put its action here yet is no reason to. */
+  const voiceMissing = conversationsCtx?.voiceMissing === true
   const voiceAction = extComposerActions.find(
     ({ id }) => id === VOICE_ACTION_ID,
   )
@@ -2575,10 +2577,10 @@ export function ChatView({
       return voiceAction.command
         ? { run: voiceAction.command.run, installs: false }
         : undefined
-    return voiceSetup === 'installing'
-      ? undefined
-      : { run: () => void installVoice(), installs: true }
-  }, [voiceAction, voiceSetup])
+    return voiceMissing && voiceSetup !== 'installing'
+      ? { run: () => void installVoice(), installs: true }
+      : undefined
+  }, [voiceAction, voiceSetup, voiceMissing])
   const composerActions = useMemo(() => {
     const nodes = [...extComposerActions].sort(compareChips).map((action) => {
       const Action = action.render

@@ -475,13 +475,18 @@ it('with the Project section hidden, the palette has no branch to go to', async 
 })
 
 // Without the voice worker the place at the end of the row is Send's alone.
-it('has no microphone without the voice worker, and "+" offers to install it', async () => {
-  await open(oldChat)
-  expect(host.querySelector('[aria-label="Dictate"]')).toBeNull()
-  expect(host.querySelector('[aria-label="send message"]')).not.toBeNull()
-  await openPopup()
-  expect(popup()?.textContent).toContain('DictateInstall Voice')
-})
+it.each([true, false])(
+  'has no microphone without the voice worker; "+" installs it if it is missing: %s',
+  async (missing) => {
+    if (mocks.ctx) mocks.ctx.voiceMissing = missing
+    await open(oldChat)
+    expect(host.querySelector('[aria-label="Dictate"]')).toBeNull()
+    expect(host.querySelector('[aria-label="send message"]')).not.toBeNull()
+    await openPopup()
+    // Still connecting, or without an answer, it is not missing.
+    expect(popup()?.textContent?.includes('DictateInstall Voice')).toBe(missing)
+  },
+)
 
 it('the palette opens the chat options', async () => {
   await open(oldChat)
