@@ -27,6 +27,9 @@
   `max_children` stay as they are. A setting other than the default keeps an
   older harness from booting on the `harness` entry: set it back before a
   rollback.
+- **A permission card names the sub-agent that asks.** Claude Code asks for its sub-agents in the
+  chat that started them. The card now says "Look into the tests asks", and the name opens the
+  sub-agent's chat.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
