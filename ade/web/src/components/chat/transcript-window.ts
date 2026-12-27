@@ -32,14 +32,17 @@ export type FlatTimelineRow =
       key: string
       row: TimelineActivityGroupRow
       staggerIndex: number
-      /** What a closed fold leaves of the batch: these calls stay in sight. */
-      kept?: true
+      /** What a closed fold leaves of the batch: the ids that stay in sight. */
+      kept?: ReadonlySet<string>
+      /** Its fold has just closed: the row is on its way out. */
+      leaving?: true
     }
   | {
       kind: 'summary'
       key: string
       message: AssistantMessage
       staggerIndex: number
+      leaving?: true
     }
   | {
       kind: 'message'
@@ -48,6 +51,7 @@ export type FlatTimelineRow =
       staggerIndex: number
       /** Thought ids folded into this row after its own (`mergeThoughtRuns`). */
       absorbedIds?: readonly string[]
+      leaving?: true
     }
   | {
       /** Stands for entries that are hidden, and opens them (`turn-folds.ts`). */

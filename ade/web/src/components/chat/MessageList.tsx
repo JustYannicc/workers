@@ -377,6 +377,8 @@ interface LiveTimelineRowProps {
   /** A transcript-level row: how the window measures it and finds its index. */
   rowRef?: Ref<HTMLDivElement>
   rowIndex?: number
+  /** Its fold has just closed: it gives its height back and is gone. */
+  leaving?: boolean
   /** Sibling spacing, from the row model: the neighbor may not be mounted. */
   afterProse?: boolean
   /** The person's own message, with another one of theirs next to it. */
@@ -393,6 +395,7 @@ function LiveTimelineRow({
   className,
   rowRef,
   rowIndex,
+  leaving,
   afterProse,
   afterOwn,
   beforeOwn,
@@ -413,6 +416,8 @@ function LiveTimelineRow({
     <div
       ref={rowRef}
       data-index={rowIndex}
+      data-leaving={leaving ? '' : undefined}
+      inert={leaving ? true : undefined}
       data-after-prose={afterProse ? '' : undefined}
       data-after-own={afterOwn ? '' : undefined}
       data-before-own={beforeOwn ? '' : undefined}
@@ -799,8 +804,17 @@ export function MessageList({
     }
   }, [renderers, liveBackgroundCalls])
   const idle = turnVisualPhase === 'idle'
+  // A turn that was over stays so when the next message is sent.
+  const foldedTurnsRef = useRef(new Set<string>())
   const folds = useMemo(
-    () => (foldTurns ? turnFolds(unfoldedRows, { idle, keepsInSight }) : []),
+    () =>
+      foldTurns
+        ? turnFolds(unfoldedRows, {
+            idle,
+            keepsInSight,
+            wasFolded: (key) => foldedTurnsRef.current.has(key),
+          })
+        : [],
     [foldTurns, unfoldedRows, idle, keepsInSight],
   )
   // Rows somebody clicked in, by key. Answering an approval is not reading.
@@ -823,7 +837,14 @@ export function MessageList({
     rows: flatRows,
     hidden: foldedEntries,
     setOpen: setFoldOpen,
-  } = useFolds(unfoldedRows, folds, { isInUse, focusMessageId })
+  } = useFolds(unfoldedRows, folds, {
+    isInUse,
+    focusMessageId,
+    still: reducedMotion,
+  })
+  useLayoutEffect(() => {
+    if (idle) for (const { key } of folds) foldedTurnsRef.current.add(key)
+  }, [idle, folds])
   // A turn names its agent and model once, on its first reply that is there.
   const headerIds = useMemo(
     () =>
@@ -1408,6 +1429,11 @@ export function MessageList({
   const hasOlderHistory = history?.hasMore === true
   const loadingOlder = history?.loadingOlder === true
   const olderHistoryError = history?.error
+  // A page of folded turns adds little height, so the top stays in view and
+  // would ask for the next page, and the next. While turns are folded each page
+  // waits for the reader to head up once more.
+  const [olderHeld, setOlderHeld] = useState(false)
+  const holdsOlder = foldedEntries.size > 0
   const onLoadOlderRef = useRef(onLoadOlder)
   onLoadOlderRef.current = onLoadOlder
   useEffect(() => {
@@ -1415,6 +1441,7 @@ export function MessageList({
       !hasOlderHistory ||
       loadingOlder ||
       olderHistoryError ||
+      olderHeld ||
       !onLoadOlder ||
       !transcriptHydrated ||
       tailState !== 'paused' ||
@@ -1440,6 +1467,7 @@ export function MessageList({
     hasOlderHistory,
     loadingOlder,
     olderHistoryError,
+    olderHeld,
     onLoadOlder,
     tailState,
     transcriptHydrated,
@@ -1491,9 +1519,10 @@ export function MessageList({
           container.scrollHeight,
         ),
       )
+      setOlderHeld(holdsOlder)
     }
     recordScrollMetrics(container)
-  }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  }, [rawMessages, holdsOlder, recordScrollMetrics, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1518,10 +1547,19 @@ export function MessageList({
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
 
+  /** The reader heads up, by wheel, touch or key: also at the very top, where
+   *  nothing scrolls any more. */
+  const headUp = useCallback(() => {
+    setOlderHeld(false)
+    pauseTailFollow()
+  }, [pauseTailFollow])
+
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
+      // The list's own writes are recorded, so this one is the reader's.
+      if (currentScrollTop < lastScrollTopRef.current) setOlderHeld(false)
       const nextState = tailStateAfterScroll(
         tailStateRef.current,
         lastScrollTopRef.current,
@@ -1549,10 +1587,9 @@ export function MessageList({
       arrivingRef.current = null
       if (event.deltaY >= 0) return
       // A list of calls that scrolls by itself: the chat doesn't move.
-      if (!scrollsUpInside(event.target, containerRef.current))
-        pauseTailFollow()
+      if (!scrollsUpInside(event.target, containerRef.current)) headUp()
     },
-    [pauseTailFollow],
+    [headUp],
   )
 
   const handleMouseDown = useCallback(() => {
@@ -1582,11 +1619,11 @@ export function MessageList({
         nextY > previousY &&
         !scrollsUpInside(event.target, containerRef.current)
       ) {
-        pauseTailFollow()
+        headUp()
       }
       lastTouchYRef.current = nextY ?? null
     },
-    [pauseTailFollow],
+    [headUp],
   )
 
   const clearTouchPosition = useCallback(() => {
@@ -1899,6 +1936,7 @@ export function MessageList({
           key={flat.key}
           rowRef={measureRow}
           rowIndex={index}
+          leaving={flat.leaving}
           afterProse={isProseRow(flatRows[index - 1])}
           messageRow={flat.key}
           // Activity children own their stagger; animating the whole
@@ -1949,6 +1987,7 @@ export function MessageList({
           key={flat.key}
           rowRef={measureRow}
           rowIndex={index}
+          leaving={flat.leaving}
           messageRow={flat.key}
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
           staggerIndex={flat.staggerIndex}
@@ -1984,6 +2023,7 @@ export function MessageList({
         key={flat.key}
         rowRef={measureRow}
         rowIndex={index}
+        leaving={flat.leaving}
         afterOwn={joined(flatRows[index - 1], flat)}
         beforeOwn={joined(flat, flatRows[index + 1])}
         afterObserverFire={
@@ -2093,7 +2133,7 @@ export function MessageList({
             event.key === 'Home' ||
             (event.key === ' ' && event.shiftKey)
           ) {
-            pauseTailFollow()
+            headUp()
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return
@@ -2255,8 +2295,9 @@ const HistoryEdgeRow = forwardRef<
 
 interface FunctionCallGroupProps {
   row: TimelineActivityGroupRow
-  /** What a closed fold leaves in sight: all of it, and no line above it. */
-  kept?: boolean
+  /** By id, what a closed fold leaves in sight: only that, and no line that
+   *  counts it. */
+  kept?: ReadonlySet<string>
   renderers: ReturnType<typeof useFunctionCallRenderers>
   registrations: ReadonlyMap<string, ObserverRegistration>
   reducedMotion: boolean
@@ -2367,7 +2408,7 @@ function useDwelledActivityKeys(
  */
 function FunctionCallGroup({
   row,
-  kept = false,
+  kept,
   renderers,
   registrations,
   reducedMotion,
@@ -2423,7 +2464,7 @@ function FunctionCallGroup({
   const [opened, setExpanded] = useState(
     () => expandedGroups.get(groupKey) ?? (!!defaultOpenCalls || live),
   )
-  const expanded = kept || opened
+  const expanded = opened && !kept
   const sectionRef = useRef<HTMLElement>(null)
   const contentId = useId()
   const listRef = useRef<HTMLDivElement>(null)
@@ -2436,7 +2477,7 @@ function FunctionCallGroup({
       (renderer) =>
         renderer.isMatch(functionId) && renderer.metadata?.display === true,
     )
-  const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
+  const latestItems = collapsedTimelineActivities(row.items, (call) => {
     if (awaitingQuestionIds?.has(call.id)) return true
     // A call whose shell or monitor still runs keeps its chip or live card
     // in sight in a folded batch (acp-agents §3.4, §4).
@@ -2456,6 +2497,9 @@ function FunctionCallGroup({
     })
     return rendered?.renderer.metadata?.display === true
   })
+  const collapsedItems = kept
+    ? row.items.filter((item) => kept.has(item.message.id))
+    : latestItems
   const collapsedKeyValues = collapsedItems.map(timelineActivityPresentationKey)
   const collapsedKeySignature = collapsedKeyValues.join('\u0000')
   // biome-ignore lint/correctness/useExhaustiveDependencies: the primitive signature is the set's semantic identity.
@@ -2532,18 +2576,18 @@ function FunctionCallGroup({
   // shell or monitor still runs: fetched once, so the row shows its title
   // and command, not a bare function id. (The batch's last call stays the
   // lazy skeleton it always was; `display` placeholders MessageList fetches.)
-  const keptUnloaded = kept
-    ? unloadedCalls
-    : expanded
-      ? []
-      : collapsedItems.flatMap((item) =>
-          item.kind === 'function-call' &&
-          item.message.unloaded &&
-          item.message.functionCallId !== undefined &&
-          liveBackgroundCalls.has(item.message.functionCallId)
-            ? [item.message]
-            : [],
-        )
+  // What a fold leaves in sight is read as well: it is there to be seen.
+  const keptUnloaded = expanded
+    ? []
+    : collapsedItems.flatMap((item) =>
+        item.kind === 'function-call' &&
+        item.message.unloaded &&
+        (kept ||
+          (item.message.functionCallId !== undefined &&
+            liveBackgroundCalls.has(item.message.functionCallId)))
+          ? [item.message]
+          : [],
+      )
   const keptUnloadedSignature = keptUnloaded
     .map((call) => call.id)
     .join('\u0000')

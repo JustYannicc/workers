@@ -1,9 +1,19 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { type FlatTimelineRow, rowEntryIds } from './transcript-window'
 import { closedEntries, type Fold, foldRows } from './turn-folds'
 
 const NO_KEYS: ReadonlySet<string> = new Set()
 const NONE_ENDED: ReadonlyMap<string, boolean> = new Map()
+
+/** How long the rows of a fold take to go, as in fold-line.css. */
+export const LEAVE_MS = 220
 
 /**
  * Which folds of the list are open: the one place that knows. All are closed
@@ -16,14 +26,36 @@ export function useFolds(
   {
     isInUse,
     focusMessageId,
+    still,
   }: {
     /** Whether the reader is at one of these rows, by key. */
     isInUse: (rowKeys: readonly string[]) => boolean
     /** A landing on a hidden entry opens its fold. */
     focusMessageId?: string | null
+    /** Rows go at once: the person asked for less motion. */
+    still: boolean
   },
 ) {
   const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(NONE_ENDED)
+  // Closed folds whose rows are still on their way out.
+  const [leaving, setLeaving] = useState(NO_KEYS)
+  const setOpen = useCallback(
+    (key: string, open: boolean) => {
+      setChosen((current) => new Map(current).set(key, open))
+      setLeaving((current) => {
+        const next = new Set(current)
+        if (open || still) next.delete(key)
+        else next.add(key)
+        return next
+      })
+    },
+    [still],
+  )
+  useEffect(() => {
+    if (leaving.size === 0) return
+    const timer = window.setTimeout(() => setLeaving(NO_KEYS), LEAVE_MS)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
   // As of the last commit.
   const shownRef = useRef<{
     rows: readonly FlatTimelineRow[]
@@ -56,8 +88,11 @@ export function useFolds(
     [chosen, ended],
   )
   const visible = useMemo(
-    () => (folds.length > 0 ? foldRows(rows, folds, isOpen) : rows),
-    [rows, folds, isOpen],
+    () =>
+      folds.length > 0
+        ? foldRows(rows, folds, isOpen, (key) => leaving.has(key))
+        : rows,
+    [rows, folds, isOpen, leaving],
   )
   const hidden = useMemo(
     () => (folds.length > 0 ? closedEntries(folds, isOpen) : NO_KEYS),
@@ -73,25 +108,16 @@ export function useFolds(
       ),
     }
     if (ended.size === 0) return
-    setChosen((current) => {
-      const next = new Map(current)
-      for (const fold of folds) {
-        const wasOpen = ended.get(fold.key)
-        if (wasOpen === undefined || next.has(fold.key)) continue
-        const behind = rows.filter((row) =>
-          rowEntryIds(row).some((id) => fold.hidden.has(id)),
-        )
-        next.set(fold.key, wasOpen || isInUse(behind.map(({ key }) => key)))
-      }
-      return next
-    })
-  }, [rows, folds, visible, ended, isOpen, isInUse])
+    for (const fold of folds) {
+      const wasOpen = ended.get(fold.key)
+      if (wasOpen === undefined) continue
+      const behind = rows.filter((row) =>
+        rowEntryIds(row).some((id) => fold.hidden.has(id)),
+      )
+      setOpen(fold.key, wasOpen || isInUse(behind.map(({ key }) => key)))
+    }
+  }, [rows, folds, visible, ended, isOpen, isInUse, setOpen])
 
-  const setOpen = useCallback(
-    (key: string, open: boolean) =>
-      setChosen((current) => new Map(current).set(key, open)),
-    [],
-  )
   /** Opens the fold that hides an entry, for good. */
   const reveal = useCallback(
     (entryId: string) => {
