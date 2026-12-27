@@ -32,17 +32,26 @@ test('the list goes by the worker’s event, and outlives its restart', async ({
 
     // Its worker goes: whoever looks again is told, and the row stays.
     await service.stop()
-    await page.getByRole('button', { name: 'Look again' }).first().click()
+    const again = page.getByRole('button', { name: 'Look again' }).first()
+    await again.click()
     await expect(
       page.getByText('isn’t running at the moment').first(),
     ).toBeVisible()
+    // Not before all has been read, the list too.
+    await expect(again).toBeEnabled()
     await expect(rowOf(page, item())).toBeVisible()
 
-    // It comes back with other news, and nobody presses anything.
+    // It comes back with other news, and nobody presses anything. The engine
+    // tells the page, or the page finds it: it looks every ten seconds.
     title = 'Read it once more'
     service = await start()
-    await expect(rowOf(page, item())).toContainText('Read it once more')
+    await expect(rowOf(page, item())).toContainText('Read it once more', {
+      timeout: 30_000,
+    })
     await expect(page.getByText('isn’t running at the moment')).toHaveCount(0)
+    title = 'Read it to the end'
+    await service.ring(item())
+    await expect(rowOf(page, item())).toContainText('Read it to the end')
   } finally {
     await service.stop()
   }
