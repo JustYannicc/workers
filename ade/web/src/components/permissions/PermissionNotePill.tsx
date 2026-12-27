@@ -1,4 +1,4 @@
-import { ShieldCheck, ShieldOff } from '@iii-workers/icons'
+import { Shield, ShieldOff } from '@iii-workers/icons'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
   Tooltip,
@@ -20,7 +20,7 @@ export function openPermissionNote(note: PermissionNote) {
     openGeneralSettingsRow([GENERAL_ANCHOR.skipPermissions])
 }
 
-/** A crossed-out shield where nothing is asked: it has to say so alone. */
+/** Crossed out where nothing is asked, else Manual's: it has to say so alone. */
 export function PermissionNoteIcon({
   note,
   className,
@@ -28,7 +28,7 @@ export function PermissionNoteIcon({
   note: PermissionNote
   className?: string
 }) {
-  const Icon = note.asksNothing ? ShieldOff : ShieldCheck
+  const Icon = note.asksNothing ? ShieldOff : Shield
   return <Icon aria-hidden className={className} />
 }
 

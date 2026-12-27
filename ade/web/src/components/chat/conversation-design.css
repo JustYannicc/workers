@@ -1042,9 +1042,17 @@
   padding: 0.25rem;
 }
 
-/* The bow of the send lock stands over Send, and the line has no room above it. */
-.composer-card:has(> * > .composer-one-line:first-child) {
+/* The bow of the send lock stands over Send, and the line has no room above it.
+   Only what is seen of it gets the tap: what stands above the box is next. */
+.composer-card:has(
+  > .composer-one-line:first-child,
+  > * > .composer-one-line:first-child
+) {
   overflow: visible;
+}
+
+.composer-one-line [data-send-lock] > :first-child::before {
+  top: 0;
 }
 
 .composer-one-line > .composer-mobile-toolbar {
@@ -1058,8 +1066,7 @@
 }
 
 /* Right behind "+", whose button is wider than what it shows. */
-.composer-shell
-  .composer-card
+.composer-shell .composer-card
   .composer-one-line
   > .composer-editor-slot
   :is(.composer-editor, .composer-placeholder) {
@@ -1459,6 +1466,13 @@
    model first (the + menu has it), then the agent. Mic and send stay. */
 @container (max-width: 340px) {
   .composer-shell .composer-mobile-toolbar .composer-model-effort {
+    display: none;
+  }
+}
+
+/* An agent of its own beside it leaves too little for the model's name. */
+@container (max-width: 480px) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger) .composer-model-effort {
     display: none;
   }
 }

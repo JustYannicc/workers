@@ -1,9 +1,12 @@
 import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Composer } from '../src/components/chat/Composer'
+import { Composer as Classic } from '../src/components/chat/Composer'
+import { RichComposerFromProps } from '../src/components/chat/composer/tiptap/like-classic/props.fixture'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import '../src/index.css'
 
+/** Both message boxes are the same on a phone: `?rich` has the newer one. */
+const Composer = location.search === '?rich' ? RichComposerFromProps : Classic
 const noop = () => {}
 const MODEL = 'anthropic::claude-sonnet-5-6'
 
