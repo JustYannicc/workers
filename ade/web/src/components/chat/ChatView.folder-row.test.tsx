@@ -455,7 +455,6 @@ describe('the folder row', () => {
         ? { status: 'recovered', path: '/work/main' }
         : { status: 'valid', path: dir }
     await open(oldChat, {
-      // biome-ignore lint/correctness/useYield: on its way for as long as the test runs
       stream: async function* () {
         await new Promise(() => {})
       },
