@@ -854,8 +854,9 @@ export interface MentionRendererRegistration {
  */
 /** What `host.chat.compose` did: handed the draft to a composer (or held it
     for the chat being opened), or, with `ifUnambiguous`, left it alone
-    because several chats are open, or, with `sessionId`, left it alone
-    because that chat's composer is not mounted. */
+    because several chats are open, or left it alone because there is no
+    composer for it: `sessionId`'s is not mounted, or the page stands alone
+    (`#/worker/…`), where no chat can open. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
 export interface Host {

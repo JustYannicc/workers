@@ -46,7 +46,7 @@ import {
   WrapText,
 } from '@iii-workers/icons'
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import { type AddToChat, useChatNote } from './add-to-chat'
+import { type AddToChat, whyCopied } from './add-to-chat'
 import { Breadcrumbs } from './Breadcrumbs'
 import { diffLines, diffTotals } from './diff'
 import { diffCommentText } from './diff-comment'
@@ -137,8 +137,6 @@ export function DiffTab({
 }: DiffTabProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const touchRef = useRef(false)
-  const [chatNote, setChatNote] = useChatNote()
   const contents = state.phase === 'ready' ? state.contents : null
   // Keyed on the two sides, not on the state object: a reload that reads
   // the same bodies back does not run the diff again.
@@ -168,25 +166,17 @@ export function DiffTab({
     bodyRef.current?.scrollTo({ top: 0 })
   }, [scrollKey])
 
-  const addComment = async (comment: FileDiffComment): Promise<boolean> => {
-    if (!onAddToChat) return false
+  const addComment = async (comment: FileDiffComment): Promise<string | undefined> => {
     const commentText = diffCommentText(comment, {
       path: absPath,
       onDisk: diffSideIsOnDisk(source, comment.side, contents?.worktreeRevision),
-      // Lines that have changed since can't be looked up any more.
-      removed:
-        !comment.changed &&
-        !ops?.some((op) => op.type === 'same' && op.oldLine >= comment.first && op.oldLine <= comment.last),
       versions: `${sides.old} to ${sides.new}`,
     })
-    if (onAddToChat(commentText, false) !== 'ambiguous') return true
-    const copied = await copyText(commentText)
-    setChatNote(
-      copied
-        ? 'More than one chat is open, so the comment was copied. Paste it into the one you mean.'
-        : "Couldn't copy the comment. The browser blocked the clipboard.",
-    )
-    return copied
+    const delivery = onAddToChat?.(commentText, false) ?? 'unavailable'
+    if (delivery === 'composed') return undefined
+    return (await copyText(commentText))
+      ? whyCopied(delivery, 'the comment')
+      : "Couldn't copy the comment. The browser blocked the clipboard."
   }
   const addCommentRef = useRef(addComment)
   addCommentRef.current = addComment
@@ -200,7 +190,7 @@ export function DiffTab({
   const openFromGutter = (event: React.MouseEvent<HTMLElement>) => {
     if (!actions.openFile || !ops) return
     const composedPath = event.nativeEvent.composedPath()
-    if (isCommentClick(composedPath, touchRef.current)) return
+    if (isCommentClick(composedPath)) return
     const target = gutterLineFromPath(composedPath)
     if (target === null) return
     event.preventDefault()
@@ -337,9 +327,6 @@ export function DiffTab({
         ref={bodyRef}
         className="shui-editor-body shui-diff-body"
         data-keybindings-standdown=""
-        onPointerDown={(event) => {
-          touchRef.current = event.pointerType !== 'mouse'
-        }}
         onClick={openFromGutter}
       >
         {state.phase === 'loading' ? (
@@ -401,7 +388,9 @@ export function DiffTab({
                 detail={`Nothing differs between ${sides.old} and ${sides.new}.`}
                 actions={openButton}
               />
-            ) : options.diffStyle === 'split' && wholeFile !== null ? (
+            ) : null}
+            {/* Also when it is empty: a comment can be half written in it. */}
+            {!empty && options.diffStyle === 'split' && wholeFile !== null ? (
               <WholeFileSplit
                 change={wholeFile}
                 lines={wholeFile === 'deleted' ? (totals?.del ?? 0) : (totals?.add ?? 0)}
@@ -436,7 +425,6 @@ export function DiffTab({
           </>
         )}
       </div>
-      {chatNote}
     </div>
   )
 }

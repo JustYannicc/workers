@@ -18,8 +18,9 @@ vi.mock('@pierre/diffs/react', () => ({
     seen.props = props
     return (
       <div data-diff="">
-        {props.lineAnnotations?.map((on) => (
-          <div key={on.lineNumber} data-under={`${on.side}-${on.lineNumber}`}>
+        {props.lineAnnotations?.map((on, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: as the renderer does
+          <div key={index} data-under={`${on.side}-${on.lineNumber}`}>
             {props.renderAnnotation?.(on)}
           </div>
         ))}
@@ -49,12 +50,14 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-const show = (
-  { before = OLD, after = NEW, ...props }: Partial<FileDiffProps> & {
-    before?: string
-    after?: string
-  } = {},
-) =>
+const show = ({
+  before = OLD,
+  after = NEW,
+  ...props
+}: Partial<FileDiffProps> & {
+  before?: string
+  after?: string
+} = {}) =>
   act(async () =>
     root.render(
       <FileDiff
@@ -67,11 +70,34 @@ const show = (
   )
 const drawn = () => seen.props as MultiFileDiffProps<undefined>
 const options = () => drawn().options as FileDiffOptions<undefined>
-const choose = (range: SelectedLineRange) =>
+/** The caret goes to the form once it is in its place. */
+const placed = () =>
   act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+  })
+/** Drags the plus over the lines, by way of `via`. */
+const choose = async (
+  range: SelectedLineRange,
+  ...via: SelectedLineRange[]
+) => {
+  await act(async () => {
+    options().onLineSelectionStart?.({ ...range, end: range.start })
+    for (const step of [...via, range]) options().onLineSelectionChange?.(step)
     options().onGutterUtilityClick?.(range)
   })
+  await placed()
+}
 const field = () => document.querySelector('textarea')
+const number = (label: string) =>
+  [...document.querySelectorAll('label')]
+    .find((one) => one.textContent === label)
+    ?.querySelector('input')
+const chosen = () => [number('From line')?.value, number('to line')?.value]
+const old = () =>
+  document.querySelector<HTMLInputElement>('input[type="checkbox"]')
+const under = () =>
+  field()?.closest('[data-under]')?.getAttribute('data-under')
+const said = () => document.querySelector('[role="status"]')?.textContent
 const button = (name: string) => {
   const found = [...document.querySelectorAll('button')].find(
     (one) => one.textContent?.trim() === name,
@@ -90,16 +116,48 @@ const key = (target: Element | null, init: KeyboardEventInit) =>
       }),
     )
   })
-const write = (text: string) =>
+const type = (at: HTMLElement | null | undefined, text: string) =>
   act(async () => {
-    const at = field()
     if (!at) throw new Error('No form')
     Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
+      Object.getPrototypeOf(at),
       'value',
     )?.set?.call(at, text)
     at.dispatchEvent(new Event('input', { bubbles: true }))
   })
+const write = (text: string) => type(field(), text)
+/** Draws rows as the renderer does: type, number in the diff. */
+const draw = async (rows: Array<[type: string, row: number]>) => {
+  const host = document.createElement('div')
+  const shadow = host.attachShadow({ mode: 'open' })
+  for (const [lineType, row] of rows) {
+    const line = shadow.appendChild(document.createElement('div'))
+    line.dataset.lineIndex = `${row},${row}`
+    line.dataset.lineType = lineType
+  }
+  const renderer = {
+    // OLD to NEW: one, -two, +TWO, three.
+    getLineIndex: (line: number, side?: string) => {
+      const row = (side === 'deletions' ? [0, 1, 3] : [0, 2, 3])[line - 1]
+      return row === undefined ? undefined : [row, row]
+    },
+    setSelectedLines: vi.fn(),
+  }
+  await act(async () => {
+    options().onPostRender?.(host, renderer as never, 'update')
+  })
+  const marked = () =>
+    [...shadow.children].flatMap((line, at) =>
+      line.hasAttribute('data-selected-line') ? [at] : [],
+    )
+  return { renderer, marked }
+}
+const ROWS: Array<[string, number]> = [
+  ['context', 0],
+  ['change-deletion', 1],
+  ['change-addition', 2],
+  ['context', 3],
+]
 const LINE_2: SelectedLineRange = { start: 2, end: 2, side: 'additions' }
 
 describe('comments on a FileDiff', () => {
@@ -111,27 +169,15 @@ describe('comments on a FileDiff', () => {
     await show(props)
     expect(document.querySelector('button')).toBeNull()
     expect(options().enableGutterUtility).toBeUndefined()
-    expect(options().unsafeCSS).not.toContain('data-utility-button')
-    expect(drawn().selectedLines).toBeUndefined()
     expect(drawn().lineAnnotations).toBeUndefined()
   })
 
   it('opens a form under the chosen lines and hands over what was written', async () => {
     await show()
     await choose({ start: 3, end: 2, side: 'additions' })
-    expect(field()?.closest('[data-under]')?.getAttribute('data-under')).toBe(
-      'additions-3',
-    )
-    expect(field()?.getAttribute('aria-label')).toBe(
-      'Comment on a.ts, lines 2 to 3',
-    )
+    expect(under()).toBe('additions-3')
+    expect(chosen()).toEqual(['2', '3'])
     expect(document.activeElement).toBe(field())
-    expect(drawn().selectedLines).toEqual({
-      start: 2,
-      end: 3,
-      side: 'additions',
-    })
-
     expect(button('Add to chat').disabled).toBe(true)
     await write('  Why? ')
     await press('Add to chat')
@@ -144,31 +190,87 @@ describe('comments on a FileDiff', () => {
       comment: 'Why?',
     })
     expect(field()).toBeNull()
-    expect(drawn().selectedLines).toBeNull()
   })
 
-  it('takes a removed line from the old side', async () => {
+  it('keeps a drag over both versions to the one it began on', async () => {
     await show()
-    await choose({ start: 2, end: 2, side: 'deletions' })
-    expect(field()?.getAttribute('aria-label')).toBe(
-      'Comment on a.ts, old line 2',
+    await choose(
+      { start: 1, side: 'deletions', end: 2, endSide: 'additions' },
+      { start: 1, side: 'deletions', end: 2 },
     )
+    expect(chosen()).toEqual(['1', '2'])
+    expect(under()).toBe('deletions-2')
     await write('Keep it')
     await key(field(), { key: 'Enter', metaKey: true })
     expect(onAdd.mock.calls[0][0]).toMatchObject({
       side: 'old',
-      lines: ['two'],
+      lines: ['one', 'two'],
     })
   })
 
-  it('keeps the form when the comment could not be taken', async () => {
-    onAdd.mockResolvedValue(false)
+  it('takes lines by their numbers, and stays where it is meanwhile', async () => {
+    await show()
+    await press('Comment on lines')
+    await placed()
+    expect(under()).toBe('additions-0')
+    expect(document.activeElement).toBe(number('From line'))
+    expect(said()).toBe('Choose from lines 1 to 3.')
+    await write('Why?')
+    expect(button('Add to chat').disabled).toBe(true)
+
+    await type(number('From line'), '2')
+    await type(number('to line'), '4')
+    expect(button('Add to chat').disabled).toBe(true)
+    await type(number('to line'), '3')
+    expect(said()).toBe('')
+    expect(under()).toBe('additions-0')
+    await act(async () => old()?.click())
+    await press('Add to chat')
+    expect(onAdd.mock.calls[0][0]).toMatchObject({
+      side: 'old',
+      first: 2,
+      last: 3,
+      lines: ['two', 'three'],
+    })
+  })
+
+  it('asks for the version only where there are two', async () => {
+    await show({ after: '' })
+    await press('Comment on lines')
+    expect(old()).toBeNull()
+    expect(under()).toBe('deletions-0')
+    await type(number('From line'), '1')
+    await type(number('to line'), '1')
+    await write('Why?')
+    await press('Add to chat')
+    expect(onAdd.mock.calls[0][0]).toMatchObject({
+      side: 'old',
+      lines: ['one'],
+    })
+  })
+
+  it('goes to the form that is open, with its lines as they are', async () => {
+    await show()
+    await choose(LINE_2)
+    await write('Why?')
+    await press('Comment on lines')
+    await placed()
+    expect(document.activeElement).toBe(number('From line'))
+    expect(chosen()).toEqual(['2', '2'])
+    expect(field()?.value).toBe('Why?')
+  })
+
+  it('says what onAdd answers and keeps the comment, until it is changed', async () => {
+    onAdd.mockResolvedValue('It was copied.')
     await show()
     await choose(LINE_2)
     await write('Why?')
     await press('Add to chat')
     expect(field()?.value).toBe('Why?')
+    expect(said()).toBe('It was copied.')
     expect(button('Add to chat').disabled).toBe(false)
+    await write('Why so?')
+    expect(said()).toBe('')
   })
 
   it('adds with Ctrl+Enter only, never an empty one or while composing', async () => {
@@ -183,50 +285,56 @@ describe('comments on a FileDiff', () => {
     expect(onAdd).toHaveBeenCalledTimes(1)
   })
 
-  it('closes an empty form with Escape, and only leaves one with text', async () => {
+  it('closes an empty form with Escape, never one with text', async () => {
     await show()
     await choose(LINE_2)
     await key(field(), { key: 'Escape' })
     expect(field()).toBeNull()
+    expect(document.activeElement).toBe(button('Comment on lines'))
 
     await choose(LINE_2)
     await write('Why?')
     await key(field(), { key: 'Escape' })
     expect(field()?.value).toBe('Why?')
-    expect(document.activeElement).not.toBe(field())
     await press('Discard')
     expect(field()).toBeNull()
   })
 
-  it('brings back what was half written, and not an empty form', async () => {
+  it('brings back what was half written, without taking the caret', async () => {
     await show()
     await choose(LINE_2)
     await write('Half a')
     await act(async () => root.render(null))
     expect(field()).toBeNull()
     await show()
+    await placed()
     expect(field()?.value).toBe('Half a')
-    // Nobody asked for the caret this time.
-    expect(document.activeElement).not.toBe(field())
-
-    await write('')
-    await act(async () => root.render(null))
-    await show()
-    expect(field()).toBeNull()
+    expect(document.activeElement).toBe(document.body)
   })
 
-  it('says when its lines changed or are gone, and keeps the text', async () => {
+  it('goes along when lines are put in above', async () => {
+    await show()
+    await choose(LINE_2)
+    await write('Why?')
+    await show({ after: 'zero\none\nTWO\nthree\n' })
+    expect(chosen()).toEqual(['3', '3'])
+    expect(under()).toBe('additions-3')
+    expect(said()).toBe('')
+    await press('Add to chat')
+    expect(onAdd.mock.calls[0][0]).toMatchObject({
+      first: 3,
+      last: 3,
+      lines: ['TWO'],
+      changed: false,
+    })
+  })
+
+  it('says when its lines have changed, and hands them over as they were', async () => {
     await show()
     await choose({ start: 3, end: 3, side: 'additions' })
     await write('Why?')
     await show({ after: 'one\nTWO\nfour\n' })
-    expect(document.body.textContent).toContain('These lines have changed.')
-    expect(field()?.closest('[data-under]')).not.toBeNull()
-
-    await show({ after: 'one\n' })
-    expect(document.body.textContent).toContain('These lines are gone.')
-    expect(field()?.closest('[data-under]')).toBeNull()
-    expect(field()?.value).toBe('Why?')
+    expect(said()).toContain('These lines have changed.')
     await press('Add to chat')
     expect(onAdd.mock.calls[0][0]).toMatchObject({
       lines: ['three'],
@@ -234,75 +342,44 @@ describe('comments on a FileDiff', () => {
     })
   })
 
-  it('stays when nothing differs any more, without marking a line', async () => {
+  it('stays, above the diff, when nothing differs any more', async () => {
     await show()
+    await draw(ROWS)
     await choose(LINE_2)
     await write('Why?')
     await show({ before: NEW })
+    await draw([])
     expect(field()?.value).toBe('Why?')
-    expect(drawn().selectedLines).toBeNull()
+    expect(under()).toBe('additions-0')
   })
 
-  it('moves over the diff while its line is folded away', async () => {
+  it('is the same form above the diff while its line is folded away', async () => {
     await show()
     await choose(LINE_2)
-    await write('Why?')
-    const host = document.createElement('div')
-    const shadow = host.attachShadow({ mode: 'open' })
-    const redraw = (html: string) =>
-      act(async () => {
-        shadow.innerHTML = html
-        options().onPostRender?.(host, undefined as never, 'update')
-      })
-    await redraw('<div data-line="9"></div>')
-    expect(field()?.closest('[data-under]')).toBeNull()
-    expect(field()?.value).toBe('Why?')
-    await redraw(
-      '<div data-line="2"></div><slot name="annotation-additions-2"></slot>',
-    )
-    expect(field()?.closest('[data-under]')).not.toBeNull()
+    const form = field()
+    await draw(ROWS.slice(0, 1))
+    expect(under()).toBe('additions-0')
+    expect(field()).toBe(form)
+    expect(document.activeElement).toBe(form)
+    await draw(ROWS)
+    expect(under()).toBe('additions-2')
   })
 
-  it('chooses lines with the keyboard', async () => {
+  it('marks its lines and leaves the plus free for others', async () => {
     await show()
-    const start = button('Comment on a line')
-    const said = () => document.querySelector('[role="status"]')?.textContent
-    await act(async () => start.focus())
-    await act(async () => start.click())
-    expect(said()).toMatch(/^Line 2, removed, two\. Arrows move/)
-    await key(start, { key: 'ArrowDown' })
-    expect(said()).toMatch(/^Line 2, added, TWO\./)
-    await key(start, { key: 'ArrowDown', shiftKey: true })
-    expect(drawn().selectedLines).toMatchObject({ start: 2, end: 3 })
-    await key(start, { key: 'Enter' })
-    expect(field()?.getAttribute('aria-label')).toBe(
-      'Comment on a.ts, lines 2 to 3',
-    )
-    expect(document.activeElement).toBe(field())
-    // Back to where it began.
-    await key(field(), { key: 'Escape' })
-    expect(document.activeElement).toBe(button('Comment on a line'))
+    const { renderer, marked } = await draw(ROWS)
+    await choose({ start: 1, end: 2, side: 'additions' })
+    expect(marked()).toEqual([0, 2])
+    // The renderer pins the plus to what is selected in it.
+    expect(renderer.setSelectedLines).toHaveBeenLastCalledWith(null)
+    expect(drawn().selectedLines).toBeUndefined()
+    await write('Why?')
 
-    await act(async () => start.click())
-    await key(start, { key: 'Escape' })
-    expect(said()).toBe('')
-    expect(field()).toBeNull()
-  })
-
-  it('steps over the lines that are folded away', async () => {
-    const lines = Array.from({ length: 40 }, (_, at) => `line ${at + 1}`)
-    const changed = lines.map((line, at) =>
-      at === 4 || at === 29 ? `${line}!` : line,
-    )
-    const files = { before: lines.join('\n'), after: changed.join('\n') }
-    const said = () => document.querySelector('[role="status"]')?.textContent
-    await show(files)
-    const start = button('Comment on a line')
-    await act(async () => start.click())
-    for (let at = 0; at < 6; at++) await key(start, { key: 'ArrowDown' })
-    expect(said()).toMatch(/^Line 26, line 26\./)
-    // A comment is on lines in a row.
-    await key(start, { key: 'ArrowUp', shiftKey: true })
-    expect(said()).toMatch(/^Line 26, line 26\./)
+    // Another line then takes the form along, with what is in it.
+    await choose({ start: 3, end: 3, side: 'additions' })
+    expect(marked()).toEqual([3])
+    expect(field()?.value).toBe('Why?')
+    await press('Discard')
+    expect(marked()).toEqual([])
   })
 })

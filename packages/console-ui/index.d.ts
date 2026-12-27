@@ -133,8 +133,9 @@ export interface ScreenOpenRequest {
 
 /** What `host.chat.compose` did: handed the draft to a composer (or held it
     for the chat being opened), or, with `ifUnambiguous`, left it alone
-    because several chats are open, or, with `sessionId`, left it alone
-    because that chat's composer is not mounted. */
+    because several chats are open, or left it alone because there is no
+    composer for it: `sessionId`'s is not mounted, or the page stands alone
+    (`#/worker/…`), where no chat can open. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
 export interface DecisionChatRequest {
@@ -1523,14 +1524,14 @@ export interface FileDiffSide {
 export type FileDiffEditState = 'loading' | 'ready' | 'error'
 /** A comment somebody wrote on lines of a `FileDiff`. */
 export interface FileDiffComment {
-  /** Whose numbers `first` and `last` are: the old file's for removed lines. */
+  /** Whose numbers `first` and `last` are: the old or the new file's. */
   side: 'old' | 'new'
-  /** 1-based, inclusive. */
+  /** 1-based, inclusive; where the lines are now, if they have moved. */
   first: number
   last: number
   /** What the lines said when they were chosen. */
   lines: string[]
-  /** The file has changed since, and they no longer say that. */
+  /** The file has changed since, and no longer says that. */
   changed: boolean
   comment: string
 }
@@ -1541,8 +1542,11 @@ export interface FileDiffCommenting {
    * under it while the diff is not on screen, until the page reloads.
    */
   draftKey: string
-  /** "Add to chat" was pressed. `false` keeps the form and what is in it. */
-  onAdd(comment: FileDiffComment): boolean | Promise<boolean>
+  /**
+   * "Add to chat" was pressed. Answers nothing once the comment is added, or
+   * else what to tell the person: the form says it and keeps the comment.
+   */
+  onAdd(comment: FileDiffComment): string | undefined | Promise<string | undefined>
 }
 export interface FileDiffProps {
   /** Pass empty `contents` for a created (old) / deleted (new) file. */

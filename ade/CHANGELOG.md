@@ -21,10 +21,12 @@
 ### Added
 
 - **`FileDiff` takes comments on its lines.** A worker page that passes `commenting` gets a plus
-  beside the line numbers, a way to choose lines with the keyboard and a form under them; its
-  `onAdd` receives the lines and the comment. What is half written stays while the diff is off
-  screen, and the form says so when its lines have changed or are gone. Without the prop nothing
-  is different.
+  beside the line numbers, a "Comment on lines" button and a form for the comment; its `onAdd`
+  receives the lines and the comment. What is half written stays while the diff is off screen,
+  follows its lines when others are put in above, and says so when they have changed. Without the
+  prop nothing is different.
+- **`host.chat.compose` answers `'unavailable'` in a window with only one worker page**
+  (`#/worker/…`), where no chat can open. It answered `'composed'` and the text was lost.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

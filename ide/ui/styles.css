@@ -3402,8 +3402,6 @@
     color: var(--color-ink);
     font-size: 11.5px;
   }
-  /* For the note on where a comment went. */
-  .shui-diff-tab { position: relative; }
   .shui-diff-tab[data-source="staged"] .shui-diff-chip { color: var(--shui-status-added); }
   .shui-diff-tab[data-source="unstaged"] .shui-diff-chip { color: var(--shui-status-modified); }
   .shui-diff-stats {
@@ -3432,6 +3430,8 @@
   .shui-diff-body { display: flex; flex-direction: column; overflow: auto; }
   .shui-review-diff { display: block; }
   .shui-diff-body .shui-review-diff { flex: 1; min-height: 0; }
+  /* An empty diff stays under its notice for a comment that is half written. */
+  .shui-diff-body > .shui-pane-notice ~ * { flex: none; }
   /* A caveat above a diff that still renders: the console's StatusPanel row,
      kept off the diff's edges. */
   .shui-diff-note { flex: none; margin: 8px 10px 0; }

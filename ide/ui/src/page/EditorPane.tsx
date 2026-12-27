@@ -33,7 +33,7 @@ import {
 import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, RefreshCw, X } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText, errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { type ReferenceDelivery, useChatNote } from './add-to-chat'
+import { type AddToChat, whyCopied } from './add-to-chat'
 import { Breadcrumbs } from './Breadcrumbs'
 import {
   coderReadFile,
@@ -69,6 +69,9 @@ export { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
 /** Read-only reasons: binary content, or a byte-capped read (saving a
     truncated body would destroy the tail). */
 export type ReadOnlyReason = 'binary' | 'truncated' | null
+
+/** How long a note about a reference stays over the code. */
+const REFERENCE_NOTE_MS = 4000
 
 const PLATFORM = quickOpenPlatform()
 
@@ -147,9 +150,9 @@ interface EditorPaneProps {
   onClose?: () => void
   /** Offer "Add to Chat" (⌘L) on a selection: the chosen lines' absolute
       `#file(path:from-to)` reference goes to the chat beside the IDE. When
-      that is `ambiguous` the reference is copied instead. Absent = no offer
+      that can't take it the reference is copied instead. Absent = no offer
       (Copy Reference is always there). */
-  onAddToChat?: (reference: string) => ReferenceDelivery
+  onAddToChat?: AddToChat
   /** The chat beside this pane: Quick Edit (⌘I) uses the model its
       composer has picked. */
   conversationId?: string | null
@@ -372,7 +375,12 @@ function EditorPaneView({
   // A reference to the selected lines, for a chat: put there with Add to
   // Chat, or copied for the person to paste into the chat they choose.
   // What happened is said for a moment over the code.
-  const [referenceNote, setReferenceNote] = useChatNote()
+  const [referenceNote, setReferenceNote] = useState<string | null>(null)
+  useEffect(() => {
+    if (referenceNote === null) return
+    const timer = window.setTimeout(() => setReferenceNote(null), REFERENCE_NOTE_MS)
+    return () => window.clearTimeout(timer)
+  }, [referenceNote])
   const selectionActions = useMemo(() => {
     const reference = (range: LineRange) => formatFileReference(absPath, range)
     const copy = (range: LineRange, done: string) => {
@@ -390,9 +398,8 @@ function EditorPaneView({
               shortcut: 'Mod+L',
               run: (selection: CodeEditorSelection) => {
                 const range = selectionLines(selection)
-                if (onAddToChat(reference(range)) === 'ambiguous') {
-                  copy(range, 'More than one chat is open, so %s was copied. Paste it into the one you mean.')
-                }
+                const delivery = onAddToChat(reference(range))
+                if (delivery !== 'composed') copy(range, whyCopied(delivery, '%s'))
               },
             },
           ]
@@ -403,7 +410,7 @@ function EditorPaneView({
         run: (selection: CodeEditorSelection) => copy(selectionLines(selection), 'Copied %s. Paste it into any chat.'),
       },
     ]
-  }, [onAddToChat, absPath, relPath, setReferenceNote])
+  }, [onAddToChat, absPath, relPath])
   const { confirm, dialog: confirmDialog } = useConfirm()
   // Back to the same scroll and cursor after a tab switch or a remount.
   const rememberPlace = useCallback((state: unknown) => rememberViewState(absPath, state), [absPath])
@@ -627,7 +634,14 @@ function EditorPaneView({
 
       {citationWarning ? <div className="shui-side-note" role="status">{citationWarning}</div> : null}
       <div className="shui-editor-body" data-keybindings-standdown="" onKeyDownCapture={quickOpenCapture(onQuickOpen)}>
-        {referenceNote}
+        {/* Always mounted, so a screen reader hears each note as it lands. */}
+        <div className="shui-editor-toast-region" aria-live="polite" aria-atomic="true">
+          {referenceNote ? (
+            <div key={referenceNote} className="shui-editor-toast">
+              {referenceNote}
+            </div>
+          ) : null}
+        </div>
         {pane.phase === 'loading' ? (
           <div className="shui-side-note">{loadingLabel}</div>
         ) : pane.phase === 'error' ? (

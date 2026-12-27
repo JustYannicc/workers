@@ -1,50 +1,40 @@
 /**
- * A comment on some lines of a `FileDiff`: choosing the lines, with the plus
- * beside a line number or with the keyboard, and the form under them. Where
- * the comment goes is the page's (`FileDiffCommenting`).
+ * A comment on lines of a `FileDiff`, chosen with the plus beside a number or
+ * by their numbers, and its form. Where it goes is the page's business.
  */
 
-import { MessageSquarePlus, TriangleAlert } from '@iii-workers/icons'
-import {
-  type FileContents,
-  type FileDiffOptions,
-  parseDiffFromFile,
-  type SelectedLineRange,
+import { MessageSquarePlus } from '@iii-workers/icons'
+import type {
+  FileContents,
+  FileDiffOptions,
+  FileDiff as Renderer,
+  SelectedLineRange,
 } from '@pierre/diffs'
-import type { DiffBasePropsReact } from '@pierre/diffs/react'
 import {
-  type KeyboardEvent,
   type ReactNode,
-  type RefObject,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { Input } from '@/components/shadcn/input'
 import { Textarea } from '@/components/shadcn/textarea'
 import { KeyCombo } from '@/components/ui/KeyCombo'
-import {
-  type DiffLines,
-  type DiffRow,
-  linesAt,
-  linesOfSelection,
-  lineWords,
-  rangeOf,
-  rowsOf,
-} from './file-diff-lines'
+import { Checkbox } from './Checkbox'
+import { findLines, linesAt, linesOf } from './file-diff-lines'
 
 /** A comment somebody wrote on lines of the diff. */
 export interface FileDiffComment {
-  /** Whose numbers `first` and `last` are: the old file's for removed lines. */
+  /** Whose numbers `first` and `last` are: the old or the new file's. */
   side: 'old' | 'new'
-  /** 1-based, inclusive. */
+  /** 1-based, inclusive; where the lines are now, if they have moved. */
   first: number
   last: number
   /** What the lines said when they were chosen. */
   lines: string[]
-  /** The file has changed since, and they no longer say that. */
+  /** The file has changed since, and no longer says that. */
   changed: boolean
   comment: string
 }
@@ -56,439 +46,278 @@ export interface FileDiffCommenting {
    * under it while the diff is not on screen, until the page reloads.
    */
   draftKey: string
-  /** "Add to chat" was pressed. `false` keeps the form and what is in it. */
-  onAdd(comment: FileDiffComment): boolean | Promise<boolean>
+  /**
+   * "Add to chat" was pressed. Answers nothing once the comment is added, or
+   * else what to tell the person: the form says it and keeps the comment.
+   */
+  onAdd(
+    comment: FileDiffComment,
+  ): string | undefined | Promise<string | undefined>
 }
 
-type Draft = Omit<FileDiffComment, 'changed'>
+interface Draft extends Omit<FileDiffComment, 'changed'> {
+  /** The line the form opened under, where it stays; none above the diff. */
+  at?: number
+  /** What `onAdd` answered, until something is changed. */
+  answer?: string
+}
 
 /** In memory only, as the text may quote something secret. */
 const drafts = new Map<string, Draft>()
 const listeners = new Set<() => void>()
 
-function keepDraft(key: string, draft: Draft | null) {
-  if (draft) drafts.set(key, draft)
-  else drafts.delete(key)
-  for (const listener of listeners) listener()
-}
-
-function subscribe(listener: () => void) {
+const subscribe = (listener: () => void) => {
   listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
+  return () => void listeners.delete(listener)
+}
+
+const rendererSide = (side?: 'old' | 'new') =>
+  side === 'old' ? 'deletions' : 'additions'
+
+/**
+ * Marks the draft's lines, and says whether the one its form is under is drawn.
+ * Selecting them in the renderer would hold the plus at their end, away from
+ * every other line.
+ */
+function markLines(
+  container: HTMLElement,
+  renderer: Pick<Renderer<undefined>, 'getLineIndex'>,
+  draft?: Draft,
+): boolean {
+  const side = rendererSide(draft?.side)
+  // Not a number for a line that isn't there: no row is it, or beyond it.
+  const rowOf = (line = 0) => {
+    const row = line > 0 ? renderer.getLineIndex(line, side)?.[0] : undefined
+    return row ?? Number.NaN
   }
-}
-
-/** Lines being chosen with the keyboard. */
-interface Chosen {
-  /** The diff they are in: another one ends it. */
-  rows: () => DiffRow[]
-  /** Where it began; Shift moves only the other end. */
-  from: number
-  at: number
-}
-
-function rangeOfRows(rows: readonly DiffRow[], { from, at }: Chosen) {
-  // An unchanged line stands on the new side.
-  const place = ({ old = 0, new: now }: DiffRow) =>
-    now === undefined
-      ? { line: old, side: 'deletions' as const }
-      : { line: now, side: 'additions' as const }
-  const start = place(rows[from])
-  const end = place(rows[at])
-  return {
-    start: start.line,
-    side: start.side,
-    end: end.line,
-    endSide: end.side,
+  const first = rowOf(draft?.first)
+  const last = rowOf(draft?.last)
+  const at = rowOf(draft?.at)
+  const other = draft?.side === 'old' ? 'change-addition' : 'change-deletion'
+  let drawn = false
+  for (const part of container.shadowRoot?.querySelectorAll<HTMLElement>(
+    '[data-line-index]',
+  ) ?? []) {
+    const row = Number.parseInt(part.dataset.lineIndex ?? '', 10)
+    drawn ||= row === at
+    part.toggleAttribute(
+      'data-selected-line',
+      row >= first && row <= last && part.dataset.lineType !== other,
+    )
   }
+  return drawn
 }
-
-const COMMENT_CSS = `
-        /* Lines chosen with the keyboard stop short of the bar on top. */
-        [data-line] {
-          scroll-margin-block: 56px;
-        }
-        /* The plus is as small as a line; a finger needs more. */
-        @media (pointer: coarse) {
-          [data-utility-button]::before {
-            inset: -12px;
-          }
-        }
-      `
 
 export function useDiffComment(
   /** Undefined where nobody can comment: nothing is changed then. */
   commenting: FileDiffCommenting | undefined,
-  {
-    oldFile,
-    newFile,
-    options,
-  }: {
-    oldFile: FileContents
-    newFile: FileContents
-    options: FileDiffOptions<undefined>
-  },
-): {
-  options: FileDiffOptions<undefined>
-  diffProps: Pick<
-    DiffBasePropsReact<undefined>,
-    'selectedLines' | 'lineAnnotations' | 'renderAnnotation'
-  >
-  /** Another one when the renderer has to start afresh. */
-  diffKey?: string
-  /** Puts the controls, and a form whose lines aren't shown, over the diff. */
-  frame(diff: ReactNode): ReactNode
-} {
+  oldFile: FileContents,
+  newFile: FileContents,
+  options: FileDiffOptions<undefined>,
+) {
   const active = commenting !== undefined
-  const key = commenting?.draftKey
-  const read = () => (key === undefined ? null : (drafts.get(key) ?? null))
-  const draft = useSyncExternalStore(subscribe, read, read)
-  const [dragged, setDragged] = useState<SelectedLineRange | null>(null)
-  const [chosen, setChosen] = useState<Chosen | null>(null)
-  const [placed, setPlaced] = useState(true)
-  const host = useRef<HTMLElement | null>(null)
-  const starter = useRef<HTMLButtonElement>(null)
-  const byKeyboard = useRef(false)
-  // The form is another element when it moves to the top; the caret goes
-  // along only if it was in there.
-  const focused = useRef(false)
+  const key = commenting?.draftKey ?? ''
+  const read = () => drafts.get(key)
+  const kept = useSyncExternalStore(subscribe, read, read)
+  const keep = (next?: Draft) => {
+    if (next) drafts.set(key, next)
+    else drafts.delete(key)
+    for (const listener of listeners) listener()
+  }
 
-  // A second run of the diff, so only once somebody chooses lines.
-  const { parseDiffOptions, expandUnchanged } = options
-  const rows = useMemo(() => {
-    let made: DiffRow[] | undefined
-    return () => {
-      made ??= rowsOf(parseDiffFromFile(oldFile, newFile, parseDiffOptions))
-      return made
-    }
-  }, [oldFile, newFile, parseDiffOptions])
+  // Lines were put in or taken out above: the comment goes along.
+  const contents = kept?.side === 'old' ? oldFile.contents : newFile.contents
+  const found = kept ? findLines(contents, kept.first, kept.lines) : null
+  const moved = kept && found !== null ? found - kept.first : 0
+  const draft = kept && {
+    ...kept,
+    first: kept.first + moved,
+    last: kept.last + moved,
+    at: kept.at && kept.at + moved,
+  }
 
-  const textOf = (lines: DiffLines) =>
-    linesAt(lines.side === 'old' ? oldFile.contents : newFile.contents, lines)
-
-  const side = draft?.side
-  const first = draft?.first ?? 0
-  const last = draft?.last ?? 0
-  const lines = draft?.lines
-  const contents = side === 'old' ? oldFile.contents : newFile.contents
-  const now = useMemo<'same' | 'changed' | 'gone'>(() => {
-    if (lines === undefined) return 'same'
-    const text = linesAt(contents, { first, last })
-    if (text.length === 0) return 'gone'
-    return text.join('\n') === lines.join('\n') ? 'same' : 'changed'
-  }, [contents, first, last, lines])
-
-  // The renderer can't mark a line, or let go of one, in a diff without any.
-  const empty = draft !== null && !rows().some((row) => row.hunk !== undefined)
-  const marks = side !== undefined && now !== 'gone' && !empty
+  // Line 0 is above the diff, for a form whose line is folded or gone. It stays
+  // the same element there, so it keeps the caret.
+  const [drawn, setDrawn] = useState(true)
+  const lineNumber = (drawn && draft?.at) || 0
+  const present = newFile.contents === '' ? 'old' : 'new'
+  const side = draft && rendererSide(lineNumber ? draft.side : present)
   const lineAnnotations = useMemo(
-    () =>
-      marks
-        ? [
-            {
-              side:
-                side === 'old'
-                  ? ('deletions' as const)
-                  : ('additions' as const),
-              lineNumber: last,
-            },
-          ]
-        : [],
-    [marks, side, last],
+    () => (side ? [{ side, lineNumber }] : []),
+    [side, lineNumber],
   )
 
-  const open = (range: SelectedLineRange, keyboard = false) => {
-    setDragged(null)
-    const picked = linesOfSelection(rows(), range)
-    if (key === undefined || picked === null) return
-    focused.current = true
-    byKeyboard.current = keyboard
-    setPlaced(true)
+  const form = useRef<HTMLFieldSetElement>(null)
+  const starter = useRef<HTMLButtonElement>(null)
+  // Once the renderer has put the form in its place.
+  const focusOn = (field: 'input' | 'textarea') =>
+    requestAnimationFrame(() => form.current?.querySelector(field)?.focus())
+
+  const choose = (to: Pick<Draft, 'side' | 'first' | 'last' | 'at'>) => {
+    const { contents } = to.side === 'old' ? oldFile : newFile
+    const lines = linesAt(contents, to.first, to.last)
     // Other lines for a form that is open keep what is written in it.
-    const comment = draft?.comment ?? ''
-    keepDraft(key, { ...picked, lines: textOf(picked), comment })
-  }
-  const close = () => {
-    if (key !== undefined) keepDraft(key, null)
-    if (byKeyboard.current) starter.current?.focus()
+    keep({ comment: '', ...draft, ...to, lines, answer: undefined })
   }
 
-  // An open form without a word in it is nothing to come back to.
-  useEffect(
-    () => () => {
-      if (key !== undefined && !drafts.get(key)?.comment.trim())
-        keepDraft(key, null)
-    },
-    [key],
-  )
+  const drawing = useRef<[HTMLElement, Renderer<undefined>] | null>(null)
+  const mark = () => {
+    if (drawing.current) setDrawn(markLines(...drawing.current, draft))
+  }
+  useLayoutEffect(mark)
 
   // The renderer draws everything again when an option is another one, so its
   // callbacks stay the same and look up the newest here.
-  const latest = useRef({ open, draft })
-  latest.current = { open, draft }
-  const commentOptions = useMemo<FileDiffOptions<undefined>>(
-    () =>
-      active
-        ? {
-            ...options,
-            enableGutterUtility: true,
-            onGutterUtilityClick: (range) => latest.current.open(range),
-            onLineSelectionStart: setDragged,
-            onLineSelectionChange: setDragged,
-            // The plus has no name, and is no use to the keyboard.
-            onLineEnter({ numberElement }) {
-              const plus = numberElement.querySelector<HTMLElement>(
-                '[data-utility-button]',
-              )
-              if (!plus) return
-              plus.title = 'Comment on this line'
-              plus.tabIndex = -1
-            },
-            onPostRender(container, instance, phase) {
-              options.onPostRender?.(container, instance, phase)
-              host.current = phase === 'unmount' ? null : container
-              const { draft } = latest.current
-              const shadow = container.shadowRoot
-              if (
-                phase === 'unmount' ||
-                draft === null ||
-                // Nothing is drawn yet.
-                !shadow?.querySelector('[data-line]')
-              )
-                return
-              // Its line can be folded away, or gone.
-              const on = draft.side === 'old' ? 'deletions' : 'additions'
-              setPlaced(
-                shadow.querySelector(
-                  `slot[name="annotation-${on}-${draft.last}"]`,
-                ) !== null,
-              )
-            },
-            unsafeCSS: `${options.unsafeCSS ?? ''}${COMMENT_CSS}`,
-          }
-        : options,
-    [active, options],
-  )
+  const latest = useRef({ choose, focusOn, mark })
+  latest.current = { choose, focusOn, mark }
+  const commentOptions = useMemo<FileDiffOptions<undefined>>(() => {
+    if (!active) return options
+    let chosen: SelectedLineRange | null = null
+    const follow = (range: SelectedLineRange | null) => {
+      // The numbers are of one version of the file, so lines of the other one
+      // don't take the end along.
+      if (!range?.endSide) chosen = range
+    }
+    return {
+      ...options,
+      enableGutterUtility: true,
+      onLineSelectionStart: follow,
+      onLineSelectionChange: follow,
+      onGutterUtilityClick() {
+        // It would hold the plus here, as `markLines` says.
+        drawing.current?.[1].setSelectedLines(null)
+        if (!chosen) return
+        const { start, end } = chosen
+        const [first, last] = [start, end].sort((a, b) => a - b)
+        const side = chosen.side === 'deletions' ? 'old' : 'new'
+        latest.current.choose({ side, first, last, at: last })
+        latest.current.focusOn('textarea')
+      },
+      onPostRender(container, renderer, phase) {
+        options.onPostRender?.(container, renderer, phase)
+        drawing.current = phase === 'unmount' ? null : [container, renderer]
+        latest.current.mark()
+      },
+    }
+  }, [active, options])
 
-  const choice = chosen?.rows === rows ? chosen : null
-  const choiceRange = choice && rangeOfRows(rows(), choice)
-  useEffect(() => {
-    if (!choice) return
-    const marked = host.current?.shadowRoot?.querySelectorAll(
-      '[data-line][data-selected-line]',
-    )
-    if (!marked?.length) return
-    marked[choice.at < choice.from ? 0 : marked.length - 1].scrollIntoView?.({
-      block: 'nearest',
-    })
-  }, [choice])
+  if (!commenting)
+    return { options, diffProps: {}, frame: (diff: ReactNode) => diff }
 
-  const begin = () => {
-    const at = rows().findIndex(
-      (row) => row.old === undefined || row.new === undefined,
-    )
-    if (at >= 0) setChosen({ rows, from: at, at })
+  const blank = !draft?.comment.trim()
+  const missing = draft?.lines.length === 0
+  const waits = blank || missing
+  const changed = found === null
+  const note =
+    draft?.answer ??
+    (missing
+      ? `Choose from lines 1 to ${linesOf(contents).length}.`
+      : changed && 'These lines have changed. They are quoted as they were.')
+  const add = async () => {
+    if (!draft || waits) return
+    const { at: _, answer: __, ...rest } = draft
+    const comment = rest.comment.trim()
+    const answer = await commenting.onAdd({ ...rest, comment, changed })
+    keep(answer ? { ...draft, answer } : undefined)
   }
-  const write = () => {
-    if (!choiceRange) return
-    setChosen(null)
-    open(choiceRange, true)
+  const close = () => {
+    keep()
+    starter.current?.focus({ preventScroll: true })
   }
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (!choice) return
-    const step =
-      event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
-    if (step !== 0) {
-      const all = rows()
-      let at = choice.at + step
-      // Past the lines that are folded away between two changes.
-      while (all[at] && all[at].hunk === undefined && !expandUnchanged)
-        at += step
-      const more = event.shiftKey
-      if (all[at] && (!more || at === choice.at + step))
-        setChosen({ rows, from: more ? choice.from : at, at })
-    } else if (event.key === 'Enter') write()
-    else if (event.key === 'Escape') setChosen(null)
-    else return
-    event.preventDefault()
-    event.stopPropagation()
-  }
-
-  if (!commenting || key === undefined)
-    return { options, diffProps: {}, frame: (diff) => diff }
-
-  const card = draft && (
-    <CommentCard
-      place={`${newFile.name}, ${lineWords(draft)}`}
-      text={draft.comment}
-      warning={
-        now === 'gone'
-          ? 'These lines are gone.'
-          : now === 'changed'
-            ? 'These lines have changed.'
-            : undefined
-      }
-      focused={focused}
-      onText={(comment) => keepDraft(key, { ...draft, comment })}
-      onAdd={async () => {
-        const comment = draft.comment.trim()
-        const changed = now !== 'same'
-        if (await commenting.onAdd({ ...draft, comment, changed }))
-          keepDraft(key, null)
-      }}
-      onClose={close}
-    />
-  )
-  const atTop = !marks || !placed
 
   return {
     options: commentOptions,
-    diffKey: empty ? 'empty' : 'diff',
     diffProps: {
-      selectedLines:
-        dragged ?? choiceRange ?? (marks && draft ? rangeOf(draft) : null),
       lineAnnotations,
-      renderAnnotation: () => (atTop ? null : card),
-    },
-    frame: (diff) => (
-      <div
-        className="relative flex min-w-0 flex-1 flex-col"
-        onPointerCancel={() => setDragged(null)}
-      >
-        <div className="sticky top-0 z-10" data-keybindings-standdown="">
-          <div className="sr-only focus-within:not-sr-only">
-            <div className="flex flex-wrap items-center gap-2 border-b border-border bg-panel px-3 py-1.5 font-sans text-xs text-ink-faint">
-              <Button
-                ref={starter}
-                size="sm"
-                variant="secondary"
-                onClick={choice ? write : begin}
-                onKeyDown={onKeyDown}
-                onBlur={() => setChosen(null)}
-              >
-                <MessageSquarePlus aria-hidden />
-                Comment on a line
-              </Button>
-              <p role="status" className="min-w-0 break-words">
-                {choice
-                  ? `${wordsOf(rows()[choice.at], textOf)}. Arrows move, Shift takes more lines, Enter writes a comment, Escape ends it.`
-                  : ''}
-              </p>
+      renderAnnotation: () =>
+        draft && (
+          <fieldset
+            ref={form}
+            aria-label={`Comment on ${newFile.name}`}
+            className="mx-3 my-2 flex min-w-0 flex-col gap-1.5 whitespace-normal rounded-lg border border-border bg-panel p-3 font-sans text-body text-ink"
+            onKeyDown={(event) => {
+              // Not the Escape or Enter of an input method.
+              if (event.nativeEvent.isComposing) return
+              const { key, metaKey, ctrlKey } = event
+              if (key === 'Escape') {
+                event.stopPropagation()
+                // Never what was written.
+                if (blank) close()
+              } else if (key === 'Enter' && (metaKey || ctrlKey)) void add()
+              else return
+              event.preventDefault()
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-faint">
+              {(['first', 'last'] as const).map((end) => (
+                // biome-ignore lint/a11y/noLabelWithoutControl: the Input is one
+                <label key={end} className="flex items-center gap-1.5">
+                  {end === 'first' ? 'From line' : 'to line'}
+                  <Input
+                    type="number"
+                    className="h-7 w-20"
+                    value={draft[end] || ''}
+                    onChange={(event) => {
+                      const line = Number.parseInt(event.target.value, 10) || 0
+                      choose({ ...draft, [end]: line })
+                    }}
+                  />
+                </label>
+              ))}
+              {oldFile.contents !== '' && newFile.contents !== '' ? (
+                <Checkbox
+                  label="of the old version"
+                  checked={draft.side === 'old'}
+                  onChange={({ currentTarget: { checked } }) =>
+                    choose({ ...draft, side: checked ? 'old' : 'new' })
+                  }
+                />
+              ) : null}
             </div>
-          </div>
+            <Textarea
+              value={draft.comment}
+              aria-label="Comment"
+              placeholder="Write a comment…"
+              dir="auto"
+              onChange={({ target: { value: comment } }) =>
+                keep({ ...draft, comment, answer: undefined })
+              }
+            />
+            <p role="status" className="text-xs text-warn">
+              {note}
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <span className="mr-auto text-meta text-ink-ghost">
+                <KeyCombo binding="mod+enter" /> to add
+              </span>
+              <Button size="sm" variant="ghost" onClick={close}>
+                {blank ? 'Cancel' : 'Discard'}
+              </Button>
+              <Button size="sm" disabled={waits} onClick={() => void add()}>
+                Add to chat
+              </Button>
+            </div>
+          </fieldset>
+        ),
+    },
+    frame: (diff: ReactNode) => (
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="border-b border-border bg-panel px-1.5 py-1 font-sans">
+          <Button
+            ref={starter}
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (!draft) choose({ side: present, first: 0, last: 0 })
+              focusOn('input')
+            }}
+          >
+            <MessageSquarePlus aria-hidden />
+            Comment on lines
+          </Button>
         </div>
-        {atTop ? card : null}
         {diff}
       </div>
     ),
   }
-}
-
-/** The line the keyboard stands on, for a screen reader. */
-function wordsOf(row: DiffRow, textOf: (lines: DiffLines) => string[]) {
-  const side = row.new === undefined ? 'old' : 'new'
-  const line = row[side] ?? 0
-  const what =
-    row.old === undefined ? 'added' : row.new === undefined ? 'removed' : ''
-  const [text = ''] = textOf({ side, first: line, last: line })
-  // A line of minified code would be read, and shown, for ever.
-  return [`Line ${line}`, what, text.trim().slice(0, 80)]
-    .filter(Boolean)
-    .join(', ')
-}
-
-function CommentCard({
-  place,
-  text,
-  warning,
-  focused,
-  onText,
-  onAdd,
-  onClose,
-}: {
-  place: string
-  text: string
-  warning?: string
-  /** Whether the caret belongs in here. */
-  focused: RefObject<boolean>
-  onText(text: string): void
-  /** While it runs, nothing can be added a second time. */
-  onAdd(): Promise<void>
-  onClose(): void
-}) {
-  const field = useRef<HTMLTextAreaElement>(null)
-  const [adding, setAdding] = useState(false)
-  const blank = text.trim() === ''
-  // biome-ignore lint/correctness/useExhaustiveDependencies: other lines were chosen for it, so the caret comes back
-  useEffect(() => {
-    const at = field.current
-    if (!at || !focused.current) return
-    at.focus()
-    at.setSelectionRange(at.value.length, at.value.length)
-  }, [place, focused])
-  const add = async () => {
-    if (adding || blank) return
-    setAdding(true)
-    try {
-      await onAdd()
-    } finally {
-      setAdding(false)
-    }
-  }
-  return (
-    <div className="mx-3 my-2 flex flex-col gap-1.5 whitespace-normal rounded-lg border border-border bg-panel p-3 font-sans text-body text-ink">
-      <p className="break-words text-xs text-ink-faint">{place}</p>
-      <Textarea
-        ref={field}
-        value={text}
-        aria-label={`Comment on ${place}`}
-        placeholder="Write a comment…"
-        dir="auto"
-        onFocus={() => {
-          focused.current = true
-        }}
-        onBlur={() => {
-          focused.current = false
-        }}
-        onChange={(event) => onText(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          // Not the Escape or Enter of an input method.
-          if (event.nativeEvent.isComposing) return
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            // It would throw the text away: then it only leaves the field.
-            if (blank) onClose()
-            else event.currentTarget.blur()
-          } else if (
-            event.key === 'Enter' &&
-            (event.metaKey || event.ctrlKey)
-          ) {
-            event.preventDefault()
-            void add()
-          }
-        }}
-      />
-      <p role="status" className="text-xs text-warn">
-        {warning ? (
-          <span className="flex items-center gap-1.5">
-            <TriangleAlert aria-hidden className="size-4 shrink-0" />
-            {warning}
-          </span>
-        ) : null}
-      </p>
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <span className="mr-auto text-meta text-ink-ghost">
-          <KeyCombo binding="mod+enter" /> to add
-        </span>
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          {blank ? 'Cancel' : 'Discard'}
-        </Button>
-        <Button size="sm" disabled={adding || blank} onClick={() => void add()}>
-          Add to chat
-        </Button>
-      </div>
-    </div>
-  )
 }

@@ -1894,7 +1894,7 @@ export function ShellExplorerPage({
 
   // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference, or a
   // comment on lines of a diff, goes to the chat beside this pane
-  // (`add-to-chat.tsx`). With several chats open it is copied instead, for
+  // (`add-to-chat.ts`). Where the console can't tell which, it is copied, for
   // the person to paste into the chat they mean. The path is absolute so it
   // reads the same file in any chat, whatever folder that chat works in.
   const composeInChat = host.chat?.compose

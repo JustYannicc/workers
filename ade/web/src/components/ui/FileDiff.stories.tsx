@@ -61,10 +61,10 @@ export const Collapsed: Story = { args: { collapsed: true } }
 /** Callers supplying their own review row hide Pierre's file header. */
 export const NoHeader: Story = { args: { disableFileHeader: true } }
 
-/** Point at a line and drag the plus, or Tab to "Comment on a line". */
+/** Drag the plus beside a line number, or press "Comment on lines". */
 export const Commenting: Story = {
   args: {
     disableFileHeader: true,
-    commenting: { draftKey: 'story', onAdd: () => true },
+    commenting: { draftKey: 'story', onAdd: () => 'The comment was copied.' },
   },
 }

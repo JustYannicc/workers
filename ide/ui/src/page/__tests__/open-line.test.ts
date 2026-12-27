@@ -29,21 +29,11 @@ describe('gutterLineFromPath', () => {
 
 describe('isCommentClick', () => {
   const plus = cellOf({ gutterUtilitySlot: '' })
-  const number = (holds: unknown) =>
-    ({ dataset: { columnNumber: '4' }, querySelector: () => holds }) as unknown as EventTarget
+  const number = cellOf({ columnNumber: '4' })
 
-  it('leaves the plus to the comment, whatever clicked it', () => {
-    expect(isCommentClick([plus, number(plus)], false)).toBe(true)
-    expect(isCommentClick([plus, number(plus)], true)).toBe(true)
-  })
-
-  it('takes the tap that brought the plus for the plus, and a mouse click for the number', () => {
-    expect(isCommentClick([number(plus)], true)).toBe(true)
-    expect(isCommentClick([number(plus)], false)).toBe(false)
-  })
-
-  it('leaves every click to the number on a console without the plus', () => {
-    expect(isCommentClick([number(null), {} as EventTarget], true)).toBe(false)
+  it('leaves the plus to the comment, and its line number to the file', () => {
+    expect(isCommentClick([plus, number])).toBe(true)
+    expect(isCommentClick([number, {} as EventTarget])).toBe(false)
   })
 })
 

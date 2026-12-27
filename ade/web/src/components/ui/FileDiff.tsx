@@ -389,15 +389,15 @@ export function FileDiff({
       contextExpansionFocusFallback,
     ],
   )
-  const comment = useDiffComment(edit || collapsed ? undefined : commenting, {
-    oldFile: stableOldFile,
-    newFile: stableNewFile,
+  const comment = useDiffComment(
+    edit || collapsed ? undefined : commenting,
+    stableOldFile,
+    stableNewFile,
     options,
-  })
+  )
 
   const diff = (
     <MultiFileDiff
-      key={comment.diffKey}
       oldFile={stableOldFile}
       newFile={stableNewFile}
       edit={editing}

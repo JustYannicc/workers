@@ -14,7 +14,6 @@ const comment = (over: Partial<FileDiffComment> = {}): FileDiffComment => ({
 const place = (over: Partial<DiffCommentPlace> = {}): DiffCommentPlace => ({
   path: '/w/src/a.ts',
   onDisk: false,
-  removed: true,
   versions: 'HEAD to working copy',
   ...over,
 })
@@ -27,22 +26,16 @@ describe('diffCommentText', () => {
     )
   })
 
-  it('quotes removed lines, which no reference can name', () => {
+  it('quotes old lines, which no reference can name', () => {
     expect(diffCommentText(comment({ side: 'old' }), place())).toBe(
       [
-        '/w/src/a.ts, removed lines 12 to 13 (HEAD to working copy):',
+        '/w/src/a.ts, old lines 12 to 13 (HEAD to working copy):',
         '```',
         'let a = 1',
         'let b = 2',
         '```',
         'Make both constant.',
       ].join('\n'),
-    )
-  })
-
-  it('does not call lines removed when one of them is still there', () => {
-    expect(diffCommentText(comment({ side: 'old' }), place({ removed: false }))).toMatch(
-      /^\/w\/src\/a\.ts, old lines 12 to 13 \(/,
     )
   })
 
@@ -56,12 +49,26 @@ describe('diffCommentText', () => {
     expect(text).toMatch(/^\/w\/src\/a\.ts, lines 12 to 13 \(HEAD to working copy, changed since\):\n```\nlet a = 1\n/)
   })
 
-  it('cuts a long selection and counts the rest', () => {
+  it('cuts many lines and says what is missing', () => {
     const lines = Array.from({ length: 61 }, (_, at) => `line ${at + 1}`)
     const cut = diffCommentText(comment({ lines, last: 72 }), place()).split('\n')
-    expect(cut.slice(-4)).toEqual(['line 60', '```', '(1 more line not quoted)', 'Make both constant.'])
+    expect(cut.slice(-4)).toEqual([
+      'line 60',
+      '```',
+      '(cut here: 60 of 61 lines, 470 of 478 characters)',
+      'Make both constant.',
+    ])
     const whole = diffCommentText(comment({ lines: lines.slice(0, 60), last: 71 }), place()).split('\n')
     expect(whole.slice(-3)).toEqual(['line 60', '```', 'Make both constant.'])
+  })
+
+  it('cuts one very long line too, never in the middle of a character', () => {
+    const long = `${'a'.repeat(7_999)}\u{1f600}b`
+    const cut = diffCommentText(comment({ lines: [long], last: 12 }), place()).split('\n')
+    expect(cut[2]).toBe('a'.repeat(7_999))
+    expect(cut[4]).toBe('(cut here: 1 of 1 lines, 7999 of 8002 characters)')
+    const whole = diffCommentText(comment({ lines: ['a'.repeat(8_000)], last: 12 }), place())
+    expect(whole).not.toContain('cut here')
   })
 
   it('fences lines that hold a fence with a longer one', () => {

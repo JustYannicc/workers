@@ -79,7 +79,7 @@ it('knows of text inserted before anybody was in the editor', async () => {
 
 it('puts comments from a diff on lines of their own, word for word', async () => {
   const quoted =
-    '/r/a.md, removed lines 2 to 4 (HEAD to working copy):\n````\n```\n  *x* _y_\n```\n````\nKeep this.'
+    '/r/a.md, old lines 2 to 4 (HEAD to working copy):\n````\n```\n  *x* _y_\n```\n````\nKeep this.'
   await render({ initialText: 'half a thought' })
   await insert(quoted)
   await insert('#file(/r/b.ts:3-5)\nWhy twice?')

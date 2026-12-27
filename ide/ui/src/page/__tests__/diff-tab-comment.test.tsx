@@ -36,19 +36,20 @@ vi.mock('@iii-dev/console-ui/format', async (original) => ({
 const compose = vi.fn()
 
 beforeEach(() => {
-  seen.diffs.length = 0
   compose.mockReset().mockReturnValue('composed')
   copyText.mockReset().mockResolvedValue(true)
 })
 
-function render(source: DiffSource, takes = true) {
-  renderToStaticMarkup(
+let html = ''
+function render(source: DiffSource, { takes = true, newContents = 'one\nTWO\n', options = DEFAULT_DIFF_OPTIONS } = {}) {
+  seen.diffs.length = 0
+  html = renderToStaticMarkup(
     <DiffTab
       path="src/a.ts"
       absPath="/w/src/a.ts"
       source={source}
-      state={{ phase: 'ready', contents: { oldContents: 'one\ntwo\n', newContents: 'one\nTWO\n' } }}
-      options={DEFAULT_DIFF_OPTIONS}
+      state={{ phase: 'ready', contents: { oldContents: 'one\ntwo\n', newContents } }}
+      options={options}
       onOptionsChange={() => {}}
       onReload={() => {}}
       actions={{}}
@@ -70,7 +71,7 @@ const text = () => compose.mock.calls[0][0].text
 
 describe('a comment on a diff', () => {
   it('goes to the chat beside the IDE, on a line of its own and not sent', async () => {
-    expect(await render({ type: 'uncommitted' })?.onAdd(on('new'))).toBe(true)
+    expect(await render({ type: 'uncommitted' })?.onAdd(on('new'))).toBeUndefined()
     expect(compose).toHaveBeenCalledExactlyOnceWith({
       text: '#file(/w/src/a.ts:2)\nWhy?',
       inline: false,
@@ -79,9 +80,9 @@ describe('a comment on a diff', () => {
     })
   })
 
-  it('quotes a removed line', async () => {
+  it('quotes an old line', async () => {
     await render({ type: 'uncommitted' })?.onAdd(on('old'))
-    expect(text()).toBe('/w/src/a.ts, removed line 2 (HEAD to working copy):\n```\ntwo\n```\nWhy?')
+    expect(text()).toBe('/w/src/a.ts, old line 2 (HEAD to working copy):\n```\ntwo\n```\nWhy?')
   })
 
   it("quotes a commit's own line, which the file may no longer have", async () => {
@@ -89,25 +90,40 @@ describe('a comment on a diff', () => {
     expect(text()).toBe('/w/src/a.ts, line 2 (1a2b3c4 to 0d5b60e):\n```\nTWO\n```\nWhy?')
   })
 
-  it('is copied when several chats are open, and stays in the form when it could not be', async () => {
-    compose.mockReturnValue('ambiguous')
+  it.each([
+    ['ambiguous', /^More than one chat is open, so the comment was copied\./],
+    ['unavailable', /^No chat can open in this window, so the comment was copied\./],
+  ])('is copied when the answer is %s, and the form is told so', async (result, said) => {
+    compose.mockReturnValue(result)
     const commenting = render({ type: 'uncommitted' })
-    expect(await commenting?.onAdd(on('new'))).toBe(true)
+    expect(await commenting?.onAdd(on('new'))).toMatch(said)
     expect(copyText).toHaveBeenCalledExactlyOnceWith('#file(/w/src/a.ts:2)\nWhy?')
     copyText.mockResolvedValue(false)
-    expect(await commenting?.onAdd(on('new'))).toBe(false)
+    expect(await commenting?.onAdd(on('new'))).toMatch(/^Couldn't copy the comment\./)
+  })
+
+  it('is taken as added by an older console, which answers nothing', async () => {
+    compose.mockReturnValue(undefined)
+    expect(await render({ type: 'uncommitted' })?.onAdd(on('new'))).toBeUndefined()
+    expect(copyText).not.toHaveBeenCalled()
+  })
+
+  it('can still be reached beside the notice of a diff that became empty', () => {
+    const { draftKey } = render({ type: 'uncommitted' }) ?? {}
+    expect(render({ type: 'uncommitted' }, { newContents: 'one\ntwo\n' })?.draftKey).toBe(draftKey)
+    expect(html).toContain('No line changes')
+    const options = { ...DEFAULT_DIFF_OPTIONS, hideWhitespace: true }
+    expect(render({ type: 'uncommitted' }, { newContents: 'one\n two\n', options })?.draftKey).toBe(draftKey)
+    expect(html).toContain('Only whitespace changed')
   })
 
   it('keeps what is half written apart by file and by diff', () => {
-    const key = (source: DiffSource) => {
-      seen.diffs.length = 0
-      return render(source)?.draftKey
-    }
+    const key = (source: DiffSource) => render(source)?.draftKey
     expect(key({ type: 'staged' })).toBe(key({ type: 'staged' }))
     expect(key({ type: 'staged' })).not.toBe(key({ type: 'unstaged' }))
   })
 
   it('is not offered on a console that takes no text', () => {
-    expect(render({ type: 'uncommitted' }, false)).toBeUndefined()
+    expect(render({ type: 'uncommitted' }, { takes: false })).toBeUndefined()
   })
 })

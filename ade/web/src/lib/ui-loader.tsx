@@ -554,14 +554,16 @@ function makeHost(
         const open = mountedComposerCount()
         // Several chats and a caller that must not guess: nothing lands.
         if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
+        // The isolated `#/worker/…` shell has no workspace to open a chat in:
+        // held for one, the draft would be gone with the tab.
+        if (open === 0 && workerRouteFromHash(window.location.hash))
+          return 'unavailable'
         // No chat to see it land in: the chat opens beside the caller's
         // screen, at a third of the room, and takes the draft as it mounts.
-        // The isolated `#/worker/…` shell has no workspace to place it in.
         if (
           open === 0 &&
           draft.beside !== undefined &&
-          isValidScreen(draft.beside) &&
-          !workerRouteFromHash(window.location.hash)
+          isValidScreen(draft.beside)
         ) {
           requestScreenOpen({
             screen: CHAT_SCREEN,

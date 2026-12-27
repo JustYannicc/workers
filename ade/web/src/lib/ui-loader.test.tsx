@@ -737,18 +737,22 @@ describe('host.chat.compose', () => {
     vi.unstubAllGlobals()
   })
 
-  it('places no chat in the isolated #/worker shell', async () => {
+  it('takes nothing in the isolated #/worker shell, where no chat can open', async () => {
     resetPanelContextForTests()
     const opened = vi.fn()
     subscribeScreenOpen(opened)
     const { host, harness } = await loadHost('#/worker/ide')
 
-    host.chat.compose({ text: 'ref', beside: 'ext:ide' })
+    expect(host.chat.compose({ text: 'ref', beside: 'ext:ide' })).toBe(
+      'unavailable',
+    )
     expect(opened).not.toHaveBeenCalled()
-    // Drain what was held so it cannot reach a later test's composer.
-    const off = onComposerInsert(() => {})
+    // The caller has it, so it isn't held for a chat as well.
+    const seen = vi.fn()
+    const off = onComposerInsert(seen)
     await Promise.resolve()
     off()
+    expect(seen).not.toHaveBeenCalled()
 
     harness.stop()
     vi.unstubAllGlobals()

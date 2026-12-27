@@ -5,15 +5,14 @@ import type { FileDiffComment } from '@iii-dev/console-ui'
 import { formatFileReference } from './reference'
 
 /** More than this is no quote but a file: the rest is only counted. */
-const MOST_QUOTED = 60
+const MOST_LINES = 60
+const MOST_CHARACTERS = 8_000
 
 export interface DiffCommentPlace {
   /** Absolute, so that it is the same file in any chat. */
   path: string
   /** Their side shows the file as it is on disk now. */
   onDisk: boolean
-  /** Every one of the lines is gone in the new version. */
-  removed: boolean
   /** The two versions compared: `HEAD to working copy`. */
   versions: string
 }
@@ -24,9 +23,9 @@ function withoutDots(path: string): string {
   return next === path ? path : withoutDots(next)
 }
 
-/** A fence longer than any run of backticks in the lines. */
-function fenceFor(lines: readonly string[]): string {
-  const longest = Math.max(0, ...(lines.join('\n').match(/`+/g) ?? []).map((run) => run.length))
+/** A fence longer than any run of backticks in the text. */
+function fenceFor(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length))
   return '`'.repeat(Math.max(3, longest + 1))
 }
 
@@ -35,24 +34,25 @@ function fenceFor(lines: readonly string[]): string {
     token would read something else, so they are quoted. */
 export function diffCommentText(
   { side, first, last, lines, changed, comment }: FileDiffComment,
-  { path: shown, onDisk, removed, versions }: DiffCommentPlace,
+  { path: shown, onDisk, versions }: DiffCommentPlace,
 ): string {
   const path = withoutDots(shown)
   // The token ends at the first `)`, also at one in the path.
   if (onDisk && !changed && !path.includes(')')) {
     return `${formatFileReference(path, { from: first, to: last })}\n${comment}`
   }
-  const kind = side === 'new' ? '' : removed ? 'removed ' : 'old '
   const which = first === last ? `line ${first}` : `lines ${first} to ${last}`
-  const quoted = lines.slice(0, MOST_QUOTED)
-  const missing = lines.length - quoted.length
+  const all = lines.join('\n')
+  // Not half of a character that is a pair of them.
+  const quoted = lines.slice(0, MOST_LINES).join('\n').slice(0, MOST_CHARACTERS).replace(/[\ud800-\udbff]$/, '')
+  const cut = `${quoted.split('\n').length} of ${lines.length} lines, ${quoted.length} of ${all.length} characters`
   const fence = fenceFor(quoted)
   return [
-    `${path}, ${kind}${which} (${versions}${changed ? ', changed since' : ''}):`,
+    `${path}, ${side === 'old' ? 'old ' : ''}${which} (${versions}${changed ? ', changed since' : ''}):`,
     fence,
-    ...quoted,
+    quoted,
     fence,
-    ...(missing > 0 ? [`(${missing} more ${missing === 1 ? 'line' : 'lines'} not quoted)`] : []),
+    ...(quoted === all ? [] : [`(cut here: ${cut})`]),
     comment,
   ].join('\n')
 }
