@@ -214,7 +214,7 @@ pub(super) async fn pick(deps: &Deps, req: SwitchRequest) -> Result<SwitchRespon
             earlier: None,
         });
     }
-    let target = switch::target(deps, id, &req.harness).await?;
+    let target = switch::target(deps, id, &req.harness, None).await?;
     let pick = PendingHandover {
         harness: req.harness,
         name: target.entry.name.clone(),
@@ -363,7 +363,7 @@ pub(super) async fn send(
         ));
     }
     super::send::refuse_spoken_command(&req, &pick.harness, &pick.name)?;
-    let target = switch::target(deps, id, &pick.harness).await?;
+    let target = switch::target(deps, id, &pick.harness, Some(&pick.name)).await?;
     check_model(deps, id, &pick, &target).await?;
 
     let guard = deps.locks.guard(id).await;

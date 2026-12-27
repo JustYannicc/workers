@@ -303,6 +303,14 @@ async fn a_refused_handover_writes_nothing_and_the_pick_stays() {
     let error = handle_call(&stack.deps, message("go on", json!({}))).await;
     assert_eq!(body(error.unwrap_err())["code"], "target_unavailable");
     nothing_moved(&stack, "go on");
+    // Removed since: it goes by the name it was picked under, not by its id.
+    describes(json!({}));
+    let error = handle_call(&stack.deps, message("go on", json!({}))).await;
+    let removed = body(error.unwrap_err());
+    assert_eq!(removed["code"], "target_unavailable");
+    let said = removed["message"].as_str().unwrap();
+    assert!(said.starts_with("No harness called \"Two\""), "{said}");
+    nothing_moved(&stack, "go on");
     // The same message goes once it can.
     stack.data.lock().unwrap().describe.clear();
     handle_call(&stack.deps, message("go on", json!({})))

@@ -249,7 +249,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     let id = req.session_id.as_str();
     let _picks = deps.picks.guard(id).await;
     // The target is checked before the lock: describe calls can be slow.
-    let target = target(deps, id, &req.harness).await?;
+    let target = target(deps, id, &req.harness, None).await?;
     let _guard = deps.locks.guard(id).await;
     let stored = chat(deps, id).await?;
     let ready = check(deps, id, stored, &target, None, req.anyway).await?;
@@ -270,8 +270,14 @@ pub(super) struct Target {
     described: Vec<(String, Value)>,
 }
 
-/// The harness `to`, when a started chat (`id`) can go there.
-pub(super) async fn target(deps: &Deps, id: &str, to: &str) -> Result<Target, HarnessError> {
+/// The harness `to`, when a started chat (`id`) can go there. `name` is what a
+/// person knows it by, in case nobody describes it any more.
+pub(super) async fn target(
+    deps: &Deps,
+    id: &str,
+    to: &str,
+    name: Option<&str>,
+) -> Result<Target, HarnessError> {
     let (snapshot, described) = describe_all(deps).await;
     if to == III {
         return Err(target_error(
@@ -285,7 +291,8 @@ pub(super) async fn target(deps: &Deps, id: &str, to: &str) -> Result<Target, Ha
         return Err(target_error(
             "target_unavailable",
             format!(
-                "No harness called \"{to}\" is on this engine. Settings › Harnesses lists the ones you can use."
+                "No harness called \"{}\" is on this engine. Settings › Harnesses lists the ones you can use.",
+                name.unwrap_or(to)
             ),
             id,
             to,
