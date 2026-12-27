@@ -368,7 +368,7 @@ function ChoiceRow({
         description={
           place.folders[0]
             ? tildePath(place.folders[0])
-            : 'The chat starts without a folder'
+            : 'The chat isn’t part of a project'
         }
         phone={phone}
       />

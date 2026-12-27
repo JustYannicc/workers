@@ -230,8 +230,13 @@ export function repositoryAddress(
   const url = withoutPastedLogin(input)?.url
   const name = repositoryNameIn(source, input)
   if (host === null || url === undefined || name === null) return null
-  // It says itself where it is, which can be a server of the person's own.
-  if (name !== url) return /[:@]/.test(url) ? url : `https://${url}`
+  if (name !== url) {
+    // It says itself where it is, which can be a server of the person's own.
+    if (/[:@]/.test(url)) return url
+    // Without `https://` only the public host is one for sure: `acme.io/a/web`
+    // can be a server, or a group with a dot.
+    return plainHost(url.split('/', 1)[0]) === host ? `https://${url}` : null
+  }
   // `example.com/acme` and `/srv/web` are no names: the whole address tells.
   // A group with a dot in its name takes its whole address too.
   if (/^\/|^[^/]*\./.test(name)) return null
