@@ -172,6 +172,13 @@ describe('a service', () => {
     ['github', '../web'],
     ['github', 'web shop/a'],
     ['github', 'https://example.com/acme/web'],
+    // Half an address, or a path.
+    ['github', 'github.com/acme'],
+    ['github', '/srv/web'],
+    ['gitlab', 'gitlab.com/acme'],
+    ['gitlab', 'git.example.com/acme'],
+    // A server or a group with a dot: only the whole address can say.
+    ['gitlab', 'acme.io/platform/web'],
     ['gitlab', 'acme/../web'],
     ['gitlab', 'https://github.com/acme/web'],
     // Nobody knows where these are.

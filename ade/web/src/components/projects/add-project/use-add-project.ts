@@ -15,12 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import { stackedToast, toastManager } from '@/components/ui/Toast'
 import { projectErrorMessage } from '@/lib/backend/project-clones'
 import { tildePath } from '@/lib/backend/projects'
-import {
-  needsSignIn,
-  type RepositoryInfo,
-  viewRepository,
-} from '@/lib/backend/repositories'
-import { errMsg } from '@/lib/working-dir'
+import { type RepositoryInfo, viewRepository } from '@/lib/backend/repositories'
 import { addFolderProject, readyFolder } from './add-folder-project'
 import { type CloneAttempt, startProjectClone } from './clone-project'
 import {
@@ -273,18 +268,20 @@ export function useAddProject(
       )
       return
     }
-    /** Goes on without a lookup; false when what was typed is no address. */
-    const confirmAddress = (): boolean => {
-      const remoteUrl = repositoryAddress(source, url)
-      if (remoteUrl === null) return false
-      confirmRepository(source, repositoryInput, null, remoteUrl, loginRemoved)
-      return true
-    }
     if (byAddress) {
-      if (!confirmAddress())
+      const remoteUrl = repositoryAddress(source, url)
+      if (remoteUrl === null)
         reportFailure(
           'Repository name incomplete',
           `Enter it as ${addProjectRemoteSourcePathHint(source)}, or enter its whole address.`,
+        )
+      else
+        confirmRepository(
+          source,
+          repositoryInput,
+          null,
+          remoteUrl,
+          loginRemoved,
         )
       return
     }
@@ -306,11 +303,7 @@ export function useAddProject(
     } catch (error) {
       if (lookupGeneration !== cloneLookupGeneration.current) return
       setIsRemoteProjectLookingUp(false)
-      // Not signed in, which only the lookup could say. Where the worker's own
-      // host is known, the public one would be another place.
-      const signedOut = hosts.length === 0 && needsSignIn(errMsg(error))
-      if (!signedOut || !confirmAddress())
-        tell('Repository lookup failed', projectErrorMessage(error))
+      tell('Repository lookup failed', projectErrorMessage(error))
     }
   }
 

@@ -14,9 +14,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -217,9 +217,9 @@ function WorkersPage({
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
   // What the dialog's search starts with.
-  const [addQuery, setAddQuery] = useState('')
+  const [addSearch, setAddSearch] = useState({ query: '', count: 0 })
   const openAdd = useCallback((query = '') => {
-    setAddQuery(query)
+    setAddSearch(({ count }) => ({ query, count: count + 1 }))
     setAdding(true)
   }, [])
   // Draft credentials stay in memory, scoped to this pane and worker.
@@ -799,10 +799,10 @@ function WorkersPage({
         </PageBody>
       </div>
       <AddWorkerDialog
-        // Another search starts the dialog anew, at the registry.
-        key={addQuery}
+        // Each time it is asked for it starts anew, at the registry.
+        key={addSearch.count}
         open={adding}
-        initialQuery={addQuery}
+        initialQuery={addSearch.query}
         onOpenChange={setAdding}
         api={api}
         actions={actions}

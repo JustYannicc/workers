@@ -119,15 +119,17 @@ function serviceSource(
 
   const hint = running
     ? `Nobody is signed in to ${label}.`
-    : `The ${label} worker isn’t running.`
+    : `There is no ${label} worker here.`
   const connect = running || installable?.has(service) ? service : null
   // Without a host that everybody knows, a name leads nowhere.
-  if (publicHostOf(service) === null)
+  const host = publicHostOf(service)
+  if (host === null)
     return { ...usual, ready: false, description: hint, hint, connect }
   return {
     ...usual,
-    description: `Clone ${path} with this computer’s Git sign-in`,
-    hint,
+    // The host is named: a worker can be set to a server of its own.
+    description: `Clone ${path} from ${host} with this computer’s Git sign-in`,
+    hint: `${hint} A name is looked for at ${host}.`,
     connect,
     byAddress: true,
   }

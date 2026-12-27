@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const toasts = vi.hoisted(() => ({ add: vi.fn(), close: vi.fn() }))
@@ -77,7 +78,24 @@ describe('a service nobody is signed in to', () => {
     expect(callsOf('github::repo::view')).toHaveLength(0)
   })
 
-  it('does so too when only the lookup finds that out', async () => {
+  it('takes Enter on the button for the button', async () => {
+    await open()
+    const connect = button('Connect: GitHub repository')
+    const enter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      connect?.focus()
+      connect?.dispatchEvent(enter)
+    })
+    // Nobody took it, so the browser clicks the button.
+    expect(enter.defaultPrevented).toBe(false)
+    expect(field().placeholder).toBe('Search...')
+  })
+
+  it('says so when only the lookup finds that out, and guesses no address', async () => {
     engine.answers['github::repo::view'] = signedOut
     await open({
       capabilities: {
@@ -90,8 +108,19 @@ describe('a service nobody is signed in to', () => {
     await click(row('GitHub repository'))
     await type('acme/web')
     await press('Enter')
-    expect(shown()).toContain('https://github.com/acme/web.git')
-    expect(toasts.add).not.toHaveBeenCalled()
+    expect(toast()).toMatchObject({ title: 'Repository lookup failed' })
+    expect(shown()).not.toContain('https://github.com/acme/web.git')
+  })
+})
+
+describe('a source that can’t be chosen', () => {
+  it('is passed over by the keys', async () => {
+    await open({ capabilities: { ...FULL, createRepositories: false } })
+    expect(shown()).toContain('Needs the IDE worker, or a newer one.')
+    // "New project" stands first; the first one lit is the one below it.
+    await press('ArrowDown')
+    await press('Enter')
+    expect(field().placeholder).toBe('Enter Git clone URL')
   })
 })
 

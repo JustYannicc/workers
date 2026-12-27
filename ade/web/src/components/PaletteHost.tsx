@@ -661,8 +661,9 @@ export function PaletteHost({
                   label: 'Add project',
                   content: (
                     <AddProjectPage
-                      // Another source is another beginning.
-                      key={page.source ?? ''}
+                      // Another source is another beginning, and one asked for
+                      // before the engine's functions are known begins again.
+                      key={`${page.source ?? ''}/${!page.source || addProject.host.capabilities.loaded}`}
                       ref={addProjectPage}
                       source={page.source}
                       {...addProject.host}

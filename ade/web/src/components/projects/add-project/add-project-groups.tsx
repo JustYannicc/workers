@@ -56,6 +56,10 @@ function connectButton(source: ProjectSource, onOpen: () => void) {
       aria-label={`${label}: ${source.title}`}
       title={source.hint ?? undefined}
       onClick={onOpen}
+      // The list takes every Enter in it for the row that is lit.
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.stopPropagation()
+      }}
     >
       {source.ready ? null : (
         <TriangleAlert aria-hidden className="text-warn" />

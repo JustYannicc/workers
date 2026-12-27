@@ -232,6 +232,9 @@ export function repositoryAddress(
   if (host === null || url === undefined || name === null) return null
   // It says itself where it is, which can be a server of the person's own.
   if (name !== url) return /[:@]/.test(url) ? url : `https://${url}`
+  // `example.com/acme` and `/srv/web` are no names: the whole address tells.
+  // A group with a dot in its name takes its whole address too.
+  if (/^\/|^[^/]*\./.test(name)) return null
   const parts = name
     .replace(/\.git\/*$/i, '')
     .split('/')

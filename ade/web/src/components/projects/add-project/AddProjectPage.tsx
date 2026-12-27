@@ -355,7 +355,7 @@ export function AddProjectPage({
         : listing.error
       : 'Folders can’t be listed without the IDE worker. A whole path can still be entered.'
   const listNote = byAddress
-    ? `${chosen?.hint} What you enter is cloned with this computer’s Git sign-in.`
+    ? `${chosen?.hint} It is cloned with this computer’s Git sign-in.`
     : !source?.canList
       ? null
       : list?.isPending

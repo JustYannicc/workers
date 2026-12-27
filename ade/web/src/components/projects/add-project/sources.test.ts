@@ -88,9 +88,10 @@ describe('a service', () => {
         'github',
       ),
     ).toMatchObject({
-      description: 'Clone owner/repo with this computer’s Git sign-in',
+      description:
+        'Clone owner/repo from github.com with this computer’s Git sign-in',
       ready: true,
-      hint: 'Nobody is signed in to GitHub.',
+      hint: 'Nobody is signed in to GitHub. A name is looked for at github.com.',
       connect: 'github',
       byAddress: true,
     })
@@ -100,12 +101,13 @@ describe('a service', () => {
     const input = { capabilities: FULL, installable: new Set(['github']) }
     expect(source(input, 'github')).toMatchObject({
       ready: true,
-      hint: 'The GitHub worker isn’t running.',
+      hint: 'There is no GitHub worker here. A name is looked for at github.com.',
       connect: 'github',
       byAddress: true,
     })
     expect(source(input, 'gitlab')).toMatchObject({
-      description: 'Clone group/project with this computer’s Git sign-in',
+      description:
+        'Clone group/project from gitlab.com with this computer’s Git sign-in',
       ready: true,
       connect: null,
       byAddress: true,
