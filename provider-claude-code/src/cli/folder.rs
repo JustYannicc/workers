@@ -155,7 +155,7 @@ fn shown(text: &str, max: usize) -> String {
 }
 
 /// MCP server names as a trust card lists them ([`MCP_NAMES_MAX`]).
-fn mcp_names(names: &[String]) -> String {
+pub(crate) fn mcp_names(names: &[String]) -> String {
     let mut out = String::new();
     for (n, name) in names.iter().enumerate() {
         let name = shown(name, MCP_NAME_MAX);

@@ -163,6 +163,27 @@ async fn a_background_conversation_goes_on_over_the_stream() {
     w.stop();
 }
 
+// Prevents: a command from the project's `.mcp.json` run without a question.
+#[tokio::test]
+async fn a_projects_new_mcp_server_stays_off_and_the_chat_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    let servers = json!({ "mcpServers": { "acme-db": { "command": "acme" } } });
+    std::fs::write(root.join("app/.mcp.json"), servers.to_string()).unwrap();
+    for turn in ["t1", "t2"] {
+        send(&w, turn, "bake").await;
+        assert_eq!(end_of(&w, turn).await["status"], "completed");
+    }
+    let file = w.config.conversation_settings_file("c1");
+    let settings: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(settings["disabledMcpjsonServers"], json!(["acme-db"]));
+    let told = crate::cli::worker::tests_support::notices(&w);
+    let told = told.iter().filter(|line| line.contains("acme-db")).count();
+    assert_eq!(told, 1);
+    w.stop();
+}
+
 #[tokio::test]
 async fn a_stop_ends_the_turn_and_the_next_message_goes_to_the_same_claude() {
     let dir = tempfile::tempdir().unwrap();

@@ -568,6 +568,9 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// The project's MCP servers that stay off in what runs over the stream,
+    /// for nobody has allowed them (`link/servers.rs`).
+    pub servers_off: Vec<String>,
     /// A move to another account waits (D392), and the Chat was told so:
     /// the account in use it was to move to (`in_use.rs`). Told again for
     /// another account.
@@ -683,6 +686,7 @@ impl Sess {
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,
+            servers_off: Vec::new(),
             move_held_told: None,
             in_use: Default::default(),
             switching: 0,

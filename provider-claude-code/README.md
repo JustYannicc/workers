@@ -515,6 +515,16 @@ off unless you set it.
   a turn ends, what Claude Code asks, and the permission mode come from the
   process itself, not from what its terminal shows.
 - **It starts only in a folder you trust.** Else the trust card comes first.
+- **A project's MCP servers stay off until you allow them.** In a terminal
+  Claude Code asks about each new one in `.mcp.json`; this way it would start
+  them all. The conversation names the ones that are off. To use one, add its
+  name to `enabledMcpjsonServers` in `.claude/settings.local.json` in that
+  folder, where a yes given in a terminal is kept, too. A yes the project brings
+  along does not count: not its `.claude/settings.json`, nor a
+  `settings.local.json` that is a link or that the repository has checked in,
+  for this folder or another. A name in your own `settings.json` counts in every
+  project. A yes goes by the server's name: it still counts when the project
+  changes the command behind that name.
 - **Cards, rules, accounts, model and effort** work as with a background
   session. A message sent into a running turn goes to Claude at its next step.
 - **A skill of yours that Claude Code has itself** goes to it as its command.

@@ -6,6 +6,7 @@
 //! - `args.rs`: what `claude` is started with.
 //! - `trust.rs`: whether the person trusts the folder. Asked before every
 //!   start: Claude Code starts only in a folder the person trusts.
+//! - `servers.rs`: the project's MCP servers nobody has allowed: they stay off.
 //! - `connection.rs`: requests both ways, over any pair of streams.
 //! - `process.rs`: the program itself, from the start to the end of its group.
 //! - `turns.rs`: whose turn a message belongs to, when one begins and ends.
@@ -32,6 +33,7 @@ pub mod message;
 pub mod open;
 pub mod own_skills;
 pub mod process;
+pub(crate) mod servers;
 pub mod skill;
 pub(crate) mod start;
 pub mod trust;

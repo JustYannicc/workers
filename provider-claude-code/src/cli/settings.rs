@@ -103,6 +103,8 @@ impl Worker {
         }
         if way == Way::Stream {
             crate::cli::link::asked::without_hooks(&mut settings);
+            let off = self.with(id, |s| s.servers_off.clone());
+            crate::cli::link::servers::turn_off(&mut settings, &off.unwrap_or_default());
         }
         hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
     }

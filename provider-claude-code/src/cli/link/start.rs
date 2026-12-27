@@ -6,6 +6,7 @@ use super::args::{Options, Session};
 use super::open::Open;
 use super::own_skills::{Places, brings_one, content};
 use super::process::{self, Launch as Program, NotStarted, Running};
+use super::servers;
 use super::way::{Next, Way, next};
 use crate::cli::accounts;
 use crate::cli::config::clean_env;
@@ -250,13 +251,19 @@ impl Worker {
                 s.tail_bytes = None;
             }
         });
+        let state = target.claude_state();
+        let yes = target.config_dir.join("settings.json");
+        let off = servers::unanswered(&cwd, &state, &yes);
+        let said = self.with(id, |s| {
+            std::mem::replace(&mut s.servers_off, off.names.clone())
+        });
         self.write_conversation_settings(id, None)
             .map_err(|error| EnsureError::Failed(format!("the harness could not write the conversation's Claude Code settings ({error:#})")))?;
         let program = Program {
             claude: target.claude_bin.clone(),
             env: clean_env(&target),
             folder: cwd,
-            state: target.claude_state(),
+            state,
             options: Options {
                 session,
                 flags: self.with_mode(id, flags),
@@ -304,7 +311,10 @@ impl Worker {
             .await;
         self.end_children_stopped_before(id, launched_at, "Claude Code started again")
             .await;
-        tracing::info!(session = %id, ?model, ?effort, skips, "Claude Code runs over the stream");
+        tracing::info!(session = %id, ?model, ?effort, skips, servers_off = off.names.len(), "Claude Code runs over the stream");
+        if !off.names.is_empty() && said.as_ref() != Some(&off.names) {
+            self.notice(id, &servers::left_out(&off)).await;
+        }
         let ended = Ended {
             commands: if open.is_some() { commands } else { Vec::new() },
             ..Default::default()
