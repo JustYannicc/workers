@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { closeHistory } from '@tiptap/pm/history'
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -551,6 +552,112 @@ it('keeps the order of files that wait for the same word', async () => {
   await add('b.png')
   await compose('end')
   expect(chips()).toEqual(['a.png', 'b.png'])
+})
+
+/** What the chips are called, as they stand in the draft. */
+const names = () =>
+  [...document.querySelectorAll('[data-attachment-node]')].map(
+    (chip) => chip.textContent,
+  )
+
+// The agent gets the files in this order; a picture is called by its name.
+it.each(['look here', ''])(
+  'names pictures and hands them over by where they stand: %j',
+  async (initialText) => {
+    await render({ initialText })
+    await add('a.png')
+    await act(async () => editor().commands.setTextSelection(1))
+    await add('b.png')
+    expect(names()).toEqual(['b.png', 'a.png'])
+    await click('send message')
+    const { attachments } = onSubmit.mock.lastCall![0]
+    expect(attachments.map((file: Attachment) => file.name)).toEqual([
+      'b.png',
+      'a.png',
+    ])
+  },
+)
+
+it('tells files of one name apart, also after an undo, and takes the name they are kept under', async () => {
+  let count = 0
+  readFiles.mockImplementation(async (files: File[]) =>
+    files.map((file) => ({ ...asRead(file), id: `file ${++count}` })),
+  )
+  await render()
+  await add('image.png')
+  await add('image.png')
+  expect(names()).toEqual(['image.png', 'image-2.png'])
+
+  await act(async () => {
+    const { state, view } = editor()
+    view.dispatch(closeHistory(state.tr.delete(1, 2)))
+  })
+  expect(names()).toEqual(['image-2.png'])
+  readFiles.mockImplementation(async (files: File[]) => files.map(asRead))
+  await act(async () => void editor().commands.undo())
+  expect(names()).toEqual(['image.png', 'image-2.png'])
+
+  // The chat already had an `image-2.png`.
+  const [files] = onAttachmentsChange.mock.lastCall as [Attachment[]]
+  const second = files.find((file) => file.name === 'image-2.png')!
+  const kept = { ...second, attachmentId: 'a_2', name: 'image-3.png' }
+  await render({ syncedAttachments: [kept] })
+  expect(names()).toEqual(['image.png', 'image-3.png'])
+})
+
+it.each([undefined, 0])(
+  'gives a pasted file a name of its own, at offset %j',
+  async (offset) => {
+    stored.mockResolvedValue([{ ...plan, id: 'pasted' }])
+    await render({ initialText: 'read', initialAttachments: [plan] })
+    await paste('and', offset)
+    expect(names().sort()).toEqual(['plan-2.txt', 'plan.txt'])
+  },
+)
+
+it.each([undefined, 'a_1'])(
+  'names a file an undo brings back beside another, stored as %j',
+  async (attachmentId) => {
+    let arrive = (_: Attachment[]) => {}
+    stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+    await render({
+      initialText: 'read',
+      initialAttachments: [{ ...plan, attachmentId }],
+    })
+    await paste('and ', 0)
+    const { state, view } = editor()
+    let at = -1
+    state.doc.descendants((node, pos) => {
+      if (node.attrs.id === plan.id) at = pos
+    })
+    await act(async () =>
+      view.dispatch(closeHistory(state.tr.delete(at, at + 1))),
+    )
+    await act(async () => arrive([{ ...plan, id: 'pasted' }]))
+    expect(names()).toEqual(['plan.txt'])
+    await act(async () => void editor().commands.undo())
+    expect(names().sort()).toEqual(['plan-2.txt', 'plan.txt'])
+  },
+)
+
+it('copies files in the order they stand in', async () => {
+  await render({ initialText: 'look' })
+  await add('a.png')
+  await act(async () => editor().commands.setTextSelection(1))
+  await add('b.png')
+  await act(async () => editor().commands.selectAll())
+  const data = new Map<string, string>()
+  const event = Object.assign(new Event('copy', { cancelable: true }), {
+    clipboardData: {
+      setData: (type: string, value: string) => data.set(type, value),
+    },
+  })
+  await act(async () => void field().dispatchEvent(event))
+  const { attachments } = JSON.parse(data.get('application/x-iii-prompt')!)
+  expect(attachments.map((file: Attachment) => file.name)).toEqual([
+    'b.png',
+    'a.png',
+  ])
 })
 
 it('says that a file cannot be read, and holds up nothing after it', async () => {
