@@ -117,7 +117,13 @@ export function useSpanPanelResize(
     observedRef.current = { el, ro }
     setContainerWidth(el.clientWidth)
   })
-  useEffect(() => () => observedRef.current?.ro.disconnect(), [])
+  useEffect(
+    () => () => {
+      observedRef.current?.ro.disconnect()
+      observedRef.current = null
+    },
+    [],
+  )
 
   const reset = useCallback(() => setChosen(SPAN_PANEL_DEFAULT), [])
 

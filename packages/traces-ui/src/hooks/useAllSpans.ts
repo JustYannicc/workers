@@ -369,8 +369,12 @@ export function useAllSpans(isPaused: boolean): AllSpansFeed {
     [source],
   )
   const seedRef = useRef(seed)
+  const seededByRef = useRef<typeof seed | null>(null)
   useEffect(() => {
     seedRef.current = seed
+    // A paused strip that comes back to the screen stays as it was.
+    if (isPausedRef.current && seededByRef.current === seed) return
+    seededByRef.current = seed
     void seed()
   }, [seed])
 

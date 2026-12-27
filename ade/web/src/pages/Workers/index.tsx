@@ -442,12 +442,18 @@ function WorkersPage({
   // The palette opens this screen on the worker it picked: select it when it
   // is here, otherwise filter the list by what was asked for.
   const [pending, setPending] = useState<string | null>(null)
+  const dataRef = useRef(data)
+  dataRef.current = data
+  /** What was read before it was asked for: the worker may be newer. */
+  const readBefore = useRef(data)
   useEffect(() => {
     const asked = takePendingWorkerSearch()
-    if (asked) setPending(asked)
+    if (!asked) return
+    readBefore.current = dataRef.current
+    setPending(asked)
   }, [])
   useEffect(() => {
-    if (!pending || !data) return
+    if (!pending || !data || data === readBefore.current) return
     setPending(null)
     if (
       data.workers.some((w) => w.name === pending) ||

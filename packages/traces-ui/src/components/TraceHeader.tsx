@@ -14,6 +14,7 @@
 
 import { Check, Copy, LocateFixed, X } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef } from 'react'
+import { onScreen } from '../lib/onScreen'
 import { slowestBySelfTime } from '../lib/selfTime'
 import { formatSpanLabel, isEngineRoutingSpan } from '../lib/spanLabel'
 import type { TraceChatLink } from '../lib/traceChatLink'
@@ -120,11 +121,9 @@ export function TraceHeader({
       requestAnimationFrame(() => {
         const active = document.activeElement
         if (active && active !== document.body) return
-        document
-          .querySelector<HTMLElement>(
-            `[data-trace-row-id="${CSS.escape(id)}"] button[aria-expanded="false"]`,
-          )
-          ?.focus()
+        onScreen(
+          `[data-trace-row-id="${CSS.escape(id)}"] button[aria-expanded="false"]`,
+        )?.focus()
       })
     },
     [],

@@ -94,9 +94,24 @@ export function useSpanFilterSelection(): SpanFilterControls {
   const dirty = useRef(false)
   useEffect(() => {
     if (!dirty.current) return
-    const timer = setTimeout(() => void persist(prefs), SAVE_DEBOUNCE_MS)
+    const timer = setTimeout(() => {
+      dirty.current = false
+      void persist(prefs)
+    }, SAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [prefs, persist])
+  // A toggle made just before the page is left is saved then: on return it
+  // could go over a newer one from another pane.
+  const latest = useRef({ prefs, persist })
+  latest.current = { prefs, persist }
+  useEffect(
+    () => () => {
+      if (!dirty.current) return
+      dirty.current = false
+      void latest.current.persist(latest.current.prefs)
+    },
+    [],
+  )
 
   const toggleGroup = useCallback((key: string) => {
     dirty.current = true

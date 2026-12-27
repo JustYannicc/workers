@@ -26,6 +26,7 @@ import {
   groupHeadingIsOpaque,
   summarizeGroup,
 } from '../lib/groupTraces'
+import { onScreen } from '../lib/onScreen'
 import {
   mapTraceSummaryToListItem,
   type RowLabelConfig,
@@ -100,7 +101,7 @@ export function GroupedTraceList({
     cancelAnimationFrame(revealFrameRef.current)
     const deadline = performance.now() + 3000
     const reveal = () => {
-      const row = document.querySelector(
+      const row = onScreen(
         `[data-trace-row-id="${CSS.escape(selectedTraceId)}"]`,
       )
       if (row) {
