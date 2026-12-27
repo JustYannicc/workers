@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **Pictures reach the model where your sentence names them.** Each picture now goes right where its
+  chip stands, and two files of one name are told apart: the second `image.png` is `image-2.png`.
+  Before, the pictures went after the text in the order you added them: paste one, put another in
+  front of it, and the model took each for the other.
 - **The new message box shows only what still has to be decided.** One button, "Chat options", lists
   the chat's agent and memory with their values, and the folder and branch while the Context pane
   is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
