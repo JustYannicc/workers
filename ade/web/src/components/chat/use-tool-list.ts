@@ -1,10 +1,94 @@
 import { type RefObject, useLayoutEffect, useRef } from 'react'
 
-/** One quiet line, as `.chat-tool-row__head` has it. */
-const LINE_PX = 28
 /** Ten lines, as in T3 Code; two more rather than a bar for so little. */
 const MOST_PX = 288
-const SPARE_PX = 2 * LINE_PX
+/** One line, where no style says it (`--tool-row-height`: a finger's is higher). */
+const LINE_PX = 28
+/** What fades out at an edge with more behind it, as in tool-group.css. */
+const FADE_PX = 24
+/** Hidden calls take 250ms to get their height. One of them is gone to until
+ *  they have it. */
+const ARRIVE_MS = 600
+
+const LIST = '[data-function-call-group-calls]'
+
+/** Where a list was left. */
+interface Place {
+  top: number
+  /** Whether it keeps to its end while calls arrive. */
+  follows: boolean
+  target: string | null
+  targetUntil: number
+}
+
+const topIn = (list: HTMLElement, node: Element) =>
+  node.getBoundingClientRect().top - list.getBoundingClientRect().top
+
+/** Scrolls `node` into view in its list of calls. The chat can't see that it
+ *  is scrolled away in there. */
+export function revealInList(node: HTMLElement) {
+  const list = node.closest<HTMLElement>(LIST)
+  if (!list) return
+  const top = topIn(list, node)
+  const room = list.clientHeight - node.offsetHeight
+  if (top >= FADE_PX && top <= room - FADE_PX) return
+  list.scrollTop += top - Math.max(FADE_PX, room / 2)
+}
+
+/** The end of the list, but never past a call that waits for the person. */
+function endOf(list: HTMLElement): number {
+  const end = list.scrollHeight - list.clientHeight
+  const waiting = list
+    .querySelector('.chat-tool-row__status[data-status="pending"]')
+    ?.closest('.chat-activity-item')
+  return waiting
+    ? Math.min(end, list.scrollTop + topIn(list, waiting) - FADE_PX)
+    : end
+}
+
+/** Somebody who scrolled up stops the following; back at the end it goes on. */
+function look(list: HTMLElement, place: Place) {
+  const { scrollTop } = list
+  const below = list.scrollHeight - list.clientHeight - scrollTop
+  place.follows = below <= 1 || (place.follows && scrollTop === place.top)
+  place.top = scrollTop
+  list.toggleAttribute('data-more-above', scrollTop > 1)
+  list.toggleAttribute('data-more-below', below > 1)
+}
+
+function measure(list: HTMLElement, place: Place) {
+  // In a pane that isn't shown nothing has a height.
+  if (list.clientHeight === 0) return
+  look(list, place)
+  const style = getComputedStyle(list)
+  const line =
+    Number.parseFloat(style.getPropertyValue('--tool-row-height')) || LINE_PX
+  let extra = 0
+  let lines = 0
+  for (const item of list.children) {
+    const { offsetHeight } = item as HTMLElement
+    extra += Math.max(0, offsetHeight - line)
+    lines += Math.min(offsetHeight, line)
+  }
+  const spare = lines > MOST_PX && lines <= MOST_PX + 2 * line ? 2 * line : 0
+  list.style.maxHeight = `${MOST_PX + spare + extra}px`
+  const target =
+    place.target !== null && performance.now() < place.targetUntil
+      ? Array.from(
+          list.querySelectorAll<HTMLElement>('[data-message-row]'),
+        ).find((row) =>
+          row.dataset.messageRow?.split(' ').includes(place.target as string),
+        )
+      : undefined
+  if (target) {
+    revealInList(target)
+    place.follows = false
+  } else if (place.follows) {
+    list.scrollTop = endOf(list)
+  }
+  place.top = list.scrollTop
+  look(list, place)
+}
 
 /**
  * A long list of calls keeps to about ten lines and scrolls by itself. What is
@@ -20,38 +104,27 @@ export function useToolList(
   /** The transcript id of a call that somebody is being taken to. */
   target: string | null,
 ) {
+  const placeRef = useRef<Place>({
+    top: 0,
+    follows: true,
+    target: null,
+    targetUntil: 0,
+  })
   const observerRef = useRef<ResizeObserver | null>(null)
-  const atEndRef = useRef(true)
-  const measureRef = useRef(() => {})
-  measureRef.current = () => {
-    const list = listRef.current
-    if (!list) return
-    let extra = 0
-    let lines = 0
-    for (const item of list.children) {
-      const { offsetHeight } = item as HTMLElement
-      extra += Math.max(0, offsetHeight - LINE_PX)
-      lines += Math.min(offsetHeight, LINE_PX)
-    }
-    const spare = lines > MOST_PX && lines <= MOST_PX + SPARE_PX ? SPARE_PX : 0
-    list.style.maxHeight = `${MOST_PX + spare + extra}px`
-    if (atEndRef.current) list.scrollTop = list.scrollHeight
-    showEdges(list)
-  }
-  const showEdges = (list: HTMLElement) => {
-    const below = list.scrollHeight - list.clientHeight - list.scrollTop
-    atEndRef.current = below <= 1
-    list.toggleAttribute('data-more-above', list.scrollTop > 1)
-    list.toggleAttribute('data-more-below', below > 1)
-  }
-
+  useLayoutEffect(() => {
+    if (target === null) return
+    placeRef.current.target = target
+    placeRef.current.targetUntil = performance.now() + ARRIVE_MS
+  }, [target])
   // After every draw: a call that arrived is one more row to watch.
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return
-    measureRef.current()
+    measure(list, placeRef.current)
     if (typeof ResizeObserver === 'undefined') return
-    observerRef.current ??= new ResizeObserver(() => measureRef.current())
+    observerRef.current ??= new ResizeObserver(() => {
+      if (listRef.current) measure(listRef.current, placeRef.current)
+    })
     for (const item of list.children) observerRef.current.observe(item)
   })
   useLayoutEffect(
@@ -61,26 +134,13 @@ export function useToolList(
     },
     [],
   )
-
-  // Before the chat itself goes there: it can't see that the row is scrolled
-  // away in here.
-  useLayoutEffect(() => {
-    const list = listRef.current
-    const row =
-      target && list
-        ? Array.from(
-            list.querySelectorAll<HTMLElement>('[data-message-row]'),
-          ).find((one) => one.dataset.messageRow?.split(' ').includes(target))
-        : null
-    if (!list || !row) return
-    const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top
-    if (top >= 0 && top + LINE_PX <= list.clientHeight) return
-    atEndRef.current = false
-    list.scrollTop += top - (list.clientHeight - LINE_PX) / 2
-    showEdges(list)
-  }, [target, listRef])
-
-  return { onScroll: () => listRef.current && showEdges(listRef.current) }
+  return {
+    onScroll: () => {
+      if (listRef.current) look(listRef.current, placeRef.current)
+    },
+    /** Somebody scrolled away from the end, to read. */
+    isRead: () => !placeRef.current.follows,
+  }
 }
 
 /**

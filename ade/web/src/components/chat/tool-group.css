@@ -16,6 +16,13 @@
   font-family: var(--font-inter);
 }
 
+/* `useToolList` counts its lines by it. */
+@media (pointer: coarse) {
+  .chat-tool-group {
+    --tool-row-height: 44px;
+  }
+}
+
 .chat-tool-group__head {
   display: flex;
   width: fit-content;
@@ -114,6 +121,8 @@
   flex-direction: column;
   overflow-y: auto;
   padding-left: 16px;
+  /* The keyboard brings a call to stand clear of the fade. */
+  scroll-padding-block: 24px;
   scrollbar-width: thin;
 }
 
@@ -183,12 +192,17 @@
 }
 
 /* What waits for the person is no quiet line: it is the one thing in the list
-   with a card around it. */
-.chat-tool-row:is(:has([data-approval-actions]), [data-function-status="pending"]) {
+   with a card around it. A run of observes leaves that to the one that waits. */
+.chat-tool-row[data-function-status="pending"]:not(.chat-observe-run) {
   margin-block: 4px;
   border-radius: var(--radius-xl);
   background: var(--color-panel-raised);
   box-shadow: inset 0 0 0 1px var(--color-edge);
+}
+
+.chat-tool-row[data-function-status="pending"]:not(.chat-observe-run)
+  > .chat-tool-row__head {
+  padding: 4px 6px;
 }
 
 .chat-tool-row__head {
@@ -303,8 +317,6 @@
 .chat-tool-row__title {
   overflow: hidden;
   font-family: var(--font-inter);
-  flex: 0 1 auto;
-  min-width: 4ch;
   font-size: 14px;
   line-height: 20px;
   color: var(--color-ink-faint);
@@ -313,8 +325,20 @@
   transition: color var(--motion-duration-control) var(--motion-ease-standard);
 }
 
-.chat-tool-row:is([data-expanded="true"], [data-function-status="error"], [data-function-status="pending"]) .chat-tool-row__title,
-.chat-tool-row[data-function-status="running"] .chat-tool-row__title {
+.chat-tool-row__text > .chat-tool-row__title {
+  flex: 0 1 auto;
+  min-width: 4ch;
+}
+
+/* Its own words, not those of the calls in an opened run. */
+.chat-tool-row:is(
+    [data-expanded="true"],
+    [data-function-status="running"],
+    [data-function-status="error"],
+    [data-function-status="pending"]
+  )
+  > :not(.chat-tool-row__body)
+  .chat-tool-row__title {
   color: var(--color-ink);
 }
 
@@ -335,13 +359,32 @@
   overflow: hidden;
   font-size: 12px;
   line-height: 20px;
-  color: var(--color-ink-ghost);
+  color: var(--color-ink-faint);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.chat-tool-row[data-function-status="error"] .chat-tool-row__subtitle > span {
-  color: var(--color-ink-faint);
+/* Why a call failed or what it waits for is never what a long title pushes
+   out: it has its share of the line, and in a narrow pane a line of its own. */
+.chat-tool-row__text[data-reason] > .chat-tool-row__title {
+  max-width: 60%;
+}
+
+@container (max-width: 480px) {
+  .chat-tool-row__text[data-reason] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding-block: 2px;
+  }
+
+  .chat-tool-row__text[data-reason] > .chat-tool-row__title {
+    max-width: none;
+  }
+
+  .chat-tool-row__text[data-reason] > .chat-tool-row__subtitle {
+    flex: none;
+  }
 }
 
 .chat-tool-row__subtitle > span[data-mono="true"] {
@@ -354,7 +397,7 @@
   padding-left: 8px;
   font-size: 12px;
   line-height: 20px;
-  color: var(--color-ink-ghost);
+  color: var(--color-ink-faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   animation: chat-tool-fade-in var(--motion-duration-panel)
@@ -424,9 +467,13 @@
     var(--motion-ease-enter) both;
 }
 
-/* A worker's expandable card has a frame of its own. */
-.chat-tool-row__collapsible .chat-tool-row__body {
+/* A worker's expandable display and what waits for approval are one box with
+   their head: only a line parts the two. */
+.chat-tool-row__collapsible .chat-tool-row__body,
+.chat-tool-row[data-function-status="pending"]:not(.chat-observe-run)
+  > .chat-tool-row__body {
   margin: 0;
+  border-top: 1px solid var(--color-edge);
   border-radius: 0;
   box-shadow: none;
 }
@@ -646,15 +693,11 @@
   padding-top: 2px;
 }
 
-/* The individual observes sit inside the run, inset under its title. */
-.chat-observe-run__list {
+/* The individual observes are lines too, inset under the run's title. */
+.chat-observe-run > .chat-observe-run__list {
   display: flex;
   flex-direction: column;
-  padding: 4px 0 4px 12px;
-}
-
-/* Dark: the preset edge, as for every card. */
-[data-theme="dark"] .chat-tool-row__body,
-[data-theme="dark"] .chat-tool-group [data-subagent-status] {
-  box-shadow: inset 0 0 0 1px var(--border);
+  margin-block: 0;
+  border-radius: 0;
+  box-shadow: none;
 }

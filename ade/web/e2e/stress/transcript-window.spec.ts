@@ -20,6 +20,7 @@ declare global {
       holdForApproval: (turn: number) => void
       setWorking: (working: boolean) => void
       holdCall: (id: string) => void
+      failCall: (id: string, reason: string) => void
     }
     __sidebar?: { touch: (id: string) => void }
     __hiddenTab?: boolean
@@ -1334,9 +1335,13 @@ test.describe('quiet tool rows', () => {
     const none = { backgroundColor: 'rgba(0, 0, 0, 0)', boxShadow: 'none' }
     expect(await box(page, '.chat-tool-group')).toMatchObject(none)
     expect(await box(page, '.chat-tool-row')).toMatchObject(none)
-    expect(await box(page, '.chat-tool-row__head')).toMatchObject({
-      height: 28,
-    })
+    const heights = await page.evaluate(() =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>('.chat-tool-row__head'),
+        (head) => head.offsetHeight,
+      ),
+    )
+    expect(new Set(heights)).toEqual(new Set([28]))
     // One alone has no line that counts it, several do.
     const heads = await page.evaluate(() =>
       Array.from(
@@ -1348,7 +1353,9 @@ test.describe('quiet tool rows', () => {
         ],
       ),
     )
-    expect(heads.length).toBeGreaterThan(1)
+    expect(new Set(heads.map(([alone]) => alone))).toEqual(
+      new Set([true, false]),
+    )
     for (const [alone, hidden] of heads) expect(hidden).toBe(alone)
   })
 
@@ -1386,5 +1393,115 @@ test.describe('quiet tool rows', () => {
     for (let step = 0; step < 14; step++) await page.mouse.wheel(0, -200)
     await settle(page)
     expect((await at()).tail).toBe('paused')
+  })
+
+  const LONG = '.chat-tool-group[data-live="true"] .chat-tool-group__list'
+  /** Thirty calls: a list that scrolls by itself. */
+  const startLong = async (page: Page) => {
+    await open(page, 'turns=6')
+    await page.evaluate(() => {
+      window.__transcript?.setWorking(true)
+      window.__transcript?.startBatch('long', 30)
+    })
+    await settle(page)
+  }
+  const rowOf = (page: Page, id: string) =>
+    page.locator(`[data-message-row="${id}"]`)
+
+  test('calls that arrive one by one keep the list and the chat at their ends', async ({
+    page,
+  }) => {
+    await open(page, 'turns=6')
+    await page.evaluate(() => window.__transcript?.setWorking(true))
+    for (let index = 0; index < 20; index++) {
+      await page.evaluate(
+        (one) => window.__transcript?.startBatch(`one-${one}`, 1),
+        index,
+      )
+      await page.waitForTimeout(40)
+    }
+    await settle(page)
+    await expect(rowOf(page, 'one-19-0')).toBeInViewport({ ratio: 0.9 })
+    expect(await box(page, LONG)).toMatchObject({ height: 288 })
+    await expectAtTail(page)
+  })
+
+  test('a call in a long folded batch is gone to', async ({ page }) => {
+    await startLong(page)
+    await page.evaluate(() => {
+      window.__transcript?.settleBatch('long')
+      window.__transcript?.stream('That covers those calls.')
+      window.__transcript?.setWorking(false)
+    })
+    await settle(page)
+    await expect(rowOf(page, 'long-5')).toHaveCount(0)
+    await page.evaluate(() => window.__transcript?.focus('long-5'))
+    await page.waitForTimeout(900)
+    await expect(rowOf(page, 'long-5')).toBeInViewport({ ratio: 0.9 })
+  })
+
+  test('a call that waits stays in sight, and is found again', async ({
+    page,
+  }) => {
+    await startLong(page)
+    await page.evaluate(() => window.__transcript?.holdCall('long-3'))
+    await settle(page)
+    const approve = page.locator(`${LONG} [data-message-action="approve"]`)
+    await expect(approve).toBeInViewport()
+    // Scrolled away by the person, in the list and then in the chat.
+    await page.hover(LONG)
+    for (let step = 0; step < 5; step++) await page.mouse.wheel(0, 200)
+    await settle(page)
+    await expect(approve).not.toBeInViewport()
+    await scrollTo(page, (await metrics(page)).scrollTop - 60)
+    await page.getByRole('button', { name: 'jump to action required' }).click()
+    await settle(page)
+    await expect(approve).toBeInViewport()
+  })
+
+  test('a list somebody reads in does not fold', async ({ page }) => {
+    await startLong(page)
+    await page.hover(LONG)
+    await page.mouse.wheel(0, -100)
+    await settle(page)
+    await page.evaluate(() => {
+      window.__transcript?.settleBatch('long')
+      window.__transcript?.stream('That covers those calls.')
+    })
+    await settle(page)
+    await expect(
+      page.locator(`${rowSelector('fc_long-0')} [data-function-call-group]`),
+    ).toHaveAttribute('data-expanded', 'true')
+  })
+
+  for (const width of [1440, 400]) {
+    test(`a long title leaves the reason of a failure its room at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await open(page, 'turns=2')
+      await page.evaluate(() => {
+        window.__transcript?.startBatch('bad', 1)
+        window.__transcript?.failCall('bad-0', 'The disk is full')
+      })
+      await settle(page)
+      const cut = await page
+        .locator('[data-message-row="bad-0"] .chat-tool-row__subtitle > span')
+        .evaluate((reason) => reason.scrollWidth > reason.clientWidth)
+      expect(cut).toBe(false)
+    })
+  }
+
+  test.describe('under a finger', () => {
+    test.use({ hasTouch: true, isMobile: true })
+    test('a line is as high as a finger needs', async ({ page }) => {
+      await open(page, 'turns=4')
+      expect(await box(page, '.chat-tool-row__head')).toMatchObject({
+        height: 44,
+      })
+      await page.evaluate(() => window.__transcript?.startBatch('long', 30))
+      await settle(page)
+      expect(await box(page, LONG)).toMatchObject({ height: 288 })
+    })
   })
 })
