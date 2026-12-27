@@ -29,7 +29,8 @@ function Microphone() {
 function Chat() {
   const [mode, setMode] = useState<'manual' | 'auto' | 'full'>('manual')
   const [sent, setSent] = useState<string[]>([])
-  Object.assign(window, { setPermissions: setMode })
+  const [microphone, showMicrophone] = useState(true)
+  Object.assign(window, { setPermissions: setMode, showMicrophone })
   return (
     <section
       data-chat-session-id="chat"
@@ -51,7 +52,7 @@ function Chat() {
           modelOptions={[{ id: MODEL, label: 'Claude Sonnet 5.6' }]}
           permissionMode={mode}
           thinkingLevel="default"
-          composerActions={<Microphone />}
+          composerActions={microphone ? <Microphone /> : null}
           onModelChange={noop}
           onThinkingLevelChange={noop}
           onPermissionModeChange={setMode}

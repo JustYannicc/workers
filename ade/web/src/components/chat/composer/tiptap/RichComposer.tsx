@@ -32,13 +32,13 @@ import {
   ChatSettingsSheet,
   type ChatSettingsStart,
 } from '../../ChatSettingsSheet'
-import { focusProjectControl } from '../../ComposerFolderButton'
 import { ComposerModelPicker } from '../../ComposerModelPicker'
 import { CiteDraftContext } from '../../cites/context'
 import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker, type FolderPickerProps } from '../../DirectoryPicker'
+import { focusProjectControl } from '../../folder-request'
 import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
@@ -244,13 +244,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   useEffect(() => {
     if (!request || handledRequest.current === request) return
     handledRequest.current = request
-    if (!tray) {
-      openSettings(request.part === 'folder' ? 'directory' : 'branch')
-    } else if (request.part === 'branch') {
+    if (tray && request.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [request, tray, openSettings])
+  }, [request, tray])
 
   const { menu } = options
   const quiet = useQuietControls(chat.sessionId)
@@ -386,16 +384,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     />
   )
 
-  // Where the row above or an open Context pane has the folder, a desktop
-  // doesn't list it again.
-  const listsFolder = folder.shown && (phone || (folder.button && !tray))
-  // The same for the menu, once it was open on the folder: it can be the last
-  // entry, and go when the pane opens.
-  const hadControls = useRef(false)
-  if (settingsOpen && listsFolder && workers.projectControls)
-    hadControls.current = true
-  const mountsMenu =
-    menuShown || (hadControls.current && Boolean(workers.projectControls))
   // Behind the phone's "+", or the desktop's "Chat options".
   const settings = (
     <ChatSettingsSheet
@@ -429,17 +417,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       modelOptionChoices={models.modelOptions}
       onModelOptionsChange={models.onModelOptionsChange}
       modelOptionsError={models.optionsError}
-      showWorkingDir={listsFolder}
-      workingDir={folder.value}
       showMemoryBank={memory.shown}
       memoryBank={memory.bank}
-      defaultWorkingDir={folder.fallback}
-      worktreePicker={folder.worktrees}
-      workingDirNoProject={folder.noProject}
       disabled={locked}
       offReason={
         // The agent alone is never off.
-        !(phone || memory.shown || listsFolder)
+        !(phone || memory.shown)
           ? undefined
           : send.streaming
             ? "What's off can't be changed while the agent works."
@@ -454,7 +437,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       modelDisabled={models.locked || models.fixed !== undefined}
       onModelChange={models.onSelect}
       onMemoryBankChange={memory.onChange}
-      onWorkingDirChange={folder.onChange}
       onThinkingLevelChange={models.onThinkingLevelChange}
       onPermissionModeChange={permissions.onChange}
       stash={
@@ -478,7 +460,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ? { name: agentName, pageRef: setAgentPage }
           : undefined
       }
-      projectControls={workers.projectControls}
       onCommands={
         state.blocked || answering
           ? undefined
@@ -652,7 +633,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                   disabled={state.blocked}
                 />
               ) : null}
-              {!phone && (listsMore || mountsMenu) ? settings : null}
+              {!phone && listsMore ? settings : null}
               {/* What this chat has changed, by name. */}
               {!phone && workers.controls ? (
                 <QuietControlsContext.Provider value={quiet}>

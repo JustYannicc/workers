@@ -170,11 +170,7 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
-import {
-  folderLockReason,
-  shouldShowFolderRow,
-  useKeepFolderRow,
-} from '@/lib/folder-row'
+import { folderLockReason, shouldShowFolderRow } from '@/lib/folder-row'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   armFreshSession,
@@ -334,7 +330,6 @@ import {
   QuoteChip,
 } from './ChatAside'
 import type { ChatFolderChoice } from './ChatContextPanel'
-import type { FolderRequest } from './ComposerFolderButton'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -359,6 +354,7 @@ import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { basename } from './FolderBrowser'
 import { FreshSessionBanner } from './FreshSession'
+import type { FolderRequest } from './folder-request'
 import { GoalLine } from './GoalLine'
 import { HarnessMark } from './HarnessMark'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -785,7 +781,6 @@ export function ChatView({
   const [asideVisible, setAsideVisible] = useState(false)
   // The pane is closed or shows a side chat. Only once it has said so: no
   // folder button that shows and goes again.
-  const [contextHidden, setContextHidden] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   // The harness that runs this conversation (chat harnesses M2): its model
@@ -5104,16 +5099,11 @@ export function ChatView({
   const projectControls = composerControls?.project.length
     ? composerControls.project
     : undefined
-  // The palette's "Change folder" and "Change branch".
-  const offersFolder = workingDirEnabled && !side
-  const offersBranch =
-    offersFolder && conversationWorkingDir !== null && !!projectControls
   const transcriptLoadFailed = Boolean(
     conversationsCtx?.conversationLoadErrors?.[conversation.id],
   )
-  // Above the composer while the chat is new, afterwards in the Context
-  // pane; behind a button here where that is closed or has no Project section.
-  const keepFolderRow = useKeepFolderRow()
+  // The one place to choose the folder, while the chat is new. Afterwards the
+  // Context pane says which it is.
   const folderRow = shouldShowFolderRow({
     chat: conversation,
     awaitingSetup: importedAwaitingSetup,
@@ -5124,18 +5114,20 @@ export function ChatView({
       checkingImportedTurn ||
       transcriptLoadFailed,
     folderProblem: folderError !== null,
-    keep: keepFolderRow,
   })
   const hiddenSections = useHiddenSections()
   // The pane comes with the first message: no button for that moment.
   const folderInPane =
     (asideEnabled || (asideAvailable && sending)) &&
     !hiddenSections.has('project')
-  // In sight nowhere else. Not while the chat loads: it would come and go.
-  const folderButton =
-    !sessionHydrating &&
-    !checkingImportedTurn &&
-    (!folderInPane || (asideEnabled && contextHidden))
+  // The palette's "Change folder" and "Change branch".
+  const offersFolder = workingDirEnabled && !side && folderRow
+  const offersBranch =
+    workingDirEnabled &&
+    !side &&
+    conversationWorkingDir !== null &&
+    !!projectControls &&
+    (folderRow || folderInPane)
   // Profiles and kits hold only on iii (D2): a harness without them has no
   // profile picker.
   const offersAgent =
@@ -5147,7 +5139,7 @@ export function ChatView({
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
-      if (folderRow || !folderInPane) {
+      if (folderRow) {
         setFolderRequest((current) => ({ seq: (current?.seq ?? 0) + 1, part }))
         return
       }
@@ -5155,10 +5147,10 @@ export function ChatView({
         seq: (current?.seq ?? 0) + 1,
         tab: 'context',
         section: 'project',
-        folder: part,
+        branch: true,
       }))
     },
-    [folderRow, folderInPane],
+    [folderRow],
   )
 
   useEffect(
@@ -5480,15 +5472,6 @@ export function ChatView({
     : undefined
   const folderChoice: ChatFolderChoice | undefined = workingDirEnabled
     ? {
-        picker: {
-          value: conversationWorkingDir,
-          onChange: handleWorkingDirChange,
-          externalError: folderError,
-          defaultDir: defaultWorkingDir,
-          worktrees: worktreePicker,
-          noProject: workingDirNoProject,
-        },
-        lockReason: folderLock,
         controls: projectControls,
       }
     : undefined
@@ -5824,8 +5807,6 @@ export function ChatView({
         worktrees: worktreePicker,
         error: folderError,
         row: folderRow,
-        inPane: folderInPane,
-        button: folderButton,
         request: folderRequest,
         onChange: handleWorkingDirChange,
       },
@@ -6642,7 +6623,6 @@ export function ChatView({
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
               onVisibleChange={setAsideVisible}
-              onContextShown={(shown) => setContextHidden(!shown)}
               onJumpToMessage={(id) => {
                 // A source outside the loaded history would leave the jump
                 // pending until some later page happened to load it.

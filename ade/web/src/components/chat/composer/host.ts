@@ -57,8 +57,8 @@ import type {
 } from '@/types/chat'
 import type { AgentInMenu } from '../AgentProfilePicker'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
-import type { FolderRequest } from '../ComposerFolderButton'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+import type { FolderRequest } from '../folder-request'
 import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
 import type { QueuedForEdit } from '../queue-history'
@@ -192,10 +192,6 @@ export interface ComposerFilesHost {
      * its workers' controls are in the Context pane then.
      */
     row: boolean
-    /** The chat has a Context pane with them, open or not. */
-    inPane: boolean
-    /** They are in sight nowhere else: without a row, the composer offers both. */
-    button: boolean
     /** An ask from the palette to change the folder or the branch here. */
     request?: FolderRequest
     onChange: (next: string) => void

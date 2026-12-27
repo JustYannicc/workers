@@ -106,7 +106,6 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet, type ChatSettingsStart } from './ChatSettingsSheet'
-import { type FolderRequest, focusProjectControl } from './ComposerFolderButton'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import { CiteDraftContext } from './cites/context'
 import type { ComposerSubmitPayload, HeldDropReason } from './composer/host'
@@ -128,6 +127,7 @@ import {
 import { useSendLock } from './composer/send-lock/use-send-lock'
 import { usePasteAsText } from './composer/use-paste-as-text'
 import { usePhoneFold } from './composer/use-phone-fold'
+import { type FolderRequest, focusProjectControl } from './folder-request'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -513,13 +513,9 @@ interface ComposerProps {
   projectColor?: ProjectColor
   /**
    * Off once the chat has started (`shouldShowFolderRow`): the folder and
-   * its controls are in the Context pane then, or behind one button here.
+   * its branch are in the Context pane then.
    */
   folderRow?: boolean
-  /** The folder is in sight nowhere else: a button for it here. */
-  folderButton?: boolean
-  /** The chat has a Context pane with the folder, open or not. */
-  folderInPane?: boolean
   /** An ask from the palette to change the folder or the branch here. */
   folderRequest?: FolderRequest
   functionEntries?: FunctionEntry[]
@@ -707,7 +703,6 @@ export function Composer({
   projectControls,
   projectColor,
   folderRow = true,
-  folderButton = false,
   folderRequest,
   functionEntries,
   searchFiles,
@@ -1847,22 +1842,15 @@ export function Composer({
   useEffect(() => {
     if (!folderRequest || handledFolderRequest.current === folderRequest) return
     handledFolderRequest.current = folderRequest
-    if (!showTray) {
-      openSettings(folderRequest.part === 'folder' ? 'directory' : 'branch')
-    } else if (folderRequest.part === 'branch') {
+    if (showTray && folderRequest.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [folderRequest, showTray, openSettings])
+  }, [folderRequest, showTray])
 
-  // Where the row above or an open Context pane has the folder, a desktop
-  // doesn't list it again.
-  const listsFolder =
-    workingDirShown && (mobileLayout || (folderButton && !showTray))
   // A desktop's "+" lists at least the files and the commands.
   const listsMore =
     !inputDisabled ||
-    listsFolder ||
     Boolean(showMemoryBank && onMemoryBankChange) ||
     quiet.list.length > 0 ||
     agentName !== null
@@ -1897,14 +1885,8 @@ export function Composer({
       modelOptionChoices={modelOptionChoices}
       onModelOptionsChange={onModelOptionsChange}
       modelOptionsError={modelOptionsError}
-      showWorkingDir={listsFolder}
-      workingDir={workingDir}
       showMemoryBank={showMemoryBank}
       memoryBank={memoryBank}
-      workingDirLocked={workingDirLocked}
-      workingDirError={workingDirError}
-      defaultWorkingDir={defaultWorkingDir}
-      worktreePicker={worktreePicker}
       disabled={optionsDisabled}
       showModel={
         mobileLayout && (harnessControls.model || Boolean(harnessChoice))
@@ -1916,7 +1898,6 @@ export function Composer({
       }
       onModelChange={onModelChange}
       onMemoryBankChange={onMemoryBankChange}
-      onWorkingDirChange={onWorkingDirChange}
       onThinkingLevelChange={onThinkingLevelChange}
       onPermissionModeChange={onPermissionModeChange}
       attachDisabled={inputDisabled}
@@ -1953,7 +1934,6 @@ export function Composer({
           ? { name: agentName, pageRef: setAgentPage }
           : undefined
       }
-      projectControls={projectControls}
       agentOptions={mobileLayout ? agentOptions : null}
       running={!!isStreaming}
       agentOptionsDisabled={blocked}

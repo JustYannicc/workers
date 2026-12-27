@@ -93,6 +93,18 @@ test('the microphone gives its place to Send, and gets it back', async ({
   await expect(button(page, 'Dictate')).toBeVisible()
 })
 
+test("without a microphone the place is Send's alone", async ({ page }) => {
+  await page.evaluate(() =>
+    (window as unknown as { showMicrophone(on: boolean): void }).showMicrophone(
+      false,
+    ),
+  )
+  await expect(button(page, 'send message')).toBeVisible()
+  await field(page).tap()
+  await expect(button(page, 'send message')).toBeVisible()
+  await expect(button(page, 'Dictate')).toHaveCount(0)
+})
+
 test('Full is in sight on the folded line too', async ({ page }) => {
   await expect(button(page, /^Permissions/)).toHaveCount(0)
   await page.evaluate(() =>
