@@ -208,7 +208,8 @@ describe('around the question', () => {
   it('keys pick, a held key once, and folded away nothing is picked', async () => {
     await show()
     await arrives(ask({ questions: [tree, place] }))
-    const press = (init: KeyboardEventInit, target: Element = document.body) =>
+    // With the focus in the question: elsewhere a digit is a message's.
+    const press = (init: KeyboardEventInit, target: Element = panels()[0]) =>
       act(async () => {
         target.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -232,6 +233,9 @@ describe('around the question', () => {
     await act(async () =>
       (panels()[0].querySelector('[aria-expanded]') as HTMLElement).click(),
     )
+    await press({}, document.body)
+    await advanced()
+    expect(panels()[0].textContent).toContain('Which tree?')
     await press({ repeat: true })
     await advanced()
     expect(panels()[0].textContent).toContain('Which tree?')
