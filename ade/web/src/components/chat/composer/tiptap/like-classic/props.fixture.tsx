@@ -28,6 +28,7 @@ export function RichComposerFromProps(props: Props) {
       initialText: props.initialText,
       initialAttachments: props.initialAttachments,
       syncedAttachments: props.syncedAttachments,
+      stored: props.storedDraft,
       onTextChange: props.onTextChange ?? nothing,
       onAttachmentsChange: props.onAttachmentsChange ?? nothing,
     },
@@ -86,6 +87,7 @@ export function RichComposerFromProps(props: Props) {
       : undefined,
     onBrowseQueued: props.onBrowseChange ?? nothing,
     editQueuedRequest: props.editQueuedRequest,
+    cancelEditRequest: props.cancelEditRequest,
     options: {
       permissions: {
         shown: props.showPermissionMode ?? true,

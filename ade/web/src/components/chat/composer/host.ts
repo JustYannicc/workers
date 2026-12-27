@@ -17,7 +17,9 @@
  *   `submit`, in the same tick. Reason `remove` would delete the files the
  *   message carries.
  * - A queued message being edited is not the draft: its text and chips are
- *   never reported through `draft`.
+ *   never reported through `draft`. The draft it was opened beside comes back
+ *   from `draft.stored` after Save, Cancel, ↓ past the newest, or when the
+ *   message had already gone, and is not reported as emptied.
  * - Unless `chat.externalInput` is false, it takes part in the insert bus
  *   (`lib/composer-insert`), which is how other surfaces and worker pages
  *   reach it: `registerComposer(composerId, sessionId)` with both ids (without
@@ -51,6 +53,7 @@ import type {
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+import type { ComposerDraft } from '../queue-history'
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
@@ -98,6 +101,11 @@ export interface ComposerDraftHost {
   initialAttachments?: Attachment[]
   /** What the host learned about chips since: server ids, bytes, thumbnails. */
   syncedAttachments?: Attachment[]
+  /**
+   * The draft as the host has it now. A composer loads it back once an edited
+   * queued message has left the editor; `initialText` is from the mount.
+   */
+  stored?: () => ComposerDraft
   onTextChange: (text: string) => void
   onAttachmentsChange: (
     attachments: Attachment[],
@@ -259,11 +267,13 @@ export interface ComposerHost {
   /** Which queued message the composer holds; `null` = the draft. */
   onBrowseQueued: (id: string | null) => void
   /**
-   * The queue's Edit: load this message, unless the composer holds text or
-   * chips of the person's own (the same goes for ↑ and ↓). A new `nonce` is a
-   * new request; one already here on mount was answered before.
+   * The queue's Edit: load this message, also beside a draft, unless another
+   * queued one is being changed. ↑ and ↓ only start from an empty composer. A
+   * new `nonce` is a new request; one already here on mount was answered before.
    */
   editQueuedRequest?: { id: string; nonce: number }
+  /** Goes up when the person gives up that edit: put the message back. */
+  cancelEditRequest?: number
   options: ComposerOptionsHost
   workers: ComposerWorkersHost
 }

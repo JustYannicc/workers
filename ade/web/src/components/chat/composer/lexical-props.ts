@@ -89,6 +89,8 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     onAbandonQueued: queue?.onAbandon,
     onBrowseChange: host.onBrowseQueued,
     editQueuedRequest: host.editQueuedRequest,
+    cancelEditRequest: host.cancelEditRequest,
+    storedDraft: host.draft.stored,
 
     permissionMode: permissions.mode,
     permissionModeLoading: permissions.loading,

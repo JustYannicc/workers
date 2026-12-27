@@ -31,6 +31,8 @@ import {
 } from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import {
+  type ComposerDraft,
+  draftToReturn,
   type HistoryNavResult,
   nextHistoryTarget,
   queuedTargetFor,
@@ -46,6 +48,8 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 }
 
 const WAITS_FOR_FILES = 'This goes out as soon as its files are here.'
+const FILES_FIRST =
+  'Your files are still being read. Open the message once they are here.'
 
 /**
  * Everything about the draft but its looks: the files in it, the queued
@@ -142,6 +146,25 @@ export function useDraftState(
     }
   }, [editorRef])
 
+  // The draft a queued message was opened beside. The host has it too; this one
+  // knows where its files sit.
+  const aside = useRef<ComposerDraft | null>(null)
+  /** The queued message has left the editor: back to the person's own draft. */
+  const returnToDraft = useCallback(() => {
+    const back = draftToReturn(
+      aside.current,
+      hostRef.current.draft.stored?.(),
+    )
+    aside.current = null
+    browse(null)
+    show(back.attachments.map(withoutOffset))
+    textRef.current = back.text
+    setHasText(back.text.trim() !== '')
+    editorRef.current?.load(back.text, back.attachments)
+    // What was to go out with the files is gone; they must not go alone.
+    waitsForFiles.current = null
+  }, [browse, editorRef, show])
+
   const submit = useCallback(
     (beforeSend?: () => void) => {
       const { send: now, queue } = hostRef.current
@@ -164,18 +187,18 @@ export function useDraftState(
       waiting.current = null
       if (browsed !== null) {
         queue?.onEdit(browsed, empty ? null : payload)
-        browse(null)
-      } else {
-        if (empty) return
-        beforeSend?.()
-        now.submit(payload)
+        returnToDraft()
+        return
       }
+      if (empty) return
+      beforeSend?.()
+      now.submit(payload)
       clear()
       hostRef.current.draft.onTextChange('')
       // `remove` would delete the files the message now carries.
-      reportFiles([], { reason: browsed === null ? 'submit' : 'edit' })
+      reportFiles([], { reason: 'submit' })
     },
-    [browse, clear, editorRef, read, reportFiles],
+    [clear, editorRef, read, reportFiles, returnToDraft],
   )
 
   // What waited goes once the composer can send and has a model.
@@ -386,15 +409,6 @@ export function useDraftState(
     [attach, editorRef, receive, reportFiles],
   )
 
-  /** Back to an empty draft of the person's own. */
-  const drop = useCallback(() => {
-    browse(null)
-    show([])
-    clear()
-    // What was to go out with the files is gone; they must not go alone.
-    waitsForFiles.current = null
-  }, [browse, clear, show])
-
   const load = useCallback(
     (result: HistoryNavResult): boolean => {
       // Files on their way belong to the draft they were pasted in.
@@ -404,28 +418,33 @@ export function useDraftState(
       if (previous !== null && previous !== target.id) {
         hostRef.current.queue?.onRelease(previous)
       }
+      if (target.id === null) {
+        returnToDraft()
+        return true
+      }
+      if (previous === null) aside.current = read()
       browse(target.id)
       const count = browseCount.current
       show(target.attachments.map(withoutOffset))
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
       editorRef.current?.load(target.text, target.attachments)
-      if (target.id !== null) {
-        void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
-          if (reserved || browseCount.current !== count) return
-          // It already went to the agent: a copy would send it twice.
-          drop()
-        })
-      }
+      void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
+        if (reserved || browseCount.current !== count) return
+        // It already went to the agent: a copy would send it twice.
+        returnToDraft()
+      })
       return true
     },
-    [browse, drop, editorRef, show],
+    [browse, editorRef, read, returnToDraft, show],
   )
   const queued = host.queue?.messages
   useEffect(() => {
     const id = browsedRef.current
-    if (id !== null && !queued?.some((message) => message.id === id)) drop()
-  }, [queued, drop])
+    if (id !== null && !queued?.some((message) => message.id === id)) {
+      returnToDraft()
+    }
+  }, [queued, returnToDraft])
 
   const history = useCallback(
     (direction: 'up' | 'down') =>
@@ -452,6 +471,7 @@ export function useDraftState(
     const request = editQueuedRequest
     // After this commit: the editor draws the message's chips at once.
     queueMicrotask(() => {
+      if (arriving.current > 0) setNotice(FILES_FIRST)
       load(
         queuedTargetFor(
           hostRef.current.queue?.messages ?? [],
@@ -464,6 +484,19 @@ export function useDraftState(
       editorRef.current?.focus()
     })
   }, [editQueuedRequest, editorRef, load])
+
+  // The queue's Cancel: the message goes back as it was.
+  const { cancelEditRequest } = host
+  const cancelled = useRef(cancelEditRequest)
+  useEffect(() => {
+    if (cancelled.current === cancelEditRequest) return
+    cancelled.current = cancelEditRequest
+    const id = browsedRef.current
+    if (id === null) return
+    hostRef.current.queue?.onRelease(id)
+    returnToDraft()
+    editorRef.current?.focus()
+  }, [cancelEditRequest, editorRef, returnToDraft])
 
   // Going away mid-edit: this is the only copy, so the host keeps it.
   useEffect(

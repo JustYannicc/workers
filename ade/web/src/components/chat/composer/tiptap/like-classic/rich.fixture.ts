@@ -37,7 +37,11 @@ export async function onRichComposer(): Promise<void> {
   }))
   Object.defineProperty(HTMLElement.prototype, '__lexicalEditor', {
     configurable: true,
-    get: () => ({ update: (run: () => void) => run() }),
+    get: () => ({
+      update: (run: () => void) => run(),
+      // The one command the tests send is Lexical's undo.
+      dispatchCommand: () => richEditor().commands.undo(),
+    }),
   })
   // Proof that the mocks took: the classic composer draws no such editor.
   let drawn = false
