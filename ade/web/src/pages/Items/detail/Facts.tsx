@@ -74,6 +74,10 @@ export function Facts() {
   const labels = item.labels ?? []
   const assignees = item.assignees ?? []
   const merge = mergeWords(answer)
+  // A row of the list has the milestone among its fields; here it has its own.
+  const fields = item.fields?.filter(
+    ({ name }) => !milestone || name.toLowerCase() !== 'milestone',
+  )
   return (
     <div className="space-y-1.5 px-4 py-4">
       {pull ? (
@@ -138,7 +142,7 @@ export function Facts() {
           <span className="text-ink-faint">{merge}</span>
         </MetaRow>
       ) : null}
-      {item.fields?.map(({ name, value }) => (
+      {fields?.map(({ name, value }) => (
         <MetaRow key={name} icon={null} label={name}>
           <span dir="auto">{value}</span>
         </MetaRow>

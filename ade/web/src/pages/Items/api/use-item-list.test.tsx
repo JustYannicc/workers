@@ -122,6 +122,25 @@ it('asks only for the first page again, until its rows change', async () => {
   expect(asked().at(-1)?.cursor).toBe('p2')
 })
 
+it('reads a page again that couldn’t be read whole, and adds none behind it', async () => {
+  const silent = { code: 'unavailable', message: 'Silent.' } as const
+  let later = answer({ problems: [silent], next: 'p2' })
+  mocks.callWorker.mockImplementation(async (_, name, input: ListRequest) =>
+    name === 'sources' ? { sources } : input.cursor ? later : first,
+  )
+  await show()
+  await act(async () => list.loadMore())
+  await pass(10)
+  expect(list.hasMore).toBe(true)
+  expect(list.isLoadingMore).toBe(false)
+  later = answer({ items: [item('2')] })
+  await act(async () => list.loadMore())
+  await pass(10)
+  expect(keys()).toEqual(['1', '2'])
+  expect(list.hasMore).toBe(false)
+  expect(asked().map(({ cursor }) => cursor)).toEqual([undefined, 'p2', 'p2'])
+})
+
 it('keeps the rows of a place that can’t be read, and says every problem', async () => {
   first = answer({ items: [item('1'), item('9', 'quay/gone')] })
   await show()

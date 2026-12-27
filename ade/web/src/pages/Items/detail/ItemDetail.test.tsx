@@ -736,6 +736,25 @@ it('greys out what is blocked, with the reason', async () => {
   expect(document.querySelector('[role=dialog]')).toBeNull()
 })
 
+it('shows the milestone once, though it is among the fields as well', async () => {
+  const fields = [
+    { name: 'milestone', value: 'Winter' },
+    { name: 'due', value: 'Friday' },
+  ]
+  const milestone = { id: '1', title: 'Winter' }
+  await open(answerWith({ milestone }, { fields }))
+  expect(text().split('Winter')).toHaveLength(2)
+  expect(text()).toContain('Milestone')
+  expect(text()).not.toContain('milestone')
+  expect(text()).toContain('Friday')
+  // Only among the fields: there it stays.
+  answer = answerWith({}, { fields })
+  await readAgain()
+  expect(text()).not.toContain('Milestone')
+  expect(text()).toContain('milestone')
+  expect(text()).toContain('Winter')
+})
+
 it('holds back pictures from elsewhere, and leads relative links there', async () => {
   const value =
     '[plan](docs/plan.md) ![quay](https://pics.example/quay.png) <img src="https://pics.example/two.png">'

@@ -119,8 +119,9 @@ const REFUSED: Record<string, Parameters<typeof refusal>[0]> = {
 }
 
 interface WriteAnswer {
-  /** A sentence for the person, though it ended well. */
-  note?: string | null
+  /** A sentence for the person, though it ended well. Something else has the
+   * same name where the service answers with the comment itself. */
+  note?: unknown
   /** It was so already; a comment sent along isn't there. */
   unchanged?: boolean | null
 }
@@ -161,7 +162,8 @@ export function outcomeOf({
   const { label } = wordsOf(action)
   const done = doneWords(action, after)
   if (failure === null) {
-    const { note, unchanged } = (said ?? {}) as WriteAnswer
+    const { unchanged, ...answer } = (said ?? {}) as WriteAnswer
+    const note = typeof answer.note === 'string' ? answer.note : ''
     if (!note && !unchanged) return { became: 'done', text: done }
     // A `note` alone says it ended well: a step that failed is `half_done`.
     const isMissing = unchanged === true && saidWith(action, extra).length > 0
@@ -179,6 +181,9 @@ export function outcomeOf({
   }
   const problem = problemOf(failure)
   const isLost = gotNoAnswer(failure)
+  // It says why, though not that nothing was done.
+  const isUnclear = problem.code === 'unclear'
+  const failed = `“${label}” failed: ${problem.message}${/[.!?…]$/.test(problem.message) ? '' : '.'}`
   const isHalf = problem.code === 'half_done'
   const isWords = action.action === 'comment' || action.action === 'review'
   // Words that were refused aren't there, whoever says the same by chance.
@@ -194,7 +199,7 @@ export function outcomeOf({
     if (shows && !posted && (isLost || isHalf))
       return {
         became: 'unsure',
-        text: `${done} Your comment doesn't show here yet. Look again before you send it once more.${isLost ? '' : ` ${problem.message}`}`,
+        text: `${done} Your comment doesn't show here yet. Look again before you send it once more.${isLost && !isUnclear ? '' : ` ${problem.message}`}`,
         problem,
         note: 'unknown',
       }
@@ -211,7 +216,7 @@ export function outcomeOf({
     // It broke in the second step, and that went well all the same.
     if (shows && posted && isHalf)
       return { became: 'done', text: done, note: 'posted' }
-    if (!shows && posted)
+    if (!shows && posted && !isLost)
       return {
         became: 'refused',
         text: `The comment is posted, but “${label}” wasn't done: ${problem.message}`,
@@ -219,11 +224,11 @@ export function outcomeOf({
         note: 'posted',
       }
   }
-  // Whether the action itself was done doesn't show, but the words are there:
+  // The action itself doesn't show, or can't be told, but the words are there:
   // they don't go out again.
   if (
     after &&
-    shows === null &&
+    !shows &&
     words.length > 0 &&
     (isHalf || isLost) &&
     areNew(words, before, after, me, about, at)
@@ -232,7 +237,7 @@ export function outcomeOf({
       became: isHalf ? 'refused' : 'unsure',
       text: isHalf
         ? `The comment is posted, but “${label}” wasn't done: ${problem.message}`
-        : `The comment is posted. “${label}” may have been done too: no answer came. Look again before you repeat it.`,
+        : `The comment is posted. ${isUnclear ? `${failed} It may have been done all the same.` : `“${label}” may have been done too: no answer came.`} Look again before you repeat it.`,
       problem,
       note: 'posted',
     }
@@ -292,6 +297,16 @@ export function outcomeOf({
       text: `“${label}” came too late: it is merged.`,
       problem,
     }
+  if (isUnclear)
+    return shows
+      ? { became: 'done', text: `${done} But: ${problem.message}`, problem }
+      : {
+          became: 'unsure',
+          text: after
+            ? `${failed} It doesn't show here, but it may have been done all the same. Look again before you repeat it.`
+            : `${failed} It may have been done all the same, and it couldn't be read again. Look before you repeat it.`,
+          problem,
+        }
   if (isLost)
     return shows
       ? { became: 'done', text: `${done} The answer got lost on the way.` }
