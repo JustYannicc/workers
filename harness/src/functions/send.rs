@@ -1467,6 +1467,8 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
+    // As a send does: an observer can notify a chat that does not own it.
+    let _coming = deps.locks.coming(session_id);
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?

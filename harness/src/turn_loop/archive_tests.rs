@@ -916,6 +916,13 @@ async fn a_message_on_its_way_keeps_it_open() {
             assert!(deps.locks.is_coming("s"), "counted before it waits");
         }
         assert!(!deps.locks.is_coming("s"), "given up");
+        {
+            let news = AgentMessage::user_text("[notification] merged");
+            let telling = crate::functions::send::inject(deps, "s", news, None, None);
+            let mut telling = Box::pin(telling);
+            assert!(futures_util::poll!(&mut telling).is_pending());
+            assert!(deps.locks.is_coming("s"), "a notification, too");
+        }
         std::mem::forget(deps.locks.coming("s"));
     })
     .await;
