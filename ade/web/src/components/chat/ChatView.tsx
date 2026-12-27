@@ -2816,14 +2816,23 @@ export function ChatView({
   // the patch so an explicit pick or the first send racing this fetch wins).
   // Visible immediately in the picker chip — a default, not a silent one.
   const prefillWorkingDir = conversationsCtx?.prefillWorkingDir
-  // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the prefill once the harness's functions register.
+  // The draft whose lookup has answered, whatever it found.
+  const [folderLookedUpFor, setFolderLookedUpFor] = useState<string | null>(
+    null,
+  )
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
     let cancelled = false
-    void fetchNewChatWorkingDir().then((dir) => {
-      if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
-    })
+    void fetchNewChatWorkingDir()
+      .catch(() => null)
+      .then((dir) => {
+        if (cancelled) return
+        if (dir) prefillWorkingDir(conversation.id, dir)
+        // Before the harness's functions are there nothing can be found: the
+        // lookup runs again with them, and only then has it answered.
+        if (dir || harnessFolders) setFolderLookedUpFor(conversation.id)
+      })
     return () => {
       cancelled = true
     }
@@ -2836,6 +2845,14 @@ export function ChatView({
     conversation.workingDir,
     conversation.id,
   ])
+
+  const draftFolderPending =
+    conversation.draft === true &&
+    !conversation.workingDir &&
+    !conversation.noProject &&
+    prefillWorkingDir !== undefined &&
+    (workingDirPending ||
+      (workingDirEnabled && folderLookedUpFor !== conversation.id))
 
   // A chat whose folder is gone is never moved to another one behind the
   // person's back: its next message would work in the wrong place. Only a new
@@ -6377,6 +6394,7 @@ export function ChatView({
           bodyRef={conversationBodyRef}
           welcome={welcome}
           sent={shownMessages.length > 0 || isThinking}
+          draft={conversation.draft === true}
           conversationId={conversation.id}
         />
         <ChatFileNavigation
@@ -6466,6 +6484,11 @@ export function ChatView({
                           }
                           defaultWorkingDir={defaultWorkingDir}
                           worktreePicker={worktreePicker}
+                          workingDirNoProject={workingDirNoProject}
+                          workingDirPending={draftFolderPending}
+                          welcome={
+                            !readOnly && freshChat && !transcriptLoadFailed
+                          }
                           observersById={observersById}
                           awaitingQuestionIds={awaitingQuestionIds}
                           onQuestionsOffscreen={handleQuestionsOffscreen}
