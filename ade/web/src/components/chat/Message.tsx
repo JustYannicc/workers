@@ -40,6 +40,7 @@ import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
+import { canShareText } from '@/lib/share-text'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
 import { JsonHighlight } from '@/lib/syntax'
 import { formatReplyClock } from '@/lib/turn-summary'
@@ -55,7 +56,7 @@ import {
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
-import { CopyMessageButton } from './CopyMessageButton'
+import { CopyMessageButton, ShareReplyButton } from './CopyMessageButton'
 import { CiteCard, MessageCitesContext, wordsWithCites } from './cites/CiteCard'
 import { FoldedText } from './FoldedText'
 import { FreshSessionDivider } from './FreshSession'
@@ -1056,6 +1057,9 @@ function ReplyFooter({
             />
             <TooltipContent side="top">Copy reply</TooltipContent>
           </Tooltip>
+        ) : null}
+        {message.content && canShareText() ? (
+          <ShareReplyButton text={message.content} />
         ) : null}
         <Tooltip>
           <TooltipTrigger
