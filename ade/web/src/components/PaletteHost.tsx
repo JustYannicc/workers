@@ -36,6 +36,7 @@ import {
   AddProjectPage,
   type AddProjectPageHandle,
 } from '@/components/projects/add-project/AddProjectPage'
+import { listProjectSources } from '@/components/projects/add-project/sources'
 import { useAddProjectHost } from '@/components/projects/add-project/use-add-project-host'
 import { newChatPage } from '@/components/projects/new-chat-page'
 import { ProjectCloneToastCoordinator } from '@/components/projects/ProjectCloneToastCoordinator'
@@ -47,6 +48,7 @@ import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { recentFolderPaths } from '@/lib/backend/folders'
 import { hideSideChats } from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatDialog, requestProjectChat } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
@@ -68,6 +70,7 @@ import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
 import type { PalettePage } from '@/lib/palette/open-request'
+import { projectSourceEntries } from '@/lib/palette/project-sources'
 import { projectEntries } from '@/lib/palette/projects'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
@@ -205,6 +208,7 @@ export function PaletteHost({
     useConversationsCtx()
   const live = backend.id === 'real'
   const { projects } = useChatProjects(live)
+  const capabilities = useChatCapabilities(live)
   const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -227,6 +231,11 @@ export function PaletteHost({
     },
     [openScreen],
   )
+  // One that isn't here can be added there.
+  const openWorkerToSetUp = (name: string) => {
+    setPendingWorkerSearch(name, { add: true })
+    openScreen('workers')
+  }
   const openFunction = useCallback(
     (functionId: string, worker: string) => {
       setPendingWorkerSearch(worker || functionId)
@@ -472,6 +481,10 @@ export function PaletteHost({
               keepOpen: true,
               run: () => onPageChange({ page: 'add-project' }),
             } satisfies PaletteEntry,
+            ...projectSourceEntries(
+              listProjectSources({ capabilities }),
+              (source) => onPageChange({ page: 'add-project', source }),
+            ),
           ]
         : []),
       {
@@ -601,6 +614,7 @@ export function PaletteHost({
     live,
     onPageChange,
     projects,
+    capabilities,
   ])
   const closePalette = () => {
     question?.dismiss()
@@ -613,7 +627,7 @@ export function PaletteHost({
     screenOptions,
     openScreen,
     openChat,
-    openWorker,
+    openWorker: openWorkerToSetUp,
     onClose: closePalette,
     onExit: () => (page?.onBack ? page.onBack() : onPageChange?.(null)),
   })
@@ -635,7 +649,13 @@ export function PaletteHost({
               ? {
                   label: 'Add project',
                   content: (
-                    <AddProjectPage ref={addProjectPage} {...addProject.host} />
+                    <AddProjectPage
+                      // Another source is another beginning.
+                      key={page.source ?? ''}
+                      ref={addProjectPage}
+                      source={page.source}
+                      {...addProject.host}
+                    />
                   ),
                   onEscape: () => addProjectPage.current?.back(),
                 }
