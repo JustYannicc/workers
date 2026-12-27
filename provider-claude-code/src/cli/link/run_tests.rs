@@ -361,7 +361,8 @@ async fn a_late_end_is_none_of_what_claude_does_next() {
         failure.words = words.into();
         News::Ended(of.map(str::to_string), End::Failed(failure))
     };
-    w.on_news("c1", &open, vec![failed(Some("t1"), "before")]).await;
+    w.on_news("c1", &open, vec![failed(Some("t1"), "before")])
+        .await;
     assert!(w.with("c1", |s| s.failure.is_none()).unwrap());
     w.on_news("c1", &open, vec![failed(None, "its own")]).await;
     assert!(w.with("c1", |s| s.failure.is_some()).unwrap());
