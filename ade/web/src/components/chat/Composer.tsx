@@ -98,13 +98,13 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
+import type { AgentInMenu } from './AgentProfilePicker'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
-import type { AgentInMenu } from './AgentProfilePicker'
 import { ChatSettingsSheet, type ChatSettingsStart } from './ChatSettingsSheet'
 import { type FolderRequest, focusProjectControl } from './ComposerFolderButton'
 import { ComposerModelPicker } from './ComposerModelPicker'
@@ -117,17 +117,17 @@ import {
 } from './composer/next-prompt/NextPromptHint'
 import { useNextPromptKeys } from './composer/next-prompt/use-next-prompt-keys'
 import {
-  SendLockLatch,
-  SendLockStrike,
-} from './composer/send-lock/SendLockLatch'
-import {
   openQuietControl,
   QuietControlsContext,
   useQuietControls,
 } from './composer/quiet-controls'
+import {
+  SendLockLatch,
+  SendLockStrike,
+} from './composer/send-lock/SendLockLatch'
 import { useSendLock } from './composer/send-lock/use-send-lock'
-import { usePhoneFold } from './composer/use-phone-fold'
 import { usePasteAsText } from './composer/use-paste-as-text'
+import { usePhoneFold } from './composer/use-phone-fold'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -731,7 +731,8 @@ export function Composer({
   }, [])
   const [clearToken, setClearToken] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsPage, setSettingsPage] = useState<ChatSettingsStart>('settings')
+  const [settingsPage, setSettingsPage] =
+    useState<ChatSettingsStart>('settings')
   const openSettings = useCallback((page: ChatSettingsStart) => {
     setSettingsPage(page)
     setSettingsOpen(true)
@@ -1785,7 +1786,9 @@ export function Composer({
   // Anything but iii asking first is said in words, and on the folded line.
   const permissionsStandOut =
     Boolean(permissionNote) ||
-    (showPermissionMode && !permissionModeLoading && permissionMode !== 'manual')
+    (showPermissionMode &&
+      !permissionModeLoading &&
+      permissionMode !== 'manual')
   const hasContent = hasText || attachments.length > 0
   const sends = hasContent || lock?.on === true || answering
   const { folded } = usePhoneFold(shell, {
@@ -1808,9 +1811,7 @@ export function Composer({
         note={permissionNote}
         mode={permissionModeLoading ? null : permissionMode}
         // A note is explained in the sheet; a mode is picked on its page.
-        onOpen={() =>
-          openSettings(permissionNote ? 'settings' : 'permissions')
-        }
+        onOpen={() => openSettings(permissionNote ? 'settings' : 'permissions')}
       />
     ) : null
   const attachInputRef = useRef<HTMLInputElement>(null)
@@ -2104,9 +2105,7 @@ export function Composer({
               </span>
               {oneLine ? null : renderModelPicker('narrow')}
               {folded && !permissionsStandOut ? null : permissionButton}
-              {oneLine ? null : (
-                <span aria-hidden className="min-w-0 flex-1" />
-              )}
+              {oneLine ? null : <span aria-hidden className="min-w-0 flex-1" />}
               <MicOrSend
                 sends={sends}
                 stops={!!isStreaming}

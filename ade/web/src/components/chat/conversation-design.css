@@ -993,16 +993,16 @@
 
 /* At its default a control is its icon, however much room there is. */
 .composer-fold[data-quiet]
-  :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+:is([data-slot="select-label"], [data-slot="select-chevron"]) {
   display: none;
 }
 
 /* The microphone and Send share one place. Without a microphone Send stays,
    and one that records keeps its button: letting go of it ends the recording. */
 .composer-end:not([data-sends], [data-stops]):has(
-    :is(.voice-composer-btn, [data-voice-setup])
-  )
-  .composer-send,
+  :is(.voice-composer-btn, [data-voice-setup])
+)
+.composer-send,
 .composer-end[data-sends]
   .voice-composer-action:not([data-recording])
   .voice-composer-btn,

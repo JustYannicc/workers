@@ -43,6 +43,7 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import { MicOrSend } from '../MicOrSend'
 import {
   suggestionPlaceholder,
   UseSuggestion,
@@ -53,7 +54,6 @@ import {
   QuietControlsContext,
   useQuietControls,
 } from '../quiet-controls'
-import { MicOrSend } from '../MicOrSend'
 import { useSendLock } from '../send-lock/use-send-lock'
 import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
