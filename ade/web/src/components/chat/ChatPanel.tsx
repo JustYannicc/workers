@@ -46,6 +46,7 @@ import {
   useIsChatPaneLead,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { useReportPaneChat } from '@/lib/chats-on-screen'
 import {
   attachToChat,
   claimDraftSend,
@@ -236,6 +237,7 @@ export function ChatPanel({
     setQuietId(null)
   }
 
+  useReportPaneChat(paneKey, displayedId)
   useEffect(() => {
     if (!displayedId) return
     return watchConversation(displayedId)
