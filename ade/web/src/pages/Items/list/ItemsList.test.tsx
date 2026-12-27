@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { WorkerSource } from '../api/queries'
+import { settled } from '../api/settled.fixtures'
 import type { Item, ListAnswer, ListRequest } from '../types'
 import { ItemsList } from './ItemsList'
 ;(
@@ -89,7 +90,7 @@ afterEach(() => {
   host.remove()
 })
 
-const settle = () => act(() => new Promise((done) => setTimeout(done, 20)))
+const settle = () => settled(queries)
 async function show(
   lists: Record<string, List>,
   sources = [source('harbor', 'Harbor')],

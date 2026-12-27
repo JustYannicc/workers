@@ -5,6 +5,7 @@ import { act as settle } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SOONEST_MS } from '@/components/pull-request/use-second-click'
+import { settled } from '../api/settled.fixtures'
 import type { ItemAnswer, Talk, TalkReply } from '../types'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { ItemDetail } from './ItemDetail'
@@ -46,10 +47,7 @@ const button = (name: string | RegExp) => {
   if (!found) throw new Error(`No button ${name}`)
   return found
 }
-const wait = () =>
-  settle(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
+const wait = () => settled(queries)
 const press = async (name: string | RegExp) => {
   // A busy machine takes longer than one look.
   await vi.waitFor(async () => {
