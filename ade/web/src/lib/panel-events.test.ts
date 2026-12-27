@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { type ChatPanel, parseChatPanels } from '@/lib/chat-panels'
-import { withChangesApplied } from '@/lib/panel-events'
+import { withNewEvents } from '@/lib/panel-events'
 
 const ide = { id: 'p1', screen: 'ext:ide' }
 const browser = { id: 't2', screen: 'ext:browser' }
@@ -13,9 +13,13 @@ const panel = (
 
 const closed = (screen: string, ...panels: ChatPanel[]) =>
   parseChatPanels(
-    withChangesApplied({ chatPanels: { chat: { at: 1, panels } } }, [
-      { chatId: 'chat', screen },
-    ]),
+    withNewEvents(
+      { chatPanels: { chat: { at: 1, panels } } },
+      {
+        panelEvents: { id: 'l', events: [{ seq: 1, chatId: 'chat', screen }] },
+      },
+      undefined,
+    ),
   ).chat?.panels
 
 describe('a function closes a page of a chat', () => {
@@ -47,5 +51,46 @@ describe('a function closes a page of a chat', () => {
   it('leaves panels alone that do not hold it, and drops one that is empty', () => {
     const other = { ...panel('ext:browser', [browser]), id: 'p9' }
     expect(closed('ext:ide', panel('ext:ide'), other)).toEqual([other])
+  })
+})
+
+describe('a function opens a page for a chat', () => {
+  const opened = (own: Record<string, unknown>) =>
+    parseChatPanels(
+      withNewEvents(
+        own,
+        {
+          panelEvents: {
+            id: 'l',
+            events: [
+              {
+                seq: 1,
+                chatId: 'chat',
+                screen: 'ext:ide',
+                side: 'left',
+                size: 0.3,
+              },
+            ],
+          },
+        },
+        undefined,
+      ),
+    ).chat?.panels
+
+  it('puts it on the side and in the width that were asked for', () => {
+    expect(opened({})).toEqual([
+      expect.objectContaining({ screen: 'ext:ide', side: 'left', size: 0.3 }),
+    ])
+  })
+
+  it('adds no second one where every chat shares it, in front or behind', () => {
+    const tab = { id: 't', columns: 2, screens: ['chat', 'ext:ide'] }
+    expect(opened({ tabs: [tab] })).toBeUndefined()
+    const behind = {
+      ...tab,
+      screens: ['chat', 'ext:browser'],
+      paneTabs: { 't:pane:1': [{ ...ide, id: 't:pane:1' }, browser] },
+    }
+    expect(opened({ tabs: [behind] })).toBeUndefined()
   })
 })

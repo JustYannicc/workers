@@ -1090,6 +1090,13 @@ async fn open_for_chat(
         new_pane_id,
         now_ms(),
     );
+    chat_panels::note(
+        &mut layout.value,
+        Some(chat),
+        screen,
+        chat_panels::Noted::Opened { direction, size },
+        new_pane_id,
+    );
     let panels = chat_panels::list(&layout.value, chat);
     let (tabs, active_tab_id) = (layout.tabs.clone(), layout.active_tab_id.clone());
     layout.store(store, &tabs, &active_tab_id, false).await?;
@@ -1121,7 +1128,18 @@ async fn open(
         return Ok(opened);
     }
     let _guard = store.lock().await;
-    let layout = load_layout(store).await?;
+    let mut layout = load_layout(store).await?;
+    // Here every chat shares the page already; another window may not.
+    if let Some(chat) = chat {
+        let size = None;
+        chat_panels::note(
+            &mut layout.value,
+            Some(chat),
+            &screen,
+            chat_panels::Noted::Opened { direction, size },
+            new_pane_id,
+        );
+    }
     let opened = match input.placement.unwrap_or_default() {
         PlacementRequest::NewTab => open_in_new_tab(&layout.tabs, &screen, new_tab_id),
         PlacementRequest::Auto => open_screen(
@@ -1158,7 +1176,7 @@ async fn open(
     };
     // An activating open always writes: the stamp is what makes a browser
     // showing another tab switch to this one, pointer moved or not.
-    if opened.tabs.is_some() || resized || activate {
+    if opened.tabs.is_some() || resized || activate || chat.is_some() {
         layout.store(store, &tabs, &active_tab_id, activate).await?;
     }
     let sizes = tabs
@@ -1344,7 +1362,18 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
                     None => chat_panels::close_everywhere(&mut layout.value, &screen, now_ms()),
                 };
                 let (tabs, tab_ids) = close_screen(&layout.tabs, &screen);
-                if chat_panel || !tab_ids.is_empty() {
+                // A page this window shows nowhere may be a chat's in another.
+                let page = screen.starts_with(EXT_SCREEN_PREFIX);
+                if page {
+                    chat_panels::note(
+                        &mut layout.value,
+                        chat.as_deref(),
+                        &screen,
+                        chat_panels::Noted::Closed,
+                        new_pane_id,
+                    );
+                }
+                if page || chat_panel || !tab_ids.is_empty() {
                     let active_tab_id = layout.active_tab_id.clone();
                     layout.store(&store, &tabs, &active_tab_id, false).await?;
                 }

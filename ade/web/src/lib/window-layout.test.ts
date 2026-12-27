@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SerializedConfigWriter } from '@/hooks/lib/serialized-config-writer'
 import { loadPaneChat, savePaneChat } from '@/lib/chat-pane-selection'
 import { parseChatPanels } from '@/lib/chat-panels'
+import { withNewEvents } from '@/lib/panel-events'
 import { WindowLayout } from '@/lib/window-layout'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
@@ -426,35 +427,33 @@ describe('what a function opens or closes', () => {
 })
 
 describe('a panel a function opens for a chat', () => {
-  /** What `ade::workspace::open` and `close` do to the calling chat's panels. */
-  const agentPanel = (chatId: string, list: string[]) =>
+  /** A call for a chat, as the ADE worker stores and notes it. */
+  const agent = (screen: string, side?: 'left' | 'right') => {
+    const list = (stored?.panelEvents ?? { id: 'list-1', events: [] }) as {
+      id: string
+      events: { seq: number }[]
+    }
+    const seq = (list.events.at(-1)?.seq ?? 0) + 1
+    const event = { seq, chatId: 'chat-1', screen, side }
+    const only = { id: 'now', events: [event] }
     store({
-      ...stored,
-      chatPanels: {
-        ...(stored?.chatPanels as object),
-        [chatId]: {
-          at: 5,
-          panels: list.map((screen) => ({
-            id: `agent-${screen}`,
-            screen,
-            size: 0.4,
-            side: 'right',
-          })),
-        },
-      },
+      ...withNewEvents(stored ?? {}, { panelEvents: only }, undefined),
+      panelEvents: { ...list, events: [...list.events, event] },
     })
-  const panels = (value: WorkspaceLayoutValue, chatId = 'chat-1') =>
-    (parseChatPanels(value)[chatId]?.panels ?? []).flatMap((panel) => [
-      panel.screen,
-      ...(panel.tabs ?? []).slice(1).map((entry) => entry.screen),
-    ])
+  }
+  const opens = (screen: string) => agent(screen, 'right')
+  const closes = (screen: string) => agent(screen)
+  const panels = (value: WorkspaceLayoutValue) =>
+    (parseChatPanels(value)['chat-1']?.panels ?? []).flatMap((panel) =>
+      (panel.tabs ?? [panel]).map((entry) => entry.screen),
+    )
 
   it('shows at once in the window used last, and in another when that is used', async () => {
     const a = new Window()
     await a.use()
     const b = new Window()
     await b.use()
-    agentPanel('chat-1', ['ext:browser'])
+    opens('ext:browser')
     expect(panels(await b.look())).toEqual(['ext:browser'])
     expect(panels(await a.look())).toEqual([])
     await a.use()
@@ -472,7 +471,7 @@ describe('a panel a function opens for a chat', () => {
     await a.use()
     const b = new Window()
     a.close()
-    agentPanel('chat-1', ['ext:ide'])
+    opens('ext:ide')
     await b.use()
     expect(panels(await b.look())).toEqual(['ext:ide'])
     expect(panels(stored ?? {})).toEqual(['ext:ide'])
@@ -483,26 +482,67 @@ describe('a panel a function opens for a chat', () => {
     await a.use()
     const b = new Window()
     await b.use()
-    agentPanel('chat-1', ['ext:browser'])
+    opens('ext:browser')
     await b.look()
     await a.use()
     await a.use((value) => ({ ...value, chatPanels: {} }))
     await b.use()
     expect(panels(await b.look())).toEqual(['ext:browser'])
+    // Not the one used last when it is loaded again.
+    const again = a.reload()
+    await again.use()
+    expect(panels(await again.look())).toEqual([])
+  })
+
+  it('reaches the others also when the one used last has nothing to change', async () => {
+    const a = new Window()
     await a.use()
-    expect(panels(await a.look())).toEqual([])
-    expect(panels(await a.reload().look())).toEqual([])
+    const b = new Window()
+    await b.use((value) => ({
+      ...value,
+      chatPanels: {
+        'chat-1': {
+          at: 1,
+          panels: [
+            { id: 'mine', screen: 'ext:browser', size: 0.3, side: 'left' },
+          ],
+        },
+      },
+    }))
+    opens('ext:browser')
+    await b.look()
+    await a.use()
+    expect(panels(await a.look())).toEqual(['ext:browser'])
+    await a.use((value) => ({ ...value, chatPanels: {} }))
+    closes('ext:browser')
+    await b.use()
+    expect(panels(await b.look())).toEqual([])
+  })
+
+  it('counts from the beginning when the stored layout was reset', async () => {
+    const a = new Window()
+    await a.use()
+    for (const _ of [1, 2, 3]) opens('ext:ide')
+    await a.look()
+    const b = new Window()
+    stored = null
+    store({ tabs: [tab('home', HOME)], panelEvents: { id: 'new', events: [] } })
+    for (const _ of [1, 2, 3]) opens('ext:browser')
+    await b.use()
+    await a.use()
+    expect(panels(await a.look())).toContain('ext:browser')
   })
 
   it('goes everywhere when the function closes it', async () => {
     const a = new Window()
     await a.use()
-    agentPanel('chat-1', ['ext:browser', 'ext:ide'])
+    opens('ext:browser')
+    opens('ext:ide')
     await a.look()
     const b = new Window()
     await b.use()
-    expect(panels(await b.look())).toEqual(['ext:browser', 'ext:ide'])
-    agentPanel('chat-1', ['ext:ide'])
+    expect(panels(await b.look()).sort()).toEqual(['ext:browser', 'ext:ide'])
+    closes('ext:browser')
     await b.look()
     await a.use()
     expect(panels(await a.look())).toEqual(['ext:ide'])

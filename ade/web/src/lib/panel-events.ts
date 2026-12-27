@@ -1,8 +1,8 @@
 /**
- * Panels a function opened or closed for a chat, as a short list in the stored
- * layout. The stored layout is one window's, but such a panel belongs to its
- * chat, which another window may show. So the window that takes the change over
- * notes it here, and every other one applies what is new to it when it is used.
+ * What functions opened and closed for a chat, as the ADE worker notes it in the
+ * stored layout (`note`, `ade/src/functions/chat_panels.rs`). That layout is one
+ * window's, but such a panel belongs to its chat, which another window may show.
+ * So every window applies the calls it has not seen when it is used next.
  */
 
 import {
@@ -12,108 +12,92 @@ import {
   withPanelOpened,
   withPanelsOf,
 } from '@/lib/chat-panels'
+import { findPaneTab } from '@/lib/pane-tabs'
 import {
   isValidScreen,
   newPaneId,
   type OpenDirection,
+  parseWorkspaceTabs,
   type TabScreen,
 } from '@/lib/workspace-tabs'
 import type { WorkspaceLayoutValue } from './workspace-layout'
 
-const EVENTS_KEY = 'panelEvents'
-const MAX_EVENTS = 100
+export const EVENTS_KEY = 'panelEvents'
 
 export interface PanelEvent {
-  /** Counts up; a window remembers the last one it applied. */
+  /** Counts up within one list. */
   seq: number
-  chatId: string
+  /** Absent: every chat's. */
+  chatId?: string
   screen: TabScreen
   /** Which side of its chat it was opened on; absent: it was closed. */
   side?: OpenDirection
+  /** Share of the tab's width that was asked for. */
+  size?: number
 }
 
-export function panelEvents(layout: WorkspaceLayoutValue): PanelEvent[] {
-  const raw = layout[EVENTS_KEY]
-  if (!Array.isArray(raw)) return []
-  return raw.filter(
-    (event) =>
-      Number.isInteger(event?.seq) &&
-      typeof event.chatId === 'string' &&
-      isValidScreen(event.screen),
+/** The last call a window has applied, and in which list: one that was started
+    again counts from the beginning. */
+export interface SeenEvents {
+  list: string
+  seq: number
+}
+
+function listOf(layout: WorkspaceLayoutValue) {
+  const raw = layout[EVENTS_KEY] as { id?: unknown; events?: unknown } | null
+  if (typeof raw?.id !== 'string' || !Array.isArray(raw.events)) return null
+  const events = (raw.events as PanelEvent[]).filter(
+    (event) => Number.isInteger(event?.seq) && isValidScreen(event.screen),
   )
+  return { id: raw.id, events }
 }
 
-export const lastSeq = (events: readonly PanelEvent[]): number =>
-  events.at(-1)?.seq ?? 0
-
-/** Every screen of a chat's panels, with the side it is on. */
-function screensOf(all: ChatPanels, chatId: string) {
-  return new Map(
-    (all[chatId]?.panels ?? []).flatMap((panel) =>
-      [panel.screen, ...(panel.tabs ?? []).map((entry) => entry.screen)].map(
-        (screen) => [screen, panel.side] as const,
-      ),
-    ),
-  )
+export function seenAll(layout: WorkspaceLayoutValue): SeenEvents | undefined {
+  const list = listOf(layout)
+  return list ? { list: list.id, seq: list.events.at(-1)?.seq ?? 0 } : undefined
 }
 
-/** What was opened and closed between two states of the chats' panels. */
-export function panelChanges(
-  before: ChatPanels,
-  after: ChatPanels,
-): Omit<PanelEvent, 'seq'>[] {
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap(
-    (chatId) => {
-      const was = screensOf(before, chatId)
-      const is = screensOf(after, chatId)
-      return [
-        ...[...was.keys()]
-          .filter((screen) => !is.has(screen))
-          .map((screen) => ({ chatId, screen })),
-        ...[...is]
-          .filter(([screen]) => !was.has(screen))
-          .map(([screen, side]) => ({ chatId, screen, side })),
-      ]
-    },
-  )
-}
-
-/** The list with `changes` at its end, for the next stored layout. */
-export function withPanelEvents(
-  layout: WorkspaceLayoutValue,
-  events: readonly PanelEvent[],
-  changes: readonly Omit<PanelEvent, 'seq'>[],
-): WorkspaceLayoutValue {
-  if (events.length === 0 && changes.length === 0) return layout
-  const next = lastSeq(events) + 1
-  const all = [
-    ...events,
-    ...changes.map((change, index) => ({ ...change, seq: next + index })),
-  ]
-  return { ...layout, [EVENTS_KEY]: all.slice(-MAX_EVENTS) }
-}
-
-export function withoutPanelEvents(
-  layout: WorkspaceLayoutValue,
-): WorkspaceLayoutValue {
-  const { [EVENTS_KEY]: _events, ...rest } = layout
-  return rest
-}
-
-/** `own` with the panels functions opened and closed for its chats. */
-export function withChangesApplied(
+/** `own` with the calls in `stored` that come after `seen`. */
+export function withNewEvents(
   own: WorkspaceLayoutValue,
-  changes: readonly Omit<PanelEvent, 'seq'>[],
+  stored: WorkspaceLayoutValue,
+  seen: SeenEvents | undefined,
 ): WorkspaceLayoutValue {
+  const list = listOf(stored)
+  if (!list) return own
+  const from = seen?.list === list.id ? seen.seq : 0
+  const tabs = parseWorkspaceTabs(own)
   const before = parseChatPanels(own)
-  const after = changes.reduce((all, { chatId, screen, side }) => {
-    if (side)
-      return chatHasScreen(all, chatId, screen)
-        ? all
-        : withPanelOpened(all, chatId, screen, newPaneId(), side)
-    return withoutScreen(all, chatId, screen)
-  }, before)
+  const after = list.events
+    .filter((event) => event.seq > from)
+    .reduce((all, { chatId, screen, side, size }) => {
+      const chats = chatId === undefined ? Object.keys(all) : [chatId]
+      if (!side)
+        return chats.reduce((next, id) => withoutScreen(next, id, screen), all)
+      // Beside every chat already, or this one's.
+      const shared = tabs.some((tab) => findPaneTab(tab, screen) !== null)
+      if (shared || chatId === undefined || chatHasScreen(all, chatId, screen))
+        return all
+      const id = newPaneId()
+      return withSize(withPanelOpened(all, chatId, screen, id, side), id, size)
+    }, before)
   return after === before ? own : { ...own, chatPanels: after }
+}
+
+/** A panel that is new gets the width that was asked for. */
+function withSize(all: ChatPanels, id: string, size: number | undefined) {
+  if (typeof size !== 'number' || !(size > 0 && size < 1)) return all
+  return Object.fromEntries(
+    Object.entries(all).map(([chatId, set]) => [
+      chatId,
+      {
+        ...set,
+        panels: set.panels.map((panel) =>
+          panel.id === id ? { ...panel, size } : panel,
+        ),
+      },
+    ]),
+  )
 }
 
 /** Close `screen` in a chat's panels, as the ADE worker's `close` does: the pane
