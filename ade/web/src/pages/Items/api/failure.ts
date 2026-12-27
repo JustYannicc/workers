@@ -1,5 +1,4 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { isFunctionNotFound } from '@/lib/errors'
 import type { Problem, ProblemCode } from '../types'
 
 const CODES: readonly ProblemCode[] = [
@@ -22,9 +21,6 @@ const CODES: readonly ProblemCode[] = [
   'unclear',
 ]
 
-/** At the start or behind the engine's own words: "has changed: …" is none. */
-const CODE_FIRST = new RegExp(`(?:^|: )(${CODES.join('|')}): `)
-
 /** Said when the worker went away in the middle, or was never heard. */
 const LOST = [
   'unavailable',
@@ -32,38 +28,50 @@ const LOST = [
   'invocation_stopped',
   'invocation_error',
   'interrupted',
+  'ECONNRESET',
 ]
-const LOST_FIRST = new RegExp(`^(${LOST.join('|')}): `)
+const KNOWN: readonly string[] = [...new Set([...CODES, ...LOST])]
+
+/** At the start or behind the engine's own words: "has changed: …" is none. */
+const CODE_FIRST = new RegExp(`(?:^|: )(${KNOWN.join('|')}): `)
 
 /** The engine's own words for "it failed", which say nothing more. */
 const ENGINE_FIRST = /^(?:(?:invocation_failed|handler error): )+/
+
+const TIMED_OUT = /time(d)?[ _]?out/i
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string =>
   typeof value === 'string' && value !== ''
+const isKnown = (code: unknown): code is string =>
+  isText(code) && (KNOWN.includes(code) || TIMED_OUT.test(code))
 
 interface Failure {
-  /** One of `CODES`, else the worker's or the engine's own; `null`: none. */
+  /** One of `KNOWN`, else the worker's or the engine's own; `null`: none. */
   code: string | null
   message: string
   more?: Pick<Problem, 'retry_at' | 'sign_in_url'>
 }
 
-/** The code a sentence begins with, and the sentence without it. */
-function named(text: string): { code: string | null; words: string } {
-  const found = CODE_FIRST.exec(text)
-  if (!found) return { code: LOST_FIRST.exec(text)?.[1] ?? null, words: text }
+/**
+ * The code of a failure and its sentence without it. A code it has as a field
+ * counts before one that the sentence only speaks of.
+ */
+function named(text: string, own: unknown): Failure {
+  const found = isKnown(own) ? null : CODE_FIRST.exec(text)
+  const code = found?.[1] ?? (isKnown(own) ? own : null)
+  if (!code) return { code: isText(own) ? own : null, message: text }
+  let message = found ? text.slice(found.index + found[0].length) : text
   // Some say it twice.
-  const again = new RegExp(`^(?:${found[1]}: )+`)
-  const words = text.slice(found.index + found[0].length).replace(again, '')
-  return { code: found[1], words }
+  while (message.startsWith(`${code}: `))
+    message = message.slice(code.length + 2)
+  return { code, message }
 }
 
-const knownFirst = (own: unknown, said: string | null): string | null =>
-  CODES.find((code) => code === own) ??
-  said ??
-  (isText(own) && own !== 'invocation_failed' ? own : null)
+/** A code that says no more than that it failed is none. */
+const codeIn = (whole: Record<string, unknown>) =>
+  whole.code === 'invocation_failed' ? null : whole.code
 
 /**
  * iii's Node SDK passes on nothing of a failure but its message. So some
@@ -79,26 +87,36 @@ function unpacked(text: string): Failure | null {
     // Words that only look like it.
   }
   if (!isObject(packed)) return null
-  const { failure, error, message } = packed
+  const { failure, error, message, detail } = packed
   const whole = [failure, error].find(isObject)
-  const said = [message, failure, whole?.said, whole?.message, error].find(
-    isText,
-  )
-  const inFront = named(before)
-  // What a service said can be JSON once more.
-  const { code, words } = named(said ?? '')
-  const own = knownFirst((whole ?? packed).code, inFront.code ?? code)
-  if (!said && !whole && inFront.words)
-    return { code: own, message: inFront.words.replace(/:\s*$/, '') }
+  const front = named(before, null)
+  // A function's name in front says nothing to a person; a sentence does.
+  const words = front.message.replace(/:?\s*$/, '')
+  const start = words.includes(' ') ? words : ''
+  const spoken = [
+    message,
+    failure,
+    whole?.said,
+    whole?.message,
+    error,
+    detail,
+  ].find(isText)
+  const own = codeIn(whole ?? packed)
+  const said = spoken ? named(spoken, own) : null
+  const code = front.code ?? said?.code ?? null
   if (!said)
-    return {
-      code: own ?? 'unavailable',
-      message: 'Its worker failed and didn’t say how.',
-    }
+    return start
+      ? { code, message: start }
+      : {
+          code: code ?? (isText(own) ? own : 'unavailable'),
+          message: 'Its worker failed and didn’t say how.',
+        }
+  // What a service said can be JSON once more.
+  const sentence = unpacked(said.message)?.message ?? said.message
   return {
     // It says why, but not whether anything was done.
-    code: own ?? (whole ? 'unclear' : null),
-    message: errorMessage({ message: words }),
+    code: code ?? ('failure' in packed || 'error' in packed ? 'unclear' : null),
+    message: start ? `${start}: ${sentence}` : sentence,
     more: {
       ...(isText(whole?.retry_at) ? { retry_at: whole.retry_at } : {}),
       ...(isText(whole?.sign_in_url) ? { sign_in_url: whole.sign_in_url } : {}),
@@ -114,26 +132,24 @@ function failureOf(error: unknown): Failure {
     ENGINE_FIRST,
     '',
   )
-  const outer = isText(own) ? own : null
   const packed = unpacked(text)
-  if (packed) return { ...packed, code: packed.code ?? outer }
-  const { code, words } = named(text)
-  return { code: knownFirst(own, code) ?? outer, message: words }
+  if (!packed) return named(text, own)
+  const outer = isText(own) ? own : null
+  return { ...packed, code: isKnown(outer) ? outer : (packed.code ?? outer) }
 }
 
 /** A failed call in the words of an answer's `problems`. */
 export function problemOf(error: unknown): Problem {
-  if (isFunctionNotFound(error))
+  const { code: own, message, more } = failureOf(error)
+  if (own?.toLowerCase() === 'function_not_found')
     return {
       code: 'unavailable',
       message: 'Its worker isn’t running at the moment.',
     }
-  const { code: own, message, more } = failureOf(error)
   // A sentence can speak of a time-out that isn't its own.
-  const isLate =
-    own === 'TIMEOUT' ||
-    ((own === null || own === 'invocation_failed') &&
-      /time(d)? ?out/i.test(message))
+  const isLate = TIMED_OUT.test(
+    own === null || own === 'invocation_failed' ? message : own,
+  )
   const code =
     CODES.find((name) => name === own) ?? (isLate ? 'timeout' : 'unavailable')
   return { code, message, ...more }

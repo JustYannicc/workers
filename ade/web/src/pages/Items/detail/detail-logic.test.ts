@@ -466,6 +466,26 @@ describe('what became of a write', () => {
     )
   })
 
+  it('leaves it open whether it was closed when only the comment shows', () => {
+    const words = said('new', {
+      who: { id: 'mira', name: 'Mira Holt' },
+      body: { markup: 'markdown', value: 'Not needed' },
+    })
+    const ended = (failure: object) =>
+      outcomeOf({
+        action: act('close'),
+        extra: { comment: 'Not needed' },
+        before: beforeOf(answerWith()),
+        after: answerWith({ talk: [words] }),
+        failure,
+        me: 'mira',
+      })
+    const lost = { code: 'timeout', message: 'No answer.' }
+    expect(ended(lost)).toMatchObject({ became: 'unsure', note: 'posted' })
+    const no = { code: 'forbidden', message: 'No.' }
+    expect(ended(no)).toMatchObject({ became: 'refused', note: 'posted' })
+  })
+
   it('takes a comment in the answer for no sentence', () => {
     const { text } = outcomeOf({
       action: act('comment'),
