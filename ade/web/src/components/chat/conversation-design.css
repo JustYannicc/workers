@@ -875,7 +875,7 @@
 
 .composer-shell .composer-context-row button {
   font-size: 0.875rem;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: inherit;
 }
 

@@ -206,19 +206,24 @@ describe.each([
     await show({ showSuggestions: false, folderRow: false })
     await act(() => new Promise((resolve) => requestAnimationFrame(resolve)))
     expect(
-      document.activeElement?.hasAttribute('data-chat-options-trigger'),
+      // jsdom draws both of iii's own toolbars, a phone's and a desktop's.
+      document.activeElement?.matches(
+        '[data-chat-options-trigger], [aria-label="attach files, model and settings"]',
+      ),
     ).toBe(true)
   })
 
   it('says the permissions in words on a phone too, once', async () => {
     phone = true
-    await show({})
+    // Folded, a plain "Manual" is not said in the box; this one is.
+    const permissionMode = 'auto' as const
+    await show({ permissionMode })
     const button = row()?.querySelector('[data-permission-button]')
-    expect(button?.textContent).toBe('Manual')
+    expect(button?.textContent).toBe('Auto')
     expect(document.querySelectorAll('[data-permission-button]')).toHaveLength(
       1,
     )
-    await show({ showSuggestions: false, folderRow: false })
+    await show({ permissionMode, showSuggestions: false, folderRow: false })
     const inBox = document.querySelectorAll('[data-permission-button]')
     expect(inBox).toHaveLength(1)
     expect(card()?.contains(inBox[0])).toBe(true)

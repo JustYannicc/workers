@@ -11,14 +11,16 @@ export function NewChatMachine() {
   const choices = useEngineChoices()
   const here = choices.find((choice) => choice.id === bootEngineId())
   if (!here || choices.length < 2) return null
+  // As the header calls the one this page started on.
+  const name = here.home && here.kind === 'local' ? 'Local engine' : here.name
   return (
     <ComposerPill
       data-new-chat-machine=""
       onClick={engineUi.openList}
-      aria-label={`Machine: ${here.name}. Switch machine`}
+      aria-label={`Machine: ${name}. Switch machine`}
     >
       <EngineGlyph kind={here.kind} />
-      <span className="truncate">{here.name}</span>
+      <span className="truncate">{name}</span>
     </ComposerPill>
   )
 }

@@ -314,7 +314,8 @@ function WelcomeHeadline({
     </h1>
   )
   return (
-    <div className="flex flex-col items-center gap-2">
+    // A finger's buttons bring their own room.
+    <div className="flex flex-col items-center gap-2 pointer-coarse:gap-0">
       {sentence}
       {/* The line is there before the project is, so the sentence stays. */}
       {picker && workingDirNoProject && (named || workingDirPending) ? (
