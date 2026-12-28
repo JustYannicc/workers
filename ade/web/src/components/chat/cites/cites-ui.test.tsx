@@ -18,7 +18,7 @@ import { Composer } from '../Composer'
 import { RichComposerFromProps } from '../composer/tiptap/like-classic/props.fixture'
 import { Message } from '../Message'
 import { ChatCites } from './ChatCites'
-import { wordsWithCites } from './CiteCard'
+import { placeAmongCites, wordsWithCites } from './CiteCard'
 import { CiteOpenContext, startCite } from './context'
 import { SelectionToolbar } from './SelectionToolbar'
 
@@ -711,6 +711,33 @@ describe('a sent message', () => {
     expect(document.querySelector('[data-user-attachments]')).toBeNull()
     await act(async () => button(/Quote from a reply/)?.click())
     expect(open).toHaveBeenCalledWith(quote)
+  })
+
+  it('stands among the files of the sentence, each at its place', async () => {
+    const quote = { ...citeAttachment(cite, 'q'), offset: 8 }
+    const shot = { id: 'p', name: 'a.png', type: 'image/png', size: 1 }
+    await show([quote, { ...shot, offset: 14 }], 'Compare  with  now')
+    const said = document.querySelector('.chat-user-bubble')?.textContent
+    expect(said?.replace(/\s+/g, ' ')).toMatch(
+      /^Compare ?…Use the cache first\.… ?with ?a\.png ?now/,
+    )
+    expect(document.querySelector('[data-user-attachments]')).toBeNull()
+  })
+
+  it('leaves a file on the side of it where it stood', () => {
+    const marked = (text: string, quote: number, file: number) => {
+      const cites = [{ ...citeAttachment(cite, 'q'), offset: quote }]
+      const drawn = wordsWithCites(text, cites).text
+      const at = placeAmongCites(text, cites, drawn)(file)
+      return `${drawn.slice(0, at)}|${drawn.slice(at)}`
+        .replace(/@cite\(id="q"\)/, '<q>')
+        .replace(/ +/g, ' ')
+    }
+    expect(marked('look   here', 5, 6)).toMatch(/^look <q> ?\| ?here$/)
+    expect(marked('look   here', 6, 5)).toMatch(/^look ?\| ?<q> here$/)
+    expect(marked('ab cd ef', 2, 5)).toBe('ab <q> cd| ef')
+    expect(marked('ab cd ef', 5, 2)).toBe('ab| cd <q> ef')
+    expect(marked('ab cd', 0, 5)).toBe('<q>\n\nab cd|')
   })
 
   it('stands under the words when it was put into code', async () => {
