@@ -179,8 +179,8 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
-  /** New chats in git worktrees; null until read, on a harness without it, and
-      while no IDE worker can make one: then nobody is asked about it. */
+  /** New chats in git worktrees; null until read, and on a harness without it.
+      What is shown of it is `offeredWorktrees`. */
   worktrees: GlobalWorktrees | null
   /** Change it; a rejection is thrown back with the shown value restored. */
   setWorktrees: (patch: Partial<GlobalWorktrees>) => Promise<void>
@@ -188,7 +188,7 @@ export interface ChatSettingsApi {
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
   const caps = useChatCapabilities(enabled)
-  const { chatSettings: available, createWorktrees } = caps
+  const available = caps.chatSettings
   useEffect(() => {
     if (!enabled) return
     if (available) start()
@@ -229,9 +229,7 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
-      worktrees: createWorktrees
-        ? parseGlobalWorktrees(current.settings)
-        : null,
+      worktrees: parseGlobalWorktrees(current.settings),
       setWorktrees: async (patch: Partial<GlobalWorktrees>) => {
         const before = current.settings
         const change = {
@@ -256,7 +254,7 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
         }
       },
     }),
-    [available, createWorktrees, current],
+    [available, current],
   )
 }
 

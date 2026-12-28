@@ -99,3 +99,16 @@ export function worktreeNotice(made: CreatedWorktree): string {
   if (made.note) said.push(made.note)
   return said.join(' ')
 }
+
+/**
+ * The setting as it is offered: not where no IDE worker makes worktrees,
+ * unless it is on, here or for `project`. Then every new chat runs into it,
+ * and it has to be there to be turned off.
+ */
+export function offeredWorktrees(
+  global: GlobalWorktrees | null,
+  canMake: boolean,
+  project?: ProjectWorktree,
+): GlobalWorktrees | null {
+  return canMake || global?.newChats || project?.mode === 'on' ? global : null
+}

@@ -40,6 +40,7 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  offeredWorktrees,
   type ProjectWorktree,
   parseProjectWorktree,
   sentProjectWorktree,
@@ -221,7 +222,11 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
-  const worktrees = chatSettings.worktrees
+  const worktrees = offeredWorktrees(
+    chatSettings.worktrees,
+    caps.createWorktrees,
+    parseProjectWorktree(project?.worktree),
+  )
   const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')

@@ -508,6 +508,12 @@ export function useUnsentChats({
       const here = conversationsRef.current.find((c) => c.id === id)
       // Its own words, written in the meantime, are nothing to follow.
       if ((here && !isUnsent(here)) || isHeard(id)) return
+      // Its message is on the way from here: that stays, and what was written
+      // over it becomes a chat of its own.
+      if (startingMessage(id)) {
+        keepText(id, draftTextsRef.current.get(id) ?? '')
+        return
+      }
       const chat = hearUnsentChat(id)
       if (!chat && !here) return
       if (!chat && !isOpen(id)) {
@@ -559,6 +565,7 @@ export function useUnsentChats({
     draftAttachmentsRef,
     draftTextsRef,
     isOpen,
+    keepText,
     keptFrom,
     setConversations,
   ])
@@ -616,6 +623,20 @@ export function useUnsentChats({
     sentHere.current.add(id)
   }, [])
 
+  /** Its message is on the way (`beginChatStart`) and the composer empty: from
+   *  now on a reload offers that message, wherever it was sent from. */
+  const keepStart = useCallback(
+    (id: string) => {
+      const conv = conversationsRef.current.find((c) => c.id === id)
+      if (!conv || !startingMessage(id)) return
+      keepText(id, draftTextsRef.current.get(id) ?? '')
+      const draftAttachments =
+        draftAttachmentsRef.current.get(id) ?? conv.draftAttachments
+      void keepFiles({ ...conv, draftAttachments })
+    },
+    [conversationsRef, draftAttachmentsRef, draftTextsRef, keepFiles, keepText],
+  )
+
   /** It didn't go out: an empty composer is the person's own doing again. */
   const endSend = useCallback(
     (id: string) => {
@@ -636,6 +657,7 @@ export function useUnsentChats({
     takeAway,
     letGo,
     beginSend,
+    keepStart,
     endSend,
   }
 }

@@ -2,7 +2,8 @@ import { useRef, useState } from 'react'
 import { Switch } from '@/components/shadcn/switch'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { getDefaultBackend } from '@/lib/backend'
-import type { GlobalWorktrees } from '@/lib/chat-worktree'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { type GlobalWorktrees, offeredWorktrees } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
@@ -10,7 +11,7 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 /**
  * Settings › Chat: whether new chats get a git worktree of their own, and
  * whether it starts from the remote. A project can say otherwise. Renders
- * only where the harness has the setting and the IDE worker can make one.
+ * only where it is offered (`offeredWorktrees`).
  */
 export function WorktreeRows() {
   const real = getDefaultBackend().id === 'real'
@@ -20,7 +21,8 @@ export function WorktreeRows() {
     message: string
   } | null>(null)
   const latest = useRef(0)
-  const value = settings.worktrees
+  const { createWorktrees } = useChatCapabilities(real)
+  const value = offeredWorktrees(settings.worktrees, createWorktrees)
   if (!value) return null
 
   const save = (change: Partial<GlobalWorktrees>) => {

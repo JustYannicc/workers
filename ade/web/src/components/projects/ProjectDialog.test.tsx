@@ -941,9 +941,9 @@ describe('where new chats start', () => {
   })
 
   it('is hidden while no IDE worker can make one, and keeps what the project has', async () => {
-    withWorktrees(true, false)
+    withWorktrees(false, false)
     const { save } = render({
-      project: { ...billing, worktree: { mode: 'on', another: 'x' } },
+      project: { ...billing, worktree: { mode: 'off', another: 'x' } },
     })
     expect(section()).toBeNull()
     typeName('billing')
@@ -954,6 +954,18 @@ describe('where new chats start', () => {
     expect(sent).not.toHaveProperty('worktree')
     expect(sent.changed).not.toHaveProperty('worktree')
     expect(sent.changed).toMatchObject({ name: true })
+  })
+
+  it('can still be turned off then, when the project has it on', async () => {
+    withWorktrees(false, false)
+    const { save } = render({
+      project: { ...billing, worktree: { mode: 'on' } },
+    })
+    pick('off')
+    await submit()
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ worktree: { mode: 'off' } }),
+    )
   })
 
   it('sends only what changed, and every other field as it was', async () => {

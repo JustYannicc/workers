@@ -68,9 +68,20 @@ it('shows nothing on a harness without the setting', async () => {
 })
 
 it('shows nothing while no IDE worker can make a worktree', async () => {
-  await act(async () => seed({ new_chats: true, from_remote: true }))
+  await act(async () => seed({ new_chats: false, from_remote: true }))
   expect(toggle(NEW_CHATS)).not.toBeNull()
   await act(async () => setChatCapabilitiesForTests({ chatSettings: true }))
+  expect(host.textContent).toBe('')
+})
+
+it('can still be turned off then, when it is on', async () => {
+  setChatCapabilitiesForTests({ chatSettings: true })
+  await act(async () => seed({ new_chats: true, from_remote: true }))
+  engine.set.mockResolvedValue({
+    settings: { worktrees: { new_chats: false, from_remote: true } },
+  })
+  await act(async () => toggle(NEW_CHATS)?.click())
+  expect(engine.set).toHaveBeenCalledWith({ worktrees: { new_chats: false } })
   expect(host.textContent).toBe('')
 })
 

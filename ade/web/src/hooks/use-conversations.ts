@@ -2064,6 +2064,8 @@ export interface ConversationsApi {
   } | null
   /** A chat's first message is on its way: its words stay kept until then. */
   beginFirstSend?: (id: string) => void
+  /** That send has begun to start its chat, and the composer is empty. */
+  keepFirstMessage?: (id: string) => void
   /** It didn't go out. Call it once the composer is empty, before it is filled again. */
   endFirstSend?: (id: string) => void
   /**
@@ -4314,6 +4316,7 @@ export function useConversations(
     takeAway: takeUnsentAway,
     letGo: letUnsentGo,
     beginSend: beginFirstSend,
+    keepStart: keepFirstMessage,
     endSend: endFirstSend,
   } = useUnsentChats({
     conversations,
@@ -5349,8 +5352,10 @@ export function useConversations(
         // layout's seed. Words typed since are handed over by `useUnsentChats`.
         const typed = draftTextsRef.current.get(id)?.trim()
         const attached = draftAttachmentsRef.current.get(id)?.length ?? 0
-        if ((!typed || typed === titleHint?.trim()) && attached === 0)
-          letUnsentGo(id)
+        // The same words again are what stands there because the composer is
+        // still to be emptied. In a chat that starts it is by now.
+        const sent = typed === titleHint?.trim() && !isChatStarting(id)
+        if ((!typed || sent) && attached === 0) letUnsentGo(id)
         retireChatDraftSeed(id)
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
@@ -5841,6 +5846,7 @@ export function useConversations(
     createNew,
     discardDraft: discardUnsent,
     beginFirstSend,
+    keepFirstMessage,
     endFirstSend,
     restoreDraft,
     select,

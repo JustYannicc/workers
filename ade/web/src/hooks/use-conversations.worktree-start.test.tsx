@@ -245,6 +245,60 @@ it('makes no second session for a chat another window has started', async () => 
   expect(vi.mocked(ensureSession)).toHaveBeenCalledOnce()
 })
 
+it('keeps a message that never stood in the composer, ahead of the draft', async () => {
+  const { id } = api.conversations[0]
+  await act(async () => api.setDraftText(id, 'a draft'))
+  api.beginFirstSend?.(id)
+  const begun = beginChatStart(id, go)
+  await act(async () => api.keepFirstMessage?.(id))
+  expect(loadUnsentChat(id)?.text).toBe('Go\n\na draft')
+  begun?.end()
+})
+
+it('keeps the message its own when another window writes in the chat', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  await act(async () => api.setDraftText(id, 'and then'))
+  const theirs = { ...loadUnsentChat(id), text: 'something else' }
+  const change = (value: object | null) => {
+    const key = `iii-unsent-chat:${id}`
+    if (value) localStorage.setItem(key, JSON.stringify(value))
+    else localStorage.removeItem(key)
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+  }
+  await act(async () => change(theirs))
+  await vi.waitFor(() =>
+    expect(loadUnsentChat(id)?.text).toBe('Go\n\nand then'),
+  )
+  expect(api.getDraftText(id)).toBe('and then')
+  // What they wrote is a chat of its own, not lost.
+  const texts = Object.keys(localStorage)
+    .filter((key) => key.startsWith('iii-unsent-chat:'))
+    .map((key) => JSON.parse(localStorage.getItem(key) ?? '{}').text)
+  expect(texts).toContain('something else')
+  // Discarded there: it is on its way, so it stays.
+  await act(async () => change(null))
+  await vi.waitFor(() =>
+    expect(loadUnsentChat(id)?.text).toBe('Go\n\nand then'),
+  )
+  expect(chat(id)).toBeDefined()
+  begun?.end()
+})
+
+it('gives the same words typed again to the session too', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  await act(async () => api.setDraftText(id, 'Go'))
+  await act(async () => api.ensureSession(id, 'Go'))
+  begun?.end()
+  await vi.waitFor(() =>
+    expect(vi.mocked(setSessionDraft).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      id,
+      'Go',
+    ]),
+  )
+})
+
 it('gives what was typed while it started to the session, without the message', async () => {
   const { id } = api.conversations[0]
   const begun = await send(id)

@@ -3384,6 +3384,7 @@ export function ChatView({
   /** Tells the composer that the send being prepared is with the harness. */
   const handedOverRef = useRef<() => void>(() => {})
   const beginFirstSend = conversationsCtx?.beginFirstSend
+  const keepFirstMessage = conversationsCtx?.keepFirstMessage
   const sendMessage = useCallback(
     async (
       submitted: ComposerSubmitPayload,
@@ -3605,6 +3606,8 @@ export function ChatView({
           // The bubble forms out of the composer: its row stands there from
           // now on.
           bindComposerHandoff(userMsg.id)
+          await composerCleared()
+          keepFirstMessage?.(conversationId)
           try {
             const made = await Promise.race([
               startNewChat(conversationNowRef.current),
@@ -4523,6 +4526,7 @@ export function ChatView({
       harnessSwitch.followMove,
       onUsed,
       beginFirstSend,
+      keepFirstMessage,
       conversation.draft,
     ],
   )
