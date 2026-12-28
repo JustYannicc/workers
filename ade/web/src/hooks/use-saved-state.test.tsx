@@ -125,17 +125,3 @@ it('removes the key with the last pin', async () => {
   await act(async () => lists.a.togglePin('one'))
   expect(window.localStorage.getItem(PINNED_CONVERSATIONS_KEY)).toBeNull()
 })
-
-it('keeps what was pinned for the visit where nothing can be stored', async () => {
-  const refuse = () => {
-    throw new DOMException('refused', 'SecurityError')
-  }
-  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse)
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse)
-  await show('a')
-  await act(async () => lists.a.togglePin('one'))
-  await show('b')
-  await show('a')
-  expect(lists.a.pinnedIds).toEqual(['one'])
-  vi.restoreAllMocks()
-})

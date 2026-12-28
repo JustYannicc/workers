@@ -33,12 +33,17 @@ export type FlatTimelineRow =
       key: string
       row: TimelineActivityGroupRow
       staggerIndex: number
+      /** What a closed fold leaves of the batch: the ids that stay in sight. */
+      kept?: ReadonlySet<string>
+      /** Its fold has just closed: the row is on its way out. */
+      leaving?: true
     }
   | {
       kind: 'summary'
       key: string
       message: AssistantMessage
       staggerIndex: number
+      leaving?: true
     }
   | {
       kind: 'message'
@@ -47,12 +52,24 @@ export type FlatTimelineRow =
       staggerIndex: number
       /** Thought ids folded into this row after its own (`mergeThoughtRuns`). */
       absorbedIds?: readonly string[]
+      leaving?: true
+    }
+  | {
+      /** Stands for entries that are hidden, and opens them (`turn-folds.ts`). */
+      kind: 'fold'
+      key: string
+      label: string
+      open: boolean
+      staggerIndex: number
     }
 
 /**
  * `knownKeys` are the keys already in use. A group is keyed by its first item,
  * so an older page merging into the head batch would rename it; it keeps the
  * key it is mounted and measured under instead.
+ *
+ * Events and the calls they set off are two rows: the calls fold away once the
+ * turn is over, and the event is the reason for the answer.
  */
 export function flattenTimelineRows(
   rows: readonly TimelineMessageListRow[],
@@ -61,14 +78,23 @@ export function flattenTimelineRows(
   const flat: FlatTimelineRow[] = []
   rows.forEach((row, rowIndex) => {
     if (row.kind === 'activity-group') {
-      flat.push({
-        kind: 'activity-group',
-        key:
-          row.items
-            .map(timelineActivityPresentationKey)
-            .find((key) => knownKeys.has(key)) ?? row.id,
-        row,
-        staggerIndex: rowIndex,
+      const calls = row.items.findIndex((item) => item.kind === 'function-call')
+      const parts =
+        calls > 0
+          ? [row.items.slice(0, calls), row.items.slice(calls)]
+          : [row.items]
+      parts.forEach((items, part) => {
+        const id =
+          part === 0 ? row.id : timelineActivityPresentationKey(items[0])
+        flat.push({
+          kind: 'activity-group',
+          key:
+            items
+              .map(timelineActivityPresentationKey)
+              .find((key) => knownKeys.has(key)) ?? id,
+          row: parts.length === 1 ? row : { ...row, id, items },
+          staggerIndex: rowIndex,
+        })
       })
       // Summaries remain direct children of the transcript stack. If late
       // protocol data reclassifies existing prose as a phase summary, the
@@ -128,6 +154,11 @@ export function spaceAbove(
   if (isOwnMessageRow(above) && below !== undefined) {
     return below !== 'waiting' && isOwnMessageRow(below) ? undefined : 1.75
   }
+  // The hairline of a fold parts the way from the answer.
+  if (above?.kind === 'fold') {
+    if (isWorkRow(below)) return 0.375
+    if (below !== 'waiting' && isProseRow(below)) return 0.5
+  }
   // Lines of one height, like the calls in a list.
   if (isWorkRow(above) && isWorkRow(below)) return 0
   if (isProseRow(above) && isWorkRow(below)) return 0.625
@@ -172,6 +203,7 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
           item.message.functionId === 'harness::ask'),
     )
   }
+  if (flat.kind === 'fold') return false
   const { message } = flat
   return (
     message.role === 'thought' ||
@@ -180,25 +212,33 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
 }
 
 /**
- * Every transcript entry id to the row showing it. A batch shows its calls, and
- * a call that absorbed its observer notification shows that entry too.
+ * The transcript entry ids a row shows. A batch shows its calls, and a call
+ * that absorbed its observer notification shows that entry too. What a closed
+ * fold hides of a batch, it doesn't show.
  */
+export function rowEntryIds(flat: FlatTimelineRow): string[] {
+  if (flat.kind === 'fold') return []
+  if (flat.kind !== 'activity-group') {
+    const absorbed = flat.kind === 'message' ? flat.absorbedIds : undefined
+    return [flat.message.id, ...(absorbed ?? [])]
+  }
+  const { kept } = flat
+  return flat.row.items.flatMap((item) => {
+    if (kept && !kept.has(item.message.id)) return []
+    return item.kind === 'observer-activity' && item.notification
+      ? [item.message.id, item.notification.id]
+      : [item.message.id]
+  })
+}
+
+/** Every transcript entry id, and every row key, to the row showing it. */
 export function rowIndexByEntryId(
   flatRows: readonly FlatTimelineRow[],
 ): Map<string, number> {
   const indexes = new Map<string, number>()
   flatRows.forEach((flat, index) => {
     indexes.set(flat.key, index)
-    if (flat.kind === 'message') {
-      for (const id of flat.absorbedIds ?? []) indexes.set(id, index)
-    }
-    if (flat.kind !== 'activity-group') return
-    for (const item of flat.row.items) {
-      indexes.set(item.message.id, index)
-      if (item.kind === 'observer-activity' && item.notification) {
-        indexes.set(item.notification.id, index)
-      }
-    }
+    for (const id of rowEntryIds(flat)) indexes.set(id, index)
   })
   return indexes
 }
@@ -318,6 +358,21 @@ export function observeNonEmptyRect(
 }
 
 /**
+ * How far the virtualizer holds its rows back: a correction that it can't write
+ * yet, on an iPhone while a finger or its momentum scrolls, in any WebKit just
+ * after the wheel. Until then it reports every row shifted by this much, and
+ * `scrollOffset` is this much ahead of the element. Spacers can't show such a
+ * shift, as there is none above the first row: the whole stack moves.
+ */
+export function heldOffset(
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+): number {
+  const [first] = instance.getVirtualItems()
+  const own = first && instance.measurementsCache[first.index]
+  return own ? own.start - first.start : 0
+}
+
+/**
  * The mounted rows in order, with a spacer for each run of unmounted ones.
  * `slot` is what the run adds to the list, gaps included; a spacer is a flex
  * child too, so it subtracts the one gap it brings itself.
@@ -327,9 +382,11 @@ export function rowsWithSpacers(
   totalSize: number,
   renderRow: (index: number) => ReactNode,
   renderSpacer: (key: string, slot: number) => ReactNode,
+  /** What `items` and `totalSize` are short by (`heldOffset`). */
+  held = 0,
 ): ReactNode[] {
   const nodes: ReactNode[] = []
-  let previousEnd = 0
+  let previousEnd = -held
   for (const item of items) {
     if (item.start > previousEnd) {
       nodes.push(renderSpacer(`spacer:${item.key}`, item.start - previousEnd))

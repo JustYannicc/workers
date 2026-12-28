@@ -105,10 +105,10 @@ const show = (page: Page, ...ids: Workspace[]): Promise<number[]> =>
 /** Calls made for a page; the layout's own reads and writes are the strip's. */
 const callsOf = (page: Page) =>
   page.evaluate(() =>
-    Object.entries(window.__workspaces?.calls ?? {}).reduce(
-      (sum, [id, count]) =>
-        id.startsWith('ade::workspace::') ? sum : sum + count,
-      0,
+    Object.fromEntries(
+      Object.entries(window.__workspaces?.calls ?? {}).filter(
+        ([id]) => !id.startsWith('ade::workspace::'),
+      ),
     ),
   )
 
@@ -224,7 +224,8 @@ const LIMITS: Record<
   { calls: number; startedOver: number; kept: string[] }
 > = {
   'notes-1': { calls: 1, startedOver: 0, kept: ['text', 'panel', 'scroll'] },
-  chat: { calls: 8, startedOver: 0, kept: ['text', 'scroll'] },
+  // Two of them ask whether the agent has an open question.
+  chat: { calls: 10, startedOver: 0, kept: ['text', 'scroll'] },
   // The open trace is still open, and reads its spans again.
   traces: { calls: 7, startedOver: 0, kept: ['panel'] },
   workers: { calls: 5, startedOver: 0, kept: ['text'] },
@@ -277,7 +278,10 @@ for (const id of Object.keys(USED) as (keyof typeof USED)[]) {
     const times = await show(page, id)
     const found = await USED[id].kept(page)
     await page.waitForTimeout(1_000)
-    const calls = (await callsOf(page)) - before
+    const made = Object.entries(await callsOf(page)).flatMap(([id, count]) =>
+      Array<string>(count - (before[id] ?? 0)).fill(id),
+    )
+    const calls = made.length
     let startedOver = (await mark(page, id)) ? 0 : 1
     for (let visit = 1; visit < VISITS; visit++) {
       times.push((await show(page, 'notes-2', id))[1])
@@ -288,7 +292,7 @@ for (const id of Object.keys(USED) as (keyof typeof USED)[]) {
     console.table({ [id]: result })
     report(`workspaces-${id}`, result)
     expect(problems).toEqual([])
-    expect(calls, 'calls on coming back').toBeLessThanOrEqual(LIMITS[id].calls)
+    expect(calls, `calls on coming back: ${made.join(', ')}`).toBeLessThanOrEqual(LIMITS[id].calls)
     expect(startedOver, 'visits the page started over').toBe(
       LIMITS[id].startedOver,
     )

@@ -4,37 +4,37 @@
 
 ### Changed
 
-- **The new message box shows only what still has to be decided.** One button, "Chat options", lists
-  the chat's agent and memory with their values, and the folder and branch while the Context pane
-  is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
-  while it has something to list. A
-  button of its own is left for the memory while a bank is set, and for the agent while a new chat
-  has more than one to choose from or the chat runs another than the default. What can't be changed
-  while the agent works is off there and says why. A worker's control that says it is at its default,
-  such as the decision model's, is listed there too, and comes back beside the model once that
-  changes, or when something is wrong with it. The palette opens it as "Chat options". On a
-  phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
+- **The message box has four things in its row instead of up to twelve.** "+", the model,
+  the permissions, and at the end the microphone or Send. What this chat has changed stands there by
+  its name ("Memory: work", an agent other than the default, "Full"); at its default it is behind
+  "+", with files, commands and skills. The palette opens that list as "Chat options". What can't be
+  changed while the agent works is off there and says why. A worker's control that says it is at its
+  default, such as the decision model's, is listed there too. Who serves the model, and how it is
+  paid for, is the last line of the model's picker.
+- **The microphone and Send share one place.** The microphone is there while the message is empty,
+  Send once it isn't. "Dictate" behind "+" speaks more into words that are there already, and
+  installs `voice` where it is missing.
+- **On a phone the message box is one line while you read.** A tap on it opens it. It folds again
+  with a tap in the conversation, or when you scroll it without writing, never while something is
+  in the box.
 - **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
-  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
-  also where a narrow composer on a desktop shows nothing else: a lock for Manual, a shield for
-  Auto, a crossed-out shield for Full.
+  in the message box now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
+  also where a narrow composer on a desktop shows nothing else: a shield for Manual, one
+  with a check for Auto, a crossed-out one for Full.
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
   chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
   leads to the setting that decides, the project's or the general one, or to the workers page.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and the folder row asks for another one. A new chat still starts in the default
+  folder when the one it was given is gone.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
-  was refused, and when the folder is gone or can't be reached. Afterwards both are in the
-  Context pane under Project ("Change folder…", and the branch), in a phone's chat settings, and in
-  the palette as "Change folder" and "Change branch". While that pane is
-  closed or shows a side chat, or with its Project section hidden, the composer has a folder button
-  instead. A narrow composer leaves it out where the pane has the folder.
-  To keep the row as it was: Settings › Chat › "Keep folder and branch above the composer", or
-  "Always show above the composer" in the pane's folder menu.
-- **The model's name stays readable in a narrow composer.** The decision
-  model and memory are icons there. The permissions and the agent fold earlier than before, one
-  after the other, and then what stands beside the model's name.
+  was refused, and when the folder is gone or can't be reached. A chat keeps the folder it was
+  started in; one that was started without gets a folder once, in the Context pane. The pane says
+  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
 - **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
   another agent it has the agent's own commands and your skills; before, it had only the first. The
   exact name comes first, then names that start with what you typed, a word inside a name, a part of
@@ -63,6 +63,10 @@
 - **A new workspace opens with the chat alone.** Traces no longer opens beside it; it is still
   in the pane menus and the command palette. A saved layout stays as it is. A
   console whose layout was never changed has none saved, so it opens with the chat alone too.
+- **The way to an answer is one line.** Once a turn is over, its thoughts, calls and words in
+  between stand behind "Worked for 9s" above the answer; a click shows them. What needs you stays in
+  sight: an approval, a question, a failed call, a card such as a sub-agent's or a picture, and a
+  turn that failed. A turn you were reading, or opened a call in, stays open.
 - **What the agent did reads as quiet lines.** One call is one line without a card around it; several
   are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
   What waits for your approval keeps its card, so it stands out.
@@ -71,6 +75,17 @@
 - **Code wraps** instead of running out of the block, with a button per block to switch it off.
   The language and the buttons stay in view while a long block scrolls by.
 - **A long message of yours folds** to its first lines, with "Show full message" to open it.
+- **On a phone, pulling the conversation down puts the keyboard away.** It covered half of what one
+  wanted to read back. The draft stays.
+- **On a phone, Return starts a new line, and the send button sends.** With the default
+  send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
+  still follows the send key chosen in Settings.
+- **On an Android phone, Back closes what is open.** The topmost picture, dialog, sheet, menu or
+  sidebar drawer goes first, and the page stays; Back left the page before. Settings keeps its own
+  steps back. The traces page's menus and dialogs don't do it yet.
+- **A phone's keyboard leaves names, commands and addresses as typed.** The one-line field
+  the console and the worker pages share no longer starts with a capital or gets corrected: `npx`
+  became `Npx`, and the command failed. Answers, notes and other sentences keep both.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -128,12 +143,13 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **A reply shows the reply.** The agent and model head a reply only where either changes, no longer
   a first one the composer already speaks for, and by name ("Codex", "GPT-6.0 Astra") instead of by id. Under a reply are copy and the time, on hover or keyboard focus and always on a
-  touch screen. How long the turn worked moved to its first batch of calls ("Worked for 39s").
+  touch screen. How long the turn worked stands on the line
+  above the answer, and on its first batch of calls where a turn has no such line.
   Gone: the side chat button (select text, or New under Sidechats in the context pane), "Download
   as Markdown", the ⋯ menu, the changed-file chips (the calls and the context pane's Changes name
   the files) and the words "beginning of conversation".
-- Opening the console no longer installs `voice` in the background. Click the
-  microphone in the composer to install it and start dictation.
+- Opening the console no longer installs `voice` in the background. "Dictate"
+  behind the message box's "+" installs it and starts dictation.
 
 ### Added
 
@@ -215,6 +231,8 @@
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
   has a reset. Nothing changes until something is chosen.
+- **Share a reply from the phone.** A button under a reply hands its text to the system's share
+  sheet, so it goes to any app without copying. It shows where the browser has one, which needs https.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -265,6 +283,8 @@
 
 ### Fixed
 
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - **Dismissing a question of Claude Code or another agent tells that agent.** The X in the notice
   above the message box closed the question silently, and the agent waited for an answer for ever.
   Where a question needs an answer, there is no X.
@@ -294,6 +314,10 @@
   transcript arrived at the same moment, it showed twice: once as still running, once with the
   buttons. It also did in a chat open in two places, and after a re-read of the transcript, which
   could lose the buttons instead.
+- **On an iPhone the text stays where it is when the finger lifts.** Rows that turned out higher or
+  lower than expected while you scrolled were made up for all at once afterwards, and the chat jumped
+  by up to a third of the screen.
+- **The "latest" button has a solid fill.** In the dark theme the chat's words showed through it.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

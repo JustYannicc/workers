@@ -1,9 +1,15 @@
-import { Copy } from '@iii-workers/icons'
+import { Copy, Share } from '@iii-workers/icons'
 import { motion, useReducedMotion } from 'motion/react'
 import { forwardRef, useState } from 'react'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
 import { copyPromptWithAttachments } from '@/lib/attachments/prompt-clipboard'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { shareText } from '@/lib/share-text'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
 import { DrawnCheck } from './ChatGlyphs'
@@ -80,3 +86,25 @@ export const CopyMessageButton = forwardRef<
     </MotionPressable>
   )
 })
+
+/** Hands a reply's words to the phone's share sheet. A computer copies: there
+ *  the row under a reply stays as short as it is. */
+export function ShareReplyButton({ text }: { text: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Pressable
+            data-message-action="share"
+            onClick={() => void shareText(text)}
+            className={cn(actionClassName, 'pointer-fine:hidden')}
+            aria-label="Share reply"
+          >
+            <Share className="size-4 shrink-0" aria-hidden />
+          </Pressable>
+        }
+      />
+      <TooltipContent side="top">Share reply</TooltipContent>
+    </Tooltip>
+  )
+}

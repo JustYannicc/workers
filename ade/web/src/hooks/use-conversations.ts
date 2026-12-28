@@ -4261,6 +4261,7 @@ export function useConversations(
   const {
     isWritten,
     keepText: keepUnsentText,
+    keepChips: keepUnsentChips,
     takeAway: takeUnsentAway,
     letGo: letUnsentGo,
     beginSend: beginFirstSend,
@@ -4475,9 +4476,9 @@ export function useConversations(
   )
 
   /** Sessions with a write queued for this tick: the title it carries, and
-   *  the non-console metadata keys it touched (a patch-meta write names them). */
+   *  the non-console metadata it set (a patch-meta write names those keys). */
   const metaWriteQueueRef = useRef(
-    new Map<string, { title?: string; keys: Set<string> }>(),
+    new Map<string, { title?: string; patch: Record<string, unknown> }>(),
   )
   /** Each session's last metadata write, so the next one waits for it. */
   const metaWriteChainRef = useRef(new Map<string, Promise<void>>())
@@ -4489,21 +4490,24 @@ export function useConversations(
      goes, from the live mirror: set-meta replaces the stored metadata
      wholesale, so an automatic heading that was still in flight can never
      land after (and undo) a rename, and a write that waited carries the
-     latest title and `title_manual`, not the ones of its own tick. */
+     latest title and `title_manual`, not the ones of its own tick. What it set
+     besides comes along: the event of the write before it replaces the mirror's
+     metadata, and there it would be missing. */
   const writeMeta = useCallback(
-    (id: string, title?: string, keys: readonly string[] = []) => {
+    (id: string, title?: string, patch: Record<string, unknown> = {}) => {
       const queue = metaWriteQueueRef.current
       const queued = queue.get(id)
       if (queued) {
         if (title) queued.title = title
-        for (const key of keys) queued.keys.add(key)
+        Object.assign(queued.patch, patch)
         return
       }
-      queue.set(id, { title, keys: new Set(keys) })
+      queue.set(id, { title, patch: { ...patch } })
       queueMicrotask(() => {
         const entry = queue.get(id)
         queue.delete(id)
         const queuedTitle = entry?.title
+        const own = entry?.patch ?? {}
         if (!serverEnabled) return
         const chains = metaWriteChainRef.current
         const write = (chains.get(id) ?? Promise.resolve()).then(async () => {
@@ -4513,14 +4517,17 @@ export function useConversations(
           if (conv.sessionMetadata?.read_only === true && !queuedTitle) return
           // A write that waited carries the latest title, not its tick's.
           const title = queuedTitle ? conv.title || queuedTitle : undefined
-          const full = metadataForWrite(conv)
+          const full = metadataForWrite({
+            ...conv,
+            sessionMetadata: patchSessionMetadata(conv.sessionMetadata, own),
+          })
           const written = getChatCapabilities().patchMeta
             ? patchSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
                 ...(conv.sessionMetadata?.read_only === true
                   ? {}
-                  : consoleMetadataPatch(full, entry?.keys)),
+                  : consoleMetadataPatch(full, Object.keys(own))),
               })
             : setSessionMeta({
                 session_id: id,
@@ -4550,13 +4557,13 @@ export function useConversations(
       id: string,
       edit: (c: Conversation) => Conversation,
       title?: string,
-      keys?: readonly string[],
+      patch?: Record<string, unknown>,
     ) => {
       conversationsRef.current = conversationsRef.current.map((c) =>
         c.id === id ? edit(c) : c,
       )
       patchConversation(id, edit)
-      writeMeta(id, title, keys)
+      writeMeta(id, title, patch)
     },
     [patchConversation, writeMeta],
   )
@@ -4810,7 +4817,7 @@ export function useConversations(
           updatedAt: Date.now(),
         }),
         undefined,
-        Object.keys(patch),
+        patch,
       ),
     [editMeta],
   )
@@ -5419,8 +5426,9 @@ export function useConversations(
       draftAttachmentsRef.current.place(id, before, text, places)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
+      // Also right after it got one, until its record was handed over.
+      if (conv) keepUnsentText(id, text)
       if (conv?.draft) {
-        keepUnsentText(id, text)
         // The stash lets go of a prompt only once the browser really holds it
         // here. One with files waits until it is sent or emptied.
         if (
@@ -5462,6 +5470,15 @@ export function useConversations(
       if (hasUnstoredDraftAttachments(left))
         throw new Error('a file was not stored')
     }
+    // The browser's own copy goes after this: the draft has to name them.
+    const ids = draftAttachmentIds(draftAttachmentsRef.current.get(id) ?? files)
+    if (ids.length === 0) return
+    queueDraftSave(id, { attachmentIds: ids })
+    flushDraft()
+    await draftSaveChainRef.current.get(id)
+    const saved = lastSavedDraftRef.current.get(id)?.attachmentIds
+    if (!ids.every((one) => saved?.includes(one)))
+      throw new Error('the draft does not name its files')
   }
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -5562,6 +5579,8 @@ export function useConversations(
       if (!conv || conv.draft) return
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
+      // A record that is still being handed over names them, too.
+      keepUnsentChips(id)
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
       if (next.some((a) => a.file && !a.attachmentId)) {
         storeDraftAttachments(id)
@@ -5569,7 +5588,13 @@ export function useConversations(
       }
       queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+      keepUnsentChips,
+    ],
   )
 
   /** Empty a started chat's composer; what is returned undoes it. */

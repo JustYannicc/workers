@@ -326,7 +326,11 @@ describe('how long the last turn worked', () => {
     const show = (messages: Message[], phase: 'idle' | 'waiting') =>
       act(() =>
         root.render(
-          <MessageList messages={messages} turnVisualPhase={phase} />,
+          <MessageList
+            messages={messages}
+            turnVisualPhase={phase}
+            foldTurns={false}
+          />,
         ),
       )
     const worked = () => host.querySelector('[data-turn-worked]')?.textContent
@@ -378,6 +382,7 @@ describe('how long the last turn worked', () => {
             messages={turn}
             turnVisualPhase={phase}
             stopping={stopping}
+            foldTurns={false}
           />,
         ),
       )

@@ -29,6 +29,10 @@ const DEFAULT_SIZE: f64 = 0.5;
 const MAX_CHATS: usize = 100;
 const LOOKUP_TIMEOUT_MS: u64 = 2_000;
 
+const EVENTS_KEY: &str = "panelEvents";
+/// Calls remembered for the windows that were not used since.
+const MAX_EVENTS: usize = 100;
+
 /// One panel of the calling chat, as `ade::workspace::list` reports it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ChatPanelSummary {
@@ -224,6 +228,62 @@ pub fn close(layout: &mut Value, chat: &str, screen: &str, now: i64) -> bool {
     true
 }
 
+/// What a call did to a chat's panels, for the other windows of the console.
+pub enum Noted {
+    Opened {
+        direction: Direction,
+        size: Option<f64>,
+    },
+    Closed,
+}
+
+/// Note a call in the document. The document is the layout of one window, but
+/// a panel belongs to its chat, which another window may show: each applies
+/// what is new to it when it is used next (`web/src/lib/panel-events.ts`).
+/// Noted also when this window had nothing to change. `None` is every chat.
+pub fn note(
+    layout: &mut Value,
+    chat: Option<&str>,
+    screen: &str,
+    what: Noted,
+    new_id: impl FnOnce() -> String,
+) {
+    let Some(document) = layout.as_object_mut() else {
+        return;
+    };
+    // A new id says that the numbers started again.
+    let usable = document.get(EVENTS_KEY).is_some_and(|list| {
+        list["id"].as_str().is_some_and(|id| !id.is_empty()) && list["events"].is_array()
+    });
+    if !usable {
+        document.insert(
+            EVENTS_KEY.to_string(),
+            json!({ "id": new_id(), "events": [] }),
+        );
+    }
+    let Some(events) = document[EVENTS_KEY]["events"].as_array_mut() else {
+        return;
+    };
+    let seq = events
+        .last()
+        .and_then(|event| event["seq"].as_u64())
+        .unwrap_or(0)
+        + 1;
+    let mut event = json!({ "seq": seq, "screen": screen });
+    if let Some(chat) = chat {
+        event["chatId"] = json!(chat);
+    }
+    if let Noted::Opened { direction, size } = what {
+        event["side"] = json!(direction);
+        if let Some(size) = size {
+            event["size"] = json!(size);
+        }
+    }
+    events.push(event);
+    let excess = events.len().saturating_sub(MAX_EVENTS);
+    events.drain(..excess);
+}
+
 /// `close` for every chat, for a caller that is none.
 pub fn close_everywhere(layout: &mut Value, screen: &str, now: i64) -> bool {
     let chats: Vec<String> = layout
@@ -285,6 +345,37 @@ mod tests {
             next.set(next.get() + 1);
             format!("pane-{}", next.get())
         }
+    }
+
+    #[test]
+    fn a_call_is_noted_with_the_next_number() {
+        let id = ids();
+        let mut layout = json!({ "tabs": [] });
+        let beside = Noted::Opened {
+            direction: Direction::Left,
+            size: Some(0.3),
+        };
+        note(&mut layout, Some("c1"), "ext:ide", beside, &id);
+        note(&mut layout, None, "ext:ide", Noted::Closed, &id);
+        assert_eq!(
+            layout["panelEvents"],
+            json!({ "id": "pane-1", "events": [
+                { "seq": 1, "chatId": "c1", "screen": "ext:ide", "side": "left", "size": 0.3 },
+                { "seq": 2, "screen": "ext:ide" },
+            ] })
+        );
+        for _ in 0..MAX_EVENTS {
+            note(&mut layout, Some("c1"), "ext:ide", Noted::Closed, &id);
+        }
+        let events = layout["panelEvents"]["events"].as_array().unwrap();
+        assert_eq!(events.len(), MAX_EVENTS);
+        assert_eq!(events.last().unwrap()["seq"], json!(MAX_EVENTS + 2));
+        assert_eq!(layout["panelEvents"]["id"], "pane-1");
+        // Something else under the key starts a new list.
+        layout["panelEvents"] = json!([1]);
+        note(&mut layout, Some("c1"), "ext:ide", Noted::Closed, &id);
+        assert_eq!(layout["panelEvents"]["id"], "pane-2");
+        assert_eq!(layout["panelEvents"]["events"][0]["seq"], 1);
     }
 
     fn opened(layout: &mut Value, chat: &str, screen: &str, id: &impl Fn() -> String) -> bool {

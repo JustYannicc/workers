@@ -1,0 +1,434 @@
+/**
+ * What is open in this window (one browser tab of the console): its workspace
+ * tabs, columns, panels and widths. Every window has its own. Nothing opened,
+ * closed or resized in one changes another.
+ *
+ * The window's copy is the truth and lives in sessionStorage, so a reload, a
+ * reopened tab and a duplicated one bring it back before the engine answers. A
+ * window opened fresh starts with a copy of the layout last used on this device
+ * (localStorage), else with the one the ADE worker stores.
+ *
+ * A window has an id, the same after a reload and new in a duplicate, and so
+ * have its tabs and panes: a copy of a window that is still open gets its own
+ * (`lib/layout-ids.ts`). A window that goes away marks its state as left. One
+ * that is not marked may still be there, so its ids are not used again.
+ *
+ * The ADE worker keeps one layout (`lib/workspace-layout.ts`): that of the
+ * window used last, named by its `windowId`. It is what agents read with
+ * `ade::workspace::list` and change with `open` and `close`. Only the window it
+ * names follows those changes at once. If that one is gone, the next window
+ * used takes over what was opened meanwhile (`lib/layout-merge.ts`). A panel
+ * opened for a chat reaches every window, each when it is used next
+ * (`lib/panel-events.ts`).
+ */
+
+import { errorCode } from '@iii-dev/console-ui/format'
+import { withOwnIds } from '@/lib/layout-ids'
+import {
+  type KnownLayout,
+  knownLayout,
+  same,
+  withTabChanges,
+  writtenLayout,
+} from '@/lib/layout-merge'
+import {
+  EVENTS_KEY,
+  type SeenEvents,
+  seenAll,
+  withNewEvents,
+} from '@/lib/panel-events'
+import { defaultTabs, newTabId, parseWorkspaceTabs } from '@/lib/workspace-tabs'
+import {
+  WORKSPACE_CONFLICT,
+  type WorkspaceLayoutValue,
+} from './workspace-layout'
+
+const STORAGE_KEY = 'iii-workspace-window'
+/** Windows whose tab and pane ids another window has taken over. */
+const TAKEN_KEY = 'iii-workspace-window-taken'
+const MAX_TAKEN = 64
+/** Taken by the first window that starts from a stored layout no window named. */
+const UNNAMED = 'stored'
+
+export interface WindowLayoutOptions {
+  /** The stored layout; `null` when the ADE worker keeps none. */
+  readStored: () => Promise<WorkspaceLayoutValue | null>
+  /** Rejects when the stored layout moved past `base`. */
+  writeStored: (
+    value: WorkspaceLayoutValue,
+    base: WorkspaceLayoutValue,
+  ) => Promise<void>
+}
+
+type StorageName = 'sessionStorage' | 'localStorage'
+
+interface Kept {
+  windowId: string
+  layout: WorkspaceLayoutValue | null
+  /** The stored layout was this window's. */
+  named?: boolean
+  /** It has changes the stored layout lacks. */
+  unsaved?: boolean
+  /** The stored layout it has taken over, when that doesn't say so yet. */
+  known?: KnownLayout
+  /** What functions did to the chats' panels, up to here. */
+  seen?: SeenEvents
+  /** That window is gone, so its ids are free. */
+  left?: boolean
+}
+
+function read<T>(name: StorageName, key: string): T | null {
+  try {
+    return JSON.parse(globalThis[name].getItem(key) ?? 'null') as T | null
+  } catch {
+    return null
+  }
+}
+
+function save(name: StorageName, key: string, value: unknown): void {
+  try {
+    globalThis[name].setItem(key, JSON.stringify(value))
+  } catch {
+    // Storage blocked or full: the window keeps its layout until it reloads.
+  }
+}
+
+function load(name: StorageName): Kept | null {
+  const kept = read<Partial<Kept>>(name, STORAGE_KEY)
+  if (typeof kept?.windowId !== 'string') return null
+  const usable = kept.layout && parseWorkspaceTabs(kept.layout).length > 0
+  return { ...(kept as Kept), layout: usable ? (kept.layout ?? null) : null }
+}
+
+const takenIds = () => read<string[]>('localStorage', TAKEN_KEY) ?? []
+
+/** Take the ids of `windowId` over; false when another window has them. */
+function take(windowId: string): boolean {
+  const taken = takenIds()
+  if (taken.includes(windowId)) return false
+  save('localStorage', TAKEN_KEY, [...taken, windowId].slice(-MAX_TAKEN))
+  return true
+}
+
+/** Whether the person is in this window right now. */
+const inUse = () =>
+  document.visibilityState === 'visible' && document.hasFocus()
+
+/** What this window starts with: its own state from before a reload, else a
+    copy of the window last used on this device. */
+function firstState(): Kept {
+  const last = load('localStorage')
+  const mine = load('sessionStorage')
+  if (mine) {
+    // A browser that drops a sleeping tab gives it no chance to say it left.
+    const gone =
+      mine.left ||
+      (document as { wasDiscarded?: boolean }).wasDiscarded === true
+    if (gone && !takenIds().includes(mine.windowId)) {
+      const state = { ...mine, left: false }
+      if (last?.windowId === mine.windowId)
+        save('localStorage', STORAGE_KEY, state)
+      return state
+    }
+  }
+  const windowId = newTabId().replace(/^tab-/, 'window-')
+  const from = mine ?? last
+  if (!from?.layout) return { windowId, layout: null }
+  const { known, seen } = from
+  if (mine || !from.left || !take(from.windowId))
+    return { windowId, layout: withOwnIds(from.layout), known, seen }
+  const state = { windowId, layout: from.layout, known, seen }
+  save('localStorage', STORAGE_KEY, state)
+  return state
+}
+
+/** The stored layout without what only says whose it is and how old. */
+function contentOf(stored: WorkspaceLayoutValue): WorkspaceLayoutValue {
+  const {
+    revision: _r,
+    windowId: _w,
+    written: _t,
+    [EVENTS_KEY]: _e,
+    ...content
+  } = stored
+  return content
+}
+
+export class WindowLayout {
+  readonly windowId: string
+  /** This window's layout without the changes still queued in the writer. */
+  private settled: WorkspaceLayoutValue | null
+  /** The same with them: what is on screen, and what a reload brings back. */
+  private shown: WorkspaceLayoutValue | null
+  /** The stored layout is this window's: what changes there is meant for it. */
+  private named: boolean
+  /** `settled` has changes that could not be stored. */
+  private unsaved: boolean
+  /** The ADE worker keeps no layout, so there is nothing to be named in. */
+  private storeless = false
+  /** The stored layout `settled` has taken over already. */
+  private known: KnownLayout | undefined
+  /** The same for `shown`, which can be a step behind. */
+  private knownShown: KnownLayout | undefined
+  /** What functions did to the chats' panels that `settled` has, and `shown`. */
+  private seen: SeenEvents | undefined
+  private seenShown: SeenEvents | undefined
+  /** Functions' changes are taken over here, but the stored layout doesn't say so yet. */
+  private unconfirmed = false
+  private readonly listeners = new Set<() => void>()
+  /** The stored document each base handed to the writer was read from. */
+  private readonly readFrom = new WeakMap<
+    WorkspaceLayoutValue,
+    WorkspaceLayoutValue
+  >()
+  /** Bases of changes that are not for the stored layout: it is another window's. */
+  private readonly onlyHere = new WeakSet<WorkspaceLayoutValue>()
+
+  constructor(private readonly options: WindowLayoutOptions) {
+    const state = firstState()
+    this.windowId = state.windowId
+    this.settled = state.layout
+    this.shown = state.layout
+    this.named = state.named === true
+    this.unsaved = state.unsaved === true
+    this.known = state.known
+    this.knownShown = state.known
+    this.seen = state.seen
+    this.seenShown = this.seen
+    this.saveOwn()
+    window.addEventListener('pagehide', () => this.mark(true))
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted) return
+      // Another window has taken the ids over meanwhile: start with new ones.
+      if (takenIds().includes(this.windowId)) window.location.reload()
+      else this.mark(false)
+    })
+  }
+
+  private state(left = false): Kept {
+    // A write that changed nothing on screen moves these along as well.
+    const even = same(this.shown, this.settled)
+    if (even) {
+      this.knownShown = this.known
+      this.seenShown = this.seen
+    }
+    return {
+      windowId: this.windowId,
+      layout: this.shown,
+      named: this.named,
+      unsaved: this.unsaved || !even,
+      known: this.knownShown,
+      seen: this.seenShown,
+      left,
+    }
+  }
+
+  private saveOwn(): void {
+    save('sessionStorage', STORAGE_KEY, this.state())
+  }
+
+  /** Used last on this device: the next window starts from this one. */
+  private saveForNextWindow(): void {
+    if (this.shown) save('localStorage', STORAGE_KEY, this.state())
+  }
+
+  /** Say whether this window is gone, and its ids are free with it. */
+  mark(left: boolean): void {
+    const state = this.state(left)
+    save('sessionStorage', STORAGE_KEY, state)
+    // The device's copy is another window's once that one is used.
+    if (load('localStorage')?.windowId === this.windowId)
+      save('localStorage', STORAGE_KEY, state)
+  }
+
+  /** This window's layout as far as it is known without asking anybody. */
+  initial(): WorkspaceLayoutValue | undefined {
+    return this.shown ?? undefined
+  }
+
+  /** Keep what the window shows now, for a reload and for the next window. */
+  keep(value: WorkspaceLayoutValue): void {
+    if (value === this.shown) return
+    this.shown = value
+    this.knownShown = this.known
+    this.seenShown = this.seen
+    this.saveOwn()
+    // Not from a window that only heard of something, such as a deleted chat.
+    if (inUse() || load('localStorage')?.windowId === this.windowId)
+      this.saveForNextWindow()
+  }
+
+  /** Whether the stored layout is this window's. */
+  isNamed = (): boolean => this.named
+
+  /** Whether using this window should make the stored layout its own. */
+  canBeNamed(): boolean {
+    return !this.named && !this.storeless
+  }
+
+  /** Whether the stored layout should say that this window took over what a
+      function changed, so that no other one does. */
+  needsConfirming(): boolean {
+    return this.named && this.unconfirmed
+  }
+
+  /** Whether an empty change is due, to store what this window took over or kept. */
+  needsWrite(): boolean {
+    return this.named && (this.unconfirmed || this.unsaved)
+  }
+
+  /** The person came back to the window: ask again for a store that was missing. */
+  retryStore(): void {
+    this.storeless = false
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** What the window shows. Only the named one has to ask the ADE worker. */
+  async read(): Promise<WorkspaceLayoutValue | null> {
+    if (this.settled && !this.named) return this.settled
+    const before = this.settled
+    let stored: WorkspaceLayoutValue | null
+    try {
+      stored = await this.options.readStored()
+    } catch (error) {
+      if (this.settled) return this.settled
+      throw error
+    }
+    // A change settled meanwhile is newer than this answer.
+    if (!stored || this.settled !== before) return this.settled
+    if (!before) return this.copyOf(stored)
+    if (stored.windowId !== this.windowId) {
+      this.setNamed(false)
+      return before
+    }
+    const next = this.takenOver(before, stored)
+    this.tookOver(stored)
+    // After a failed write the confirmation goes with the next try.
+    this.unconfirmed =
+      !this.unsaved && !same(knownLayout(stored), writtenLayout(stored))
+    this.settled = next
+    this.saveOwn()
+    return next
+  }
+
+  /** `own` with what functions changed in the stored layout. */
+  private takenOver(
+    own: WorkspaceLayoutValue,
+    stored: WorkspaceLayoutValue,
+  ): WorkspaceLayoutValue {
+    // Nobody but functions touched it since this window wrote it.
+    if (stored.windowId === this.windowId && !this.unsaved)
+      return contentOf(stored)
+    const written = writtenLayout(stored)
+    const known =
+      this.known && this.known.writeId === written?.writeId
+        ? this.known
+        : // Never written by a window: only what was opened last is known.
+          (written ?? { ...knownLayout(stored), activatedAt: 0 })
+    return withNewEvents(withTabChanges(own, known, stored), stored, this.seen)
+  }
+
+  /** `settled` has everything the stored layout has. */
+  private tookOver(stored: WorkspaceLayoutValue): void {
+    this.known = knownLayout(stored)
+    this.seen = seenAll(stored)
+  }
+
+  /** The stored layout for a window that has none yet. */
+  private copyOf(stored: WorkspaceLayoutValue): WorkspaceLayoutValue {
+    const content = contentOf(stored)
+    if (parseWorkspaceTabs(content).length === 0) content.tabs = defaultTabs()
+    this.settled =
+      stored.windowId === undefined && take(UNNAMED)
+        ? content
+        : withOwnIds(content)
+    this.tookOver(stored)
+    return this.settled
+  }
+
+  /** The base of a change made in this window. */
+  async readForWrite(): Promise<WorkspaceLayoutValue | null> {
+    let stored: WorkspaceLayoutValue | null
+    try {
+      stored = await this.options.readStored()
+    } catch (error) {
+      // The engine is away. The change is this window's all the same.
+      // A copy: `settled` may be a base that was read from the store.
+      if (this.settled) return { ...this.settled }
+      throw error
+    }
+    this.storeless = stored === null
+    if (!stored) return this.settled && { ...this.settled }
+    const own = this.settled ?? this.copyOf(stored)
+    if (stored.windowId !== this.windowId && !inUse()) {
+      // Another window was used since, and this one isn't now (a write that
+      // came late, a deleted draft): the stored layout stays that one's.
+      const base = { ...own }
+      this.onlyHere.add(base)
+      return base
+    }
+    const base = { ...this.takenOver(own, stored) }
+    this.readFrom.set(base, stored)
+    return base
+  }
+
+  /** Settle a change computed from what `readForWrite` answered, and store it. */
+  async write(
+    value: WorkspaceLayoutValue,
+    base: WorkspaceLayoutValue,
+  ): Promise<void> {
+    const stored = this.readFrom.get(base)
+    if (!stored) {
+      this.settled = value
+      if (this.onlyHere.has(base)) this.named = false
+      // Nothing to store it in, or nobody there: stored with a later write.
+      else this.unsaved = true
+      this.changed()
+      return
+    }
+    const { writeId: _before, ...written } = knownLayout(value)
+    const writeId = newTabId()
+    const next = {
+      ...value,
+      windowId: this.windowId,
+      written: { writeId, ...written },
+      ...(stored[EVENTS_KEY] ? { [EVENTS_KEY]: stored[EVENTS_KEY] } : {}),
+    }
+    try {
+      await this.options.writeStored(next, stored)
+    } catch (error) {
+      // Another write came first: the writer applies the change again.
+      if (errorCode(error) !== WORKSPACE_CONFLICT) {
+        this.settled = value
+        this.tookOver(stored)
+        this.unsaved = true
+        this.unconfirmed = false
+        this.changed()
+      }
+      throw error
+    }
+    this.settled = value
+    this.known = undefined
+    this.seen = seenAll(stored)
+    this.unsaved = false
+    this.unconfirmed = false
+    this.setNamed(true)
+    this.saveForNextWindow()
+  }
+
+  private setNamed(named: boolean): void {
+    this.named = named
+    this.changed()
+  }
+
+  private changed(): void {
+    this.saveOwn()
+    for (const listener of [...this.listeners]) listener()
+  }
+}

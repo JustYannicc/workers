@@ -93,9 +93,17 @@ describe('spaceAbove', () => {
     expect(spaceAbove(reply, batch)).toBe(0.625)
     expect(spaceAbove(batch, batch)).toBe(0)
     expect(spaceAbove(batch, 'waiting')).toBe(0)
-    expect(spaceAbove(reply, 'waiting')).toBe(0.625)
+    const line: FlatTimelineRow = {
+      kind: 'fold',
+      key: 'f',
+      label: 'Worked for 9s',
+      open: false,
+      staggerIndex: 0,
+    }
+    expect(spaceAbove(line, batch)).toBe(0.375)
+    expect(spaceAbove(line, reply)).toBe(0.5)
     // Under a question it is the same whatever comes first.
-    for (const next of [batch, reply, 'waiting'] as const) {
+    for (const next of [line, batch, reply, 'waiting'] as const) {
       expect(spaceAbove(ask, next)).toBe(1.75)
     }
     // Two questions, and what is over one, keep the stack's own space.
@@ -136,6 +144,24 @@ describe('flattenTimelineRows', () => {
     ])
     const [row] = flattenTimelineRows([merged], new Set(['fc_head']))
     expect(row.key).toBe('fc_head')
+  })
+
+  it('parts the events of a batch from the calls they set off', () => {
+    const batch = groupRow('event', [
+      call('c1', { functionCallId: 'fc_1' }),
+      call('c2', { functionCallId: 'fc_2' }),
+    ])
+    const event = {
+      kind: 'observer-activity' as const,
+      id: 'event',
+      message: user('event'),
+    }
+    const mixed = { ...batch, items: [event, ...batch.items] }
+    const parts = flat([mixed])
+    expect(parts.map((row) => row.key)).toEqual(['event', 'fc_1'])
+    // An older page can put a call before the first one of the batch.
+    const known = flattenTimelineRows([mixed], new Set(['fc_2']))
+    expect(known.map((row) => row.key)).toEqual(['event', 'fc_2'])
   })
 
   it('keys a batch by its first item when nothing about it is known', () => {
@@ -277,13 +303,29 @@ describe('rowsWithSpacers', () => {
   const render = (
     items: Parameters<typeof rowsWithSpacers>[0],
     total: number,
+    held?: number,
   ) =>
     rowsWithSpacers(
       items,
       total,
       (index) => `row ${index}`,
       (key, slot) => `${key} ${slot}`,
+      held,
     )
+
+  it('leaves a shift of every row to the stack', () => {
+    const plain = render([item(2, 80, 120), item(4, 160, 200)], 240)
+    for (const held of [254, 5, -5, -700]) {
+      const shifted = [
+        item(2, 80 - held, 120 - held),
+        item(4, 160 - held, 200 - held),
+      ]
+      expect(render(shifted, 240 - held, held)).toEqual(plain)
+      // The first row has nothing above it that could show the shift.
+      const top = [item(0, -held, 40 - held), item(1, 40 - held, 80 - held)]
+      expect(render(top, 80 - held, held)).toEqual(['row 0', 'row 1'])
+    }
+  })
 
   it('adds nothing around a list with every row mounted', () => {
     expect(render([item(0, 0, 40), item(1, 40, 80)], 80)).toEqual([

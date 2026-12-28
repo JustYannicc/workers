@@ -22,7 +22,6 @@ export const GENERAL_ANCHOR = {
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
   composer: 'settings-general-composer',
-  folderRow: 'settings-general-folder-row',
   skillPhrases: 'settings-general-skill-phrases',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
@@ -173,14 +172,6 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'Shows bold, headings, lists and code as you type.',
     keywords: ['message box', 'editor', 'markdown', 'formatting'],
     anchor: A.composer,
-  },
-  {
-    key: 'folder-row',
-    label: 'Keep folder and branch above the composer',
-    trail: ['Chat'],
-    description: 'They stay there after a chat has started.',
-    keywords: ['folder', 'branch', 'worktree', 'directory', 'row', 'composer'],
-    anchor: A.folderRow,
   },
   {
     key: 'skillPhrases',

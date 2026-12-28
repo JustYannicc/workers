@@ -105,6 +105,69 @@ describe('AssistantMessage', () => {
   })
 })
 
+describe('sharing a reply', () => {
+  let close = async () => {}
+
+  /** The reply's share button, if it has one. */
+  async function shareButton(message: AssistantMessage) {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => root.render(<Message message={message} />))
+    close = async () => {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+    return container.querySelector<HTMLElement>('[aria-label="Share reply"]')
+  }
+
+  afterEach(async () => {
+    await close()
+    Reflect.deleteProperty(navigator, 'share')
+    vi.restoreAllMocks()
+  })
+
+  function shareSheet(share: (data: ShareData) => Promise<void>) {
+    Object.defineProperty(navigator, 'share', {
+      value: share,
+      configurable: true,
+    })
+  }
+
+  it('hands its text to the share sheet', async () => {
+    const share = vi.fn(async () => {})
+    shareSheet(share)
+    const button = await shareButton(assistantMessage)
+    await act(async () => button?.click())
+    expect(share).toHaveBeenCalledExactlyOnceWith({ text: 'Done.' })
+  })
+
+  it('is quiet only when the sheet is closed without picking an app', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const share = vi.fn(async () => {
+      throw new DOMException('Share canceled', 'AbortError')
+    })
+    shareSheet(share)
+    const button = await shareButton(assistantMessage)
+    await act(async () => button?.click())
+    expect(share).toHaveBeenCalledOnce()
+    expect(logged).not.toHaveBeenCalled()
+
+    share.mockRejectedValueOnce(new DOMException('No', 'NotAllowedError'))
+    await act(async () => button?.click())
+    expect(logged).toHaveBeenCalledOnce()
+  })
+
+  it('is not offered where the browser has no share sheet', async () => {
+    expect(await shareButton(assistantMessage)).toBeNull()
+  })
+
+  it('is not offered for a reply without words', async () => {
+    shareSheet(async () => {})
+    expect(await shareButton({ ...assistantMessage, content: '' })).toBeNull()
+  })
+})
+
 describe('SpawnTaskMessage', () => {
   it('uses the shared card recipe and current sub-agent identity', () => {
     const html = renderToStaticMarkup(

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useEffect, useState } from 'react'
+import { act, type ComponentProps, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -11,19 +11,19 @@ import {
   setSectionHidden,
   toggleGroup,
 } from '@/lib/context-groups'
-import { saveKeepFolderRow } from '@/lib/folder-row'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
+import { lostFolderOf, lostFolderPatch } from '@/lib/lost-folder'
 import type { WorkingDirActivation } from '@/lib/working-dir'
 import type { Conversation, Message } from '@/types/chat'
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
 
 /**
  * The row above the composer (folder and branch) goes with the first
- * message, and everything in it is still one step away afterwards.
+ * message. The chat keeps its folder then; the branch is in the pane.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -109,6 +109,8 @@ let root: Root
 let host: HTMLDivElement
 let commands: PageCommand[]
 let patch: (change: (c: Conversation) => Conversation) => void
+let current: Conversation
+let side: ComponentProps<typeof ChatView>['side']
 let picked: string[]
 
 function Host({
@@ -120,10 +122,12 @@ function Host({
 }) {
   const [chat, setChat] = useState(initial)
   patch = setChat
+  current = chat
   return (
     <TooltipProvider>
       <ChatView
         conversation={chat}
+        side={side}
         backend={{ id: 'real', ...backend } as unknown as ChatBackend}
         modelOptions={[{ id: MODEL, label: 'Astra' }]}
         catalogLoading={false}
@@ -166,22 +170,14 @@ async function open(chat: Conversation, backend: Partial<ChatBackend> = {}) {
 
 const row = () => host.querySelector('.composer-tray')
 const editor = () => host.querySelector<HTMLElement>('.composer-editor')
-const button = () =>
-  host.querySelector<HTMLElement>('[aria-label^="folder and branch"]')
-// The classic composer has a button for the two, the new one its options.
 const popup = () =>
   document.querySelector<HTMLElement>(
-    '[role="dialog"]:is([aria-label="Folder and branch"], [aria-label="Chat options"])',
-  )
-/** In the options the folder is one of the choices. */
-const folderEntry = () =>
-  [...(popup()?.querySelectorAll('button') ?? [])].find((row) =>
-    row.textContent?.startsWith('Working directory'),
+    '[role="dialog"][aria-label="Files and chat options"]',
   )
 const optionsButton = () =>
-  host.querySelector<HTMLElement>('button[aria-label="Chat options"]')
+  host.querySelector<HTMLElement>('button[aria-label="Files and chat options"]')
 const openPopup = async () => {
-  await act(async () => (button() ?? optionsButton())?.click())
+  await act(async () => optionsButton()?.click())
   await settle()
 }
 const folderNamed = (name: string) =>
@@ -190,6 +186,9 @@ const folderNamed = (name: string) =>
 async function send(text: string) {
   await act(async () => insertIntoComposer(text))
   await settle()
+  await pressSend()
+}
+async function pressSend() {
   await act(async () => editor()?.focus())
   await act(async () =>
     host.querySelector<HTMLElement>('[aria-label="send message"]')?.click(),
@@ -218,6 +217,7 @@ beforeEach(() => {
   resetFoldedGroups()
   commands = []
   picked = []
+  side = undefined
   mocks.phone = false
   mocks.gone = vi.fn()
   mocks.activate = async (path) => ({ status: 'valid', path })
@@ -242,7 +242,11 @@ beforeEach(() => {
         ...c,
         messages: c.messages.filter((m) => m.id !== messageId),
       })),
-    setSessionMetadata: () => {},
+    setSessionMetadata: (_id: string, change: Record<string, unknown>) =>
+      patch((c) => ({
+        ...c,
+        sessionMetadata: { ...c.sessionMetadata, ...change },
+      })),
     watchConversation: () => () => {},
     githubAvailable: false,
     ensureSession: async () =>
@@ -297,7 +301,6 @@ describe('the folder row', () => {
     await send('Hello')
     // The session is there, the message waits for the folder's check.
     expect(row()).toBeNull()
-    expect(button()).toBeNull()
     await act(async () => checked({ status: 'valid', path: '/work/repo' }))
     await settle()
     expect(row()).toBeNull()
@@ -326,76 +329,227 @@ describe('the folder row', () => {
   it('is not there while a chat still loads', async () => {
     await open({ ...newChat, draft: false, hydrated: false })
     expect(row()).toBeNull()
-    expect(button()).toBeNull()
   })
 
-  // Prevents: a list of folders that opens on its own and takes the caret.
-  it('opens no picker by itself when it comes back', async () => {
-    await open(newChat, {
-      queueMessage: async () => {},
-      stream: async function* () {},
-    })
-    await run('folder')
-    expect(folderNamed('other')).not.toBeNull()
-    await act(async () =>
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      ),
-    )
-    await settle()
-    expect(folderNamed('other')).toBeNull()
-    await send('On you go')
-    expect(row()).toBeNull()
-    await act(async () => saveKeepFolderRow(true))
-    await settle()
-    expect(row()).not.toBeNull()
-    expect(folderNamed('other')).toBeNull()
-  })
-
-  it('stays with the setting', async () => {
-    await open(oldChat)
-    expect(row()).toBeNull()
-    await act(async () => saveKeepFolderRow(true))
-    expect(row()).not.toBeNull()
-    expect(button()).toBeNull()
-  })
-
-  it('comes back when the folder is gone, and goes once one is picked', async () => {
+  // Prevents: a chat that only somebody's look at it puts into another folder,
+  // where the next message, also a schedule's or another agent's, would work.
+  it('opening a chat whose folder is gone leaves it there, and asks', async () => {
     mocks.activate = async (path) =>
       path === '/work/repo'
         ? { status: 'recovered', path: '/work/main' }
         : { status: 'valid', path }
     await open(oldChat)
-    expect(row()?.textContent).toContain(
-      'repo is gone. The chat works here now.',
-    )
+    expect(row()?.textContent).toContain('This folder is gone.')
+    expect(current.workingDir).toBe('/work/repo')
+    expect(picked).toEqual([])
     await run('folder')
     await act(async () => folderNamed('other')?.click())
     await settle()
-    expect(picked.at(-1)).toBe('/work/other')
+    expect(picked).toEqual(['/work/other'])
     expect(row()).toBeNull()
   })
 
-  // Prevents: a chat that goes on in another folder without a word.
-  it('says so when the folder is found gone by a message', async () => {
-    await open(oldChat, {
-      queueMessage: async () => {},
-      stream: async function* () {},
-    })
-    mocks.activate = async (path) =>
-      path === '/work/repo'
-        ? { status: 'recovered', path: '/work/main' }
-        : { status: 'valid', path }
-    await send('On you go')
-    expect(row()?.textContent).toContain(
-      'repo is gone. The chat works here now.',
-    )
-    await send('Fine')
+  // Prevents: the message that finds the folder gone, at work in another one.
+  it.each([
+    ['a default folder', '/work/main'],
+    ['no folder', null],
+  ])('sends nothing when a message finds it gone, with %s', async (_, path) => {
+    const stream = vi.fn(async function* () {})
+    await open(oldChat, { queueMessage: async () => {}, stream })
     expect(row()).toBeNull()
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path }
+        : { status: 'valid', path: dir }
+    await send('On you go')
+    expect(stream).not.toHaveBeenCalled()
+    expect(editor()?.textContent).toContain('On you go')
+    expect(row()?.textContent).toContain('This folder is gone.')
+    expect(current.workingDir).toBe('/work/repo')
+  })
+
+  it('a new chat still starts in the default folder when its own is gone', async () => {
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path: dir }
+    const stream = vi.fn(async function* (..._: unknown[]) {})
+    await open(newChat, { stream })
+    await send('Hello')
+    expect(stream).toHaveBeenCalledOnce()
+    expect(stream.mock.calls[0]?.[2]).toMatchObject({
+      workingDir: '/work/main',
+    })
+    expect(current.workingDir).toBe('/work/main')
+  })
+
+  // Prevents: a first message that is refused, because the chat became a started
+  // one while it was on its way and was checked as that.
+  it('also when the new chat has started before its folder is looked at', async () => {
+    const later = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms))
+    mocks.activate = async (dir) => {
+      await later(100)
+      return dir === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path: dir }
+    }
+    mocks.ctx = {
+      ...mocks.ctx,
+      ensureSession: async () => {
+        patch((c) => ({ ...c, draft: false, hydrated: true }))
+        await later(50)
+      },
+    }
+    const stream = vi.fn(async function* (..._: unknown[]) {})
+    await open(newChat, { stream })
+    await send('Hello')
+    expect(stream).toHaveBeenCalledOnce()
+    expect(stream.mock.calls[0]?.[2]).toMatchObject({
+      workingDir: '/work/main',
+    })
+    // It says where the chat went, until the next message.
+    expect(row()?.textContent).toContain('The chat works here now.')
+  })
+
+  // Prevents: a side chat that sends nothing and has no row to choose in.
+  it('a side chat goes on as it did', async () => {
+    side = { since: 0, empty: null }
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path: dir }
+    const stream = vi.fn(async function* () {})
+    // Its box takes no text from outside, so the text is there as its draft.
+    mocks.ctx = { ...mocks.ctx, getDraftText: () => 'Go on' }
+    await open(oldChat, { queueMessage: async () => {}, stream })
+    expect(editor()?.textContent).toBe('Go on')
+    await pressSend()
+    expect(stream).toHaveBeenCalledOnce()
+  })
+
+  it('asks for a chat that was moved before, when that folder is gone too', async () => {
+    mocks.activate = async () => ({ status: 'recovered', path: '/work/other' })
+    await open({
+      ...oldChat,
+      workingDir: '/work/main',
+      sessionMetadata: lostFolderPatch('s-1', {
+        dir: '/work/main',
+        message: 'repo is gone. The chat works here now.',
+        at: 1,
+      }),
+    })
+    expect(row()?.textContent).toContain('This folder is gone.')
+    expect(current.workingDir).toBe('/work/main')
+    expect(lostFolderOf(current)).toBeNull()
+  })
+
+  it('goes again when the folder is back', async () => {
+    mocks.activate = async () => ({ status: 'recovered', path: '/work/main' })
+    const stream = vi.fn(async function* () {})
+    await open(oldChat, { queueMessage: async () => {}, stream })
+    expect(row()?.textContent).toContain('This folder is gone.')
+    mocks.activate = async (path) => ({ status: 'valid', path })
+    await send('Go on')
+    expect(stream).toHaveBeenCalledOnce()
+    expect(row()).toBeNull()
+  })
+
+  // Prevents: a row that is back weeks later, although the chat went on there.
+  it('asks no more once the chat went on, from another device too', async () => {
+    const chat = {
+      ...oldChat,
+      workingDir: '/work/main',
+      sessionMetadata: lostFolderPatch('s-1', {
+        dir: '/work/main',
+        message: 'repo is gone. The chat works here now.',
+        at: 1,
+      }),
+    }
+    await open(chat)
+    expect(row()?.textContent).toContain('repo is gone.')
+    await act(async () =>
+      patch((c) => ({
+        ...c,
+        messages: [
+          ...c.messages,
+          { id: 'e2', role: 'user', content: 'Go on', createdAt: 2 },
+        ],
+      })),
+    )
+    expect(row()).toBeNull()
+    await act(async () =>
+      patch((c) => ({
+        ...c,
+        messages: [
+          ...c.messages,
+          { id: 'e3', role: 'assistant', content: 'Done', createdAt: 3 },
+        ],
+      })),
+    )
+    expect(lostFolderOf(current)).toBeNull()
+    // Settled, it says nothing about what happens to that folder later.
+    mocks.activate = async (dir) => ({ status: 'unavailable', path: dir })
+    await act(async () => patch((c) => ({ ...c, workingDir: undefined })))
+    await act(async () => patch((c) => ({ ...c, workingDir: '/work/main' })))
+    await settle()
+    expect(row()?.textContent).toContain("This folder can't be reached.")
+  })
+
+  // Prevents: no row at all, when the folder is checked before the chat is read.
+  it('asks too when the folder is found gone before the messages are there', async () => {
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path: dir }
+    await open({ ...oldChat, hydrated: false, messages: [] })
+    await act(async () =>
+      patch((c) => ({
+        ...c,
+        hydrated: true,
+        messages: [...oldChat.messages, ...c.messages],
+      })),
+    )
+    expect(row()?.textContent).toContain('This folder is gone.')
+  })
+
+  // Prevents: a chat left while its message goes out, and the question with it.
+  it('remembers it until the message that went on is answered', async () => {
+    await open(
+      {
+        ...oldChat,
+        workingDir: '/work/main',
+        sessionMetadata: lostFolderPatch('s-1', {
+          dir: '/work/main',
+          message: 'repo is gone. The chat works here now.',
+          at: 1,
+        }),
+      },
+      {
+        stream: async function* () {
+          await new Promise(() => {})
+        },
+      },
+    )
+    await send('Go on')
+    expect(row()).toBeNull()
+    expect(lostFolderOf(current)?.dir).toBe('/work/main')
+  })
+
+  it('a check that fails for a moment answers for nobody', async () => {
+    const lost = {
+      dir: '/work/main',
+      message: 'repo is gone. The chat works here now.',
+      at: 1,
+    }
+    mocks.activate = async (dir) => ({ status: 'unavailable', path: dir })
+    await open({
+      ...oldChat,
+      workingDir: '/work/main',
+      sessionMetadata: lostFolderPatch('s-1', lost),
+    })
+    expect(row()?.textContent).toContain('repo is gone.')
+    expect(lostFolderOf(current)).toEqual(lost)
   })
 
   it("comes back when the folder can't be reached", async () => {
@@ -409,29 +563,11 @@ describe('once the row is gone, with a Context pane', () => {
   const pane = () =>
     host.querySelector<HTMLElement>('aside[aria-label="Context pane"]')
   const closed = () => pane()?.hasAttribute('data-collapsed')
-  const picker = () =>
-    document.querySelector<HTMLElement>(
-      '[role="dialog"][aria-label="Choose a folder"]',
-    )
   const closePane = () =>
     localStorage.setItem(
       'iii:page-sidebar:v1:console:chat:aside',
       JSON.stringify({ collapsed: true }),
     )
-
-  // Prevents: a started chat that shows its folder nowhere.
-  it('has the folder button while the pane is closed', async () => {
-    closePane()
-    await open(oldChat)
-    // The new composer lists the two in its options, which name the folder.
-    if (button()) {
-      expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
-      // It may give way in a narrow composer: the pane has the folder.
-      expect(button()?.hasAttribute('data-folder-in-pane')).toBe(true)
-    }
-    await openPopup()
-    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
-  })
 
   // Prevents: a worktree that is made, and a chat that never moves there.
   it("never drops a worker's control that is at work", async () => {
@@ -445,60 +581,41 @@ describe('once the row is gone, with a Context pane', () => {
     await settle()
     // Under the side chat, out of sight.
     expect(pane()?.querySelector('.hidden [data-branch]')).not.toBeNull()
-    // The folder isn't in sight there.
-    expect(mocks.gone).not.toHaveBeenCalled()
-    await openPopup()
-    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
-  })
-
-  it("nor one behind the composer's button, once the pane opens", async () => {
-    closePane()
-    await open(oldChat)
-    await openPopup()
-    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
-    await run('folder')
-    await settle()
-    expect(closed()).toBe(false)
-    // Out of sight, wherever this composer had it.
-    const kept = [...host.ownerDocument.querySelectorAll('[data-branch]')]
-    expect(kept.filter((each) => !each.closest('[hidden], .hidden'))).toEqual([
-      pane()?.querySelector('[data-branch]'),
-    ])
     expect(mocks.gone).not.toHaveBeenCalled()
   })
 
-  it('has no folder button in the composer', async () => {
+  // The folder is chosen before the first message, and nowhere after it.
+  it.each([
+    ['a desktop', false],
+    ['a phone', true],
+  ])('%s offers no other folder', async (_, phone) => {
+    mocks.phone = phone
     await open(oldChat)
-    expect(pane()?.textContent).toContain('/work')
-    expect(button()).toBeNull()
+    expect(commands.find((c) => c.id === 'folder')).toBeUndefined()
+    if (phone) {
+      await act(async () =>
+        host
+          .querySelector<HTMLElement>(
+            '[aria-label="attach files, model and settings"]',
+          )
+          ?.click(),
+      )
+      await settle()
+    } else {
+      expect(pane()?.textContent).toContain('/work')
+      await openPopup()
+    }
+    // On a desktop the agent's own list is in the page too, closed.
+    const list = phone ? document.querySelector('[role="dialog"]') : popup()
+    expect(list?.textContent).toContain('Attach files')
+    expect(list?.textContent).not.toContain('Folder')
+    expect(list?.querySelector('[data-branch]')).toBeNull()
+    expect(folderNamed('other')).toBeNull()
   })
 
-  it('the palette opens the folder picker in the pane', async () => {
-    await open(oldChat)
-    await run('folder')
-    expect(picker()).not.toBeNull()
-    await act(async () => folderNamed('other')?.click())
-    await settle()
-    expect(picked).toEqual(['/work/other'])
-    // Asked once, opened once; asked again, it opens again.
-    expect(picker()).toBeNull()
-    await run('folder')
-    expect(picker()).not.toBeNull()
-  })
-
-  it('opens the pane first when it was closed, and its folded section', async () => {
+  it('goes to the branch in the pane, closed and folded before', async () => {
     closePane()
     toggleGroup('project')
-    await open(oldChat)
-    expect(closed()).toBe(true)
-    await run('folder')
-    await settle()
-    expect(closed()).toBe(false)
-    expect(picker()).not.toBeNull()
-  })
-
-  it('goes to the branch in the pane', async () => {
-    closePane()
     await open(oldChat)
     await run('branch')
     await settle()
@@ -513,20 +630,11 @@ describe('once the row is gone, with a Context pane', () => {
       .mockReturnValue(new DOMRect(0, 0, 430, 600))
     await open(oldChat)
     expect(pane()?.getAttribute('data-drawer')).toBe('closed')
-    await run('folder')
+    await run('branch')
     await settle()
     expect(pane()?.getAttribute('data-drawer')).toBe('open')
-    expect(picker()).not.toBeNull()
+    expect(document.activeElement?.hasAttribute('data-branch')).toBe(true)
     measured.mockRestore()
-  })
-
-  it('opens the drawer on a phone', async () => {
-    mocks.phone = true
-    await open(oldChat)
-    await run('folder')
-    await settle()
-    expect(document.querySelector('[data-side-panel-phone]')).not.toBeNull()
-    expect(folderNamed('other')).not.toBeNull()
   })
 
   it('a phone goes to the branch in its drawer', async () => {
@@ -561,108 +669,46 @@ describe('once the row is gone, with a Context pane', () => {
   })
 })
 
-it('a chat without a Context pane has the folder button', async () => {
-  if (mocks.ctx) mocks.ctx.conversationLoadErrors = { 's-1': 'timed out' }
-  await open({ ...newChat, draft: false })
+it('a chat started without a folder gets one in the pane, and keeps it', async () => {
+  await open({ ...oldChat, workingDir: undefined })
   expect(row()).toBeNull()
-  expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
-  // The classic composer's only way to it, so it stays at any width.
-  if (button())
-    expect(button()?.hasAttribute('data-folder-in-pane')).toBe(false)
-  await openPopup()
-  expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
+  const choose = () =>
+    [...host.querySelectorAll<HTMLElement>('button')].find(
+      (each) => each.textContent === 'Choose a folder',
+    )
+  await act(async () => choose()?.click())
+  await settle()
+  await act(async () => folderNamed('other')?.click())
+  await settle()
+  expect(picked).toEqual(['/work/other'])
+  expect(choose()).toBeUndefined()
+  expect(row()).toBeNull()
 })
 
-describe('once the row is gone, with the Project section hidden', () => {
-  beforeEach(() => setSectionHidden('project', true))
-
-  it('its folder list and its branch are behind one button', async () => {
-    await open(oldChat)
-    await openPopup()
-    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
-    await act(async () => folderEntry()?.click())
-    await settle()
-    await act(async () => folderNamed('other')?.click())
-    await settle()
-    expect(picked).toEqual(['/work/other'])
-  })
-
-  // Prevents: a second list, opened by the row that is out of sight.
-  it('the palette opens one list after the row has gone', async () => {
-    await open(newChat, {
-      queueMessage: async () => {},
-      stream: async function* () {},
-    })
-    await send('On you go')
-    expect(row()).toBeNull()
-    await run('folder')
-    expect(
-      document.querySelectorAll('button[title="/work/other"]'),
-    ).toHaveLength(1)
-    expect(popup()?.contains(folderNamed('other'))).toBe(true)
-  })
-
-  it('the palette opens them by name', async () => {
-    await open(oldChat)
-    await run('folder')
-    expect(popup()?.contains(document.activeElement)).toBe(true)
-    expect(document.activeElement?.tagName).toBe('INPUT')
-    await run('branch')
-    expect(document.activeElement?.hasAttribute('data-branch')).toBe(true)
-  })
-
-  it("can't be changed while the agent works, and says so", async () => {
-    await open({ ...oldChat, status: 'working' })
-    await openPopup()
-    expect(popup()?.textContent).toMatch(
-      /can't be changed while the agent works\./i,
-    )
-    await act(async () => folderEntry()?.click())
-    await settle()
-    expect(folderNamed('other')).toBeNull()
-    const change = commands.find((c) => c.id === 'folder')
-    expect(change?.enabled?.()).toBe(false)
-  })
-
-  it('a phone has both in its sheet', async () => {
-    mocks.phone = true
-    await open(oldChat)
-    expect(button()).toBeNull()
-    await act(async () =>
-      host
-        .querySelector<HTMLElement>(
-          '[aria-label="attach files, model and settings"]',
-        )
-        ?.click(),
-    )
-    await settle()
-    const sheet = document.querySelector('[role="dialog"]')
-    expect(sheet?.textContent).toContain('Working directory')
-    expect(sheet?.querySelector('[data-branch]')).not.toBeNull()
-    // Another page of it, or closed: a control that is making a worktree stays.
-    const press = async (what: string) => {
-      await act(async () =>
-        [...(sheet?.querySelectorAll('button') ?? [])]
-          .find((each) => each.textContent?.includes(what))
-          ?.click(),
-      )
-      await settle()
-    }
-    await press('Working directory')
-    expect(
-      sheet?.querySelector('[aria-label="Back to chat settings"]'),
-    ).not.toBeNull()
-    await press('Close')
-    expect(sheet?.closest('[hidden]')).not.toBeNull()
-    expect(mocks.gone).not.toHaveBeenCalled()
-  })
+it('with the Project section hidden, the palette has no branch to go to', async () => {
+  setSectionHidden('project', true)
+  await open(oldChat)
+  expect(commands.find((c) => c.id === 'branch')).toBeUndefined()
 })
 
-it('the palette opens the chat options, where the composer has them', async () => {
+// Without the voice worker the place at the end of the row is Send's alone.
+it.each([true, false])(
+  'has no microphone without the voice worker; "+" installs it if it is missing: %s',
+  async (missing) => {
+    if (mocks.ctx) mocks.ctx.voiceMissing = missing
+    await open(oldChat)
+    expect(host.querySelector('[aria-label="Dictate"]')).toBeNull()
+    expect(host.querySelector('[aria-label="send message"]')).not.toBeNull()
+    await openPopup()
+    // Still connecting, or without an answer, it is not missing.
+    expect(popup()?.textContent?.includes('DictateInstall Voice')).toBe(missing)
+  },
+)
+
+it('the palette opens the chat options', async () => {
   await open(oldChat)
   const command = commands.find((c) => c.id === 'options')
-  expect(command?.title).toBe(optionsButton() ? 'Chat options' : undefined)
-  if (!command) return
+  expect(command?.title).toBe('Chat options')
   await run('options')
   expect(popup()?.textContent).toContain('Agent')
 })
@@ -690,27 +736,12 @@ describe('a chat on a harness without agent profiles', () => {
   const chat: Conversation = { ...oldChat, harness: 'claude-code' }
   const command = () => commands.find((c) => c.id === 'options')
 
-  it('has no chat options when there is nothing to list', async () => {
+  it('has them too: files and commands are there in every chat', async () => {
     await open(chat)
-    expect(optionsButton()).toBeNull()
-    expect(command()).toBeUndefined()
-  })
-
-  it('has them for the memory, or for the folder without a pane', async () => {
-    const shown = () => {
-      expect(optionsButton() !== null).toBe(command() !== undefined)
-      return optionsButton() !== null
-    }
-    await open(oldChat)
-    // The classic composer never has them.
-    if (!shown()) return
-    if (mocks.ctx) mocks.ctx.memoryAvailable = true
-    await act(async () => patch(() => chat))
-    expect(shown()).toBe(true)
-    if (mocks.ctx) mocks.ctx.memoryAvailable = false
-    await act(async () => patch(() => ({ ...chat })))
-    expect(shown()).toBe(false)
-    await act(async () => setSectionHidden('project', true))
-    expect(shown()).toBe(true)
+    expect(optionsButton()).not.toBeNull()
+    expect(command()).toBeDefined()
+    await openPopup()
+    expect(popup()?.textContent).toContain('Attach files')
+    expect(popup()?.textContent).not.toContain('Agent')
   })
 })

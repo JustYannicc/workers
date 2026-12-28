@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { KeptWorkspace } from '@/components/workspace/kept-workspaces'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import { type Cite, citeAttachment, citeOf } from '@/lib/cites/cite'
 import { parseCiteBlock } from '@/lib/cites/message'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
@@ -89,8 +90,13 @@ beforeEach(() => {
       error: null,
     },
     getDraftText: () => draft.text,
-    setDraftText: (_id: string, text: string) => {
+    setDraftText: (_id: string, text: string, places?: DraftPlaces) => {
       draft.text = text
+      if (places)
+        draft.attachments = draft.attachments?.map((file) => ({
+          ...file,
+          offset: places.get(file.id),
+        }))
     },
     getDraftAttachments: () => draft.attachments,
     saveDraftNow: async () => true,
