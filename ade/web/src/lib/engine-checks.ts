@@ -15,6 +15,7 @@ import {
   computerStateLabel,
 } from './cloud'
 import { markComputerGone } from './cloud-gone'
+import { noteEngineId } from './engine-ids'
 import {
   checkEngine,
   cloudMessage,
@@ -174,6 +175,7 @@ async function look(choice: EngineChoice): Promise<EngineStatus> {
     choice.saved ?? HOME_ENGINE_ID,
     Math.max(1, until - Date.now()),
   )
+  if (result.ok) noteEngineId(choice.saved, result.engineId)
   return result.ok
     ? { phase: 'reachable' }
     : { phase: result.reason, message: result.message }

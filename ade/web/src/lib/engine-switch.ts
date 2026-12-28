@@ -23,6 +23,8 @@ import {
 } from './cloud'
 import { markComputerGone } from './cloud-gone'
 import { editedElsewhere } from './edit-engine'
+import { noteEngineId } from './engine-ids'
+import { provenEngineId } from './engine-proof'
 import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
 import {
   type EngineChoice,
@@ -41,6 +43,8 @@ import {
 } from './engines'
 
 export const ENGINE_CHECK_TIMEOUT_MS = 8_000
+/** An engine that answers is not kept waiting for its id longer than this. */
+export const ENGINE_ID_TIMEOUT_MS = 1_500
 /** How long "Connected" shows before the page reloads onto the engine. */
 export const ENGINE_SWITCH_SETTLE_MS = 450
 /**
@@ -53,7 +57,13 @@ export const ENGINE_RELOAD_STUCK_MS = 4_000
 const PROJECT_WORKERS = ['harness', 'ade', 'session-manager', 'llm-router']
 
 export type EngineCheck =
-  | { ok: true; namespace?: string; workers: number }
+  | {
+      ok: true
+      namespace?: string
+      workers: number
+      /** Its proven id, for "you have this one already" only. */
+      engineId?: string
+    }
   | {
       ok: false
       reason: 'insecure' | 'unreachable' | 'closed' | 'refused'
@@ -173,6 +183,7 @@ export async function checkEngine(
   // One limit for the whole check, the connection and the answer.
   let late = false
   let clock: ReturnType<typeof setTimeout> | undefined
+  let idClock: ReturnType<typeof setTimeout> | undefined
   const timer = new Promise<false>((resolve) => {
     clock = setTimeout(() => {
       late = true
@@ -231,13 +242,29 @@ export async function checkEngine(
     const workers = (listed as { workers?: unknown })?.workers
     const namespace =
       !home && target.namespace ? target.namespace : projectNamespace(listed)
+    const engineId = await Promise.race([
+      provenEngineId((function_id, payload) =>
+        sdk.call({
+          function_id,
+          payload,
+          timeoutMs: ENGINE_ID_TIMEOUT_MS,
+          namespace: 'default',
+        }),
+      ),
+      closing.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        idClock = setTimeout(() => resolve(undefined), ENGINE_ID_TIMEOUT_MS)
+      }),
+    ])
     return {
       ok: true,
       ...(namespace ? { namespace } : {}),
       workers: Array.isArray(workers) ? workers.length : 0,
+      ...(engineId ? { engineId } : {}),
     }
   } finally {
     clearTimeout(clock)
+    clearTimeout(idClock)
     off?.()
     void sdk.shutdown().catch(() => undefined)
   }
@@ -527,6 +554,7 @@ export async function switchEngine(
     fail(result.message)
     return
   }
+  noteEngineId(saved, result.engineId)
   /** The entry that was checked: the page loads this one or none. */
   let approved = saved
   if (saved) {

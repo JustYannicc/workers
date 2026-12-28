@@ -12,9 +12,11 @@ import {
 } from '@/components/ui/FormDialog'
 import { useMounted } from '@/hooks/use-mounted'
 import { alreadyListed, engineAt, splitToken } from '@/lib/edit-engine'
+import { engineWithId, noteEngineId } from '@/lib/engine-ids'
 import { checkEngine, switchEngine } from '@/lib/engine-switch'
 import {
   defaultEngineName,
+  type EngineChoice,
   engineChoice,
   loadSavedEngines,
   mixedContentError,
@@ -48,6 +50,8 @@ type Phase =
   | { kind: 'checking' }
   /** The check failed: say why, and offer to keep it for later. */
   | { kind: 'failed'; message: string }
+  /** It answers, and is one of the list under another address. */
+  | { kind: 'known'; as: EngineChoice; add: () => void }
 
 /**
  * Add an engine the way the iii app's "Add environment" does: an address,
@@ -92,7 +96,7 @@ export function AddEngineDialog({
   const edit = (patch: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...patch }))
     setError(null)
-    if (phase.kind === 'failed') setPhase({ kind: 'editing' })
+    if (phase.kind !== 'checking') setPhase({ kind: 'editing' })
   }
 
   /** The engine the form describes, or why it can't be one. */
@@ -133,16 +137,39 @@ export function AddEngineDialog({
       setPhase({ kind: 'failed', message: result.message })
       return
     }
-    const saved = result.namespace
+    const checked = result.namespace
       ? { ...engine, namespace: result.namespace }
       : engine
-    if (!upsertSavedEngine(saved)) {
-      setPhase({ kind: 'failed', message: NOT_SAVED })
+    const add = (saved: SavedEngine) => {
+      if (!upsertSavedEngine(saved)) {
+        setPhase({ kind: 'failed', message: NOT_SAVED })
+        return
+      }
+      noteEngineId(saved, result.engineId)
+      goTo(engineChoice(saved))
+    }
+    const as = engineWithId(result.engineId)
+    if (!as) {
+      add(checked)
       return
     }
+    // Whoever answers here may only pass on what that engine says. So the new
+    // one looks alike and still tells its address, and it gets nothing that
+    // opens the other.
+    const alike = {
+      ...checked,
+      ...(draft.name.trim() || (as.home && !as.renamed)
+        ? {}
+        : { name: `${as.name} (${new URL(checked.url).host})` }),
+      ...(as.saved?.icon ? { icon: as.saved.icon } : {}),
+    }
+    setPhase({ kind: 'known', as, add: () => add(alike) })
+  }
+
+  const goTo = (engine: EngineChoice) => {
     onOpenChange(false)
     onSwitch?.()
-    void switchEngine(engineChoice(saved))
+    void switchEngine(engine)
   }
 
   const keepForLater = () => {
@@ -332,16 +359,55 @@ export function AddEngineDialog({
               </div>
             ) : null}
           </div>
+          {source === 'address' && phase.kind === 'known' ? (
+            <div
+              ref={alertRef}
+              role="status"
+              data-add-engine-known
+              className="mx-5 mt-3 mb-5 flex flex-col gap-2.5 rounded-lg border bg-muted p-3 font-inter text-sm font-normal"
+            >
+              <p className="text-ink text-pretty">
+                {phase.as.home
+                  ? 'This address answers as the engine this ADE runs on.'
+                  : `This address answers as an engine you have: ${phase.as.name} (${phase.as.address})${phase.as.saved?.off ? ', switched off' : ''}.`}
+              </p>
+              <p className="text-muted-foreground text-pretty">
+                Only add it if you know this address.
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="self-start"
+                onClick={phase.add}
+              >
+                Add this address too
+              </Button>
+            </div>
+          ) : null}
           {/* Closing is the X at the top: the footer only holds the action. */}
           {source === 'address' ? (
             <DialogFooter className="m-0 shrink-0">
-              <Button type="submit" size="lg" disabled={checking}>
-                {checking
-                  ? 'Connecting'
-                  : phase.kind === 'failed'
-                    ? 'Try again'
-                    : 'Add and switch'}
-              </Button>
+              {phase.kind === 'known' && !phase.as.saved?.off ? (
+                <Button
+                  key="known"
+                  type="button"
+                  size="lg"
+                  onClick={() => goTo(phase.as)}
+                >
+                  {phase.as.home
+                    ? 'Switch to this ADE’s engine'
+                    : `Switch to ${phase.as.name}`}
+                </Button>
+              ) : (
+                <Button type="submit" size="lg" disabled={checking}>
+                  {checking
+                    ? 'Connecting'
+                    : phase.kind === 'failed'
+                      ? 'Try again'
+                      : 'Add and switch'}
+                </Button>
+              )}
             </DialogFooter>
           ) : null}
         </form>

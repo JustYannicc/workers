@@ -36,6 +36,8 @@ const ACTIVE_KEY = 'iii-engine-active'
 const TAB_ACTIVE_KEY = 'iii-engine-active-tab'
 /** Set right before a switch reloads the page: the next boot says where it is going. */
 const ARRIVING_KEY = 'iii-engine-arriving'
+/** Which engine each of them has proven to be: `engine-ids`. */
+export const ENGINE_IDS_KEY = 'iii-engine-ids'
 
 export interface SavedEngine {
   id: string
@@ -119,6 +121,7 @@ export const ENGINE_LIST_KEYS = [
   ACTIVE_KEY,
   TAB_ACTIVE_KEY,
   ARRIVING_KEY,
+  ENGINE_IDS_KEY,
 ] as const
 
 function read(storage: Storage | undefined, key: string): string | null {

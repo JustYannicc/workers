@@ -10,6 +10,7 @@ import {
   __setReloadForTests,
   cancelSwitch,
   checkEngine,
+  ENGINE_ID_TIMEOUT_MS,
   ENGINE_RELOAD_STUCK_MS,
   ENGINE_SWITCH_SETTLE_MS,
   finishSwitch,
@@ -37,6 +38,8 @@ type Behaviour = {
   error?: Error
   /** The call is never answered, as when its socket closes. */
   silent?: boolean
+  /** The same for the question about its id only. */
+  silentId?: boolean
 }
 
 const opened: Array<{ url: string; options: unknown; shutdown: () => void }> =
@@ -67,7 +70,10 @@ function fakeRegister(behaviour: Behaviour) {
           listener = undefined
         }
       },
-      call: vi.fn(async () => {
+      call: vi.fn(async ({ function_id }: { function_id: string }) => {
+        if (behaviour.silentId && function_id === 'engine::identity::prove') {
+          await new Promise(() => {})
+        }
         if (behaviour.error) throw behaviour.error
         if (behaviour.silent) await new Promise(() => {})
         return behaviour.list
@@ -115,6 +121,21 @@ describe('checking an engine', () => {
       }),
     ).toBeUndefined()
     expect(projectNamespace(null)).toBeUndefined()
+  })
+
+  it('does not wait for long for an id that never comes', async () => {
+    vi.useFakeTimers()
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({
+        socket: 'open',
+        list: { workers: [{ name: 'harness', namespace: 'default' }] },
+        silentId: true,
+      }),
+    })
+    const check = checkEngine(engine)
+    await vi.advanceTimersByTimeAsync(ENGINE_ID_TIMEOUT_MS)
+    expect(await check).toEqual({ ok: true, workers: 1 })
+    expect(opened[0].shutdown).toHaveBeenCalled()
   })
 
   it('answers with the namespace and closes its own connection', async () => {
