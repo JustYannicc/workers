@@ -29,15 +29,11 @@ import { isOnlyInTab } from '@/lib/unsent-chats'
 import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
-vi.mock('@/lib/attachments/store', async (original) => ({
-  ...(await original<typeof import('@/lib/attachments/store')>()),
-  // As the real one: an answer always, also when the store took nothing.
-  uploadAttachments: vi.fn(async () => ({
-    blocks: [],
-    uploaded: [],
-    failures: [],
-  })),
-}))
+vi.mock('@/lib/attachments/store', async (original) => {
+  const real = await original<typeof import('@/lib/attachments/store')>()
+  // The real one, watched: it stores through `putAttachment` below.
+  return { ...real, uploadAttachments: vi.fn(real.uploadAttachments) }
+})
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
@@ -1217,7 +1213,7 @@ describe('the new chat across a browser restart', () => {
 
   it('stores a file that is attached meanwhile, and only that one', async () => {
     const next = { id: 'next', name: 'next.txt', size: 1, type: 'text/plain' }
-    vi.mocked(uploadAttachments).mockResolvedValue({
+    vi.mocked(uploadAttachments).mockResolvedValueOnce({
       uploaded: [{ attachmentId: 'a_next' }],
       failures: [],
     } as never)
