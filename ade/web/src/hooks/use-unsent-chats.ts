@@ -36,6 +36,7 @@ import {
   keepChoices,
   keepWritten,
   loadUnsentChat,
+  setTheirsAside,
   subscribeUnsentChats,
   unsentChatIds,
   unsentChatOf,
@@ -148,8 +149,8 @@ export function useUnsentChats({
   const sending = useRef(new Set<string>())
   const reading = useRef(new Set<string>())
   const handing = useRef(new Set<string>())
-  /** Chats this tab itself sent the first message of. */
-  const sentHere = useRef(new Set<string>())
+  /** Chats this tab itself sent the first message of, with its words. */
+  const sentHere = useRef(new Map<string, string>())
   /** Chats with a session typed in here since another tab changed the record. */
   const typedOn = useRef(new Set<string>())
   /** Chats whose session's files were taken up here once. */
@@ -165,6 +166,9 @@ export function useUnsentChats({
   /** It has its session, or was deleted: nothing of it stays in the browser. */
   const letGo = useCallback(
     (id: string) => {
+      const sent = sentHere.current.get(id)
+      // What another window wrote there while it started is in no session.
+      if (sent !== undefined) setTheirsAside(id, sent)
       sending.current.delete(id)
       sentHere.current.delete(id)
       typedOn.current.delete(id)
@@ -364,7 +368,8 @@ export function useUnsentChats({
    */
   const handOver = useCallback(
     async (id: string) => {
-      const sent = sentHere.current.has(id)
+      const message = sentHere.current.get(id)
+      const sent = message !== undefined
       // Of a chat sent here, what stands here counts, whatever another window
       // wrote while it started.
       const own = sent || isHeard(id) || isOnlyInTab(id)
@@ -386,8 +391,13 @@ export function useUnsentChats({
             (file) => mine.find((a) => a.id === file.id) ?? file,
           )
       // Without the message that went out: a reload must not offer it again.
-      if (own && here)
+      if (own && here) {
+        if (sent)
+          setTheirsAside(id, draftWithPulledBack(text, [{ id, text: message }]))
         keepWritten(unsentChatOf({ ...here, draftAttachments: named }, text))
+        // The record says it from now on, also when this has to try again.
+        sentHere.current.delete(id)
+      }
       try {
         const { attachments, unread } = await withBytes(id, named)
         if (unread) throw new Error('the files could not be read')
@@ -624,7 +634,7 @@ export function useUnsentChats({
   /** The first send begins: the composer empties itself, not the person. */
   const beginSend = useCallback((id: string) => {
     sending.current.add(id)
-    sentHere.current.add(id)
+    sentHere.current.set(id, '')
   }, [])
 
   /** Its message is on the way (`beginChatStart`) and the composer empty: from
@@ -632,8 +642,13 @@ export function useUnsentChats({
   const keepStart = useCallback(
     (id: string) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
-      if (!conv || !startingMessage(id)) return
-      keepText(id, draftTextsRef.current.get(id) ?? '')
+      const message = startingMessage(id)
+      if (!conv || !message) return
+      sentHere.current.set(id, message.content)
+      // Said here also when nobody has typed: the record has more in it now.
+      const words = unsentText(conv, draftTextsRef.current.get(id))
+      draftTextsRef.current.set(id, words)
+      keepText(id, words)
       const draftAttachments =
         draftAttachmentsRef.current.get(id) ?? conv.draftAttachments
       void keepFiles({ ...conv, draftAttachments })

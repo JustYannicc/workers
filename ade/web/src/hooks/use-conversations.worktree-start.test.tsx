@@ -67,7 +67,10 @@ async function send(id: string) {
   api.setDraftText(id, 'Go')
   api.beginFirstSend?.(id)
   const begun = beginChatStart(id, go)
-  await act(async () => api.setDraftText(id, ''))
+  await act(async () => {
+    api.setDraftText(id, '')
+    api.keepFirstMessage?.(id)
+  })
   return begun
 }
 
@@ -293,6 +296,56 @@ it('sends its message while another window writes in the chat, and loses neither
   // Theirs is one chat of its own.
   await vi.waitFor(() => expect(kept()).toEqual(['something else']))
   expect(loadUnsentChat(id)).toBeNull()
+})
+
+it.each([
+  ['words of its own', 'something else', ['something else']],
+  // It only picked another model there, say.
+  ['nothing but the message', 'Go', []],
+])(
+  'keeps what another window has when nothing was typed here: %s',
+  async (_, theirs, left) => {
+    const { id } = api.conversations[0]
+    const begun = await send(id)
+    await elsewhere(id, theirs)
+    await act(async () => api.ensureSession(id, 'Go'))
+    begun?.end()
+    await vi.waitFor(() => expect(kept()).toEqual(left))
+    expect(loadUnsentChat(id)).toBeNull()
+    expect(vi.mocked(setSessionDraft)).not.toHaveBeenCalled()
+  },
+)
+
+it('does not set its own message aside when another window wrote it once more', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  await act(async () => api.setDraftText(id, 'and then'))
+  await elsewhere(id, 'Go\n\nand then ')
+  await act(async () => api.ensureSession(id, 'Go'))
+  begun?.end()
+  await vi.waitFor(() => expect(kept()).toEqual([]))
+  expect(api.getDraftText(id)).toBe('and then')
+})
+
+it('never makes a message sent past the composer a draft, also when the news comes first', async () => {
+  const { id } = api.conversations[0]
+  api.beginFirstSend?.(id)
+  const begun = beginChatStart(id, go)
+  await act(async () => api.keepFirstMessage?.(id))
+  expect(loadUnsentChat(id)?.text).toBe('Go')
+  const events = vi.mocked(subscribeSessionDirectory).mock.calls.at(-1)?.[1]
+  const answer = vi.mocked(ensureSession).getMockImplementation()
+  vi.mocked(ensureSession).mockImplementation(async (input) => {
+    await act(async () =>
+      events?.onCreated?.({ session_id: id, created_at: 1 } as never),
+    )
+    return answer?.(input) as never
+  })
+  await act(async () => api.ensureSession(id, 'Go'))
+  begun?.end()
+  await vi.waitFor(() => expect(loadUnsentChat(id)).toBeNull())
+  expect(api.getDraftText(id) ?? '').toBe('')
+  expect(vi.mocked(setSessionDraft)).not.toHaveBeenCalled()
 })
 
 it('goes on when another window discards the chat that starts here', async () => {
