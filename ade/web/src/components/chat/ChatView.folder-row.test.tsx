@@ -168,7 +168,8 @@ async function open(chat: Conversation, backend: Partial<ChatBackend> = {}) {
   await settle()
 }
 
-const row = () => host.querySelector('.composer-tray')
+/** On top of the box; under it in the new box's new chat. */
+const row = () => host.querySelector('.composer-tray, .composer-context-row')
 const notice = () => host.querySelector('[data-missing-folder]')
 const editor = () => host.querySelector<HTMLElement>('.composer-editor')
 const popup = () =>

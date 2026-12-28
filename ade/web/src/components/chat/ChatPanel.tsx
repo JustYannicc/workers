@@ -98,8 +98,6 @@ interface ChatPanelProps {
   panelSide?: PanelSide
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
-  /** The pane can be seen: not behind another tab. */
-  visible?: boolean
   /** The pane's command registrar; chat's keys and palette rows go through it. */
   commands?: PageCommandsApi
 }
@@ -147,7 +145,6 @@ export function ChatPanel({
   visible = true,
   panelSide = 'left',
   onRequestClose,
-  visible = true,
   commands,
 }: ChatPanelProps) {
   const {

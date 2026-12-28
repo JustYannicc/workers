@@ -62,6 +62,7 @@ import { usePhoneFold } from '../use-phone-fold'
 import { useRowFocus } from '../use-row-focus'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
+import { NewChatMachine } from './NewChatMachine'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
 import { tellCommands } from './skill-phrases'
@@ -208,7 +209,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       ? send.queueWhileStreaming
         ? 'Queue a message…'
         : 'Generating a response…'
-      : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
+      : chat.showSuggestions && !chat.agentExample
+        ? 'Ask anything. @ files, $ skills, / commands'
+        : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
   const fillEmptyBox = (text: string) => {
     if (state.hasContent) return
@@ -240,6 +243,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const hadTray = useRef(false)
   if (tray) hadTray.current = true
   const mountsTray = tray || (hadTray.current && folderShown)
+  const below = chat.showSuggestions
+  const stripAbove = tray && !below
   const folderPicker: FolderPickerProps = {
     value: folder.value,
     onChange: folder.onChange,
@@ -248,17 +253,18 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     worktrees: folder.worktrees,
     noProject: folder.noProject,
   }
-  const { request } = folder
+  const { request, openInHeadline } = folder
   const handledRequest = useRef(request)
   // The row's picker takes a request for the folder itself.
   useEffect(() => {
     if (!request || handledRequest.current === request) return
     handledRequest.current = request
-    if (tray && request.part === 'branch') {
+    if (below && request.part === 'folder') openInHeadline?.()
+    else if (tray && request.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [request, tray])
+  }, [request, tray, below, openInHeadline])
 
   const { menu } = options
   const quiet = useQuietControls(chat.sessionId)
@@ -387,6 +393,33 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         }
       />
     ) : null
+  const permissionControl = phone ? (
+    permissionButton
+  ) : permissions.note ? (
+    <Fold name="permission-note">
+      <PermissionNotePill note={permissions.note} />
+    </Fold>
+  ) : permissions.shown ? (
+    <Fold name="permissions" quiet={!below && !permissionsStandOut}>
+      <PermissionModePicker
+        value={permissions.mode}
+        onChange={permissions.onChange}
+        lockedReason={permissions.lockedReason}
+        onReadAgain={permissions.readAgain}
+        disabled={locked}
+        loading={permissions.loading}
+      />
+    </Fold>
+  ) : null
+  const folderProblem = folder.error ? (
+    <span
+      role="status"
+      title={folder.error}
+      className="min-w-0 truncate text-warn"
+    >
+      {folder.error}
+    </span>
+  ) : null
   const modelPicker = (
     <ComposerModelPicker
       {...models}
@@ -534,53 +567,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       data-composer-answering={answering || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
-      className="learn-iii-composer composer-shell relative"
+      className="learn-iii-composer composer-shell relative flex flex-col"
     >
-      {mountsTray || showsStash ? (
-        <div
-          ref={trayRef}
-          className={
-            tray || showsStash
-              ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
-              : 'hidden'
-          }
-        >
-          {mountsTray ? (
-            <div
-              className={
-                tray ? 'flex min-w-0 flex-1 items-center gap-0.5' : 'hidden'
-              }
-            >
-              <DirectoryPicker
-                {...folderPicker}
-                color={folder.color}
-                // Out of sight it takes no request, now or once it is back.
-                disabled={locked || folder.pending || !tray}
-                openRequest={
-                  request?.part === 'folder' ? request.seq : undefined
-                }
-                triggerAppearance="chip"
-                popoverAlign="start"
-                // Beside the stash there is less room: no fixed share then.
-                className={
-                  showsStash ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'
-                }
-              />
-              <div data-project-controls="" className="contents">
-                {workers.projectControls}
-              </div>
-              {tray && folder.error ? (
-                <span
-                  role="status"
-                  title={folder.error}
-                  className="min-w-0 truncate text-warn"
-                >
-                  {folder.error}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-          {showsStash ? <StashBadge stash={stash} /> : null}
+      {showsStash && !stripAbove ? (
+        <div className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint">
+          <StashBadge stash={stash} />
         </div>
       ) : null}
       <div className="relative">
@@ -711,26 +702,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               ) : null}
               {phone ? null : <span aria-hidden className="min-w-0 flex-1" />}
               {oneRow ? null : modelPicker}
-              {phone ? (
-                folded && !permissionsStandOut ? null : (
-                  permissionButton
-                )
-              ) : permissions.note ? (
-                <Fold name="permission-note">
-                  <PermissionNotePill note={permissions.note} />
-                </Fold>
-              ) : permissions.shown ? (
-                <Fold name="permissions" quiet={!permissionsStandOut}>
-                  <PermissionModePicker
-                    value={permissions.mode}
-                    onChange={permissions.onChange}
-                    lockedReason={permissions.lockedReason}
-                    onReadAgain={permissions.readAgain}
-                    disabled={locked}
-                    loading={permissions.loading}
-                  />
-                </Fold>
-              ) : null}
+              {below || (folded && !permissionsStandOut)
+                ? null
+                : permissionControl}
               {phone && !oneRow ? (
                 <span aria-hidden className="min-w-0 flex-1" />
               ) : null}
@@ -745,6 +719,64 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           </div>
         </div>
       </div>
+      {/* Where the chat will work. In a new chat it is one quiet row under the
+          box, T3 Code's (`ComposerSurface.ContextStrip`), and the headline has
+          the folder; else a strip on top of the box (`order` in the
+          stylesheet). One element in one place for both, and out of sight once
+          the chat has started: a worker's control in it that is built anew
+          loses the worktree it is making. */}
+      {below || mountsTray ? (
+        <div
+          ref={trayRef}
+          data-new-chat-row={below || undefined}
+          className={
+            below
+              ? 'composer-context-row'
+              : tray
+                ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
+                : 'hidden'
+          }
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-0.5">
+            {below ? <NewChatMachine /> : null}
+            <div className={below ? 'hidden' : 'contents'}>
+              {mountsTray ? (
+                <DirectoryPicker
+                  {...folderPicker}
+                  color={folder.color}
+                  // Out of sight it takes no request, now or once it is back.
+                  disabled={locked || folder.pending || !stripAbove}
+                  openRequest={
+                    request?.part === 'folder' ? request.seq : undefined
+                  }
+                  triggerAppearance="chip"
+                  popoverAlign="start"
+                  // Beside the stash there is less room: no fixed share then.
+                  className={
+                    showsStash ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'
+                  }
+                />
+              ) : null}
+            </div>
+            {below ? folderProblem : null}
+            <div
+              data-project-controls=""
+              className={
+                below ? 'flex min-w-0 items-center gap-0.5' : 'contents'
+              }
+            >
+              {mountsTray ? workers.projectControls : null}
+            </div>
+            {below && permissionControl ? (
+              <div data-new-chat-permissions="" className="flex shrink-0">
+                {permissionControl}
+              </div>
+            ) : null}
+            {stripAbove ? folderProblem : null}
+          </div>
+          {showsStash && stripAbove ? <StashBadge stash={stash} /> : null}
+        </div>
+      ) : null}
       {chat.showSuggestions && !state.blocked && !send.streaming ? (
         chat.renderSuggestions ? (
           chat.renderSuggestions({

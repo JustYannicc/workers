@@ -98,6 +98,8 @@ export interface ComposerChatHost {
   compact?: boolean
   /** Offer starter prompts under an empty composer. */
   showSuggestions: boolean
+  /** `idlePlaceholder` is the chosen agent's own example. */
+  agentExample?: boolean
   /** What stands under the box instead of the first steps. */
   renderSuggestions?: (box: {
     /** Something is written or attached: they keep their place, out of reach. */
@@ -201,6 +203,8 @@ export interface ComposerFilesHost {
     row: boolean
     /** An ask from the palette to change the folder or the branch here. */
     request?: FolderRequest
+    /** Open the picker in a new chat's headline, where its folder stands. */
+    openInHeadline?: () => void
     onChange: (next: string) => void
   }
 }

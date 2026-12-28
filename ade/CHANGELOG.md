@@ -147,6 +147,10 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A new chat's message box has one quiet row under it** (rich text composer), as in T3 Code: the
+  machine when there are several, the branch, and the permissions. The folder's strip above the box
+  is gone there, since the headline names the project, and the permissions are back in the box with
+  the first message. The empty box says what it takes: "Ask anything. @ files, $ skills, / commands".
 - **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
   logo, the headline and the line under it. The project's name opens the project picker, on a phone
   too, and "or start without a project" stands under it. The composer starts a little over the

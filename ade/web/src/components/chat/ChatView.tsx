@@ -57,8 +57,8 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
-import { useNextPrompt } from '@/hooks/use-next-prompt'
 import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
+import { useNextPrompt } from '@/hooks/use-next-prompt'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
@@ -5299,6 +5299,11 @@ export function ChatView({
   // Behind the message box's "+", in every chat but a side chat.
   const offersOptions = !side && !readOnly
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
+  const [headlineRequest, setHeadlineRequest] = useState(0)
+  const openInHeadline = useCallback(
+    () => setHeadlineRequest((seq) => seq + 1),
+    [],
+  )
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
       if (folderRow) {
@@ -5899,6 +5904,9 @@ export function ChatView({
           conversation.agentProfile,
           conversation.messages.length > 0,
         ),
+      agentExample:
+        conversation.agentProfile?.composerPlaceholder !== undefined &&
+        conversation.agentProfile.id !== DEFAULT_AGENT_ID,
       suggestion,
       inputLabel: side?.placeholder,
       autoFocus:
@@ -6003,6 +6011,7 @@ export function ChatView({
         error: folderError,
         row: folderRow,
         request: folderRequest,
+        openInHeadline,
         onChange: handleWorkingDirChange,
       },
     },
@@ -6512,6 +6521,7 @@ export function ChatView({
                           defaultWorkingDir={defaultWorkingDir}
                           worktreePicker={worktreePicker}
                           workingDirNoProject={workingDirNoProject}
+                          workingDirOpenRequest={headlineRequest}
                           workingDirPending={draftFolderPending}
                           welcome={
                             !readOnly && freshChat && !transcriptLoadFailed

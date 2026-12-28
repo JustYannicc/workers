@@ -1,12 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type {
-  Attachment,
-  ChatNeed,
-  ModelId,
-  ObserverWaiting,
-} from '@/types/chat'
+import type { Attachment, ModelId, ObserverWaiting } from '@/types/chat'
 import type { AskBackend } from './ask-questions'
 import type { HarnessImageBlock } from './harness-send'
 import type { NeedsYou } from './needs-you'

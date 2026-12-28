@@ -716,7 +716,7 @@ export function DirectoryPicker({
       )}
     >
       {!embedded ? (
-        <Tooltip disabled={triggerAppearance !== 'chip'}>
+        <Tooltip disabled={triggerAppearance === 'default'}>
           <TooltipTrigger
             render={
               <Pressable
@@ -732,9 +732,9 @@ export function DirectoryPicker({
                 aria-haspopup="dialog"
                 aria-expanded={open}
                 title={
-                  triggerAppearance === 'chip'
-                    ? undefined
-                    : (value ?? 'choose a working directory')
+                  triggerAppearance === 'default'
+                    ? (value ?? 'choose a working directory')
+                    : undefined
                 }
                 onClick={() => (open ? setOpen(false) : openPanel())}
                 className={cn(
@@ -773,7 +773,10 @@ export function DirectoryPicker({
               </Pressable>
             }
           />
-          <TooltipContent side="bottom" align="start">
+          <TooltipContent
+            side={triggerAppearance === 'inline' ? 'top' : 'bottom'}
+            align={triggerAppearance === 'inline' ? 'center' : 'start'}
+          >
             {value ? `Folder · ${value}` : 'Choose a folder'}
           </TooltipContent>
         </Tooltip>

@@ -3,7 +3,9 @@ import type { Composer } from '../../../Composer'
 import type { ComposerHost } from '../../host'
 import { RichComposer } from '../RichComposer'
 
-type Props = ComponentProps<typeof Composer> & Pick<ComposerHost, 'sent'>
+type Props = ComponentProps<typeof Composer> &
+  Pick<ComposerHost, 'sent'> &
+  Pick<ComposerHost['files']['folder'], 'openInHeadline'>
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
@@ -26,6 +28,7 @@ export function RichComposerFromProps({
       autoFocus: props.autoFocus ?? false,
       compact: props.compact,
       showSuggestions: props.showSuggestions ?? false,
+      renderSuggestions: props.renderSuggestions,
       header: props.header,
     },
     draft: {
@@ -75,6 +78,7 @@ export function RichComposerFromProps({
         error: props.workingDirError,
         row: props.folderRow ?? true,
         request: props.folderRequest,
+        openInHeadline: props.openInHeadline,
         onChange: props.onWorkingDirChange ?? nothing,
       },
     },

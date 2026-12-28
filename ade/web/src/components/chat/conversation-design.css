@@ -835,6 +835,59 @@
   container-type: inline-size;
 }
 
+/* In the page the strip comes after the box, where a new chat has its row:
+   both are one element, so that a worker's control in it is never built anew.
+   Before or after a new chat it is drawn on top of the box. */
+.composer-shell[data-composer="rich"] > .composer-tray {
+  order: -1;
+}
+
+/* A new chat's quiet row under the box: where it runs, the branch and, at the
+   end, the permissions. T3 Code's `ComposerSurface.ContextStrip`. */
+.composer-shell .composer-context-row {
+  display: flex;
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: 0.5rem 0.5rem 0;
+  color: var(--color-ink-faint);
+  container-type: inline-size;
+}
+
+/* With the machine named, the branch goes to the end too. */
+.composer-context-row:has([data-new-chat-machine]) [data-project-controls],
+.composer-context-row:not(:has([data-new-chat-machine]))
+  [data-new-chat-permissions] {
+  margin-inline-start: auto;
+}
+
+@media (pointer: fine) {
+  .composer-context-row
+    :is(
+      [data-slot="composer-pill"],
+      [data-slot="select-trigger"],
+      .shui-bp-chip
+    ) {
+    height: 1.75rem;
+    font-size: 0.8125rem;
+    font-weight: 400;
+    color: inherit;
+  }
+
+  .composer-context-row
+    :is(
+      [data-slot="composer-pill"],
+      [data-slot="select-trigger"],
+      .shui-bp-chip
+    ):is(:hover, [data-popup-open]) {
+    color: var(--color-ink);
+  }
+}
+
+/* The words say it is a choice, as in T3 Code: no arrow behind each. */
+.composer-context-row :is([data-slot="select-chevron"], .shui-bp-caret) {
+  display: none;
+}
+
 /* The queued messages: one more layer on top of the stack, inset further
    than the folder tray and tucked under it the same way (under the card
    when there is no tray, as on a phone). */
