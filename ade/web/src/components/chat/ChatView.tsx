@@ -1037,7 +1037,7 @@ export function ChatView({
       if (!workingDirEnabled || ref.path.endsWith('/')) return
       setFileOpenError(null)
       try {
-        openChatFile(ref, workingDirRef.current, {
+        openChatFile({ ...ref, inFolder: true }, workingDirRef.current, {
           chatId: conversation.id,
           workingDir: workingDirRef.current,
           opener: document.activeElement,
