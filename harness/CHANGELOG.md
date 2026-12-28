@@ -9,6 +9,12 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **The session's status says which failure a turn ended on.** The write of
+  `error` carries `failure { code, resets_at_ms? }` beside the words, for iii's
+  turns and for those another harness reports a code for, so a chat list can
+  tell a used-up usage limit
+  (`llm.usage_limit`) from any other failure. Needs a session-manager that keeps
+  it (`status_failure`); an older one ignores the field.
 - **A chat at its usage limit carries on by itself.** With the new Chat setting
   `limits.carry_on` (`harness::chat-settings`, off by default), a chat whose
   answer hit its provider's usage limit waits until the limit is back and then

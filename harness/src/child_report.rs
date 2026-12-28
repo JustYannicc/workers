@@ -689,15 +689,22 @@ pub(crate) async fn waited_after(deps: &Deps, session_id: &str) -> Option<ChildT
 
 /// The failure of the session's `last` turn is its end after all.
 pub(crate) async fn say_over(deps: &Deps, last: &ChildTurn) {
-    let (session_id, status, reason, was_last) = match last {
+    let (session_id, status, reason, failure, was_last) = match last {
         ChildTurn::Iii(turn) => (
             &turn.session_id,
             turn.status,
             &turn.result_error,
+            &turn.failure,
             // Else it observes something too, whose end is told by itself.
             turn.exchange_finished,
         ),
-        ChildTurn::Foreign(turn) => (&turn.session_id, turn.status, &turn.reason, true),
+        ChildTurn::Foreign(turn) => (
+            &turn.session_id,
+            turn.status,
+            &turn.reason,
+            &turn.failure,
+            true,
+        ),
     };
     if status != TurnStatus::Failed || !was_last {
         return;
@@ -705,11 +712,11 @@ pub(crate) async fn say_over(deps: &Deps, last: &ChildTurn) {
     // Agents can't observe a turn's end: they follow the session's status, from
     // `working` to `error`, and it says `error` since the turn failed.
     let session = deps.session().await;
-    for (status, reason) in [
-        ("working", Some("no longer waits for its usage limit")),
-        ("error", reason.as_deref()),
+    for (status, reason, failure) in [
+        ("working", Some("no longer waits for its usage limit"), None),
+        ("error", reason.as_deref(), failure.as_ref()),
     ] {
-        crate::session_status::write(&session, session_id, status, reason).await;
+        crate::session_status::write(&session, session_id, status, reason, failure).await;
     }
     // As at the turn's own end: an unreadable count is not "none".
     let asks = crate::ask_store::open_count(deps, session_id).await;
