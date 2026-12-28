@@ -62,6 +62,7 @@ import { usePhoneFold } from '../use-phone-fold'
 import { useRowFocus } from '../use-row-focus'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
+import { tellDraftLoaded } from './draft'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
 import { tellCommands } from './skill-phrases'
@@ -213,6 +214,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { suggestion } = chat
   const acceptSuggestion = (text: string) => {
     editorRef.current?.insertText(text)
+    const written = editorRef.current?.editor()
+    // Nobody typed it, so a `#12` in it opens no menu.
+    if (written) tellDraftLoaded(written)
     editorRef.current?.focus()
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)

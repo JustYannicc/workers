@@ -179,8 +179,8 @@
   it go on. The turns it starts are marked "Goal · turn 2 of 25" in the chat, not as your messages.
   It needs a harness worker with `capabilities.goal` and the `writing` worker; with an older harness
   the menu says so. Claude Code and other agents keep their own `/goal`.
-- **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
-  stays open as long as a found name contains it, and in ordinary prose Enter sends.
+- **The rich text composer's `@` menu finds names with spaces:** `@Fix login` stays open
+  as long as a found name contains it, and in ordinary prose Enter sends.
 - **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
   list, the same order, workers' commands, `/side` and `/model` included.
 - **A menu row that is cut off shows in full** on a card beside the rich text composer's menus, for

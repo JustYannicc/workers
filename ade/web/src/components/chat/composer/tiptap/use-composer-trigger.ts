@@ -34,6 +34,10 @@ export function useComposerTrigger(
   const dismissed = useRef<number[]>([])
   // A draft that was put in whole asks for nothing until it is edited.
   const untouched = useRef<EditorState['doc'] | null>(null)
+  // Also the one the editor opened with, such as an unsent message.
+  useEffect(() => {
+    untouched.current = editor?.state.doc ?? null
+  }, [editor])
   useEffect(() => {
     if (!editor) return
     // The `@` search in which an input method's open word began.

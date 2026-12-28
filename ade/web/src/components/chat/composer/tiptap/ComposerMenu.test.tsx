@@ -521,7 +521,7 @@ const kanban: MentionProvider = {
   getFunctionId: 'kanban::mention::get',
 }
 
-// `lib/mentions/at-trigger` has the rule; `MentionsPlugin.test` tests it.
+// `lib/mentions/at-trigger` has the rule.
 describe('names with spaces behind @', () => {
   const own = getMentionRuntime()
   const search = vi.fn<MentionRuntime['search']>()
@@ -742,6 +742,21 @@ it('drops the text of a skill when a letter comes with it', async () => {
   expect(words()).toBe(':revx')
 })
 
+// Prevents: a text that never comes because somebody looked at another window.
+it('puts the text of a skill in while the box has no caret', async () => {
+  const { answer, land } = late({ id: 'review', body: 'Read the diff' })
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open('Now :rev')
+  await press('Enter')
+  await act(async () => editor().view.dom.blur())
+  await settle()
+  await land()
+  await settle()
+  expect(words()).toContain('Now Read the diff')
+  expect(words()).not.toContain(':rev')
+  expect(editor().isFocused).toBe(false)
+})
+
 it('does not revive a reading that was called off', async () => {
   const { answer, land } = late({ id: 'review', body: 'Read the diff.' })
   answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
@@ -797,6 +812,45 @@ it('takes Enter for the whole number only', async () => {
   expect(onSubmit.mock.lastCall?.[0].text).toBe('fixes #12')
   await type('see #120')
   expect(highlighted()).toBe('#120')
+})
+
+// Prevents: an unsent message that changes when somebody comes back to send it.
+it('opens nothing on a draft the box opened with, until it is edited', async () => {
+  const search = pulls(pull(120, 'Fix the login'))
+  await render(undefined, undefined, {
+    searchPullRequests: search,
+    initialText: 'fixes #120',
+  })
+  await act(async () => editor().commands.focus('end'))
+  await settle()
+  expect(rows()).toEqual([])
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('fixes #120')
+  await type('see #120')
+  expect(rows()).toEqual(['#120'])
+})
+
+it('opens nothing on a suggestion that was accepted', async () => {
+  const search = pulls(pull(120, 'Fix the login'))
+  await render(undefined, undefined, {
+    searchPullRequests: search,
+    suggestion: { text: 'Merge #120', dismiss: vi.fn() },
+  })
+  await act(async () => editor().view.focus())
+  await press('Tab')
+  expect(words()).toContain('Merge #120')
+  expect(rows()).toEqual([])
+})
+
+it('takes the first row with Tab, also one that is only close', async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('template-picker'),
+  }
+  await open('/tmp', 'acp-rich-tab')
+  expect(highlighted()).toBeUndefined()
+  await press('Tab')
+  expect(words()).toBe('/template-picker ')
 })
 
 it('looks up a number that is not among the open ones', async () => {
