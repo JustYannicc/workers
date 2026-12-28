@@ -33,13 +33,9 @@
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
   chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
   leads to the setting that decides, the project's or the general one, or to the workers page.
-- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
-  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
-  the composer, and the folder row asks for another one. A new chat still starts in the default
-  folder when the one it was given is gone.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
-  was refused, and when the folder is gone or can't be reached. A chat keeps the folder it was
+  was refused, and when the folder can't be reached. A chat keeps the folder it was
   started in; one that was started without gets a folder once, in the Context pane. The pane says
   which it is, under Project, and has the branch; "Change branch" in the palette leads there.
 - **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
@@ -148,6 +144,12 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
 - **A reply shows the reply.** The agent and model head a reply only where either changes, no longer
   a first one the composer already speaks for, and by name ("Codex", "GPT-6.0 Astra") instead of by id. Under a reply are copy and the time, on hover or keyboard focus and always on a
   touch screen. How long the turn worked stands on the line
