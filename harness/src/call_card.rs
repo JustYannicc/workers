@@ -137,6 +137,7 @@ pub async fn open(deps: &Deps, asked: CallCard<'_>) -> Result<(), HarnessError> 
                     .unwrap_or_default()
                     .to_string(),
             }),
+            preview: None,
             recommended: false,
         })
         .collect();
@@ -155,6 +156,8 @@ pub async fn open(deps: &Deps, asked: CallCard<'_>) -> Result<(), HarnessError> 
         },
         expires_in_min: None,
         on_expiry: Default::default(),
+        keep_working: false,
+        takes_files: false,
     };
     let card = CardObjects {
         permission: Some(card),
