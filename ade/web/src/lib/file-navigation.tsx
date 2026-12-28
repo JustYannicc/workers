@@ -11,7 +11,11 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { MOBILE_LAYOUT_QUERY } from '@/hooks/use-media-query'
 import type { Message } from '@/types/chat'
 import type { PanelOpenRequest } from '@/types/injectable-ui'
-import { type DownloadOptions, downloadFile, readFileBlob } from './download-file'
+import {
+  type DownloadOptions,
+  downloadFile,
+  readFileBlob,
+} from './download-file'
 import { loadFileLinkTarget } from './file-link-target'
 import type { FileMentionRef } from './file-mention-token'
 import {
