@@ -79,6 +79,11 @@
 
 ### Fixed
 
+- **A German dictation is cleaned up.** The comparison with what was said knew
+  Portuguese, English and Spanish words, so most good German replies were refused
+  ("ähm schick das an Anna nein an Paul" stayed as it was), and some bad ones got
+  through: "fünfzig" for "fünfzehn", "einen" for "keinen". It now knows German
+  fillers, corrections, denials, numbers, times and days.
 - **A yes can be given to a server with a long address.** The refusal of a call with
   `agreed` could name the service "agreed" in the place of its id.
 - **A dictation no longer makes a caller without a name wait 5 seconds** at its
