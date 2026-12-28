@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
+  above the words. The same after a reload and in a fork.
+- **Pictures reach the model where your sentence names them.** Each picture now goes right where its
+  chip stands, and two files of one name are told apart: the second `image.png` is `image-2.png`.
+  Before, the pictures went after the text in the order you added them: paste one, put another in
+  front of it, and the model took each for the other.
 - **The message box has four things in its row instead of up to twelve.** "+", the model,
   the permissions, and at the end the microphone or Send. What this chat has changed stands there by
   its name ("Memory: work", an agent other than the default, "Full"); at its default it is behind

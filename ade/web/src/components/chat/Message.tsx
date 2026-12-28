@@ -27,6 +27,8 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { markChips } from '@/lib/attachments/chip-marks'
+import { isOffset } from '@/lib/attachments/placement'
 import {
   isSummaryPrompt,
   SideChatMarksContext,
@@ -37,7 +39,7 @@ import {
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
-import { Markdown } from '@/lib/markdown'
+import { chipsDrawnIn, Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { canShareText } from '@/lib/share-text'
@@ -57,7 +59,12 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, ShareReplyButton } from './CopyMessageButton'
-import { CiteCard, MessageCitesContext, wordsWithCites } from './cites/CiteCard'
+import {
+  CiteCard,
+  MessageCitesContext,
+  placeAmongCites,
+  wordsWithCites,
+} from './cites/CiteCard'
 import { FoldedText } from './FoldedText'
 import { FreshSessionDivider } from './FreshSession'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
@@ -66,6 +73,7 @@ import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { providerName } from './model-picker-presentation'
+import { PlacedChipsContext } from './PlacedChips'
 import {
   ReplyHarnessContext,
   replyAgentLabel,
@@ -616,32 +624,54 @@ function UserMessage({
   message: UserMessageType
   sessionId?: string
 }) {
-  const attachments = message.attachments ?? []
   /* A skill invocation already renders as a command pill inside the prose
      (the markdown turns `/skill:<id>` into one wherever it sits), so its
  expansion chip would only repeat the same name one row below the
  bubble. A chip whose command is not in the text (shouldn't happen)
  keeps the strip as a fallback. */
-  const inline = new Set(
-    parseSlashInvocations(message.content).map(invocationCommand),
-  )
-  const chips = attachments.filter(
-    (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
-  )
-  // A quote stands in the words, everything else above them.
+  const chips = useMemo(() => {
+    const inline = new Set(
+      parseSlashInvocations(message.content).map(invocationCommand),
+    )
+    return (message.attachments ?? []).filter(
+      (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
+    )
+  }, [message.content, message.attachments])
+  // A quote is a card in the words, every other file a chip.
   const [apart, setApart] = useState<ReadonlySet<string>>(NO_CITES_APART)
   const { text: content, cites } = useMemo(
     () => wordsWithCites(message.content, message.attachments ?? [], apart),
     [message.content, message.attachments, apart],
   )
-  const files = chips.filter((a) => !cites.has(a.id))
+  const files = useMemo(
+    () => chips.filter((a) => !cites.has(a.id)),
+    [chips, cites],
+  )
   // In a side chat, a question asked about a quote opens with that quote.
   const sideQuotes = useContext(SideChatQuotesContext)
   const sideReplies = useContext(SideChatRepliesContext)
   const quoted = sideQuotes
     ? splitQuotedMessage(content, sideQuotes.quotes)
     : null
-  const text = quoted ? quoted.rest : content
+  const said = quoted ? quoted.rest : content
+  const quote = content.length - said.length
+  // A chip whose place in the words is known stands there.
+  const text = useMemo(() => {
+    // Without words of their own the files stand above, beside a quote too.
+    if (files.length === 0 || !said.trim() || !message.content.trim()) {
+      return said
+    }
+    const all = message.attachments ?? []
+    const place = placeAmongCites(message.content, all, content)
+    return markChips(
+      said,
+      files.flatMap((file, index) => {
+        if (!isOffset(file.offset) || file.trailing) return []
+        const at = place(file.offset, all.indexOf(file))
+        return [{ index, offset: Math.max(0, at - quote) }]
+      }),
+    )
+  }, [said, quote, files, content, message.content, message.attachments])
   // Blocks a worker wrote into the message (a workflow node's input) are
   // nobody's words: the bubble keeps the prose, its renderer draws each one.
   const blockRenderers = useExtMessageBlockRenderers()
@@ -650,6 +680,14 @@ function UserMessage({
     [text, blockRenderers],
   )
   const replyHarness = useContext(ReplyHarnessContext)
+  // Any other stands above them, also one the words had no room for.
+  const inWords = useMemo(() => chipsDrawnIn(prose), [prose])
+  const above = files.filter((_, index) => !inWords.has(index))
+  const pendingIds = message.upload?.pendingIds
+  const placedChips = useMemo(
+    () => ({ chips: files, sessionId, pendingIds }),
+    [files, sessionId, pendingIds],
+  )
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
   // Markdown draws no card in code or a link: that quote goes under the words.
@@ -713,14 +751,15 @@ function UserMessage({
               ref={bubbleRef}
               className="chat-user-bubble chat-prose break-words"
             >
-              {/* What the person attached rides in their message, above
-                  its words, not on a line of its own under the bubble. */}
-              {files.length > 0 ? (
+              {/* What the person attached rides in their message, at its
+                  place in the words or above them, not on a line of its own
+                  under the bubble. */}
+              {above.length > 0 ? (
                 <div
                   data-user-attachments=""
                   className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
                 >
-                  {files.map((a) => (
+                  {above.map((a) => (
                     <AttachmentChip
                       key={a.id}
                       attachment={a}
@@ -734,7 +773,9 @@ function UserMessage({
               {prose.trim() ? (
                 <FoldedText>
                   <MessageCitesContext.Provider value={cites}>
-                    <Markdown>{prose}</Markdown>
+                    <PlacedChipsContext.Provider value={placedChips}>
+                      <Markdown>{prose}</Markdown>
+                    </PlacedChipsContext.Provider>
                   </MessageCitesContext.Provider>
                 </FoldedText>
               ) : null}

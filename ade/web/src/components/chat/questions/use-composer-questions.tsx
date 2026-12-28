@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { useStableCallback } from '@/hooks/use-stable-callback'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import { withOwnNames } from '@/lib/attachments/names'
 import type { AskQuestion } from '@/lib/backend/ask-questions'
 import type { ChatBackend } from '@/lib/backend/types'
 import { offerAnswers } from '@/lib/question-hosts'
@@ -462,7 +463,10 @@ export function useComposerQuestions(
             if (!isClosed(key) && entry.takesFiles) {
               const { files = [] } = readDraft(key).answers[index] ?? {}
               if (late.length === 0) return
-              changeFiles(sessionId, key, index, [...files, ...late])
+              changeFiles(sessionId, key, index, [
+                ...files,
+                ...withOwnNames(late, files),
+              ])
               // A box with this answer, here or in another view of the chat,
               // would say that it holds the others alone.
               const draft = readDraft(key)

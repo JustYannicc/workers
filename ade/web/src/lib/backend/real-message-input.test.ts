@@ -29,6 +29,25 @@ describe('buildMessageInput', () => {
     ])
   })
 
+  // Prevents: a file at the end of such a message that stands above it after a
+  // reload, because nothing says it was put there.
+  it('leaves what a file says behind the sentence, also after a skill', () => {
+    const message = buildMessageInput(
+      '/skill:a read',
+      ['<attached-file path="report.pdf">', '<skill id="a">A</skill>'],
+      [],
+      [{ ...file, offset: 13 }],
+    )
+    expect(message).toMatchObject({
+      content: [
+        { text: '<skill id="a">A</skill>' },
+        { text: '/skill:a read' },
+        file,
+        { text: '<attached-file path="report.pdf">' },
+      ],
+    })
+  })
+
   /* The string form keeps the common send byte-identical to what it always
      was; anything attached switches to the structured message. */
   it('keeps the string sugar only when nothing is attached', () => {
@@ -81,6 +100,39 @@ describe('buildMessageInput', () => {
     // The place is this side's alone: it never reaches the wire.
     const sent = message as { content: Array<Record<string, unknown>> }
     expect(sent.content[1]).not.toHaveProperty('offset')
+  })
+
+  it('sends each picture where the sentence names it, then the file texts', () => {
+    const at = (id: string, offset: number) => ({ attachment_id: id, offset })
+    const reference = { ...file, name: 'image.png', mime: 'image/png' }
+    const message = buildMessageInput(
+      'make  look like',
+      ['<attached-file />'],
+      [
+        { ...image, ...at('a', 5) },
+        { ...image, ...at('b', 15) },
+      ],
+      [
+        { ...reference, ...at('a', 5) },
+        { ...reference, ...at('b', 15) },
+      ],
+    ) as { content: Array<Record<string, unknown>> }
+    expect(
+      message.content.map(
+        (block) => block.text ?? [block.type, block.attachment_id],
+      ),
+    ).toEqual([
+      'make ',
+      ['file', 'a'],
+      ['image', 'a'],
+      ' look like',
+      ['file', 'b'],
+      ['image', 'b'],
+      '<attached-file />',
+    ])
+    for (const block of message.content) {
+      expect(block).not.toHaveProperty('offset')
+    }
   })
 
   it('carries a file reference alone, without an expansion', () => {

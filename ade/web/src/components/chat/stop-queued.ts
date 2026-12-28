@@ -14,6 +14,7 @@
  * took (it drained into the running turn first) stays where it went.
  */
 
+import { withOwnNames } from '@/lib/attachments/names'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import type { Attachment } from '@/types/chat'
 
@@ -68,7 +69,8 @@ export function draftWithPulledBack(
 /**
  * The files of that same draft. Each keeps its place in its own message,
  * counted from where the message now starts; the files already in the
- * composer keep theirs in the words being typed, which come last.
+ * composer keep theirs in the words being typed, which come last. Two files of
+ * one name can meet here; the ones that are stored come first in keeping theirs.
  */
 export function filesWithPulledBack(
   attached: readonly Attachment[] | undefined,
@@ -93,13 +95,18 @@ export function filesWithPulledBack(
   // `draftWithPulledBack` trims what was typed.
   const lead = typed.length - typed.trimStart().length
   const last = typed.trim().length
-  return [
+  const all = [
     ...files,
     ...(attached ?? []).map((a) => ({
       ...a,
       offset: start + Math.min(Math.max((a.offset ?? 0) - lead, 0), last),
     })),
   ]
+  const own = withOwnNames([
+    ...all.filter((a) => a.attachmentId),
+    ...all.filter((a) => !a.attachmentId),
+  ])
+  return all.map((a) => own.find(({ id }) => id === a.id) ?? a)
 }
 
 /**

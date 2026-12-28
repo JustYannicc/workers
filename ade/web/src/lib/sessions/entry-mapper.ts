@@ -671,6 +671,20 @@ export function imageBlockAttachment(
 }
 
 /**
+ * Whether nothing says that the reference at `at` was put there: no text comes
+ * after it, and not its own picture right behind it. An older message with a
+ * single picture looks like one that ends in it, and is shown that way.
+ */
+function isTrailing(blocks: ContentBlock[], at: number): boolean {
+  const [block, next] = [blocks[at], blocks[at + 1]]
+  const pair =
+    block.type === 'file' &&
+    next?.type === 'image' &&
+    next.attachment_id === block.attachment_id
+  return !pair && !blocks.slice(at + 1).some(({ type }) => type === 'text')
+}
+
+/**
  * Split a user message's blocks into visible text and attachment chips.
  * `<attached-file …>` blocks are console-authored `#file(...)` mention and
  * document expansions — rendering their full content in the user bubble would
@@ -706,13 +720,17 @@ function splitUserContent(
   const slots: ChipSlot[] = []
   const cited: Array<{ id: number; cite: Cite }> = []
   let imageIndex = 0
-  for (const block of blocks) {
+  // Pictures that could not be stored stand in the words themselves.
+  const alone: Array<{ slot: ChipSlot; offset: number }> = []
+  for (const [at, block] of blocks.entries()) {
     if (block.type === 'image') {
       imageIndex += 1
-      slots.push({
+      const slot: ChipSlot = {
         kind: 'image',
         chip: imageBlockAttachment(block, imageIndex),
-      })
+      }
+      slots.push(slot)
+      if (!block.attachment_id) alone.push({ slot, offset: text.length })
       continue
     }
     if (block.type === 'file') {
@@ -730,6 +748,7 @@ function splitUserContent(
           // One after all the words (every reference, on a message sent
           // before that) reads as the end.
           offset: text.length,
+          ...(isTrailing(blocks, at) ? { trailing: true as const } : {}),
         },
       })
       continue
@@ -761,6 +780,10 @@ function splitUserContent(
     } else {
       text += block.text
     }
+  }
+  for (const { slot, offset } of alone) {
+    // After all the words says nothing: every picture used to be there.
+    if (offset < text.length) slot.chip = { ...slot.chip, offset }
   }
   return readCites(entryId, text, cited, mergeFileChips(slots))
 }

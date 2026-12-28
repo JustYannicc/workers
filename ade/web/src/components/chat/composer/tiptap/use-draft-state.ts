@@ -18,6 +18,8 @@ import {
   splitOversized,
 } from '@/lib/attachments/from-files'
 import { LONG_PASTE_NOTICE, longPaste } from '@/lib/attachments/long-paste'
+import { withOwnNames } from '@/lib/attachments/names'
+import { chipsInOrder } from '@/lib/attachments/placement'
 import {
   fileFor,
   hasPromptOffsets,
@@ -163,6 +165,14 @@ export function useDraftState(
     },
     [show, hold],
   )
+  /** More files for the draft; one whose name is taken gets another. */
+  const addFiles = useCallback(
+    (arriving: Attachment[], present = filesRef.current) =>
+      reportFiles([...present, ...withOwnNames(arriving, present)], {
+        reason: 'attach',
+      }),
+    [reportFiles],
+  )
 
   const blocked = chat.blocked || (send.streaming && !send.queueWhileStreaming)
   const canSend = !blocked && !send.submitBlocked
@@ -222,14 +232,20 @@ export function useDraftState(
       const written = sent?.text ?? textRef.current
       const text = written.trim()
       const lead = written.length - written.trimStart().length
-      const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
+      const chips = sent?.chips ?? []
+      // The first place of a chip that stands twice.
+      const places = new Map([...chips].reverse().map((c) => [c.id, c.offset]))
+      const inOrder = chipsInOrder(
+        filesRef.current,
+        chips.map((c) => c.id),
+      )
       const skills = (editorRef.current?.skills() ?? []).filter(
         (id) => !held || held.includes(id),
       )
       return {
         text,
         ...(skills.length > 0 ? { skills } : {}),
-        attachments: filesRef.current.map((file) => {
+        attachments: inOrder.map((file) => {
           const at = places.get(file.id)
           return at === undefined || text === ''
             ? file
@@ -352,14 +368,14 @@ export function useDraftState(
         return file ? [file] : []
       })
       if (back.length > 0) {
-        reportFiles([...kept, ...back], { reason: 'attach' })
+        addFiles(back, kept)
       }
       // After the files: a place counts for one the draft has.
       if (browsedRef.current === null) {
         hostRef.current.draft.onTextChange(text, places)
       }
     },
-    [reportFiles, hold],
+    [addFiles, reportFiles, hold],
   )
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
@@ -380,14 +396,14 @@ export function useDraftState(
       setNotice(tooBig)
       if (fit.length === 0) return false
       // In the list first: a chip the list doesn't know is not drawn.
-      reportFiles([...filesRef.current, ...fit], { reason: 'attach' })
+      addFiles(fit)
       editorRef.current?.insertChips(
         fit.map((file) => file.id),
         placement,
       )
       return tooBig === null
     },
-    [editorRef, reportFiles],
+    [addFiles, editorRef],
   )
   /** A quote with another comment: a new file, or the store would keep the
       old one's bytes. */
@@ -460,7 +476,10 @@ export function useDraftState(
     (event: ClipboardEvent, chips: SentDraft['chips']) => {
       const at = new Map(chips.map((chip) => [chip.id, chip.offset]))
       const payload = promptClipboardPayload(
-        filesRef.current.flatMap((file) => {
+        chipsInOrder(
+          filesRef.current,
+          chips.map((chip) => chip.id),
+        ).flatMap((file) => {
           const offset = at.get(file.id)
           return offset === undefined
             ? []
@@ -534,7 +553,7 @@ export function useDraftState(
           else deleted.current.set(pasted.id, pasted)
         })
         if (back.length > 0) {
-          reportFiles([...filesRef.current, ...back], { reason: 'attach' })
+          addFiles(back)
           // The words came before the files and said nothing of their places.
           if (browsedRef.current === null && !gone.current) {
             hostRef.current.draft.onTextChange(textRef.current, editor.places())
@@ -543,7 +562,7 @@ export function useDraftState(
       })
       return true
     },
-    [attach, editorRef, pasteAsText, receive, reportFiles],
+    [addFiles, attach, editorRef, pasteAsText, receive],
   )
 
   /** Back to an empty draft of the person's own. */
@@ -873,9 +892,7 @@ export function useDraftState(
         return false
       }
       // In the list first: a chip the list doesn't know is not drawn.
-      reportFiles([...filesRef.current, ...back.map(withoutOffset)], {
-        reason: 'attach',
-      })
+      addFiles(back.map(withoutOffset))
       if (text) {
         editor.append(
           text,
@@ -899,7 +916,7 @@ export function useDraftState(
       editor.focus()
       return true
     },
-    [editorRef, reportFiles],
+    [addFiles, editorRef],
   )
 
   return {

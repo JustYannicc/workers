@@ -74,6 +74,7 @@ import {
   needsHydration,
   withCiteRecords,
 } from '@/lib/attachments/draft-hydrate'
+import { withOwnNames } from '@/lib/attachments/names'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import {
   type FileBlock,
@@ -3279,9 +3280,13 @@ export function ChatView({
       if (addition.attachments.length > 0) {
         // One without a place would stand ahead of the words.
         const offset = text.length
+        const present = getDraftAttachments(id) ?? []
         conversationsCtx.setDraftAttachments(id, [
-          ...(getDraftAttachments(id) ?? []),
-          ...addition.attachments.map((file) => ({ ...file, offset })),
+          ...present,
+          ...withOwnNames(addition.attachments, present).map((file) => ({
+            ...file,
+            offset,
+          })),
         ])
       }
       refillComposers(id)
@@ -3830,18 +3835,15 @@ export function ChatView({
           // chip hand the original back out once the bytes are gone from here.
           if (!willQueue) {
             const byId = new Map(expanded.read.map((r) => [r.id, r.label]))
-            const storedById = new Map(
-              stored.uploaded.map((u) => [u.id, u.attachmentId]),
-            )
+            const storedById = new Map(stored.uploaded.map((u) => [u.id, u]))
             onPatchMessage(conversationId, userMsg.id, {
               attachments: (userMsg.attachments ?? []).map(({ file, ...a }) => {
                 void file
-                const label = byId.get(a.id)
-                const attachmentId = storedById.get(a.id)
+                const kept = storedById.get(a.id)
                 return {
                   ...a,
-                  ...(label ? { name: label } : {}),
-                  ...(attachmentId ? { attachmentId } : {}),
+                  name: byId.get(a.id) ?? kept?.name ?? a.name,
+                  ...(kept ? { attachmentId: kept.attachmentId } : {}),
                 }
               }),
               upload: undefined,
