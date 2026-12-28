@@ -5,8 +5,8 @@
 //! words that were said and explains each difference: a filler, a repeat, a
 //! word written right, something the speaker took back. When one stays
 //! unexplained the words go as they were said. Portuguese, English and
-//! Spanish have their words here; what is right in another language may be
-//! refused more often, never the other way round.
+//! Spanish have their words here, and [`german`] reads German with them; what
+//! is right in another language may be refused more often.
 //!
 //! It compares words, so it does not see all of it: a name in place of one
 //! that looks like it, a few words left out of a long text. Numbers are what
@@ -15,6 +15,8 @@
 //! lists what is known to get through.
 
 use std::collections::HashSet;
+
+mod german;
 
 /// Longest reasonable rewrite, as a share of the input length.
 const MAX_LENGTH_RATIO: f64 = 2.5;
@@ -261,7 +263,7 @@ const LEAVES_IT: &[&str] = &["deixa", "deixe", "deja", "let"];
 #[rustfmt::skip]
 const MONEY: &[&[&str]] = &[
     &["reais", "real"], &["dollars", "dollar", "bucks", "dolares", "dolar"], &["euros", "euro"],
-    &["pounds", "pound", "libras", "libra"], &["pesos", "peso"],
+    &["pounds", "pound", "libras", "libra"], &["pesos", "peso"], &["francs", "franc"],
 ];
 /// What is counted and when it is, by all its names: a word stands for another
 /// one of its row, and for no other. Money, by [`MONEY`], and [`MONTHS`] too.
@@ -422,19 +424,34 @@ pub fn compared_words(text: &str) -> Vec<String> {
 /// for words that were misheard.
 pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
     let cleaned = cleaned.trim();
+    let holds = match german::is_german(raw) {
+        false => holds(raw, cleaned, hints, false),
+        // Read as the others are, a translation would be the same words.
+        true if german::is_another(cleaned) || german::count(raw) < FEW_WORDS => false,
+        true => {
+            let hints: Vec<String> = hints.iter().map(|hint| german::read(hint)).collect();
+            holds(&german::read(raw), &german::read(cleaned), &hints, true)
+        }
+    };
+    holds.then(|| cleaned.to_string())
+}
+
+/// Whether every difference between the two has a reason.
+fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     if cleaned.is_empty() {
-        return None;
+        return false;
     }
     let ratio = cleaned.chars().count() as f64 / raw.chars().count().max(1) as f64;
     let said = compared_words(raw);
     let (text, markers) = without_markers(cleaned);
     let kept = compared_words(&text);
-    if ratio > MAX_LENGTH_RATIO
+    if kept.is_empty()
+        || ratio > MAX_LENGTH_RATIO
         || said.len() < FEW_WORDS
         || said.len().max(kept.len()) > MOST_WORDS
         || !share_is_enough(&said, &kept, hints)
     {
-        return None;
+        return false;
     }
     let (there, was_said) = in_order(&said, &kept);
     let taken_back = taken_back(&said, &there);
@@ -447,6 +464,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         .filter(|at| !was_said[*at] && !said.contains(&kept[*at]))
         .collect();
     let new: Vec<&str> = new_at.iter().map(|at| kept[*at].as_str()).collect();
+    let alike = if is_german { german::alike } else { alike };
     let hinted: HashSet<String> = hints.iter().flat_map(|hint| words(hint)).collect();
     let (was, is_now) = (numbers(&said), numbers(&kept));
     let in_a_number = |numbers: &[Number], at: usize| {
@@ -464,11 +482,16 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
                 && !is(word, MONEY)
                 && word != "percent"
                 && !in_a_number(&is_now, at)
+                && !(is_german
+                    && (german::is_turned(&said, &kept, at) || german::may_move(&said, word)))
         });
     // "Tuesday at ten, no wait, Tuesday is a holiday": the day went with it.
     let went = |word: &str| (0..said.len()).any(|at| taken_back[at] && said[at] == word);
     let still_lost: Vec<&str> = lost.iter().copied().filter(|word| !went(word)).collect();
     if says_the_contrary(&said, &kept, &lost, &new)
+        || is_german
+            && (german::says_another(&said, &kept, &lost, &new, cleaned)
+                || german::lost_a_denial(&said, &kept, &taken_back))
         || changed_order
         || lost.iter().any(|word| is(word, &[ASKS]))
         || !taken_back[0] && asks_no_more(&said[0], &kept[0], cleaned)
@@ -477,7 +500,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         || !numbers_hold(&said, &kept, &was, &is_now, markers, &taken_back)
         || !code_holds(raw, cleaned, &taken_back)
     {
-        return None;
+        return false;
     }
 
     // What was said and is not there.
@@ -486,8 +509,17 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         let mut signs = SIGNS.iter().filter(|(_, names)| names.contains(&word));
         signs.any(|(sign, _)| is_within_a_word(*sign, cleaned))
     };
+    let has_late_hour = is_now.iter().flat_map(|number| &number.digits).any(|hour| {
+        let hour = hour.parse::<u64>();
+        hour.is_ok_and(|hour| (12..=24).contains(&hour))
+    });
     let explained = |word: &str| {
-        is(word, &[SMALL, FILLERS])
+        let may_go = match is_german {
+            // "Acht Uhr abends" is 20:00, and it stays in "heute Abend".
+            true => german::may_go(word) || is_later(word) && has_late_hour,
+            false => is(word, &[SMALL, FILLERS]),
+        };
+        may_go
             || markers > 0 && is(word, &[ORDER])
             || new.iter().any(|new| alike(new, word))
             || is_named(&kept_names, word)
@@ -497,23 +529,27 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
     let misheard = new.iter().filter(|word| hinted.contains(**word)).count();
     let unexplained = |at: &&usize| !in_a_number(&was, **at) && !explained(&said[**at]);
     let left_out = lost_at.iter().filter(unexplained).count();
-    if left_out > misheard + said.len() / WORDS_TO_ONE_LEFT_OUT {
-        return None;
+    let without_a_reason = match is_german {
+        true => 0,
+        false => said.len() / WORDS_TO_ONE_LEFT_OUT,
+    };
+    if left_out > misheard + without_a_reason {
+        return false;
     }
 
     // What is there and was not said.
     let explained = |at: usize| {
         let word = kept[at].as_str();
         in_a_number(&is_now, at)
-            || is(word, &[SMALL])
+            || is_german && german::may_come(word)
+            || !is_german && is(word, &[SMALL])
             || hinted.contains(word)
             || word.chars().any(|c| c.is_ascii_digit())
             || is_a_sign(word)
             || is_the_same(word, &lost)
             || (0..said.len()).any(|at| !there[at] && alike(word, &said[at]))
     };
-    let is_said = new_at.iter().all(|at| explained(*at));
-    is_said.then(|| cleaned.to_string())
+    new_at.iter().all(|at| explained(*at))
 }
 
 /// A text with its signs as they are said: "R$ 250,00" is "reais 250", and
@@ -1520,6 +1556,8 @@ mod tests {
         assert!(!takes(raw, &good.replace("and tell me", "and not tell me")));
         assert!(!takes(raw, &good.replace("src/sync.ts", "src/async.ts")));
         assert!(!takes(raw, &format!("Sure! {good}")));
+        // No words at all.
+        assert!(!takes(raw, "..."));
     }
 
     #[test]
