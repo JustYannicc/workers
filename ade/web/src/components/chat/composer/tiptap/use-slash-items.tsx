@@ -51,6 +51,7 @@ export function useSlashItems({
     }
     return {
       key: entry.command,
+      id: entry.id,
       row: <SlashRow {...text} origin={entry.origin} hint={false} />,
       text: { ...text, origin: entry.origin?.label },
       disabled: Boolean(entry.disabled),

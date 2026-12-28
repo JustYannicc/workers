@@ -244,6 +244,7 @@ export function useSlashEntries({
     const brought = all.map(
       (command): SlashCommand => ({
         command: workerCommandText(command, all, taken),
+        id: command.functionId,
         description: command.description,
         origin: { kind: 'worker', label: command.worker },
         text: true,
