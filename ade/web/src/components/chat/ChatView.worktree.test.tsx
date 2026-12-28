@@ -28,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   append: vi.fn(),
   updateDir: vi.fn(),
   gone: false,
+  /** The look at the folder gets no answer. */
+  hangs: false,
   stream: vi.fn<ChatBackend['stream']>(async function* () {
     yield* []
   }),
@@ -54,9 +56,11 @@ vi.mock('@/lib/chat-start', async (importOriginal) => ({
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: async (path: string) =>
-    mocks.gone
-      ? { status: 'recovered', path: '/w/default' }
-      : { status: 'valid', path },
+    mocks.hangs
+      ? new Promise(() => {})
+      : mocks.gone
+        ? { status: 'recovered', path: '/w/default' }
+        : { status: 'valid', path },
   fetchDefaultWorkingDir: async () => null,
   fetchNewChatWorkingDir: async () => null,
 }))
@@ -159,6 +163,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   mocks.order = []
   mocks.gone = false
+  mocks.hangs = false
   mocks.formed = undefined
   host = document.createElement('div')
   document.body.append(host)
@@ -300,6 +305,21 @@ it('gives the message back when Stop comes while the session is made', async () 
   mocks.session.mockImplementationOnce(() => mocks.composer?.onStop())
   await send()
   expect(mocks.session).toHaveBeenCalledOnce()
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
+})
+
+it('gives the message back when Stop comes while its folder is looked at', async () => {
+  mocks.start.mockResolvedValue({ folder: '/w/acme', worktree: null })
+  mocks.hangs = true
+  let sent: Promise<void> | undefined
+  await act(async () => {
+    sent = mocks.composer?.onSubmit({ text: 'Go', attachments: [] })
+  })
+  expect(isChatStarting('c-new')).toBe(true)
+  await act(async () => mocks.composer?.onStop())
+  await act(async () => sent)
+  expect(isChatStarting('c-new')).toBe(false)
   expect(mocks.stream).not.toHaveBeenCalled()
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
 })

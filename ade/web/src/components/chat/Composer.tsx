@@ -1692,10 +1692,11 @@ export function Composer({
     ) : (
       renderSendOrStop(
         isStreaming &&
-          // What can't go into the queue either leaves the button to Stop.
+          // What can't go into the queue, nor waits for it, leaves the button
+          // to Stop.
           !(
             queueWhileStreaming &&
-            !submitBlocked &&
+            (!submitBlocked || holdSubmit) &&
             (hasText || attachments.length > 0)
           ),
       )

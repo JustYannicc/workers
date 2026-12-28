@@ -36,6 +36,8 @@ async function render(
     | 'onHeldDropped'
     | 'queuedForEdit'
     | 'onEditQueued'
+    | 'isStreaming'
+    | 'queueWhileStreaming'
   > = {},
 ) {
   await act(async () =>
@@ -131,6 +133,23 @@ describe('an Enter while the chat cannot send yet', () => {
       text: PROMPT,
       attachments: [],
     })
+  })
+
+  // Prevents: no way to stop a chat that starts, or a turn, once a word is typed.
+  it('leaves the button to Stop only when it can neither go nor wait', async () => {
+    const button = (label: string) =>
+      document.querySelector(`[aria-label="${label}"]`)
+    const running = { isStreaming: true, queueWhileStreaming: true }
+    await render(vi.fn(), { ...running, submitBlocked: true })
+    expect(button('stop generating')).not.toBeNull()
+    for (const holdSubmit of [true, false]) {
+      await render(vi.fn(), {
+        ...running,
+        submitBlocked: holdSubmit,
+        holdSubmit,
+      })
+      expect(button('stop generating')).toBeNull()
+    }
   })
 
   it('is still ignored when the block is not one to wait out', async () => {

@@ -3673,7 +3673,11 @@ export function ChatView({
           // folder of the last render, which is the person's own checkout.
           void syncEditorWorkspace(start.worktree.folder)
         } else if (workingDirForSend) {
-          const reconciled = await folderForSend(workingDirForSend)
+          const looked = folderForSend(workingDirForSend)
+          const reconciled = await (begun
+            ? Promise.race([looked, begun.stopped])
+            : looked)
+          if (reconciled === 'stopped') return void stopped()
           if (reconciled === undefined) {
             // The folder is gone: nothing is sent, the text goes back into the
             // composer, and the notice above it asks where the chat goes on.
