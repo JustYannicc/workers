@@ -34,6 +34,8 @@ iii call tailscale::ping target=phone count=3
 }
 ```
 
+`tailscale::connected` succeeds only while Tailscale is running and online on this machine, and fails otherwise, for a caller that needs a yes or no. It names neither the node nor the tailnet.
+
 Publish the Console to your own devices, then send a file to your phone:
 
 ```bash
@@ -81,6 +83,8 @@ api:
 ```
 
 **Tailscale as a connected account.** At start, while a `connect` worker serves `connect::services::register` (the worker checks `engine::functions::list` first), the worker registers the `tailscale` service: an OAuth client (`client_credentials`, its token endpoint taking the client in the form body) with the scope `all`, which is complete access to the tailnet and covers every device tag, and where a person makes one (the admin console's Trust credentials page, with **All** ticked for Read and Write). A client made with fewer scopes is refused a token. A person then connects Tailscale once on the Connections page, and the worker gets short-lived tokens from `auth::get_token`; it never sees the client's secret. This needs connect to read a `client_credentials` service's tokens to its owner alone (`read_by: "owner"`), which requires a version of connect that supports owner reads. So the worker first reads connect's registration schema (`engine::functions::info`) for `read_by` on `client_credentials`; where it is missing, it registers the row with `connecting.not_yet`, which offers no form, so nobody links an admin OAuth client that any worker could then use through `connect::request`. Where connect offers it, the row still goes up with no form first, and the form is added only once `connect::services::list` names the worker as the service's `read_by_owner`; a connect that lists it without that, or does not list it, or refuses the form, keeps the row with no form. A service connect does not list yet (it lists one only while it sees its worker running) is asked about again a minute later, and a connect that refused, or cannot read tokens to the worker yet, every five minutes, so an upgraded connect is picked up without a restart. Until then the worker keeps running, logs the change once, its egress routes say so (`connect_refused`), and the settings' OAuth client below still works.
+
+**What the row shows.** Most of the worker drives this machine's own Tailscale and needs no account, so the row's first entry is **This server's own Tailscale connection**: **Connected** while `tailscale::connected` succeeds, an error when it doesn't. The account stands under it, for managing devices, access rules, DNS, keys and users. The worker says so in both registrations (`connecting.without` and `connecting.adds`), so it is there too while no account can be connected yet. An older connect drops the two fields when it stores the description and shows the row as before, and a worker that is registered doesn't register again by itself. So upgrade connect first, or restart this worker after it.
 
 The token is kept in memory until a minute before it expires and renewed once when the API refuses it. `base_url` takes only `https://api.tailscale.com`, since the token and the client secret go there; a loopback stand-in (for tests) also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment, which the settings cannot set; requests never follow a redirect and never leave it.
 

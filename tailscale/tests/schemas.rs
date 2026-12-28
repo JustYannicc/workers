@@ -32,6 +32,7 @@ fn catalog_lists_all_functions_in_registration_order() {
         ids,
         vec![
             "tailscale::status",
+            "tailscale::connected",
             "tailscale::configuration",
             "tailscale::connect",
             "tailscale::disconnect",

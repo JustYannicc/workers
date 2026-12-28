@@ -633,6 +633,7 @@ rules:
   - '!tailscale::egress::on-changed'
   - '!tailscale::state::*'
   - tailscale::status
+  - tailscale::connected
   - tailscale::configuration
   - tailscale::version
   - tailscale::ip

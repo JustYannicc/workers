@@ -22,6 +22,7 @@ use super::{
 use crate::config::{SharedConfig, WorkerConfig};
 
 pub const STATUS_ID: &str = "tailscale::status";
+pub const CONNECTED_ID: &str = "tailscale::connected";
 pub const CONFIGURATION_ID: &str = "tailscale::configuration";
 pub const CONNECT_ID: &str = "tailscale::connect";
 pub const DISCONNECT_ID: &str = "tailscale::disconnect";
@@ -36,6 +37,7 @@ pub const DNS_STATUS_ID: &str = "tailscale::dns::status";
 pub const DNS_QUERY_ID: &str = "tailscale::dns::query";
 
 const STATUS_DESC: &str = "Check if Tailscale is connected on this node, plus identity, health notices, and Serve and Funnel routes. Keys, users, and capability maps are omitted.";
+const CONNECTED_DESC: &str = "Succeeds only while Tailscale is running and online on this node; fails when it is stopped, signed out, offline or missing. Says nothing about the node or its tailnet; `tailscale::status` does.";
 const CONFIGURATION_DESC: &str = "Return the non-secret worker settings and the current Serve configuration. The CLI path is omitted.";
 const CONNECT_DESC: &str = "Connect this node to the tailnet (`tailscale up`). When the node still needs a sign-in, returns the Tailscale login URL instead of connecting.";
 const DISCONNECT_DESC: &str = "Disconnect this node from the tailnet (`tailscale down`). Shared routes stop answering until the node connects again.";
@@ -58,6 +60,7 @@ const LOGIN_TIMEOUT_SECS: u64 = 20;
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<EmptyInput, StatusOutput>(STATUS_ID, STATUS_DESC),
+        spec::<EmptyInput, ConnectedOutput>(CONNECTED_ID, CONNECTED_DESC),
         spec::<EmptyInput, ConfigurationOutput>(CONFIGURATION_ID, CONFIGURATION_DESC),
         spec::<EmptyInput, ConnectOutput>(CONNECT_ID, CONNECT_DESC),
         spec::<EmptyInput, DisconnectOutput>(DISCONNECT_ID, DISCONNECT_DESC),
@@ -75,6 +78,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
 
 pub fn register(iii: &IIIClient, config: &SharedConfig) {
     register_fn!(iii, config, STATUS_ID, STATUS_DESC, EmptyInput, status);
+    register_fn!(
+        iii,
+        config,
+        CONNECTED_ID,
+        CONNECTED_DESC,
+        EmptyInput,
+        connected
+    );
     register_fn!(
         iii,
         config,
@@ -160,6 +171,12 @@ pub struct StatusOutput {
     pub routes: Vec<Route>,
     /// Error text when the client could not be queried.
     pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConnectedOutput {
+    /// Always true: a node that is not connected is an error.
+    pub connected: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -492,6 +509,25 @@ async fn status(config: &WorkerConfig, _: EmptyInput) -> Result<StatusOutput, St
         routes,
         error: None,
     })
+}
+
+/// The client answered, and this node is not on its tailnet now.
+const NOT_CONNECTED: &str = "Tailscale is not connected on this machine";
+/// The client gave no answer: it is not installed, its service does not run, or it took too long.
+const NOT_ANSWERING: &str = "Tailscale on this machine does not answer";
+
+/// Whether the node is on its tailnet, as success or failure alone. connect asks it for the
+/// Connections page (`connecting.without`), so neither the answer nor an error carries the
+/// client's own words, which can name the node, its addresses or a path.
+async fn connected(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectedOutput, String> {
+    let status = status_json(config)
+        .await
+        .map_err(|_| NOT_ANSWERING.to_string())?;
+    if is_running(&status) {
+        Ok(ConnectedOutput { connected: true })
+    } else {
+        Err(NOT_CONNECTED.to_string())
+    }
 }
 
 async fn configuration(
@@ -959,6 +995,92 @@ mod tests {
     }
 
     use super::*;
+
+    /// A `tailscale` CLI that runs `script` for `status --json` and fails for anything else.
+    #[cfg(unix)]
+    fn fake_cli(name: &str, script: &str) -> WorkerConfig {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ts-connected-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("tailscale");
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\n[ \"$*\" = 'status --json' ] || exit 9\n{script}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        WorkerConfig {
+            tailscale_binary: cli.display().to_string(),
+            ..WorkerConfig::default()
+        }
+    }
+
+    /// The client's `status --json` in one state, with what identifies the node in it.
+    #[cfg(unix)]
+    fn client_in(state: &str, online: bool) -> WorkerConfig {
+        let status = serde_json::json!({
+            "BackendState": state,
+            "Self": {"HostName": "secret-node", "DNSName": "secret-node.example.ts.net.",
+                     "Online": online, "TailscaleIPs": ["100.64.0.9"]},
+            "CurrentTailnet": {"Name": "person@example.com"},
+        });
+        fake_cli(
+            &format!("{state}-{online}"),
+            &format!("echo '{status}'\necho 'secret-node: a notice' >&2"),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connected_answers_only_for_a_running_node_that_is_online_and_names_nothing() {
+        let config = client_in("Running", true);
+        let answer = connected(&config, EmptyInput {}).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            serde_json::json!({ "connected": true })
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connected_fails_with_fixed_words_while_the_node_is_not_on_its_tailnet() {
+        for (state, online) in [
+            ("Stopped", false),
+            // Online alone is not enough: the client has to run.
+            ("Stopped", true),
+            ("NeedsLogin", false),
+            ("NeedsMachineAuth", false),
+            ("Starting", false),
+            ("Running", false),
+        ] {
+            let error = connected(&client_in(state, online), EmptyInput {})
+                .await
+                .unwrap_err();
+            assert_eq!(error, NOT_CONNECTED, "{state}, online: {online}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connected_fails_with_fixed_words_when_the_client_does_not_answer() {
+        let missing = WorkerConfig {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            ..WorkerConfig::default()
+        };
+        let no_service = fake_cli(
+            "no-service",
+            "echo 'failed to connect to secret-node' >&2\nexit 1",
+        );
+        let no_json = fake_cli("no-json", "echo 'secret-node 100.64.0.9'");
+        let slow = WorkerConfig {
+            command_timeout_ms: 50,
+            ..fake_cli("slow", "exec sleep 30")
+        };
+        for config in [missing, no_service, no_json, slow] {
+            let error = connected(&config, EmptyInput {}).await.unwrap_err();
+            assert_eq!(error, NOT_ANSWERING, "{}", config.tailscale_binary);
+        }
+    }
 
     #[test]
     fn login_url_is_extracted_from_cli_output() {

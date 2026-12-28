@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::api::EngineCall;
 use crate::api::credentials::lists_function;
 use crate::egress::Egress;
+use crate::functions::node::CONNECTED_ID;
 
 pub const REGISTER_FN: &str = "connect::services::register";
 pub const LIST_FN: &str = "connect::services::list";
@@ -39,6 +40,24 @@ const CREDENTIALS_HOW: &str = "Open the link, press Credential and choose OAuth.
 /// fewer scopes is refused a token asked for with this one, and connect says so on the row.
 pub const SCOPES: [&str; 1] = ["all"];
 
+/// What works on the Connections page's row with no account: this machine's own Tailscale, which
+/// connect asks the worker about (workers/connect/src/contracts.ts, `connecting.without`). A connect
+/// from before `without` ignores both fields.
+const WITHOUT_HAS: &str = "This server's own Tailscale connection";
+
+/// What an account adds to that, in words that follow "For".
+const ACCOUNT_ADDS: &str = "managing devices, access rules, DNS, keys and users";
+
+/// `connecting` as every registration has it, with where the row stands beside it: where a client is
+/// made, or why none can be given yet.
+fn connecting(field: &str, value: Value) -> Value {
+    json!({
+        "adds": ACCOUNT_ADDS,
+        "without": { "has": WITHOUT_HAS, "read": CONNECTED_ID },
+        field: value,
+    })
+}
+
 /// The service as connect's `ServiceDescription` has it (workers/connect/src/contracts.ts).
 /// Tailscale's token endpoint takes the client's id and secret in the form body
 /// (kb/1215: `curl -d "client_id=…" -d "client_secret=…" …/api/v2/oauth/token`), so `post`.
@@ -55,21 +74,22 @@ pub fn description() -> Value {
             "auth_method": "post",
             "read_by": "owner",
         },
-        "connecting": {
-            "key_from": { "url": CREDENTIALS_PAGE, "how": CREDENTIALS_HOW },
-        },
+        "connecting": connecting(
+            "key_from",
+            json!({ "url": CREDENTIALS_PAGE, "how": CREDENTIALS_HOW }),
+        ),
     })
 }
 
 /// What the row says while this engine's connect cannot read a `client_credentials` service's
 /// tokens to its worker alone: no form, so nobody links an admin OAuth client that any worker
 /// could then use through `connect::request`.
-const NOT_YET: &str = "This engine's connect cannot yet hand a client's tokens to its own worker alone, so Tailscale cannot be connected here. Until it can, set api.oauth_client_id and api.oauth_client_secret in the tailscale worker's settings.";
+const NOT_YET: &str = "This engine's connect cannot yet hand a client's tokens to its own worker alone, so no Tailscale account can be added here. Until it can, set api.oauth_client_id and api.oauth_client_secret in the tailscale worker's settings.";
 
-/// The description with no form: the row says it cannot be connected yet.
+/// The description with no form: the row says what works, and that no account can be connected yet.
 pub fn description_not_yet() -> Value {
     let mut description = description();
-    description["connecting"] = json!({ "not_yet": NOT_YET });
+    description["connecting"] = connecting("not_yet", json!(NOT_YET));
     description
 }
 

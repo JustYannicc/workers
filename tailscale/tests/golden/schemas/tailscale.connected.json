@@ -1,0 +1,23 @@
+{
+  "description": "Succeeds only while Tailscale is running and online on this node; fails when it is stopped, signed out, offline or missing. Says nothing about the node or its tailnet; `tailscale::status` does.",
+  "function_id": "tailscale::connected",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "EmptyInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "connected": {
+        "description": "Always true: a node that is not connected is an error.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "connected"
+    ],
+    "title": "ConnectedOutput",
+    "type": "object"
+  }
+}

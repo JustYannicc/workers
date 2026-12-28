@@ -21,6 +21,7 @@ rules:
   # The Tailscale page's own write of a route's exit nodes: it refuses every other caller too.
   - '!tailscale::egress::routes::exit-node::set'
   - tailscale::status
+  - tailscale::connected
   - tailscale::configuration
   - tailscale::configuration-id
   - tailscale::version

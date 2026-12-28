@@ -71,6 +71,7 @@ publicly; stopping a Serve route removes it. The worker never runs `serve reset`
 Node and session:
 
 - `tailscale::status` — connectivity, node identity, health, Funnel allowed, peer counts, exit node in use, active routes.
+- `tailscale::connected` — succeeds only while this node is running and online, and says nothing else; use `status` to learn why not.
 - `tailscale::configuration` — non-secret worker settings plus the raw Serve configuration.
 - `tailscale::connect` / `tailscale::disconnect` — `tailscale up` / `tailscale down`; connect returns a sign-in URL when the node needs a login.
 - `tailscale::login` / `tailscale::logout` — start a sign-in (returns the browser URL) or expire the node key.

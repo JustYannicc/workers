@@ -78,15 +78,61 @@ async fn the_exact_description_is_sent_when_connect_serves_registrations() {
                 "auth_method": "post",
                 "read_by": "owner",
             },
-            "connecting": { "key_from": {
-                "url": "https://console.tailscale.com/admin/settings/trust-credentials",
-                "how": "Open the link, press Credential and choose OAuth. Under scopes tick All, both Read and Write, then press Generate credential. Paste the client ID and the client secret here.",
-            }},
+            "connecting": {
+                "adds": "managing devices, access rules, DNS, keys and users",
+                "without": {
+                    "has": "This server's own Tailscale connection",
+                    "read": "tailscale::connected",
+                },
+                "key_from": {
+                    "url": "https://console.tailscale.com/admin/settings/trust-credentials",
+                    "how": "Open the link, press Credential and choose OAuth. Under scopes tick All, both Read and Write, then press Generate credential. Paste the client ID and the client secret here.",
+                },
+            },
         })
     );
     // connect's ConnectingText: at most 300 characters each.
     let how = sent[1]["connecting"]["key_from"]["how"].as_str().unwrap();
     assert!(how.chars().count() <= 300);
+}
+
+#[tokio::test]
+async fn every_registration_says_what_works_without_an_account() {
+    // Where connect reads the tokens to us: the row with no form first, then the one with it.
+    let with_form = engine(Some(Ok(
+        json!({ "service": "tailscale", "sign_in_url": "/x" }),
+    )));
+    connect::register(&stand_in::engine(with_form.clone())).await;
+    // Where it cannot yet: only the one with no form.
+    let with_none = engine(Some(Ok(
+        json!({ "service": "tailscale", "sign_in_url": "/x" }),
+    )));
+    with_none.lock().unwrap().register_schema = Some(register_schema(false));
+    connect::register(&stand_in::engine(with_none.clone())).await;
+    let mut sent = sent_connecting(&with_form);
+    sent.extend(sent_connecting(&with_none));
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent.iter()
+            .map(|c| c.get("not_yet").is_some())
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    let offered: Vec<&str> = tailscale::functions::catalog()
+        .iter()
+        .map(|spec| spec.function_id)
+        .collect();
+    for connecting in sent {
+        assert_eq!(
+            connecting["adds"],
+            "managing devices, access rules, DNS, keys and users"
+        );
+        let without = &connecting["without"];
+        // connect's limits: at most 60 characters, no full stop, and a read of this worker's own.
+        let has = without["has"].as_str().unwrap();
+        assert!(has.chars().count() <= 60 && !has.ends_with('.'), "{has}");
+        assert!(offered.contains(&without["read"].as_str().unwrap()));
+    }
 }
 
 #[tokio::test]
