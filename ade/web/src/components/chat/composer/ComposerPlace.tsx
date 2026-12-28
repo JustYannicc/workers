@@ -1,5 +1,7 @@
 import type { ReactNode, Ref } from 'react'
+import type { WorktreeChoice } from '@/hooks/use-worktree-choice'
 import { NewChatMachine } from './NewChatMachine'
+import { NewChatWorktree } from './NewChatWorktree'
 
 /**
  * Where the chat will work, for both message boxes. In a new chat it is one
@@ -16,6 +18,8 @@ export function ComposerPlace({
   strip,
   picker,
   controls,
+  worktree,
+  locked,
   error,
   permissions,
   children,
@@ -28,6 +32,9 @@ export function ComposerPlace({
   /** The folder's picker, for as long as it has to stay mounted. */
   picker: ReactNode
   controls: ReactNode
+  /** Whether a new chat gets a worktree of its own; without it no choice. */
+  worktree?: WorktreeChoice
+  locked?: boolean
   /** What is wrong with the folder. */
   error?: string | null
   permissions: ReactNode
@@ -53,11 +60,21 @@ export function ComposerPlace({
     >
       <div className="flex min-w-0 flex-1 items-center gap-0.5">
         {below ? <NewChatMachine /> : null}
+        {below && worktree ? (
+          <NewChatWorktree choice={worktree} disabled={locked} />
+        ) : null}
         <div className={below ? 'hidden' : 'contents'}>{picker}</div>
         {below ? problem : null}
         <div
           data-project-controls=""
-          className={below ? 'flex min-w-0 items-center gap-0.5' : 'contents'}
+          className={
+            !below
+              ? 'contents'
+              : worktree?.on
+                ? // The branch it switches is the folder's, not the worktree's.
+                  'hidden'
+                : 'flex min-w-0 items-center gap-0.5'
+          }
         >
           {picker ? controls : null}
         </div>

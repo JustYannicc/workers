@@ -40,6 +40,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
+import type { WorktreeChoice } from '@/hooks/use-worktree-choice'
 import {
   asFresh,
   type DraftAttachmentChange,
@@ -550,6 +551,8 @@ interface ComposerProps {
   folderRequest?: FolderRequest
   /** Open the picker in a new chat's headline, where its folder stands. */
   openInHeadline?: () => void
+  /** Whether a new chat gets a worktree of its own. */
+  ownWorktree?: WorktreeChoice
   functionEntries?: FunctionEntry[]
   /**
    * File search under `workingDir` for the `@` / `#` menus. Absent (mock
@@ -748,6 +751,7 @@ export function Composer({
   folderRow = true,
   folderRequest,
   openInHeadline,
+  ownWorktree,
   functionEntries,
   searchFiles,
   mentionContext,
@@ -2363,6 +2367,8 @@ export function Composer({
           ) : null
         }
         controls={projectControls}
+        worktree={ownWorktree}
+        locked={optionsDisabled}
         error={workingDirError}
         permissions={mobileLayout ? permissionButton : permissionPicker}
       />

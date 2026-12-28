@@ -748,6 +748,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ) : null
         }
         controls={workers.projectControls}
+        worktree={folder.ownWorktree}
+        locked={locked}
         error={folder.error}
         permissions={permissionControl}
       >

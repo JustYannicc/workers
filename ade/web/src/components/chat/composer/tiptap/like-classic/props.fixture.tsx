@@ -78,6 +78,7 @@ export function RichComposerFromProps({
         row: props.folderRow ?? true,
         request: props.folderRequest,
         openInHeadline: props.openInHeadline,
+        ownWorktree: props.ownWorktree,
         onChange: props.onWorkingDirChange ?? nothing,
       },
     },
