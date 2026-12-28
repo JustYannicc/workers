@@ -368,9 +368,8 @@ pub fn says_another(
         };
         from != to && same >= LETTERS_OF_A_REST || one_more(a, b) || one_more(b, a)
     };
-    let turns =
-        |words: &[&str]| -> Vec<_> { words.iter().map(|word| (*word, turn(word))).collect() };
-    let (lost_turns, new_turns) = (turns(lost), turns(new));
+    let lost_turns: Vec<_> = lost.iter().map(|word| (*word, turn(word))).collect();
+    let new_turns: Vec<_> = new.iter().map(|word| (*word, turn(word))).collect();
     let first = |words: &[String]| {
         let mut words = words.iter().filter(|word| *word != "uh").cloned();
         words.next().zip(words.next())
