@@ -4354,6 +4354,9 @@ export function useConversations(
             ...c,
             workingDir: null,
             projectId: undefined,
+            sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+              project_id: undefined,
+            }),
             keepFolder: undefined,
           }))
         setActiveId(pending.id)
@@ -5265,6 +5268,8 @@ export function useConversations(
         if (deletedRef.current.has(id)) throw new Error('this chat was deleted')
         return
       }
+      if (start && !draft.draft)
+        throw new Error('this chat was started in another window')
       // Stored with the session, so a reload finds the chat where it works.
       const conv = draft.draft ? { ...draft, ...start } : draft
       const metaUpdate = preSendMetaUpdate(conv)

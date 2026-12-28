@@ -15,7 +15,7 @@ import {
 import { deleteSessionTree } from '@/lib/sessions/delete-tree'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import { loadUnsentChat } from '@/lib/unsent-chats'
-import type { UserMessage } from '@/types/chat'
+import type { Attachment, UserMessage } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -31,6 +31,18 @@ vi.mock('@/lib/sessions/delete-tree', async (original) => ({
   ...(await original<object>()),
   deleteSessionTree: vi.fn(async () => ({ deleted_session_ids: [] })),
 }))
+// The browser's file store: it takes everything.
+vi.mock('@/lib/unsent-files', async (original) => {
+  const real = await original<typeof import('@/lib/unsent-files')>()
+  return {
+    ...real,
+    keepUnsentFiles: async (_chat: string, files: Attachment[]) => {
+      real.markKept(files)
+      return true
+    },
+    loadUnsentFiles: async () => new Map(),
+  }
+})
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
   subscribeSessionTranscript: () => () => {},
@@ -71,6 +83,7 @@ beforeEach(async () => {
     },
   } as never)
   vi.mocked(listSessions).mockResolvedValue([])
+  vi.mocked(setSessionDraft).mockResolvedValue({} as never)
   vi.mocked(getSession).mockResolvedValue(null as never)
   vi.mocked(fetchTranscriptTail).mockResolvedValue({
     items: [],
@@ -160,6 +173,14 @@ it('brings back the message of a chat that was starting, with its choices', asyn
   expect(loadUnsentChat(id)?.text).toBe('Go\n\nand then')
   await act(async () => api.setDraftText(id, ''))
   expect(loadUnsentChat(id)?.text).toBe('Go')
+  // Nor by a change that has nothing to do with the words.
+  await act(async () => api.setDraftText(id, 'and then'))
+  await act(async () => api.setThinkingLevel(id, 'high'))
+  expect(loadUnsentChat(id)?.text).toBe('Go\n\nand then')
+  // A second message that comes back is behind the first, not in its place.
+  api.endFirstSend?.(id)
+  await act(async () => api.setDraftText(id, ''))
+  expect(loadUnsentChat(id)?.text).toBe('Go')
   begun?.end()
   await boot()
   expect(chat(id)).toMatchObject({
@@ -167,6 +188,61 @@ it('brings back the message of a chat that was starting, with its choices', asyn
     workingDir: '/w/acme',
     ownWorktree: true,
   })
+})
+
+it('keeps the message once when it comes back to the composer', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  await act(async () => api.setDraftText(id, 'and then'))
+  begun?.end()
+  await act(async () => {
+    api.endFirstSend?.(id)
+    api.setDraftText(id, 'Go\n\nand then')
+  })
+  await act(async () => api.setThinkingLevel(id, 'high'))
+  expect(loadUnsentChat(id)?.text).toBe('Go\n\nand then')
+})
+
+it('keeps a file attached meanwhile behind the message, and drops one taken away', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  const file = {
+    id: 'f',
+    name: 'a.txt',
+    size: 1,
+    type: 'text/plain',
+    offset: 0,
+  }
+  const attached = [{ ...file, file: new File(['a'], 'a.txt') }]
+  await act(async () => api.setDraftAttachments(id, attached))
+  await vi.waitFor(() =>
+    expect(loadUnsentChat(id)?.files).toMatchObject([{ id: 'f', offset: 4 }]),
+  )
+  expect(loadUnsentChat(id)?.text).toBe('Go')
+  await act(async () => api.setDraftAttachments(id, []))
+  await vi.waitFor(() => expect(loadUnsentChat(id)?.files).toBeUndefined())
+  expect(loadUnsentChat(id)?.text).toBe('Go')
+  begun?.end()
+})
+
+it('does not offer the message again once its session exists', async () => {
+  const { id } = api.conversations[0]
+  // The draft is still being saved when the page is reloaded.
+  vi.mocked(setSessionDraft).mockReturnValue(new Promise(() => {}) as never)
+  const begun = await send(id)
+  await act(async () => api.setDraftText(id, 'and then'))
+  await act(async () => api.ensureSession(id, 'Go'))
+  begun?.end()
+  expect(loadUnsentChat(id)?.text).toBe('and then')
+})
+
+it('makes no second session for a chat another window has started', async () => {
+  const { id } = api.conversations[0]
+  await act(async () => api.ensureSession(id, 'Go'))
+  await expect(
+    api.ensureSession(id, 'Go', { workingDir: '/w/acme.chat-2' }),
+  ).rejects.toThrow('another window')
+  expect(vi.mocked(ensureSession)).toHaveBeenCalledOnce()
 })
 
 it('gives what was typed while it started to the session, without the message', async () => {
@@ -237,6 +313,7 @@ it("opens a chat in another chat's folder and project, set in one go", async () 
   })
   expect(chat(again)?.workingDir).toBeNull()
   expect(chat(again)?.keepFolder).toBeUndefined()
+  expect(chat(again)?.sessionMetadata?.project_id).toBeUndefined()
 })
 
 it('lets go of a kept folder when a place is picked', async () => {

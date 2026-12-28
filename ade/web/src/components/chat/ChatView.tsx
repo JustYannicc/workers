@@ -3394,17 +3394,22 @@ export function ChatView({
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
+      let begun: ReturnType<typeof beginChatStart> = null
+      const giveBack = () => {
+        begun?.end()
+        restoreDraft(payload)
+      }
       // Stop gives back what waits, as it does with the queue.
       const stopped = () => {
         if ((stops.get(conversationId) ?? 0) === stopsBefore) return false
-        restoreDraft(payload)
+        giveBack()
         onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
         return true
       }
       // The rest of a send has the model of the harness it started in.
       const movedOn = () => {
         if (harnessSendRef.current.harness === harnessBefore) return false
-        restoreDraft(payload)
+        giveBack()
         onAppendMessage(
           conversationId,
           makeSystemNotice(
@@ -3537,7 +3542,7 @@ export function ChatView({
         backend.id === 'real' &&
         conversationNowRef.current.draft === true &&
         !sessionBegunRef.current
-      const begun = starts ? beginChatStart(conversationId, userMsg) : null
+      if (starts) begun = beginChatStart(conversationId, userMsg)
       if (starts && !begun) {
         // Its first message is on the way already.
         await composerCleared()
@@ -3567,7 +3572,7 @@ export function ChatView({
             if (made === 'stopped') return void stopped()
             start = made
           } catch (err) {
-            restoreDraft(payload)
+            giveBack()
             onAppendMessage(
               conversationId,
               makeSystemNotice(
@@ -3598,7 +3603,7 @@ export function ChatView({
           } catch (err) {
             // Nothing was sent: the text goes back into the composer (and into
             // the new chat's saved draft) rather than being lost with the error.
-            restoreDraft(payload)
+            giveBack()
             onAppendMessage(
               conversationId,
               makeSystemNotice(
@@ -3627,7 +3632,7 @@ export function ChatView({
           if (reconciled === undefined) {
             // The folder is gone: nothing is sent, the text goes back into the
             // composer, and the notice above it asks where the chat goes on.
-            restoreDraft(payload)
+            giveBack()
             onAppendMessage(
               conversationId,
               makeSystemNotice(
@@ -5832,6 +5837,7 @@ export function ChatView({
   // message (D5); a started chat's harness moves only through harness::switch.
   const selectionLocked =
     streamingIndicator ||
+    chatStarting ||
     harnessBlocked ||
     (!importedAwaitingSetup &&
       (sessionHydrating ||

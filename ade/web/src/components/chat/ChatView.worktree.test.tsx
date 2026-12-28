@@ -197,7 +197,13 @@ afterEach(async () => {
   setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
 })
-const file = { id: 'f', name: 'a.txt', size: 1, type: 'text/plain' }
+const file = {
+  id: 'f',
+  name: 'a.txt',
+  size: 1,
+  type: 'text/plain',
+  attachmentId: 'a_1',
+}
 const send = () =>
   act(async () => mocks.composer?.onSubmit({ text: 'Go', attachments: [] }))
 const inWorktree: ChatStart = {

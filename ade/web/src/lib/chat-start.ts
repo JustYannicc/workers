@@ -64,7 +64,9 @@ export function startingMessage(chatId: string): UserMessage | undefined {
 
 /**
  * Mark the chat as starting with `message`. `stopped` resolves when somebody
- * stops it; `end` takes the mark away. Null when the chat starts already.
+ * stops it; `end` takes the mark away, before the message is given back: what
+ * the browser keeps of the chat has the message in it until then. Null when
+ * the chat starts already.
  */
 export function beginChatStart(
   chatId: string,
@@ -80,6 +82,7 @@ export function beginChatStart(
   return {
     stopped,
     end: () => {
+      if (starting.get(chatId)?.message !== message) return
       starting.delete(chatId)
       changed()
     },
