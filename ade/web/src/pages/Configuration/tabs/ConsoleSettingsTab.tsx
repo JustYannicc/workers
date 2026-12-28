@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
+import { SidebarRowLayoutRow } from '@/components/sidebar/row-layout/SidebarRowLayoutRow'
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
@@ -73,6 +74,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { CarryOnRow } from './CarryOnRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -340,6 +342,7 @@ export function ConsoleSettingsTab({
             }
           />
           <DateTimeRows />
+          <SidebarRowLayoutRow id={GENERAL_ANCHOR.chatRows} />
         </SettingsList>
       </SettingsSection>
 
@@ -472,6 +475,7 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <CarryOnRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}

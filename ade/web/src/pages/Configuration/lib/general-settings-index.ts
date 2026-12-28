@@ -1,3 +1,4 @@
+import { CARRY_ON_DESCRIPTION, CARRY_ON_TITLE } from '@/lib/limit-wait-words'
 import type { SettingsSearchField } from './settings-search'
 
 /**
@@ -11,6 +12,7 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  chatRows: 'settings-general-chat-rows',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -21,6 +23,7 @@ export const GENERAL_ANCHOR = {
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
+  carryOn: 'settings-general-carry-on',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -67,6 +70,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Appearance'],
     keywords: ['clock', '12-hour', '24-hour', 'AM', 'PM', 'system'],
     anchor: A.clock,
+  },
+  {
+    key: 'chat-rows',
+    label: 'Chat rows',
+    trail: ['Appearance'],
+    description: 'Choose what each chat in the sidebar shows, and where.',
+    keywords: ['sidebar', 'layout', 'customize', 'project', 'harness', 'time'],
+    anchor: A.chatRows,
   },
   {
     key: 'notifications',
@@ -200,6 +211,18 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
       'yolo',
     ],
     anchor: A.skipPermissions,
+  },
+]
+
+/** Chat › Carry on after a usage limit, where the harness reports `limits` in its chat settings. */
+const CARRY_ON_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'carry-on',
+    label: CARRY_ON_TITLE,
+    trail: ['Chat'],
+    description: CARRY_ON_DESCRIPTION,
+    keywords: ['limit', 'quota', 'wait', 'resume', 'continue', 'reset'],
+    anchor: A.carryOn,
   },
 ]
 
@@ -351,6 +374,7 @@ export function generalSearchFields(
     descriptions?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
+    carryOn?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -362,6 +386,7 @@ export function generalSearchFields(
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
+    ...(chat.carryOn ? CARRY_ON_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,
