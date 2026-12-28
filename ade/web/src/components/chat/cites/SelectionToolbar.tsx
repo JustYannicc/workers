@@ -1,13 +1,8 @@
 // Copyright (c) 2026 T3 Tools Inc. (MIT, see ade/NOTICE)
 // From apps/web/src/components/chat/AssistantSelectionToolbar.tsx and
-// AssistantSelectionMenu.tsx, with iii's Copy.
+// AssistantSelectionMenu.tsx.
 
-import {
-  Check,
-  Copy,
-  MessageSquareQuote,
-  MessagesSquare,
-} from '@iii-workers/icons'
+import { MessageSquareQuote, MessagesSquare } from '@iii-workers/icons'
 import {
   type MouseEvent,
   type RefObject,
@@ -34,7 +29,6 @@ import {
   type SelectionPoint,
   selectionClipRects,
 } from '@/lib/cites/selection-actions'
-import { copyTextToClipboard } from '@/lib/clipboard'
 import { PortalScope } from '@/lib/ui-scope'
 import type { Message } from '@/types/chat'
 
@@ -76,7 +70,6 @@ export function SelectionToolbar({
   onAskInSideChat?: (text: string, message: Message) => void
 }) {
   const [marked, setMarked] = useState<Marked | null>(null)
-  const [copiedText, setCopiedText] = useState<string | null>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(
     null,
@@ -178,10 +171,7 @@ export function SelectionToolbar({
       onMoved: () => follow(),
       immediateMultiClick: true,
       onSelection: (release) => read(release),
-      onDismiss: () => {
-        setMarked(null)
-        setCopiedText(null)
-      },
+      onDismiss: () => setMarked(null),
     })
     actionsRef.current = actions
     const key = (event: KeyboardEvent) => onKeyDown(event)
@@ -197,7 +187,6 @@ export function SelectionToolbar({
 
   if (!marked) return null
   const { cite: quote, message } = marked
-  const copied = copiedText === quote.text
   const tooLong = quote.text.length > MAX_QUOTE_CHARS
   const dismiss = () => {
     actionsRef.current?.cancel()
@@ -272,18 +261,6 @@ export function SelectionToolbar({
             Ask in side chat
           </Button>
         ) : null}
-        <Button
-          variant="quiet"
-          size="sm"
-          onClick={() => {
-            void copyTextToClipboard(quote.text).then((ok) => {
-              if (ok) setCopiedText(quote.text)
-            })
-          }}
-        >
-          {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-          {copied ? 'Copied' : 'Copy'}
-        </Button>
       </div>
     </PortalScope>,
     document.body,
