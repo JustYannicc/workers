@@ -7,7 +7,8 @@ import type { ComposerSendHost } from './host'
  */
 export function useSentByHand(
   shellRef: RefObject<HTMLElement | null>,
-  /** Nothing is written: what comes next can be the page's. */
+  /** Nothing is written: what comes next can be the page's. A change that
+   *  leaves only blanks tells it by `placed`. */
   empty: boolean,
   onSentByHand: ComposerSendHost['onSentByHand'],
 ) {
@@ -43,7 +44,7 @@ export function useSentByHand(
         byHand.current = false
       }
     }, []),
-    /** The page put its own words there. */
+    /** Nothing the person wrote is there any more. */
     placed: useCallback(() => {
       typed.current = false
     }, []),

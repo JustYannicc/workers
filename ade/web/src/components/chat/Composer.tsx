@@ -1820,6 +1820,7 @@ export function Composer({
           onChange={(text) => {
             textRef.current = text
             setHasText(text.trim().length > 0)
+            if (!text.trim()) byHand.placed()
             placesRef.current = placesIn(lexicalEditorRef.current)
             if (browseIdRef.current === null) {
               onTextChange?.(text, placesRef.current)

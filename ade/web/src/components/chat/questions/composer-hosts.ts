@@ -85,6 +85,7 @@ export function answerHost(host: ComposerHost, box: AnswerBox): ComposerHost {
       onHeldDropped: (why) =>
         why === 'replaced' ? box.replaced() : send.onHeldDropped(why),
       answerActions: box.actions,
+      onSentByHand: undefined,
       queueWhileStreaming: true,
       submitBlocked: false,
       holdSubmit: false,

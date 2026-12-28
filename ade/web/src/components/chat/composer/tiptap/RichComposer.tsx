@@ -357,7 +357,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           menu: (event) => menuRef.current?.onKey(event) ?? false,
           history: state.history,
         }}
-        onChange={state.onEditorChange}
+        onChange={(text, ...more) => {
+          if (!text.trim()) byHand.placed()
+          state.onEditorChange(text, ...more)
+        }}
         onPaste={state.onPaste}
         onCopy={state.onCopy}
       />
