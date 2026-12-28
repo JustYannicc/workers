@@ -5424,18 +5424,21 @@ export function ChatView({
   )
   // The one place to choose the folder, while the chat is new. Afterwards the
   // Context pane says which it is.
-  const folderRow = shouldShowFolderRow({
-    chat: conversation,
-    awaitingSetup: importedAwaitingSetup,
-    undecided:
-      sending ||
-      streamingIndicator ||
-      sessionHydrating ||
-      checkingImportedTurn ||
-      transcriptLoadFailed,
-    folderProblem: folderError !== null,
-    folderMissing,
-  })
+  const folderRow =
+    // Its first message waits for a worktree: where it works is settled.
+    !chatStarting &&
+    shouldShowFolderRow({
+      chat: conversation,
+      awaitingSetup: importedAwaitingSetup,
+      undecided:
+        sending ||
+        streamingIndicator ||
+        sessionHydrating ||
+        checkingImportedTurn ||
+        transcriptLoadFailed,
+      folderProblem: folderError !== null,
+      folderMissing,
+    })
   const hiddenSections = useHiddenSections()
   const folderInPane = asideEnabled && !hiddenSections.has('project')
   // The palette's "Change folder" and "Change branch".
@@ -5446,6 +5449,8 @@ export function ChatView({
     conversationWorkingDir !== null &&
     !folderMissing &&
     !!projectControls &&
+    // The menu is the folder's, and out of sight then.
+    !ownWorktree?.on &&
     (folderRow || folderInPane)
   // Profiles and kits hold only on iii (D2): a harness without them has no
   // profile picker.

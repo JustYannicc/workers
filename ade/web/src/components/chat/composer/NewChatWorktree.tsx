@@ -22,7 +22,8 @@ export function NewChatWorktree({
         value={choice.on ? 'worktree' : 'checkout'}
         onChange={(next) => choice.set(next === 'worktree')}
         disabled={disabled}
-        aria-label="where the chat works"
+        aria-label={`Where the chat works: ${choice.on ? 'New worktree' : 'Current checkout'}`}
+        sheetTitle="Where the chat works"
         leading={<Icon className="size-4" />}
         appearance="pill"
         popupClassName="min-w-72"
