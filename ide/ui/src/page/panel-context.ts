@@ -1,4 +1,5 @@
 import type { JsonValue } from '@iii-dev/console-ui'
+import { expandHome } from './paths'
 
 export type ShellPanelContext =
   | {
@@ -7,8 +8,10 @@ export type ShellPanelContext =
       path: string
       canViewFile: boolean
     }
-  /** Open a file; `line`..`endLine` (1-based) selects the referenced lines. */
-  | { type: 'file'; path: string; line?: number; endLine?: number; column?: number }
+  /** Open a file; `line`..`endLine` (1-based) selects the referenced lines.
+      `homePath` (`~/…`) is the one that is meant; `path` then is only for an
+      IDE from before it. */
+  | { type: 'file'; path: string; homePath?: string; line?: number; endLine?: number; column?: number }
   /** Open a terminal on the directory an agent worked in, ready for its CLI. */
   | { type: 'agent-terminal'; cwd: string; command: string }
   /** Browse `cwd` with the source-control view showing its changes. */
@@ -17,6 +20,15 @@ export type ShellPanelContext =
   | { type: 'commit'; cwd: string; sha: string }
   /** Open the New worker dialog (the palette's "New worker"). */
   | { type: 'new-worker' }
+
+/** The file `context` means, `home` being the worker's home folder. Null when
+    that is needed and not known: `path` would be another file. */
+export function contextFilePath(
+  { path, homePath }: Extract<ShellPanelContext, { type: 'file' }>,
+  home: string | null | undefined,
+): string | null {
+  return homePath === undefined ? path : expandHome(homePath, home)
+}
 
 function asRecord(value: JsonValue): Record<string, JsonValue> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
@@ -64,6 +76,7 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
     return {
       type: 'file',
       path: record.path,
+      ...(typeof record.homePath === 'string' && record.homePath.startsWith('~/') ? { homePath: record.homePath } : {}),
       ...(line !== undefined ? { line } : {}),
       ...(endLine !== undefined ? { endLine } : {}),
       ...(column !== undefined ? { column } : {}),

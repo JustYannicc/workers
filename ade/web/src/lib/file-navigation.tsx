@@ -115,6 +115,12 @@ export function messageFileDirectories(
   return result
 }
 
+/** A path that needs no folder. What `~/` stands for, only the IDE's worker
+    knows: it may run on another machine than this console. */
+function standsAlone({ path, inFolder }: FileMentionRef): boolean {
+  return path.startsWith('/') || (path.startsWith('~/') && !inFolder)
+}
+
 /** Validate a local path and its coordinates without bypassing worker-side authorization. */
 export function resolveChatFile(
   ref: FileMentionRef,
@@ -145,7 +151,7 @@ export function resolveChatFile(
   ) {
     throw new Error('The file reference has an invalid line range or column.')
   }
-  if (ref.path.startsWith('/')) return ref.path
+  if (standsAlone(ref)) return ref.path
   if (!workingDir?.startsWith('/')) {
     throw new Error(
       'The original folder for this reference is unavailable. Use an absolute file path or select the correct conversation folder and try again.',
@@ -160,11 +166,17 @@ export function resolveChatFile(
 export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
   latestFileIntent += 1
   const path = resolveChatFile(ref, workingDir)
+  const homePath = path.startsWith('~/') ? path : undefined
   requestPanelOpen({
     pageId: 'ide',
     context: {
       type: 'file',
-      path,
+      // For an IDE from before `homePath`: it looks where it did.
+      path:
+        homePath && workingDir
+          ? resolveChatFile({ ...ref, inFolder: true }, workingDir)
+          : path,
+      ...(homePath ? { homePath } : {}),
       ...(ref.range ? { line: ref.range.from, endLine: ref.range.to } : {}),
       ...(ref.column ? { column: ref.column } : {}),
     },
@@ -215,7 +227,7 @@ export function ChatFileNavigation({
           ? (directories.get(messageId) ?? { path: null, recorded: true })
           : { path: workingDir, recorded: messages === undefined }
       const path = resolveChatFile(ref, directory.path)
-      if (!ref.path.startsWith('/') && !directory.recorded) {
+      if (!standsAlone(ref) && !directory.recorded) {
         const accepted = await confirm({
           title: 'Confirm the folder for this reference',
           description: `This message has no recorded working folder. Open ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
@@ -232,7 +244,7 @@ export function ChatFileNavigation({
             'The IDE disconnected. Reconnect its worker and try again.',
           )
       }
-      if (ref.path.startsWith('/') || !directory.path) {
+      if (standsAlone(ref) || !directory.path) {
         openChatFile(ref, directory.path)
         return
       }
