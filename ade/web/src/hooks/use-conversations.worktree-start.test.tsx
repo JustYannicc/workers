@@ -255,34 +255,55 @@ it('keeps a message that never stood in the composer, ahead of the draft', async
   begun?.end()
 })
 
-it('keeps the message its own when another window writes in the chat', async () => {
+/** What another window of this browser does to a chat's record. */
+async function elsewhere(id: string, text: string | null) {
+  const key = `iii-unsent-chat:${id}`
+  if (text === null) localStorage.removeItem(key)
+  else
+    localStorage.setItem(key, JSON.stringify({ ...loadUnsentChat(id), text }))
+  window.dispatchEvent(new StorageEvent('storage', { key }))
+  // Longer than a window waits before it follows.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 400))
+  })
+}
+const kept = () =>
+  Object.keys(localStorage)
+    .filter((key) => key.startsWith('iii-unsent-chat:'))
+    .map((key) => JSON.parse(localStorage.getItem(key) ?? '{}').text)
+
+it('sends its message while another window writes in the chat, and loses neither', async () => {
   const { id } = api.conversations[0]
   const begun = await send(id)
   await act(async () => api.setDraftText(id, 'and then'))
-  const theirs = { ...loadUnsentChat(id), text: 'something else' }
-  const change = (value: object | null) => {
-    const key = `iii-unsent-chat:${id}`
-    if (value) localStorage.setItem(key, JSON.stringify(value))
-    else localStorage.removeItem(key)
-    window.dispatchEvent(new StorageEvent('storage', { key }))
+  for (const text of ['Go fur', 'Go further', 'something else']) {
+    await elsewhere(id, text)
+    // Not answered: the other window would answer again.
+    expect(kept()).toEqual([text])
+    expect(api.getDraftText(id)).toBe('and then')
   }
-  await act(async () => change(theirs))
-  await vi.waitFor(() =>
-    expect(loadUnsentChat(id)?.text).toBe('Go\n\nand then'),
-  )
-  expect(api.getDraftText(id)).toBe('and then')
-  // What they wrote is a chat of its own, not lost.
-  const texts = Object.keys(localStorage)
-    .filter((key) => key.startsWith('iii-unsent-chat:'))
-    .map((key) => JSON.parse(localStorage.getItem(key) ?? '{}').text)
-  expect(texts).toContain('something else')
-  // Discarded there: it is on its way, so it stays.
-  await act(async () => change(null))
-  await vi.waitFor(() =>
-    expect(loadUnsentChat(id)?.text).toBe('Go\n\nand then'),
-  )
-  expect(chat(id)).toBeDefined()
+  await act(async () => api.ensureSession(id, 'Go'))
   begun?.end()
+  await vi.waitFor(() =>
+    expect(vi.mocked(setSessionDraft).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      id,
+      'and then',
+    ]),
+  )
+  // Theirs is one chat of its own.
+  await vi.waitFor(() => expect(kept()).toEqual(['something else']))
+  expect(loadUnsentChat(id)).toBeNull()
+})
+
+it('goes on when another window discards the chat that starts here', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  await elsewhere(id, null)
+  expect(chat(id)).toBeDefined()
+  await act(async () => api.ensureSession(id, 'Go'))
+  begun?.end()
+  expect(vi.mocked(ensureSession)).toHaveBeenCalledOnce()
+  expect(kept()).toEqual([])
 })
 
 it('gives the same words typed again to the session too', async () => {

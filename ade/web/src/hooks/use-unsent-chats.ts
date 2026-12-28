@@ -364,15 +364,22 @@ export function useUnsentChats({
    */
   const handOver = useCallback(
     async (id: string) => {
-      const own = isHeard(id) || isOnlyInTab(id)
+      const sent = sentHere.current.has(id)
+      // Of a chat sent here, what stands here counts, whatever another window
+      // wrote while it started.
+      const own = sent || isHeard(id) || isOnlyInTab(id)
       const record = own ? loadUnsentChat(id) : hearUnsentChat(id)
       const here = conversationsRef.current.find((c) => c.id === id)
       const mine =
         draftAttachmentsRef.current.get(id) ?? here?.draftAttachments ?? []
       const typed = own || (!record && typedOn.current.has(id))
-      const text = typed
-        ? (draftTextsRef.current.get(id) ?? record?.text ?? '')
-        : (record?.text ?? '')
+      const words = draftTextsRef.current.get(id)
+      const text =
+        sent && here
+          ? unsentText(here, words)
+          : typed
+            ? (words ?? record?.text ?? '')
+            : (record?.text ?? '')
       const named = typed
         ? mine
         : (record?.files ?? []).map(
@@ -508,12 +515,10 @@ export function useUnsentChats({
       const here = conversationsRef.current.find((c) => c.id === id)
       // Its own words, written in the meantime, are nothing to follow.
       if ((here && !isUnsent(here)) || isHeard(id)) return
-      // Its message is on the way from here: that stays, and what was written
-      // over it becomes a chat of its own.
-      if (startingMessage(id)) {
-        keepText(id, draftTextsRef.current.get(id) ?? '')
-        return
-      }
+      // Its message is on the way from here, and stays. Nothing is written
+      // back either: two windows would answer each other without an end. What
+      // they wrote is sorted out once, when the start is over (`keepWritten`).
+      if (startingMessage(id)) return
       const chat = hearUnsentChat(id)
       if (!chat && !here) return
       if (!chat && !isOpen(id)) {
@@ -565,7 +570,6 @@ export function useUnsentChats({
     draftAttachmentsRef,
     draftTextsRef,
     isOpen,
-    keepText,
     keptFrom,
     setConversations,
   ])
