@@ -903,9 +903,13 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
 })
 
 describe('where new chats start', () => {
-  const withWorktrees = (newChats: boolean) =>
+  const withWorktrees = (newChats: boolean, createWorktrees = true) =>
     act(() => {
-      setChatCapabilitiesForTests({ chatSettings: true, projects: true })
+      setChatCapabilitiesForTests({
+        chatSettings: true,
+        projects: true,
+        createWorktrees,
+      })
       seedChatSettingsForTests({
         descriptions: { agent_writes: true },
         worktrees: { new_chats: newChats, from_remote: true },
@@ -934,6 +938,22 @@ describe('where new chats start', () => {
     expect(section()?.textContent).toContain('Default (Worktree)')
     withWorktrees(false)
     expect(section()?.textContent).toContain('Default (Folder)')
+  })
+
+  it('is hidden while no IDE worker can make one, and keeps what the project has', async () => {
+    withWorktrees(true, false)
+    const { save } = render({
+      project: { ...billing, worktree: { mode: 'on', another: 'x' } },
+    })
+    expect(section()).toBeNull()
+    typeName('billing')
+    await submit()
+    // Not named in the save at all, so the harness leaves it as it is.
+    expect(save).toHaveBeenCalledOnce()
+    const [sent] = save.mock.calls[0] as unknown as [{ changed: object }]
+    expect(sent).not.toHaveProperty('worktree')
+    expect(sent.changed).not.toHaveProperty('worktree')
+    expect(sent.changed).toMatchObject({ name: true })
   })
 
   it('sends only what changed, and every other field as it was', async () => {

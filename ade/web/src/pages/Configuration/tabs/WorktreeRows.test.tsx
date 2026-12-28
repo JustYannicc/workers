@@ -41,7 +41,7 @@ const REMOTE = 'Start worktrees from the remote'
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  setChatCapabilitiesForTests({ chatSettings: true })
+  setChatCapabilitiesForTests({ chatSettings: true, createWorktrees: true })
   engine.set.mockReset()
   host = document.createElement('div')
   document.body.append(host)
@@ -64,6 +64,13 @@ afterEach(async () => {
 
 it('shows nothing on a harness without the setting', async () => {
   await act(async () => seed())
+  expect(host.textContent).toBe('')
+})
+
+it('shows nothing while no IDE worker can make a worktree', async () => {
+  await act(async () => seed({ new_chats: true, from_remote: true }))
+  expect(toggle(NEW_CHATS)).not.toBeNull()
+  await act(async () => setChatCapabilitiesForTests({ chatSettings: true }))
   expect(host.textContent).toBe('')
 })
 

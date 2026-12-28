@@ -10,7 +10,7 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 /**
  * Settings › Chat: whether new chats get a git worktree of their own, and
  * whether it starts from the remote. A project can say otherwise. Renders
- * only where the harness has the setting.
+ * only where the harness has the setting and the IDE worker can make one.
  */
 export function WorktreeRows() {
   const real = getDefaultBackend().id === 'real'

@@ -272,7 +272,7 @@ const NEXT_PROMPT_FIELDS: SettingsSearchField[] = [
   },
 ]
 
-/** Chat › worktrees, where the harness reports `worktrees` in its chat settings. */
+/** Chat › worktrees, where the harness has the setting and the IDE worker makes them. */
 const WORKTREE_FIELDS: SettingsSearchField[] = [
   {
     key: 'worktrees',
