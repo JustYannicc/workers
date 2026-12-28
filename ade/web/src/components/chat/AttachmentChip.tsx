@@ -62,11 +62,6 @@ interface AttachmentChipProps {
    */
   appearance?: 'default' | 'composer'
   /**
-   * What the composer chip reads instead of the file name: a picture is
-   * `Image #2`, its full name kept for the viewer and the hover title.
-   */
-  label?: string
-  /**
    * The send is still storing this file: a light sweeps across the chip
    * until it lands (transcript chips only).
    */
@@ -120,7 +115,6 @@ function FileChip({
   onRemove,
   sessionId,
   appearance = 'default',
-  label,
   uploading = false,
   className,
 }: AttachmentChipProps) {
@@ -175,7 +169,7 @@ function FileChip({
                 {glyph}
               </span>
               <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-                {label ?? chipName(attachment)}
+                {chipName(attachment)}
               </span>
             </ImageThumbnailButton>
             <ImageViewer
@@ -193,7 +187,7 @@ function FileChip({
               {glyph}
             </span>
             <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-              {label ?? chipName(attachment)}
+              {chipName(attachment)}
             </span>
           </>
         )}
