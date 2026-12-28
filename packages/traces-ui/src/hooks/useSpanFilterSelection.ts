@@ -75,15 +75,23 @@ export function useSpanFilterSelection(): SpanFilterControls {
     setPrefs(parseSpanFilters(data))
   }, [data])
 
+  // Out of sight another pane may change them: they are read again on return,
+  // but never from before a save of our own that is still on its way.
+  const away = useRef(false)
+  const saves = useRef(0)
   const persist = useCallback(
     async (next: SpanFilterPrefs) => {
       // Configuration worker unavailable — keep the selection in-memory.
       if (data == null || !settings) return
+      saves.current += 1
       try {
         settings.update((value) => withSpanFilters(value, next), data)
         await settings.settled()
       } catch {
         // Best-effort persistence; the in-memory selection stays live.
+      } finally {
+        saves.current -= 1
+        if (away.current && saves.current === 0) hydrated.current = false
       }
     },
     [data, settings],
@@ -104,14 +112,17 @@ export function useSpanFilterSelection(): SpanFilterControls {
   // could go over a newer one from another pane.
   const latest = useRef({ prefs, persist })
   latest.current = { prefs, persist }
-  useEffect(
-    () => () => {
-      if (!dirty.current) return
-      dirty.current = false
-      void latest.current.persist(latest.current.prefs)
-    },
-    [],
-  )
+  useEffect(() => {
+    away.current = false
+    return () => {
+      away.current = true
+      if (dirty.current) {
+        dirty.current = false
+        void latest.current.persist(latest.current.prefs)
+      }
+      if (saves.current === 0) hydrated.current = false
+    }
+  }, [])
 
   const toggleGroup = useCallback((key: string) => {
     dirty.current = true

@@ -1465,6 +1465,7 @@ export function MessageList({
     writeScrollTop,
   ])
 
+  const previousTargetRef = useRef<number | null>(null)
   /* Content height can change without a messages identity change: markdown
  wraps, images load, results expand, the waiting indicator mounts, or the pane
  resizes. Observe both the content and viewport, coalescing all of it into
@@ -1475,11 +1476,12 @@ export function MessageList({
     const content = contentRef.current
     if (!container || !content) return
 
-    let previousTarget = tailScrollTarget(container)
+    // What came while the list was out of sight is growth as well.
+    previousTargetRef.current ??= tailScrollTarget(container)
     const observer = new ResizeObserver(() => {
       const target = tailScrollTarget(container)
-      const growth = Math.max(0, target - previousTarget)
-      previousTarget = target
+      const growth = Math.max(0, target - (previousTargetRef.current ?? target))
+      previousTargetRef.current = target
       noteOpeningLayout()
       const arriving = arrivingRef.current
       if (arriving && performance.now() < arriving.until) {

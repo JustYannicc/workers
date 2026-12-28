@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { Activity, act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -149,5 +149,37 @@ describe('what is sent to a page', () => {
     const next = requestPanelOpen({ pageId: 'ide', context: 'again' })
     const after = renderHook(() => useFreshContext('ide-a', next, 'a'))
     expect(after.result.current).toBe(next)
+  })
+
+  it('is not run again when its workspace comes back to the screen', () => {
+    let event = requestPanelOpen({ pageId: 'browser', context: 'new tab' })
+    let given: unknown
+    function Page() {
+      given = useFreshContext('browser-a', event, 'a')?.context
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    const show = (mode: 'visible' | 'hidden') =>
+      act(() =>
+        root.render(
+          <Activity mode={mode}>
+            <Page />
+          </Activity>,
+        ),
+      )
+    show('visible')
+    expect(given).toBe('new tab')
+    show('hidden')
+    show('visible')
+    expect(given).toBeUndefined()
+    // One asked for meanwhile is run, once.
+    show('hidden')
+    event = requestPanelOpen({ pageId: 'browser', context: 'another' })
+    show('visible')
+    expect(given).toBe('another')
+    show('hidden')
+    show('visible')
+    expect(given).toBeUndefined()
+    act(() => root.unmount())
   })
 })

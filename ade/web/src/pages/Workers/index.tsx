@@ -264,8 +264,11 @@ function WorkersPage({
     [],
   )
 
+  /** What the palette asked for, until the list has it. */
+  const [pending, setPending] = useState<string | null>(null)
   const select = useCallback(
     (name: string) => {
+      setPending(null)
       setSelection(name)
       setDrilled(true)
     },
@@ -441,7 +444,6 @@ function WorkersPage({
 
   // The palette opens this screen on the worker it picked: select it when it
   // is here, otherwise filter the list by what was asked for.
-  const [pending, setPending] = useState<string | null>(null)
   const dataRef = useRef(data)
   dataRef.current = data
   /** What was read before it was asked for: the worker may be newer. */
@@ -561,7 +563,10 @@ function WorkersPage({
         composed={!!data?.composed}
         groups={groups}
         query={query}
-        onQueryChange={setQuery}
+        onQueryChange={(next) => {
+          setPending(null)
+          setQuery(next)
+        }}
         selection={selection}
         onSelect={select}
         project={{

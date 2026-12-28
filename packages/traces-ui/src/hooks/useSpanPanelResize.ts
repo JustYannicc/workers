@@ -99,6 +99,8 @@ export function useSpanPanelResize(
     return () => {
       document.removeEventListener('mousemove', onMouseMove)
       document.removeEventListener('mouseup', onMouseUp)
+      // Nobody hears the button come up while the page is out of sight.
+      onMouseUp()
     }
   }, [])
 
