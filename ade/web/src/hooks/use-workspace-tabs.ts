@@ -460,6 +460,7 @@ export function useWorkspaceTabs({
     let failures = 0
     let retry: number | undefined
     const use = () => {
+      layout.wasUsed()
       if (queued || !(layout.canBeNamed() || layout.needsWrite())) return
       queued = true
       window.clearTimeout(retry)
@@ -486,7 +487,8 @@ export function useWorkspaceTabs({
       )
     }
     const comeBack = () => {
-      if (document.visibilityState !== 'visible' || !document.hasFocus()) return
+      const seen = document.visibilityState === 'visible'
+      if (!(seen && document.hasFocus()) && !layout.canFollowClosed()) return
       layout.retryStore()
       // Another window may have been used while this one slept.
       if (layout.isNamed()) void writer.readForQuery().then(use, use)
@@ -497,6 +499,7 @@ export function useWorkspaceTabs({
     const offLayout = layout.subscribe(() => {
       if (!queued && layout.needsWrite()) askAgain()
     })
+    const offClosed = layout.onLastClosed(comeBack)
     window.addEventListener('focus', comeBack)
     window.addEventListener('pointerdown', use, true)
     window.addEventListener('keydown', use, true)
@@ -504,6 +507,7 @@ export function useWorkspaceTabs({
     return () => {
       window.clearTimeout(retry)
       offLayout()
+      offClosed()
       window.removeEventListener('focus', comeBack)
       window.removeEventListener('pointerdown', use, true)
       window.removeEventListener('keydown', use, true)
