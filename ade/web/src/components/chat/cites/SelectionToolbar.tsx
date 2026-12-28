@@ -184,7 +184,6 @@ export function SelectionToolbar({
       actionsRef.current = null
       // Nobody hears the selection go while the chat is out of sight.
       setMarked(null)
-      setCopiedText(null)
     }
   }, [rootRef])
 
