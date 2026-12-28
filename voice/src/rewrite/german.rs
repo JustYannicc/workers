@@ -7,7 +7,7 @@
 //! after that. A word that is not here stays as it is. [`says_another`] has what
 //! a German sentence turns on and the lists do not.
 
-use super::{CORRECTS, DENIALS, FILLERS, SMALL, STARTS_AGAIN, is};
+use super::{DENIALS, MONEY, MONTHS, STARTS_AGAIN, common, is, rows};
 
 /// The words that become one the lists have. Without accents, and with "ss".
 /// Two German words are one here only when they say the same: what the lists
@@ -27,14 +27,13 @@ const WORDS: &[(&str, &[&str])] = &[
     ("avoid", &["vermeide", "vermeiden", "vermeidet"]), ("stop", &["stopp", "stoppe", "stoppen", "stoppt"]),
     ("somebody", &["jemand", "jemanden", "jemandem"]), ("always", &["immer"]),
     // What takes back. The rest is in [`TOGETHER`] and [`told`].
-    ("oops", &["ups", "hoppla", "quatsch"]),
     // Questions. "Was" is in [`told`].
     ("who", &["wer", "wen", "wem"]), ("whose", &["wessen"]), ("when", &["wann"]), ("why", &["warum", "wieso", "weshalb"]),
     ("which", &["welche", "welcher", "welches", "welchen", "welchem"]),
     // Words that say nothing alone.
     ("the", &["der", "die", "das", "den", "dem", "des"]), ("a", &["ein", "eine", "einen", "einem", "einer", "eines"]),
     ("and", &["und"]), ("or", &["oder"]), ("but", &["aber"]), ("that", &["dass"]), ("if", &["wenn", "falls"]),
-    ("because", &["weil"]), ("then", &["dann"]), ("it", &["es"]), ("in", &["in", "im", "am", "ins"]),
+    ("because", &["weil"]), ("then", &["dann"]), ("it", &["es", "s"]), ("in", &["in", "im", "am", "ins"]),
     // Whatever its case is.
     ("mir", &["mich", "mir"]), ("dir", &["dich", "dir"]), ("mein", &["mein", "meine", "meinen", "meinem", "meiner", "meines"]),
     ("dein", &["dein", "deine", "deinen", "deinem", "deiner", "deines"]),
@@ -42,7 +41,10 @@ const WORDS: &[(&str, &[&str])] = &[
     ("standing", &["an", "ans"]), ("von", &["von", "vom"]), ("bei", &["bei", "beim"]), ("zu", &["zu", "zum", "zur"]),
     ("fur", &["fur", "furs"]), ("vor", &["vor", "vorm"]), ("auf", &["auf", "aufs", "aufm"]), ("uber", &["uber", "ubers"]),
     // The lists have these for another language.
-    ("umx", &["um", "ums"]), ("erx", &["er"]), ("wille", &["will"]), ("sox", &["so"]), ("dax", &["da"]),
+    ("umx", &["um", "ums"]), ("erx", &["er"]), ("wille", &["will", "willst", "wollen", "wollt"]),
+    // What one may, must and wants to are near each other in their letters.
+    ("sollx", &["soll", "sollst", "sollen", "sollt"]), ("mussx", &["muss", "musst", "mussen"]),
+    ("darfx", &["darf", "darfst", "durfen", "durft"]), ("kannx", &["kann", "kannst", "konnen", "konnt"]), ("sox", &["so"]), ("dax", &["da"]),
     // Lists.
     ("first", &["erstens"]), ("second", &["zweitens"]), ("third", &["drittens"]), ("fourth", &["viertens"]),
     ("fifth", &["funftens"]), ("finally", &["schliesslich", "zuletzt"]), ("afterwards", &["danach"]), ("point", &["punkt"]),
@@ -105,7 +107,7 @@ const BEFORE_A_MORNING: &[&str] = &[
 const BEFORE_A_NEW_ONE: &[&str] = &["nein", "ah", "ach", "ahm", "halt", "oh", "ups"];
 const SAYS: &[&str] = &[
     "sagt", "sagte", "sagen", "sag", "gesagt", "ja", "oder", "und", "heisst", "statt", "lautet",
-    "ein", "klares", "meint",
+    "ein", "klares", "meint", "ist", "war",
 ];
 /// Before "halt" it is an order: "bitte halt den Server an".
 const BEFORE_AN_ORDER: &[&str] = &["bitte", "und", "oder", "aber", "nein", "dann", "jetzt"];
@@ -177,7 +179,7 @@ const ENDINGS: &[&str] = &["en", "er", "es", "em", "e"];
 const STAYS: &[&str] = &[
     "standing", "hinein", "umx", "mit", "bei", "aus", "auf", "zu", "ab", "vor", "nach", "bis", "von", "fur", "uber", "unter",
     "gegen", "durch", "seit", "statt", "zwischen", "wahrend", "trotz", "wegen", "or", "if", "because", "bevor", "nachdem",
-    "kaum", "nur", "nochmal", "mindestens", "hochstens", "maximal", "minimal", "wahrscheinlich",
+    "kaum", "nur", "nochmal", "mindestens", "hochstens", "maximal", "minimal", "fruhestens", "spatestens", "wille", "sollx", "mussx", "darfx", "kannx", "wahrscheinlich",
     "taglich", "wochentlich", "monatlich", "jahrlich", "stundlich",
     "ich", "du", "erx", "wir", "sie", "ihr", "man", "mir", "dir", "uns", "euch", "ihm", "ihn", "ihnen", "mein", "dein", "unser",
 ];
@@ -186,14 +188,34 @@ const STAYS: &[&str] = &[
 const AFTER_A_VERB: &[&str] = &[
     "und", "aber", "oder", "sondern", "bevor", "dann", "weil", "damit", "wenn", "nein",
 ];
-/// After "warte" that is an order, and takes nothing back.
-const AFTER_WAIT: &[&str] = &[
-    "bis", "auf", "noch", "hier", "mit", "nicht", "ab", "kurz", "draussen", "lieber", "damit",
-    "bitte",
+/// These take something back only before what comes in its place.
+const CORRECTIONS: &[(&str, &str)] = &[
+    ("moment", "wait"),
+    ("warte", "wait"),
+    ("korrektur", "correction"),
+    ("quatsch", "oops"),
+    ("hoppla", "oops"),
+    ("ups", "oops"),
+    ("entschuldigung", "sorry"),
+    ("sorry", "sorry"),
+];
+/// "Er hätte" and "er hatte" are not the same, and the accents are gone.
+const MIGHT: &[(&str, &str)] = &[
+    ("hätt", "mightown"),
+    ("könnt", "mightbe"),
+    ("würd", "supposing"),
+    ("wär", "itis"),
+    ("müsst", "oughtto"),
+    ("dürft", "allowing"),
+];
+/// Two words said as one.
+const WITH_AN_ES: &[&str] = &[
+    "wenns", "gehts", "gibts", "hats", "wars", "machs", "ists", "nehms", "habs", "obs",
 ];
 /// A question may begin with one of these: "ist der Server down".
 #[rustfmt::skip]
 const ASKS_FIRST: &[&str] = &[
+    "sollx", "mussx", "darfx", "kannx",
     "ist", "sind", "war", "waren", "hat", "haben", "habt", "kann", "konnen", "konnte", "konnten", "soll", "sollen",
     "sollte", "sollten", "muss", "mussen", "wird", "werden", "wurde", "wurden", "darf", "durfen", "gibt", "geht",
     "wille", "wollen", "lauft", "kommt",
@@ -317,6 +339,8 @@ pub fn says_another(
         words.next().zip(words.next())
     };
     let is_who = |word: &String| WHO.contains(&word.as_str());
+    // "Bis zum fünften März", and 5 is also May.
+    let is_month = |word: &&str| is(word, MONTHS);
     let asks = cleaned.contains('?');
     // "Darf ich" is "ich darf" now, or the other way round.
     let asks_otherwise = first(said)
@@ -333,6 +357,7 @@ pub fn says_another(
             .iter()
             .any(|lost| new.iter().any(|new| turned(lost, new)))
         || asks_otherwise
+        || lost.iter().any(is_month) && new.iter().any(is_month)
 }
 
 /// A "nicht" went: with what was taken back it may have been right, and nobody
@@ -358,7 +383,21 @@ const MAY_GO: &[&str] = &[
     "eigentlich", "irgendwie", "quasi", "eben", "sox", "like", "dax", "jetzt", "doch",
 ];
 /// What may come: German asks for them where one spoke without.
-const MAY_COME: &[&str] = &["the", "a", "and", "that", "it", "in"];
+const MAY_COME: &[&str] = &["the", "a", "and", "that", "it", "in", "zu"];
+
+/// One word may be the other, written right: two of three letters are the same.
+/// With half of them "gestiegen" would be "gesunken".
+pub fn alike(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    3 * usize::from(common(&a, &b)[0][0]) >= a.len() + b.len()
+}
+
+/// A day or a time that is the only one may be said first or last: "gemacht
+/// heute" and "heute gemacht".
+pub fn may_move(said: &[String], word: &str) -> bool {
+    let is_time = |word: &str| !is(word, MONEY) && rows(word).next().is_some();
+    is_time(word) && said.iter().filter(|word| is_time(word)).count() == 1
+}
 
 pub fn may_go(word: &str) -> bool {
     is(word, &[MAY_GO])
@@ -446,6 +485,17 @@ fn split(text: &str) -> (Vec<Word>, String) {
             words.push(Word::new(&mut before, word, false));
         }
     }
+    let mut at = 0;
+    while at < words.len() {
+        if is(&words[at].bare, &[WITH_AN_ES]) {
+            let mut text = std::mem::take(&mut words[at].text);
+            let es = text.split_off(text.len() - 1);
+            let before = std::mem::take(&mut words[at].before);
+            words[at] = Word::new(&mut before.clone(), text, false);
+            words.insert(at + 1, Word::new(&mut "'".to_string(), es, false));
+        }
+        at += 1;
+    }
     // "10.30 Uhr" is a time, and no fraction.
     for at in 2..words.len() {
         let is_time =
@@ -477,7 +527,33 @@ fn told(words: &[Word], at: usize) -> (usize, String) {
     }
     let before = at.checked_sub(1).map_or("", |at| words[at].bare.as_str());
     let bare = word.bare.as_str();
+    let might = || {
+        let text = word.text.to_lowercase();
+        let found = MIGHT.iter().find(|(start, _)| text.starts_with(start));
+        found.map(|(_, told)| (*told).to_string())
+    };
+    if let Some(told) = might() {
+        return (1, told);
+    }
+    let correction = CORRECTIONS.iter().find(|(german, _)| *german == bare);
+    if let Some((_, told)) = correction {
+        let is_one = word.text != "UPS" && takes_back(words, at, 1);
+        return (
+            1,
+            if is_one {
+                (*told).to_string()
+            } else {
+                word.text.clone()
+            },
+        );
+    }
+    let after = words.get(at + 1).map_or("", |word| word.bare.as_str());
     let one = match bare {
+        // "Am Montag äh Dienstag".
+        "ah" | "ahm" | "eh" | "ehm" if day(before).is_some() && day(after).is_some() => {
+            "oops".into()
+        }
+        "millionen" if number(before).is_none() && before != "paar" => "millionen".into(),
         "uhr" if number(before).is_some() || before == "ein" => String::new(),
         "morgen" if BEFORE_A_MORNING.contains(&before) || day(before).is_some() => "morning".into(),
         "morgen" => "tomorrow".into(),
@@ -489,18 +565,6 @@ fn told(words: &[Word], at: usize) -> (usize, String) {
         // "Was" alone is also "etwas".
         "was" if at == 0 || before.starts_with("ah") => "what".into(),
         "was" => "etwas".into(),
-        "alles" if at > 1 && before == "das" && words[at - 2].bare == "vergiss" => "all".into(),
-        "moment" if takes_back(words, at) => "wait".into(),
-        "warte"
-            if before != "ich"
-                && !words
-                    .get(at + 1)
-                    .is_some_and(|next| is(&next.bare, &[AFTER_WAIT])) =>
-        {
-            "wait".into()
-        }
-        "korrektur" if takes_back(words, at) => "correction".into(),
-        "ups" if word.text == "UPS" => "UPS".into(),
         // "Paul sagt nein und geht": an answer, which stays.
         "nein" | "nee" if is_an_answer(words, at) => "nothing".into(),
         "halt" if at > 0 && word.before.trim().is_empty() && !BEFORE_AN_ORDER.contains(&before) => {
@@ -521,23 +585,25 @@ fn told(words: &[Word], at: usize) -> (usize, String) {
     (1, one)
 }
 
-/// After it comes what comes in place of the last: "um drei Moment um vier".
-fn takes_back(words: &[Word], at: usize) -> bool {
+/// After the `many` words at `at` comes what comes in place of the last: "um
+/// drei Moment um vier". With another word there nobody can tell.
+fn takes_back(words: &[Word], at: usize, many: usize) -> bool {
     let bare = |at: usize| words.get(at).map_or("", |word| word.bare.as_str());
     let before = at.checked_sub(1).map_or("", bare);
-    let same = |to: usize| {
-        (1..=4).any(|back| {
-            at.checked_sub(back)
-                .is_some_and(|from| bare(from) == bare(to))
-        })
-    };
-    is(before, &[BEFORE_A_NEW_ONE]) || !bare(at + 1).is_empty() && same(at + 1)
+    let next = bare(at + many);
+    let is_again = |back: usize| at.checked_sub(back).is_some_and(|from| bare(from) == next);
+    at > 0
+        && !next.is_empty()
+        && (is(before, &[BEFORE_A_NEW_ONE]) || next == "nein" || (1..=5).any(is_again))
 }
 
 fn is_an_answer(words: &[Word], at: usize) -> bool {
     let next = words.get(at + 1).map_or("", |word| word.bare.as_str());
     let before = at.checked_sub(1).map_or("", |at| words[at].bare.as_str());
-    is(before, &[SAYS]) || is(next, &[&["und", "oder", "aber", "sagt", "sagte", "sagen"]])
+    let goes_on = [
+        "und", "oder", "aber", "sagt", "sagte", "sagen", "gesagt", "danke",
+    ];
+    is(before, &[SAYS]) || goes_on.contains(&next) || next == "zu" && !takes_back(words, at, 1)
 }
 
 /// Whether a sentence may end with the word at `at`.
@@ -557,12 +623,18 @@ fn follows(words: &[Word], at: usize, bare: &str) -> bool {
 #[rustfmt::skip]
 const TOGETHER: &[(&str, &[&str], &str)] = &[
     ("ich", &["meine", "mein"], "i mean"), ("ich", &["meinte"], "i meant"), ("besser", &["gesagt"], "better"),
-    ("oder", &["besser"], "better"), ("doch", &["lieber"], "rather"), ("streich", &["das"], "scratch that"),
-    ("streiche", &["das"], "scratch that"), ("vergiss", &["das", "es"], "forget that"),
+    ("doch", &["lieber"], "rather"), ("streich", &["das"], "scratch that"), ("streiche", &["das"], "scratch that"),
     ("vergiss", &["alles"], "forget all"), ("ein", &["uhr"], "1"), ("noch", &["mal"], "nochmal"),
+    ("bis", &["zu", "zum", "zur"], "bis"),
 ];
 
 fn together(words: &[Word], at: usize) -> Option<(usize, String)> {
+    if words[at].bare == "vergiss"
+        && follows(words, at + 1, "das")
+        && follows(words, at + 2, "alles")
+    {
+        return Some((3, "forget".to_string()));
+    }
     let (_, _, told) = TOGETHER.iter().find(|(first, next, _)| {
         words[at].bare == *first && next.iter().any(|next| follows(words, at + 1, next))
     })?;
@@ -570,7 +642,8 @@ fn together(words: &[Word], at: usize) -> Option<(usize, String)> {
     let is_a_thing = |word: &Word| word.text.starts_with(char::is_uppercase);
     let starts_again = is(told.split(' ').next().unwrap_or(""), &[STARTS_AGAIN]);
     let is_order = starts_again && words.get(at + 2).is_some_and(is_a_thing);
-    (!is_order).then(|| (2, (*told).to_string()))
+    let corrects = ["i mean", "i meant", "better", "rather"].contains(told);
+    (!is_order && (!corrects || takes_back(words, at, 2))).then(|| (2, (*told).to_string()))
 }
 
 /// "Fünf hundert zwanzig" is one number, however many words it was written as.
@@ -640,6 +713,15 @@ fn time(words: &[Word], at: usize) -> Option<(usize, String)> {
             30 + minutes
         };
         return told(next + 2, before(hour(next + 2)?), half);
+    }
+    // "Fünf vor acht Leuten" is no time.
+    let counts =
+        |word: &Word| word.before.trim().is_empty() && word.text.starts_with(char::is_uppercase);
+    if words
+        .get(next + 2)
+        .is_some_and(|word| counts(word) && word.bare != "uhr")
+    {
+        return None;
     }
     let hour = hour(next + 1)?;
     match is_before {
@@ -876,6 +958,22 @@ mod tests {
         let mut wrong = Vec::new();
         for (raw, cleaned) in [
             (
+                "ich fliege am Montag äh Dienstag nach Berlin",
+                "Ich fliege am Dienstag nach Berlin.",
+            ),
+            (
+                "das Büro ist bis zum fünften März zu",
+                "Das Büro ist bis 5. März zu.",
+            ),
+            (
+                "ruf mich am Donnerstag an wenns geht",
+                "Ruf mich am Donnerstag an, wenn's geht.",
+            ),
+            (
+                "wir haben zweitausenddreihundert Franken gemacht heute",
+                "Wir haben heute 2'300 Franken gemacht.",
+            ),
+            (
                 "das kostet fünf hundert Franken im Monat",
                 "Das kostet 500 Franken im Monat.",
             ),
@@ -913,7 +1011,7 @@ mod tests {
             ),
             (
                 "ich komme um drei warte nein erst um vier Uhr",
-                "Ich komme um vier Uhr.",
+                "Ich komme erst um vier Uhr.",
             ),
             (
                 "erstens müssen wir den Test reparieren zweitens die Doku schreiben",
@@ -1056,6 +1154,47 @@ mod tests {
             (
                 "das kostet fünf hundert Franken im Monat",
                 "Das kostet 5100 Franken im Monat.",
+            ),
+            (
+                "er hat nein gesagt und ist dann gegangen",
+                "Gesagt und ist dann gegangen.",
+            ),
+            (
+                "starte den Server neu warte eine Minute und prüf die Logs",
+                "Eine Minute und prüf die Logs.",
+            ),
+            (
+                "Paul findet das Angebot schlecht aber ich meine es ist gut",
+                "Es ist gut.",
+            ),
+            (
+                "Anna sagt das ist Quatsch und Paul glaubt ihr",
+                "Paul glaubt ihr.",
+            ),
+            (
+                "sollen wir am Montag fahren oder besser am Dienstag",
+                "Sollen wir am Dienstag fahren?",
+            ),
+            ("schreib Paul eine Mail und vergiss es nicht", "Und nicht."),
+            (
+                "die Konferenz dauert bis zum fünften März",
+                "Die Konferenz dauert bis zum 5. Mai.",
+            ),
+            (
+                "ich konnte die Datei gestern öffnen",
+                "Ich könnte die Datei gestern öffnen.",
+            ),
+            (
+                "der Umsatz ist um fünf Prozent gestiegen",
+                "Der Umsatz ist um fünf Prozent gesunken.",
+            ),
+            (
+                "wir sollen das Haus heute noch verkaufen",
+                "Wir wollen das Haus heute noch verkaufen.",
+            ),
+            (
+                "die Lieferung kommt frühestens am Montag",
+                "Die Lieferung kommt spätestens am Montag.",
             ),
             // The words of two languages.
             (

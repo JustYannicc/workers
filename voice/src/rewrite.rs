@@ -458,6 +458,7 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
         .filter(|at| !was_said[*at] && !said.contains(&kept[*at]))
         .collect();
     let new: Vec<&str> = new_at.iter().map(|at| kept[*at].as_str()).collect();
+    let alike = if is_german { german::alike } else { alike };
     let hinted: HashSet<String> = hints.iter().flat_map(|hint| words(hint)).collect();
     let (was, is_now) = (numbers(&said), numbers(&kept));
     let in_a_number = |numbers: &[Number], at: usize| {
@@ -475,7 +476,8 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
                 && !is(word, MONEY)
                 && word != "percent"
                 && !in_a_number(&is_now, at)
-                && !(is_german && german::is_turned(&said, &kept, at))
+                && !(is_german
+                    && (german::is_turned(&said, &kept, at) || german::may_move(&said, word)))
         });
     // "Tuesday at ten, no wait, Tuesday is a holiday": the day went with it.
     let went = |word: &str| (0..said.len()).any(|at| taken_back[at] && said[at] == word);
@@ -503,7 +505,8 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     };
     let explained = |word: &str| {
         let may_go = match is_german {
-            true => german::may_go(word),
+            // An hour says no more with these, and [`names_hold`] has the rest.
+            true => german::may_go(word) || !was.is_empty() && is(word, &[MAY_GO]),
             false => is(word, &[SMALL, FILLERS]),
         };
         may_go
