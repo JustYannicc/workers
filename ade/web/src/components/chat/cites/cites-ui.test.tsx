@@ -725,19 +725,47 @@ describe('a sent message', () => {
   })
 
   it('leaves a file on the side of it where it stood', () => {
-    const marked = (text: string, quote: number, file: number) => {
-      const cites = [{ ...citeAttachment(cite, 'q'), offset: quote }]
-      const drawn = wordsWithCites(text, cites).text
-      const at = placeAmongCites(text, cites, drawn)(file)
+    const marked = (
+      text: string,
+      offsets: [q: number, f: number],
+      order = 'qf',
+    ) => {
+      const quote = { ...citeAttachment(cite, 'q'), offset: offsets[0] }
+      const file = { id: 'f', name: 'a.png', type: 'image/png', size: 1 }
+      const all = order === 'qf' ? [quote, file] : [file, quote]
+      const drawn = wordsWithCites(text, all).text
+      const place = placeAmongCites(text, all, drawn)
+      const at = place(offsets[1], all.indexOf(file))
       return `${drawn.slice(0, at)}|${drawn.slice(at)}`
         .replace(/@cite\(id="q"\)/, '<q>')
         .replace(/ +/g, ' ')
     }
-    expect(marked('look   here', 5, 6)).toMatch(/^look <q> ?\| ?here$/)
-    expect(marked('look   here', 6, 5)).toMatch(/^look ?\| ?<q> here$/)
-    expect(marked('ab cd ef', 2, 5)).toBe('ab <q> cd| ef')
-    expect(marked('ab cd ef', 5, 2)).toBe('ab| cd <q> ef')
-    expect(marked('ab cd', 0, 5)).toBe('<q>\n\nab cd|')
+    expect(marked('look   here', [5, 6])).toMatch(/^look <q> ?\| ?here$/)
+    expect(marked('look   here', [6, 5], 'fq')).toMatch(/^look ?\| ?<q> here$/)
+    expect(marked('ab cd ef', [2, 5])).toBe('ab <q> cd| ef')
+    expect(marked('ab cd ef', [5, 2], 'fq')).toBe('ab| cd <q> ef')
+    expect(marked('ab cd', [0, 5])).toBe('<q>\n\nab cd|')
+    // Both at the end, or at the start: whichever was put first.
+    expect(marked('look', [4, 4], 'fq')).toBe('look| <q>')
+    expect(marked('look', [4, 4])).toBe('look <q>|')
+    expect(marked('look', [0, 0], 'fq')).toBe('|<q>\n\nlook')
+    expect(marked('look', [0, 0])).toBe('<q>|\n\nlook')
+    // On a line of their own.
+    expect(marked('Look:\n  \nWhy?', [6, 7])).toBe('Look:\n\n<q>\n|\nWhy?')
+  })
+
+  it('leaves a file above when there are no words', async () => {
+    const shot = { id: 'p', name: 'a.png', type: 'image/png', size: 1 }
+    await show(
+      [
+        { ...shot, offset: 0 },
+        { ...citeAttachment(cite, 'q'), offset: 0 },
+      ],
+      '',
+    )
+    expect(
+      document.querySelector('[data-user-attachments]')?.textContent,
+    ).toContain('a.png')
   })
 
   it('stands under the words when it was put into code', async () => {

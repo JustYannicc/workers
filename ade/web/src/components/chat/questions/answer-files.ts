@@ -18,15 +18,19 @@ import { isClosed, readDraft, writeAnswer } from './answer-drafts'
 import { askAnswers } from './pending-user-inputs'
 
 /** Uploads on their way, by chip id: a send waits for them, never repeats. */
-const uploads = new Map<string, Promise<string>>()
+const uploads = new Map<string, Promise<Stored>>()
 
-function store(sessionId: string, file: Attachment): Promise<string> {
-  if (file.attachmentId) return Promise.resolve(file.attachmentId)
+/** The stored copy's id, and its name: the store may give it another one. */
+type Stored = Pick<Attachment, 'name'> & { attachmentId: string }
+
+function store(sessionId: string, file: Attachment): Promise<Stored> {
+  const { attachmentId, name } = file
+  if (attachmentId) return Promise.resolve({ attachmentId, name })
   const running = uploads.get(file.id)
   if (running) return running
   const upload = uploadAttachments(sessionId, [file])
     .then(({ uploaded: [done], failures: [failure] }) => {
-      if (done) return done.attachmentId
+      if (done) return { attachmentId: done.attachmentId, name: done.name }
       throw new Error(
         `Could not store ${file.name}: ${failure?.reason ?? 'its contents are gone'}.`,
       )
@@ -45,18 +49,18 @@ function link(
   key: string,
   index: number,
   file: Attachment,
-  attachmentId: string,
+  stored: Stored,
 ): void {
   const answer = isClosed(key) ? {} : answerAt(key, index)
   if (!answer.files?.some((each) => each.id === file.id)) {
-    const stored = { ...file, attachmentId }
-    void releaseRemovedDraftAttachments(sessionId, [stored], [], 'remove')
+    const gone = { ...file, ...stored }
+    void releaseRemovedDraftAttachments(sessionId, [gone], [], 'remove')
     return
   }
   writeAnswer(key, index, {
     ...answer,
     files: answer.files.map((each) =>
-      each.id === file.id ? { ...each, attachmentId } : each,
+      each.id === file.id ? { ...each, ...stored } : each,
     ),
   })
 }
@@ -80,7 +84,7 @@ export function changeFiles(
     if (file.attachmentId || uploads.has(file.id)) continue
     // One that fails is tried again, and explained, when the answer is sent.
     store(sessionId, file).then(
-      (id) => link(sessionId, key, index, file, id),
+      (stored) => link(sessionId, key, index, file, stored),
       () => {},
     )
   }
@@ -103,9 +107,9 @@ async function blocksOf(
     // As it is now: its upload may have come through while another one ran.
     const file = answerAt(key, index).files?.find((each) => each.id === id)
     if (!file) continue
-    const attachmentId = await store(sessionId, file)
-    if (!file.attachmentId) link(sessionId, key, index, file, attachmentId)
-    files.push({ ...file, attachmentId })
+    const stored = await store(sessionId, file)
+    if (!file.attachmentId) link(sessionId, key, index, file, stored)
+    files.push({ ...file, ...stored })
   }
   const pictures =
     vision === false

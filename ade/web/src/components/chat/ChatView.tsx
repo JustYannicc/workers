@@ -74,6 +74,7 @@ import {
   needsHydration,
   withCiteRecords,
 } from '@/lib/attachments/draft-hydrate'
+import { withOwnNames } from '@/lib/attachments/names'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import {
   type FileBlock,
@@ -3279,9 +3280,13 @@ export function ChatView({
       if (addition.attachments.length > 0) {
         // One without a place would stand ahead of the words.
         const offset = text.length
+        const present = getDraftAttachments(id) ?? []
         conversationsCtx.setDraftAttachments(id, [
-          ...(getDraftAttachments(id) ?? []),
-          ...addition.attachments.map((file) => ({ ...file, offset })),
+          ...present,
+          ...withOwnNames(addition.attachments, present).map((file) => ({
+            ...file,
+            offset,
+          })),
         ])
       }
       refillComposers(id)

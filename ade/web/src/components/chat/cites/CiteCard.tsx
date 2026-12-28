@@ -120,39 +120,46 @@ export function wordsWithCites(
 }
 
 /**
- * For a place in the message's own `text`, that place in `drawn`, the same
- * words with the tokens of `wordsWithCites` in them. Only blanks differ
- * otherwise, so it goes by the characters that are none.
+ * For the file at `index` of `attachments`, its place `offset` in the message's
+ * own `text` as a place in `drawn`, the same words with the tokens of
+ * `wordsWithCites` in them. Only blanks differ otherwise, so it goes by the
+ * characters that are none. Where a file and a cite have one place, their order
+ * in `attachments` says which stands first.
  */
 export function placeAmongCites(
   text: string,
   attachments: readonly Attachment[],
   drawn: string,
-): (offset: number) => number {
+): (offset: number, index: number) => number {
   if (drawn === text) return (offset) => offset
-  const tokens = attachments
-    .filter((attachment) => citeOf(attachment))
-    .map(({ id, offset }) => ({
-      from: drawn.indexOf(tokenOf(id)),
-      length: tokenOf(id).length,
-      offset: offset ?? text.length,
-    }))
-    .filter(({ from }) => from >= 0)
-  return (offset) => {
-    const before = text.slice(0, offset)
-    let left = before.replace(/\s/g, '').length
-    let blanks = before.length - before.trimEnd().length
+  const tokens = attachments.flatMap((attachment, index) => {
+    const token = tokenOf(attachment.id)
+    const from = citeOf(attachment) ? drawn.indexOf(token) : -1
+    const offset = attachment.offset ?? text.length
+    return from < 0 ? [] : [{ from, end: from + token.length, offset, index }]
+  })
+  return (offset, index) => {
+    const words = text.slice(0, offset).trimEnd()
+    let left = words.replace(/\s/g, '').length
     let at = 0
     while (left > 0 && at < drawn.length) {
       const token = tokens.find(({ from }) => from === at)
-      if (token) at += token.length
+      if (token) at = token.end
       else if (/\S/.test(drawn[at++])) left -= 1
     }
-    // Behind the cites it stood behind.
+    let blanksFrom = words.length
     for (const token of tokens) {
-      if (token.offset <= offset) at = Math.max(at, token.from + token.length)
+      const first =
+        token.offset < offset ||
+        (token.offset === offset && token.index < index)
+      if (!first) continue
+      at = Math.max(at, token.end)
+      blanksFrom = Math.max(blanksFrom, token.offset)
     }
-    while (blanks-- > 0 && /\s/.test(drawn[at] ?? '')) at += 1
+    for (let n = offset - blanksFrom; n > 0; n--) {
+      if (!/\s/.test(drawn[at] ?? '')) break
+      at += 1
+    }
     return at
   }
 }

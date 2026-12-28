@@ -657,19 +657,19 @@ function UserMessage({
   const quote = content.length - said.length
   // A chip whose place in the words is known stands there.
   const text = useMemo(() => {
-    if (files.length === 0 || !said.trim()) return said
-    const place = placeAmongCites(
-      message.content,
-      message.attachments ?? [],
-      content,
-    )
+    // Without words of their own the files stand above, beside a quote too.
+    if (files.length === 0 || !said.trim() || !message.content.trim()) {
+      return said
+    }
+    const all = message.attachments ?? []
+    const place = placeAmongCites(message.content, all, content)
     return markChips(
       said,
-      files.flatMap(({ offset, trailing }, index) =>
-        isOffset(offset) && !trailing
-          ? [{ index, offset: Math.max(0, place(offset) - quote) }]
-          : [],
-      ),
+      files.flatMap((file, index) => {
+        if (!isOffset(file.offset) || file.trailing) return []
+        const at = place(file.offset, all.indexOf(file))
+        return [{ index, offset: Math.max(0, at - quote) }]
+      }),
     )
   }, [said, quote, files, content, message.content, message.attachments])
   // Blocks a worker wrote into the message (a workflow node's input) are

@@ -66,10 +66,13 @@ import {
 setUpTestChat(mocks)
 
 let refuse = false
+/** What the store calls every file, when it gives a name of its own. */
+let kept: string | undefined
 const calls = (name: string) =>
   mocks.call.mock.calls.filter(([fn]) => fn === `session::${name}-attachment`)
 beforeEach(() => {
   refuse = false
+  kept = undefined
   let stored = 0
   mocks.call.mockReset().mockImplementation(async (fn, payload) => {
     if (fn !== 'session::put-attachment') return null
@@ -79,7 +82,7 @@ beforeEach(() => {
     const block = {
       type: 'file',
       attachment_id: `a_${stored}`,
-      name,
+      name: kept ?? name,
       mime,
       size: 1,
     }
@@ -154,6 +157,33 @@ it('goes with the ticks it was added to, but not beside a pick that replaces it'
   expect(state.files).toMatchObject([
     { name: 'other.txt', attachmentId: 'a_2' },
   ])
+})
+
+it('goes by the name the store gave it', async () => {
+  kept = 'plan-2.txt'
+  await show()
+  await arrives(ask())
+  await type('like this')
+  await attach()
+  await enter()
+  await settled()
+  expect(sent()[0][0].attachments).toEqual([{ ...plan, name: 'plan-2.txt' }])
+})
+
+// Prevents: an agent that gets two files it can't tell apart.
+it('gets a name of its own beside a file of the message', async () => {
+  await show()
+  state.files = [
+    { id: 'm', name: 'plan.txt', size: 1, type: 'text/plain' },
+  ] as typeof state.files
+  await arrives(ask({ takesFiles: false }))
+  await act(async () => attachToComposer([new File(['x'], 'plan.txt')]))
+  await until(() =>
+    expect(state.files.map(({ name }) => name)).toEqual([
+      'plan.txt',
+      'plan-2.txt',
+    ]),
+  )
 })
 
 it('that cannot be stored stops the answer and says so', async () => {

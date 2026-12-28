@@ -29,6 +29,25 @@ describe('buildMessageInput', () => {
     ])
   })
 
+  // Prevents: a file at the end of such a message that stands above it after a
+  // reload, because nothing says it was put there.
+  it('leaves what a file says behind the sentence, also after a skill', () => {
+    const message = buildMessageInput(
+      '/skill:a read',
+      ['<attached-file path="report.pdf">', '<skill id="a">A</skill>'],
+      [],
+      [{ ...file, offset: 13 }],
+    )
+    expect(message).toMatchObject({
+      content: [
+        { text: '<skill id="a">A</skill>' },
+        { text: '/skill:a read' },
+        file,
+        { text: '<attached-file path="report.pdf">' },
+      ],
+    })
+  })
+
   /* The string form keeps the common send byte-identical to what it always
      was; anything attached switches to the structured message. */
   it('keeps the string sugar only when nothing is attached', () => {

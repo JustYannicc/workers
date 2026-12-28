@@ -26,6 +26,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { parseSlashBlockHeader } from '@/lib/slash-commands'
 import { SKILL_PREFIX } from '@/lib/slash-search'
 import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
@@ -245,14 +246,16 @@ export function buildMessageInput(
   // Another harness's agent reads a message that starts with `/` as a command
   // of its own, and `/skill:` is none: the skill's text goes first there.
   const skillLeads = prompt.trimStart().startsWith(SKILL_PREFIX)
+  const leads = ({ text }: { text: string }) =>
+    skillLeads && parseSlashBlockHeader(text) !== null
   return {
     role: 'user' as const,
     content: [
-      ...(skillLeads ? blocks : []),
+      ...blocks.filter(leads),
       // The sentence stays together, then what was read from its files. What
       // has no place goes last.
       ...lead,
-      ...(skillLeads ? [] : blocks),
+      ...blocks.filter((block) => !leads(block)),
       ...rest,
     ],
     timestamp: Date.now(),
