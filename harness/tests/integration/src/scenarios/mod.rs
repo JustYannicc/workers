@@ -11,7 +11,7 @@ mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
 mod ask_keep_working;
 mod ask_open_answer;
-mod ask_without_entry;
+mod attachment_names;
 mod autocompact_turn_end;
 mod binding_prefix_append_only;
 mod call_argument_contract;
@@ -21,6 +21,7 @@ mod child_discovery_granted;
 mod child_failure_notifies_barrier_parent;
 mod child_report_notifies_parent;
 mod compaction_anchor;
+mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
 mod console_set_description;
@@ -141,6 +142,8 @@ pub fn all() -> Vec<ScenarioFixture> {
         timer_observer::scenario(),
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),
+        attachment_names::scenario(),
+        compaction_keeps_question::scenario(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
     ];
