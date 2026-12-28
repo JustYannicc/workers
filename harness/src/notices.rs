@@ -1,8 +1,8 @@
 //! Notices: what the person is told of their conversations when they aren't
 //! looking, decided once for all their devices.
 //!
-//! - [`decide`](mod@decide), [`open`] and [`route`] decide: what is worth a
-//!   notice, and who gets it. No clock, no engine.
+//! - [`decide`](mod@decide), [`open`], [`rest`] and [`route`] decide: what is
+//!   worth a notice, and who gets it. No clock, no engine.
 //! - [`hears`] is what the harness, `cron` and the consoles tell them.
 //! - [`phone`] is the way to a phone, a function somebody else offers.
 //! - Here is what stands around it: the functions, the timer, and the state on
@@ -18,6 +18,7 @@ mod hears;
 mod limit;
 mod open;
 mod phone;
+mod rest;
 mod route;
 mod settings;
 mod wire;
@@ -157,6 +158,7 @@ fn waiting(deps: &Deps, state: &State, chat: &str, now: i64) -> Items {
             let waiting = Waiting {
                 kind: item.kind,
                 raised_at: item.since_ms,
+                need: item.reference.need,
             };
             (item.id, waiting)
         })
@@ -374,7 +376,7 @@ pub async fn start(deps: Deps) {
 fn unknown_past(deps: &Deps) -> State {
     let now = AgentMessage::now_ms();
     let waits = all_waits(deps, &State::default(), now);
-    State::unknown_past(waits.iter().map(|(_, items)| items), now)
+    State::unknown_past(waits.iter().map(|(chat, items)| (chat, items)), now)
 }
 
 /// Observe what comes from outside, and [`start`] in the background.

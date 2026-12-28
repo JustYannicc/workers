@@ -170,6 +170,9 @@ impl State {
             // device does not say that it showed it.
             line.not_before(now + SHOWN_MS);
         }
+        let notice = &notice.notice;
+        let (chat, asks) = (notice.session_id.clone(), notice.asks);
+        self.action_rings(&chat, asks, now);
     }
 
     /// Every open console shows it, without a sound.
