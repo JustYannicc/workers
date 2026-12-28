@@ -294,8 +294,7 @@ describe('the bar', () => {
   it('stays under a press and under the focus while a reply scrolls', async () => {
     await show()
     await mark('b')
-    // The message has a Copy of its own.
-    const copy = () =>
+    const last = () =>
       [
         ...document.querySelectorAll<HTMLElement>(
           '[data-selection-toolbar] button',
@@ -310,7 +309,7 @@ describe('the bar', () => {
     const press = (type: string) =>
       act(async () => {
         const init = { bubbles: true, cancelable: true, isPrimary: true }
-        copy()?.dispatchEvent(new PointerEvent(type, init))
+        last()?.dispatchEvent(new PointerEvent(type, init))
       })
     const bar = document.querySelector('[data-selection-toolbar]')
     await press('pointerdown')
@@ -322,10 +321,10 @@ describe('the bar', () => {
     await scroll()
     await wait()
     expect(document.querySelector('[data-selection-toolbar]')).toBe(bar)
-    await act(async () => copy()?.focus())
+    await act(async () => last()?.focus())
     await scroll()
     await wait()
-    expect(document.activeElement).toBe(copy())
+    expect(document.activeElement).toBe(last())
   })
 
   it('does not read the message again on every scroll', async () => {
@@ -372,6 +371,16 @@ describe('the bar', () => {
     expect(document.querySelector('[data-selection-toolbar]')).not.toBeNull()
   })
 
+  it('offers to cite and to ask, and leaves copying to the keyboard', async () => {
+    await show()
+    await mark('b')
+    const offered = document.querySelectorAll('[data-selection-toolbar] button')
+    expect([...offered].map((each) => each.textContent)).toEqual([
+      'Cite',
+      'Ask in side chat',
+    ])
+  })
+
   it('is reached with Tab', async () => {
     await show()
     await mark('b')
@@ -387,13 +396,13 @@ describe('the bar', () => {
     expect(document.activeElement).toBe(button('Cite in the message'))
   })
 
-  it('refuses a quote that is too long, and still copies it', async () => {
+  it('refuses a quote that is too long, and still asks about it', async () => {
     await show(
       `<div data-message-row="e_1:0"><p>${'a'.repeat(8_001)}</p></div>`,
     )
     await mark('p')
     expect(button(/too long/)?.disabled).toBe(true)
-    expect(button('Copy')?.disabled).toBe(false)
+    expect(button('Ask in side chat')?.disabled).toBe(false)
   })
 })
 
