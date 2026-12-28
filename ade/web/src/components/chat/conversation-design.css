@@ -838,7 +838,7 @@
 /* In the page the strip comes after the box, where a new chat has its row:
    both are one element, so that a worker's control in it is never built anew.
    Before or after a new chat it is drawn on top of the box. */
-.composer-shell[data-composer="rich"] > .composer-tray {
+.composer-shell > .composer-tray {
   order: -1;
 }
 
@@ -873,26 +873,27 @@
   margin-inline-start: auto;
 }
 
+.composer-shell .composer-context-row button {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: inherit;
+}
+
+.composer-shell .composer-context-row button:is(:hover, [data-popup-open]) {
+  color: var(--color-ink);
+}
+
 @media (pointer: fine) {
-  .composer-context-row
-    :is(
-      [data-slot="composer-pill"],
-      [data-slot="select-trigger"],
-      .shui-bp-chip
-    ) {
+  .composer-shell .composer-context-row button {
     height: 1.75rem;
     font-size: 0.8125rem;
-    font-weight: 400;
-    color: inherit;
   }
+}
 
-  .composer-context-row
-    :is(
-      [data-slot="composer-pill"],
-      [data-slot="select-trigger"],
-      .shui-bp-chip
-    ):is(:hover, [data-popup-open]) {
-    color: var(--color-ink);
+/* A finger's row is as high as a finger. */
+@media (pointer: coarse) {
+  .composer-shell .composer-context-row button {
+    height: 2.75rem;
   }
 }
 

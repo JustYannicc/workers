@@ -35,10 +35,13 @@ const MODE_LABELS: Record<PermissionMode, string> = {
 export function PermissionButton({
   note,
   mode,
+  named = false,
   onOpen,
 }: {
   note?: PermissionNote | null
   mode: PermissionMode | null
+  /** With its word: a new chat's row under the box has the room. */
+  named?: boolean
   onOpen: () => void
 }) {
   const ModeIcon = mode === null ? ShieldQuestion : PERMISSION_MODE_ICONS[mode]
@@ -47,7 +50,7 @@ export function PermissionButton({
     <Button
       variant="quiet"
       size="icon"
-      className="shrink-0"
+      className={cn('shrink-0', named && 'w-auto px-2')}
       // Like "+" beside it: a tap leaves the caret, and the keyboard, alone.
       onMouseDown={(event) => event.preventDefault()}
       onClick={onOpen}
@@ -62,6 +65,7 @@ export function PermissionButton({
           className={cn('size-4', mode === 'full' && 'text-warn')}
         />
       )}
+      {named ? <span>{label}</span> : null}
     </Button>
   )
 }

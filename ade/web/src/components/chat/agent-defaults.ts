@@ -28,6 +28,13 @@ export const COMPOSER_PLACEHOLDER_MAX_CHARS = 200
 /** The composer's hint when the selected profile has no example of its own. */
 export const GENERIC_COMPOSER_PLACEHOLDER = 'Send a message…'
 
+/** An empty new chat, as in T3 Code: the menus the box has. */
+export const NEW_CHAT_PLACEHOLDER =
+  'Ask anything. @ files, $ skills, / commands'
+/** The same where `$` opens nothing. */
+export const NEW_CHAT_PLACEHOLDER_NO_SKILLS =
+  'Ask anything. @ files, / commands'
+
 /** Before the first message: what to type, and the one shortcut worth
  *  learning on the way in. */
 export const WELCOME_COMPOSER_PLACEHOLDER =

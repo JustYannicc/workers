@@ -102,7 +102,10 @@ import type {
 } from '@/types/chat'
 import type { AgentInMenu } from './AgentProfilePicker'
 import { AttachmentButton } from './AttachmentButton'
-import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
+import {
+  GENERIC_COMPOSER_PLACEHOLDER,
+  NEW_CHAT_PLACEHOLDER_NO_SKILLS,
+} from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
@@ -110,6 +113,7 @@ import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet, type ChatSettingsStart } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import { CiteDraftContext } from './cites/context'
+import { ComposerPlace } from './composer/ComposerPlace'
 import type {
   ComposerSubmitPayload,
   ComposerWorkersHost,
@@ -507,6 +511,8 @@ interface ComposerProps {
   modelProviders?: ProviderListEntry[]
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
+  /** `idlePlaceholder` is the chosen agent's own example. */
+  agentExample?: boolean
   /** What stands under the box instead of the starter prompts. */
   renderSuggestions?: (box: {
     /** Something is typed or attached. */
@@ -533,6 +539,8 @@ interface ComposerProps {
   folderRow?: boolean
   /** An ask from the palette to change the folder or the branch here. */
   folderRequest?: FolderRequest
+  /** Open the picker in a new chat's headline, where its folder stands. */
+  openInHeadline?: () => void
   functionEntries?: FunctionEntry[]
   /**
    * File search under `workingDir` for the `@` / `#` menus. Absent (mock
@@ -722,12 +730,14 @@ export function Composer({
   harness,
   modelProviders,
   showSuggestions = false,
+  agentExample = false,
   renderSuggestions,
   composerControls,
   projectControls,
   projectColor,
   folderRow = true,
   folderRequest,
+  openInHeadline,
   functionEntries,
   searchFiles,
   mentionContext,
@@ -1803,7 +1813,9 @@ export function Composer({
                 ? queueWhileStreaming
                   ? 'Queue a message…'
                   : 'Generating a response…'
-                : idlePlaceholder
+                : showSuggestions && !agentExample
+                  ? NEW_CHAT_PLACEHOLDER_NO_SKILLS
+                  : idlePlaceholder
           }
           {...(suggestion && suggestionPlaceholder(suggestion, fillEmptyBox))}
           disabled={inputDisabled}
@@ -1862,10 +1874,34 @@ export function Composer({
       <PermissionButton
         note={permissionNote}
         mode={permissionModeLoading ? null : permissionMode}
+        named={showSuggestions}
         // A note is explained in the sheet; a mode is picked on its page.
         onOpen={() => openSettings(permissionNote ? 'settings' : 'permissions')}
       />
     ) : null
+  const permissionPicker = permissionNote ? (
+    <span
+      className="composer-fold flex shrink-0 items-center"
+      data-fold="permission-note"
+    >
+      <PermissionNotePill note={permissionNote} />
+    </span>
+  ) : showPermissionMode ? (
+    <span
+      className="composer-fold flex shrink-0 items-center"
+      data-fold="permissions"
+      data-quiet={permissionsStandOut || showSuggestions ? undefined : ''}
+    >
+      <PermissionModePicker
+        value={permissionMode}
+        onChange={onPermissionModeChange}
+        lockedReason={permissionModeLocked}
+        onReadAgain={onReadPermissionMode}
+        disabled={optionsDisabled}
+        loading={permissionModeLoading}
+      />
+    </span>
+  ) : null
   const attachInputRef = useRef<HTMLInputElement>(null)
 
   /* The tray above the card, at every width: the folder, the branch and,
@@ -1890,11 +1926,12 @@ export function Composer({
   useEffect(() => {
     if (!folderRequest || handledFolderRequest.current === folderRequest) return
     handledFolderRequest.current = folderRequest
-    if (showTray && folderRequest.part === 'branch') {
+    if (showSuggestions && folderRequest.part === 'folder') openInHeadline?.()
+    else if (showTray && folderRequest.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [folderRequest, showTray])
+  }, [folderRequest, showTray, showSuggestions, openInHeadline])
 
   // A desktop's "+" lists at least the files and the commands.
   const listsMore =
@@ -2051,55 +2088,9 @@ export function Composer({
       data-composer-folded={folded || undefined}
       data-composer-answering={answering || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
-      className="learn-iii-composer composer-shell relative"
+      className="learn-iii-composer composer-shell relative flex flex-col"
       data-composer-welcome={showSuggestions || undefined}
     >
-      {/* The tray above the card: where the message runs — the folder and
- a worker's project controls (the branch). */}
-      {showTray || (hadTray.current && workingDirShown) ? (
-        <div
-          ref={trayRef}
-          className={
-            showTray
-              ? 'composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint'
-              : 'hidden'
-          }
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
-            {
-              <>
-                <DirectoryPicker
-                  {...folderPicker}
-                  color={projectColor}
-                  locked={workingDirLocked}
-                  // Out of sight it takes no request, now or once it is back.
-                  disabled={optionsDisabled || workingDirPending || !showTray}
-                  openRequest={
-                    folderRequest?.part === 'folder'
-                      ? folderRequest.seq
-                      : undefined
-                  }
-                  triggerAppearance="chip"
-                  popoverAlign="start"
-                  className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-sm [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
-                />
-                <div data-project-controls="" className="contents">
-                  {projectControls}
-                </div>
-                {showTray && workingDirError ? (
-                  <span
-                    role="status"
-                    title={workingDirError}
-                    className="min-w-0 truncate text-warn"
-                  >
-                    {workingDirError}
-                  </span>
-                ) : null}
-              </>
-            }
-          </div>
-        </div>
-      ) : null}
       <div
         ref={card}
         className={cn(
@@ -2184,7 +2175,9 @@ export function Composer({
                 </ComposerActionsSlot>
               </span>
               {oneLine ? null : renderModelPicker('narrow')}
-              {folded && !permissionsStandOut ? null : permissionButton}
+              {showSuggestions || (folded && !permissionsStandOut)
+                ? null
+                : permissionButton}
               {oneLine ? null : <span aria-hidden className="min-w-0 flex-1" />}
               <MicOrSend
                 sends={sends}
@@ -2293,29 +2286,7 @@ export function Composer({
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
               {renderModelPicker('wide')}
-              {permissionNote ? (
-                <span
-                  className="composer-fold flex shrink-0 items-center"
-                  data-fold="permission-note"
-                >
-                  <PermissionNotePill note={permissionNote} />
-                </span>
-              ) : showPermissionMode ? (
-                <span
-                  className="composer-fold flex shrink-0 items-center"
-                  data-fold="permissions"
-                  data-quiet={permissionsStandOut ? undefined : ''}
-                >
-                  <PermissionModePicker
-                    value={permissionMode}
-                    onChange={onPermissionModeChange}
-                    lockedReason={permissionModeLocked}
-                    onReadAgain={onReadPermissionMode}
-                    disabled={optionsDisabled}
-                    loading={permissionModeLoading}
-                  />
-                </span>
-              ) : null}
+              {showSuggestions ? null : permissionPicker}
               {/* Mid-stream the end shows Stop, but the moment the composer
                   holds queueable content (text or attachments) it flips to
                   send: the editor advertises "queue a message…", and the click
@@ -2335,6 +2306,36 @@ export function Composer({
           </div>
         </div>
       </div>
+      <ComposerPlace
+        ref={trayRef}
+        below={showSuggestions}
+        strip={showTray}
+        picker={
+          showTray || (hadTray.current && workingDirShown) ? (
+            <DirectoryPicker
+              {...folderPicker}
+              color={projectColor}
+              locked={workingDirLocked}
+              // Out of sight it takes no request, now or once it is back.
+              disabled={
+                optionsDisabled ||
+                workingDirPending ||
+                !showTray ||
+                showSuggestions
+              }
+              openRequest={
+                folderRequest?.part === 'folder' ? folderRequest.seq : undefined
+              }
+              triggerAppearance="chip"
+              popoverAlign="start"
+              className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-sm [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
+            />
+          ) : null
+        }
+        controls={projectControls}
+        error={workingDirError}
+        permissions={mobileLayout ? permissionButton : permissionPicker}
+      />
       {/* The prompts stay mounted while a draft exists, faded and inert:
           clearing the draft brings them back where they were. */}
       {showSuggestions && !inputDisabled && !isStreaming ? (

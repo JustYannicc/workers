@@ -26,7 +26,10 @@ import { useSendKey } from '@/lib/send-key'
 import { isNoMessage } from '@/lib/slash-lists'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
-import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
+import {
+  GENERIC_COMPOSER_PLACEHOLDER,
+  NEW_CHAT_PLACEHOLDER,
+} from '../../agent-defaults'
 import { AgentOptionsMenu } from '../../agent-options/AgentOptionsMenu'
 import { BankPicker } from '../../BankPicker'
 import {
@@ -43,6 +46,7 @@ import { focusProjectControl } from '../../folder-request'
 import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
+import { ComposerPlace } from '../ComposerPlace'
 import type { ComposerHost } from '../host'
 import { MicOrSend } from '../MicOrSend'
 import {
@@ -62,7 +66,6 @@ import { usePhoneFold } from '../use-phone-fold'
 import { useRowFocus } from '../use-row-focus'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
-import { NewChatMachine } from './NewChatMachine'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
 import { tellCommands } from './skill-phrases'
@@ -210,7 +213,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         ? 'Queue a message…'
         : 'Generating a response…'
       : chat.showSuggestions && !chat.agentExample
-        ? 'Ask anything. @ files, $ skills, / commands'
+        ? NEW_CHAT_PLACEHOLDER
         : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
   const fillEmptyBox = (text: string) => {
@@ -387,6 +390,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       <PermissionButton
         note={permissions.note}
         mode={permissions.loading ? null : permissions.mode}
+        named={below}
         // A note is explained in the sheet; a mode is picked on its page.
         onOpen={() =>
           openSettings(permissions.note ? 'settings' : 'permissions')
@@ -410,15 +414,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         loading={permissions.loading}
       />
     </Fold>
-  ) : null
-  const folderProblem = folder.error ? (
-    <span
-      role="status"
-      title={folder.error}
-      className="min-w-0 truncate text-warn"
-    >
-      {folder.error}
-    </span>
   ) : null
   const modelPicker = (
     <ComposerModelPicker
@@ -719,64 +714,33 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           </div>
         </div>
       </div>
-      {/* Where the chat will work. In a new chat it is one quiet row under the
-          box, T3 Code's (`ComposerSurface.ContextStrip`), and the headline has
-          the folder; else a strip on top of the box (`order` in the
-          stylesheet). One element in one place for both, and out of sight once
-          the chat has started: a worker's control in it that is built anew
-          loses the worktree it is making. */}
-      {below || mountsTray ? (
-        <div
-          ref={trayRef}
-          data-new-chat-row={below || undefined}
-          className={
-            below
-              ? 'composer-context-row'
-              : tray
-                ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
-                : 'hidden'
-          }
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
-            {below ? <NewChatMachine /> : null}
-            <div className={below ? 'hidden' : 'contents'}>
-              {mountsTray ? (
-                <DirectoryPicker
-                  {...folderPicker}
-                  color={folder.color}
-                  // Out of sight it takes no request, now or once it is back.
-                  disabled={locked || folder.pending || !stripAbove}
-                  openRequest={
-                    request?.part === 'folder' ? request.seq : undefined
-                  }
-                  triggerAppearance="chip"
-                  popoverAlign="start"
-                  // Beside the stash there is less room: no fixed share then.
-                  className={
-                    showsStash ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'
-                  }
-                />
-              ) : null}
-            </div>
-            {below ? folderProblem : null}
-            <div
-              data-project-controls=""
+      <ComposerPlace
+        ref={trayRef}
+        below={below}
+        strip={tray}
+        picker={
+          mountsTray ? (
+            <DirectoryPicker
+              {...folderPicker}
+              color={folder.color}
+              // Out of sight it takes no request, now or once it is back.
+              disabled={locked || folder.pending || !stripAbove}
+              openRequest={request?.part === 'folder' ? request.seq : undefined}
+              triggerAppearance="chip"
+              popoverAlign="start"
+              // Beside the stash there is less room: no fixed share then.
               className={
-                below ? 'flex min-w-0 items-center gap-0.5' : 'contents'
+                showsStash ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'
               }
-            >
-              {mountsTray ? workers.projectControls : null}
-            </div>
-            {below && permissionControl ? (
-              <div data-new-chat-permissions="" className="flex shrink-0">
-                {permissionControl}
-              </div>
-            ) : null}
-            {stripAbove ? folderProblem : null}
-          </div>
-          {showsStash && stripAbove ? <StashBadge stash={stash} /> : null}
-        </div>
-      ) : null}
+            />
+          ) : null
+        }
+        controls={workers.projectControls}
+        error={folder.error}
+        permissions={permissionControl}
+      >
+        {showsStash ? <StashBadge stash={stash} /> : null}
+      </ComposerPlace>
       {chat.showSuggestions && !state.blocked && !send.streaming ? (
         chat.renderSuggestions ? (
           chat.renderSuggestions({
