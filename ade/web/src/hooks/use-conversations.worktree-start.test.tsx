@@ -327,6 +327,29 @@ it('does not set its own message aside when another window wrote it once more', 
   expect(api.getDraftText(id)).toBe('and then')
 })
 
+it('leaves nothing of a deleted chat, whatever another window changed in it', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  await act(async () => api.setDraftText(id, 'and then'))
+  await elsewhere(id, 'Go\n\nand then')
+  await act(async () => api.remove(id))
+  begun?.end()
+  expect(kept()).toEqual([])
+})
+
+it('still knows its message after a second one that was refused', async () => {
+  const { id } = api.conversations[0]
+  const begun = await send(id)
+  api.beginFirstSend?.(id)
+  api.endFirstSend?.(id)
+  await act(async () => api.setDraftText(id, 'more'))
+  await elsewhere(id, 'Go\n\nmore ')
+  await act(async () => api.ensureSession(id, 'Go'))
+  begun?.end()
+  await vi.waitFor(() => expect(kept()).toEqual([]))
+  expect(api.getDraftText(id)).toBe('more')
+})
+
 it('never makes a message sent past the composer a draft, also when the news comes first', async () => {
   const { id } = api.conversations[0]
   api.beginFirstSend?.(id)

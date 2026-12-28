@@ -168,7 +168,10 @@ export function useUnsentChats({
     (id: string) => {
       const sent = sentHere.current.get(id)
       // What another window wrote there while it started is in no session.
-      if (sent !== undefined) setTheirsAside(id, sent)
+      if (sent !== undefined) {
+        const typed = draftTextsRef.current.get(id)
+        setTheirsAside(id, draftWithPulledBack(typed, [{ id, text: sent }]))
+      }
       sending.current.delete(id)
       sentHere.current.delete(id)
       typedOn.current.delete(id)
@@ -178,7 +181,7 @@ export function useUnsentChats({
       forgetUnsentChat(id)
       void forgetUnsentFiles(id)
     },
-    [keptFrom],
+    [draftTextsRef, keptFrom],
   )
 
   /** Record what was typed in a chat that has no session yet, or whose record
@@ -634,7 +637,8 @@ export function useUnsentChats({
   /** The first send begins: the composer empties itself, not the person. */
   const beginSend = useCallback((id: string) => {
     sending.current.add(id)
-    sentHere.current.set(id, '')
+    // A second one while the first is on the way: that one counts.
+    sentHere.current.set(id, startingMessage(id)?.content ?? '')
   }, [])
 
   /** Its message is on the way (`beginChatStart`) and the composer empty: from
@@ -646,7 +650,7 @@ export function useUnsentChats({
       if (!conv || !message) return
       sentHere.current.set(id, message.content)
       // Said here also when nobody has typed: the record has more in it now.
-      const words = unsentText(conv, draftTextsRef.current.get(id))
+      const words = draftTextsRef.current.get(id) ?? conv.draftText ?? ''
       draftTextsRef.current.set(id, words)
       keepText(id, words)
       const draftAttachments =
