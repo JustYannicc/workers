@@ -293,6 +293,12 @@ it('gives the message and its files back when it is stopped, from any view', asy
   expect(mocks.stream).not.toHaveBeenCalled()
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
   expect(mocks.setDraftAttachments).toHaveBeenCalledWith('c-new', [file])
+  expect(mocks.append).toHaveBeenCalledWith(
+    'c-new',
+    expect.objectContaining({
+      content: expect.stringContaining('Stopped before this chat started'),
+    }),
+  )
   // Free again: the next send asks for the worktree, which is still made.
   expect(mocks.composer?.submitBlocked).toBe(false)
   mocks.start.mockResolvedValue(inWorktree)

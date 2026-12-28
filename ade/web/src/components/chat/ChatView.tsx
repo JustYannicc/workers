@@ -3446,7 +3446,14 @@ export function ChatView({
       const stopped = () => {
         if ((stops.get(conversationId) ?? 0) === stopsBefore) return false
         giveBack()
-        onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            begun
+              ? 'Stopped before this chat started. Your message is back in the composer.'
+              : pulledBackNotice(1),
+          ),
+        )
         return true
       }
       // The rest of a send has the model of the harness it started in.
