@@ -50,6 +50,8 @@ export function useMessageCite(name: string, id: string): Cite | null {
   return name === 'cite' ? (cites.get(id) ?? null) : null
 }
 
+const tokenOf = (id: string) => `@cite(id=${JSON.stringify(id)})`
+
 /** Lines that end with nothing else on them: a fence, a table row, a heading. */
 const OWN_LINE = /^\s*(?:`{3,}|~{3,}|\||#{1,6}\s)/
 
@@ -99,7 +101,7 @@ export function wordsWithCites(
     cites.set(attachment.id, cite)
     if (apart.has(attachment.id)) return []
     const at = Math.min(attachment.offset ?? text.length, text.length)
-    return [{ at, token: `@cite(id=${JSON.stringify(attachment.id)})` }]
+    return [{ at, token: tokenOf(attachment.id) }]
   })
   // Cites with only blanks between them go in together.
   const groups: Array<{ from: number; to: number; tokens: string[] }> = []
@@ -115,4 +117,42 @@ export function wordsWithCites(
     out = insertTokens(out, from, to, tokens)
   }
   return { text: out, cites }
+}
+
+/**
+ * For a place in the message's own `text`, that place in `drawn`, the same
+ * words with the tokens of `wordsWithCites` in them. Only blanks differ
+ * otherwise, so it goes by the characters that are none.
+ */
+export function placeAmongCites(
+  text: string,
+  attachments: readonly Attachment[],
+  drawn: string,
+): (offset: number) => number {
+  if (drawn === text) return (offset) => offset
+  const tokens = attachments
+    .filter((attachment) => citeOf(attachment))
+    .map(({ id, offset }) => ({
+      from: drawn.indexOf(tokenOf(id)),
+      length: tokenOf(id).length,
+      offset: offset ?? text.length,
+    }))
+    .filter(({ from }) => from >= 0)
+  return (offset) => {
+    const before = text.slice(0, offset)
+    let left = before.replace(/\s/g, '').length
+    let blanks = before.length - before.trimEnd().length
+    let at = 0
+    while (left > 0 && at < drawn.length) {
+      const token = tokens.find(({ from }) => from === at)
+      if (token) at += token.length
+      else if (/\S/.test(drawn[at++])) left -= 1
+    }
+    // Behind the cites it stood behind.
+    for (const token of tokens) {
+      if (token.offset <= offset) at = Math.max(at, token.from + token.length)
+    }
+    while (blanks-- > 0 && /\s/.test(drawn[at] ?? '')) at += 1
+    return at
+  }
 }
