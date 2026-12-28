@@ -161,6 +161,17 @@ describe.each([
     expect(gone).not.toHaveBeenCalled()
   })
 
+  // Prevents: a branch to choose in a folder that isn't there any more.
+  it('hides the branch, still mounted, while a notice asks for the folder', async () => {
+    await show({})
+    const branch = document.querySelector('[data-branch]')
+    await show({ folderRow: false })
+    expect(row()?.textContent).toContain('Manual')
+    expect(branch?.isConnected).toBe(true)
+    expect(branch?.closest('.hidden')).not.toBeNull()
+    expect(gone).not.toHaveBeenCalled()
+  })
+
   it('asks for anything, unless the agent has an example of its own', async () => {
     const idlePlaceholder = 'Write a test'
     const says = () => document.body.innerHTML

@@ -859,7 +859,7 @@
   :has(
     [data-new-chat-machine],
     [data-new-chat-permissions],
-    [data-project-controls] > *,
+    [data-project-controls]:not(.hidden) > *,
     [role="status"]
   )
 ) {
@@ -1090,12 +1090,15 @@
 }
 
 @container (max-width: 30rem) {
-  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
+  .composer-desktop-toolbar
+    .composer-fold[data-fold="permissions"]
+    [data-slot="select-chevron"] {
     display: none;
   }
 
   /* Said by a screen reader still, as below. */
-  .composer-fold[data-fold="permissions"] [data-slot="select-label"] {
+  .composer-desktop-toolbar .composer-fold[data-fold="permissions"]
+    [data-slot="select-label"] {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1224,7 +1227,9 @@
 /* What holds for permissions, where iii's mode does not decide, keeps its word
    longer than the pickers; its icon tells "asks nothing" from the rest. */
 @container (max-width: 36rem) {
-  .composer-fold[data-fold="permission-note"] .composer-fold-label {
+  .composer-desktop-toolbar
+    .composer-fold[data-fold="permission-note"]
+    .composer-fold-label {
     display: none;
   }
 
