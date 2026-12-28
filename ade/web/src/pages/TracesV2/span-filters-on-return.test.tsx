@@ -36,6 +36,8 @@ function Page() {
   hidden = filters.hiddenGroups
   return null
 }
+const lastSeen = <Page />
+let page = () => <Page />
 let root: Root
 let client: QueryClient
 const show = (shown: boolean, store = settings) =>
@@ -43,9 +45,7 @@ const show = (shown: boolean, store = settings) =>
     root.render(
       <QueryClientProvider client={client}>
         <TracesProvider source={source} settings={store}>
-          <Activity mode={shown ? 'visible' : 'hidden'}>
-            <Page />
-          </Activity>
+          <Activity mode={shown ? 'visible' : 'hidden'}>{page()}</Activity>
         </TracesProvider>
       </QueryClientProvider>,
     )
@@ -58,6 +58,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   stored = {}
   writes = 0
+  page = () => <Page />
   root = createRoot(document.createElement('div'))
   client = new QueryClient()
 })
@@ -88,7 +89,12 @@ it('saves a toggle once, also one made just before leaving', async () => {
   expect(writes).toBe(2)
 })
 
-it('shows what another pane chose meanwhile, and keeps it', async () => {
+it.each([
+  ['is drawn again', () => <Page />],
+  // Traces behind another tab of its pane shows what it last drew.
+  ['is not', () => lastSeen],
+])('shows what another pane chose meanwhile, when it %s', async (_, draw) => {
+  page = draw
   await show(true)
   await act(async () => toggle('state::get'))
   await wait()

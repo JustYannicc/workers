@@ -494,6 +494,7 @@ function WorkersPage({
           title: 'Filter workers',
           keywords: ['search', 'find'],
           run: () => {
+            setPending(null)
             setDrilled(false)
             window.requestAnimationFrame(() => filterRef.current?.focus())
           },
@@ -634,7 +635,10 @@ function WorkersPage({
                 <Button
                   variant="ghost"
                   className="wk-back wk-press"
-                  onClick={() => setDrilled(false)}
+                  onClick={() => {
+                    setPending(null)
+                    setDrilled(false)
+                  }}
                 >
                   <ChevronLeft data-icon="inline-start" />
                   Workers
