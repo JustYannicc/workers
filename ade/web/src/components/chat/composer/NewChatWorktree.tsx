@@ -36,8 +36,8 @@ export function NewChatWorktree({
           {
             value: 'worktree',
             label: 'New worktree',
-            description: `A folder and a branch of its own, from the newest commit ${
-              choice.fromRemote ? 'of the remote' : 'here'
+            description: `Its own folder and branch, from ${
+              choice.fromRemote ? 'the remote' : 'what is here'
             }.`,
           },
         ]}

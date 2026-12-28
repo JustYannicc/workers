@@ -32,7 +32,8 @@ export function ComposerPlace({
   /** The folder's picker, for as long as it has to stay mounted. */
   picker: ReactNode
   controls: ReactNode
-  /** Whether a new chat gets a worktree of its own; without it no choice. */
+  /** Whether a new chat gets a worktree of its own; without it no choice. In
+   *  the strip too: a message that came back can go without one. */
   worktree?: WorktreeChoice
   locked?: boolean
   /** What is wrong with the folder. */
@@ -60,20 +61,20 @@ export function ComposerPlace({
     >
       <div className="flex min-w-0 flex-1 items-center gap-0.5">
         {below ? <NewChatMachine /> : null}
-        {below && worktree ? (
+        <div className={below ? 'hidden' : 'contents'}>{picker}</div>
+        {(below || strip) && worktree ? (
           <NewChatWorktree choice={worktree} disabled={locked} />
         ) : null}
-        <div className={below ? 'hidden' : 'contents'}>{picker}</div>
         {below ? problem : null}
         <div
           data-project-controls=""
           className={
-            !below
-              ? 'contents'
-              : worktree?.on
-                ? // The branch it switches is the folder's, not the worktree's.
-                  'hidden'
-                : 'flex min-w-0 items-center gap-0.5'
+            (below || strip) && worktree?.on
+              ? // The branch it switches is the folder's, not the worktree's.
+                'hidden'
+              : below
+                ? 'flex min-w-0 items-center gap-0.5'
+                : 'contents'
           }
         >
           {picker ? controls : null}
