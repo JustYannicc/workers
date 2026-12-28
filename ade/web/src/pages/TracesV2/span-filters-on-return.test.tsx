@@ -40,17 +40,19 @@ const lastSeen = <Page />
 let page = () => <Page />
 let root: Root
 let client: QueryClient
-const show = (shown: boolean, store = settings) =>
-  act(async () => {
+const show = async (shown: boolean, store = settings) => {
+  await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
         <TracesProvider source={source} settings={store}>
           <Activity mode={shown ? 'visible' : 'hidden'}>{page()}</Activity>
         </TracesProvider>
       </QueryClientProvider>,
-    )
-    await vi.advanceTimersByTimeAsync(20)
-  })
+    ),
+  )
+  // The page reads its settings once it is drawn.
+  await act(async () => vi.advanceTimersByTimeAsync(20))
+}
 const wait = () => act(async () => vi.advanceTimersByTimeAsync(1000))
 
 beforeEach(() => {
