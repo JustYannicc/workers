@@ -454,7 +454,7 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
         return false;
     }
     let (there, was_said) = in_order(&said, &kept);
-    let taken_back = taken_back(&said, &there);
+    let taken_back = taken_back(&said, &there, is_german);
     let stands = |at: usize| !there[at] && !taken_back[at] && !is_again(&said, at);
     let lost_at: Vec<usize> = (0..said.len())
         .filter(|at| stands(*at) && !kept.contains(&said[*at]))
@@ -491,6 +491,7 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     if says_the_contrary(&said, &kept, &lost, &new)
         || is_german
             && (german::says_another(&said, &kept, &lost, &new, cleaned)
+                || german::is_of_another_part(&said, &kept, &taken_back)
                 || german::lost_a_denial(&said, &kept, &taken_back))
         || changed_order
         || lost.iter().any(|word| is(word, &[ASKS]))
@@ -509,14 +510,19 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
         let mut signs = SIGNS.iter().filter(|(_, names)| names.contains(&word));
         signs.any(|(sign, _)| is_within_a_word(*sign, cleaned))
     };
-    let has_late_hour = is_now.iter().flat_map(|number| &number.digits).any(|hour| {
-        let hour = hour.parse::<u64>();
-        hour.is_ok_and(|hour| (12..=24).contains(&hour))
-    });
+    let has_hour = |of: std::ops::RangeInclusive<u64>| {
+        let mut digits = is_now.iter().flat_map(|number| &number.digits);
+        digits.any(|hour| hour.parse::<u64>().is_ok_and(|hour| of.contains(&hour)))
+    };
+    let (has_late_hour, has_night_hour) = (has_hour(12..=24), has_hour(0..=5));
     let explained = |word: &str| {
         let may_go = match is_german {
             // "Acht Uhr abends" is 20:00, and it stays in "heute Abend".
-            true => german::may_go(word) || is_later(word) && has_late_hour,
+            true => {
+                german::may_go(word)
+                    || is_later(word) && has_late_hour
+                    || word == "madrugada" && has_night_hour
+            }
             false => is(word, &[SMALL, FILLERS]),
         };
         may_go
@@ -697,7 +703,7 @@ fn with_days(mut words: Vec<String>) -> Vec<String> {
 }
 
 /// Which of the words that were said the speaker took back.
-fn taken_back(said: &[String], there: &[bool]) -> Vec<bool> {
+fn taken_back(said: &[String], there: &[bool], is_german: bool) -> Vec<bool> {
     let denies = |at: usize| {
         let word = said[at].as_str();
         // The word before, past others that take back: "no not Ana".
@@ -722,7 +728,10 @@ fn taken_back(said: &[String], there: &[bool]) -> Vec<bool> {
         let leaves = said.get(at + 1).is_some_and(|next| is(next, &[LEAVES_IT]));
         let from = match leaves || is(&said[at], &[STARTS_AGAIN]) {
             true => 0,
-            false => at.saturating_sub(TAKEN_BACK_WITHIN),
+            false => is_german
+                .then(|| german::takes_back_from(said, at, 2 * TAKEN_BACK_WITHIN))
+                .flatten()
+                .unwrap_or(at.saturating_sub(TAKEN_BACK_WITHIN)),
         };
         let something = (from..at)
             .any(|i| !there[i] && !is(&said[i], &[SMALL, FILLERS, CORRECTS]) && !is_again(said, i));
