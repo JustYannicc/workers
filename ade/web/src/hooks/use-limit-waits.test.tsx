@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useMemo } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -8,6 +8,8 @@ import {
 } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import type { LimitWait } from '@/lib/limit-waits'
+import type { Conversation } from '@/types/chat'
+import { useConversationsWithLimitWaits } from './use-conversations-with-limit-waits'
 import {
   resetLimitWaitsForTests,
   useLimitWait,
@@ -178,8 +180,105 @@ describe('useLimitWaits', () => {
     await act(async () =>
       event({ session_id: 'a', wait: { ...past, trying: 'harness' } }),
     )
+    expect(maps).toHaveLength(draws)
+    await act(async () =>
+      event({ session_id: 'a', wait: { ...past, state: 'off' } }),
+    )
     expect([...(maps.at(-1)?.keys() ?? [])]).toEqual(['b'])
     expect(maps.at(-1)?.get('b')).toBe(listed?.get('b'))
+  })
+})
+
+describe('useConversationsWithLimitWaits', () => {
+  const chat = (id: string, status: Conversation['status']): Conversation => ({
+    id,
+    title: id,
+    model: null,
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+    status,
+    statusFailure: status === 'error' ? { code: 'llm.usage_limit' } : undefined,
+  })
+  const drawnAs: string[] = []
+  function Row({ of }: { of: Conversation }) {
+    const waits = useLimitWaits()
+    const all = useMemo(() => [of], [of])
+    const [row] = useConversationsWithLimitWaits(all, waits, true)
+    drawnAs.push(row.carriesOn ? 'waiting' : (row.status ?? ''))
+    return null
+  }
+  const draw = (of: Conversation) =>
+    act(async () => root.render(<Row of={of} />))
+  beforeEach(() => {
+    drawnAs.length = 0
+  })
+
+  it.each([
+    ['off', [{ ...raw('off', 1), state: 'off', due_at_ms: null }]],
+    ['no-record', []],
+  ])(
+    'a reload shows a limited chat as such once the list is read: %s',
+    async (id, waits) => {
+      let arrive = (_: unknown) => {}
+      answer = () =>
+        new Promise((resolve) => {
+          arrive = resolve
+        })
+      await draw(chat(id, 'error'))
+      expect(drawnAs.at(-1)).toBe('waiting')
+      await act(async () => arrive({ waits }))
+      expect(drawnAs.at(-1)).toBe('error')
+    },
+  )
+
+  it('a try shows no failure, neither as it starts nor as it meets the limit again', async () => {
+    const wait = raw('again', 1)
+    answer = async () => ({ waits: [wait] })
+    await draw(chat('again', 'error'))
+    drawnAs.length = 0
+    // The record is ahead of the chat's status.
+    await act(async () =>
+      event({ session_id: 'again', wait: { ...wait, trying: 'harness' } }),
+    )
+    await draw(chat('again', 'error'))
+    await draw(chat('again', 'working'))
+    await draw(chat('again', 'error'))
+    await act(async () => event({ session_id: 'again', wait: raw('again', 9) }))
+    expect(new Set(drawnAs)).toEqual(new Set(['waiting']))
+  })
+
+  it("a person's try is undecided until its record says how it ended", async () => {
+    const off = { ...raw('own', 1), state: 'off', due_at_ms: null }
+    answer = async () => ({ waits: [off] })
+    await draw(chat('own', 'error'))
+    await act(async () =>
+      event({ session_id: 'own', wait: { ...off, trying: 'person' } }),
+    )
+    await draw(chat('own', 'working'))
+    await draw(chat('own', 'error'))
+    expect(drawnAs.at(-1)).toBe('waiting')
+    await act(async () => event({ session_id: 'own', wait: off }))
+    expect(drawnAs.at(-1)).toBe('error')
+  })
+
+  it('after a lost connection a chat waits for the new list, not the old one', async () => {
+    answer = async () => ({ waits: [] })
+    await draw(chat('here', 'idle'))
+    await act(async () => connection('disconnected'))
+    let arrive = (_: unknown) => {}
+    answer = () =>
+      new Promise((resolve) => {
+        arrive = resolve
+      })
+    await act(async () => connection('connected'))
+    // Another device started it meanwhile.
+    drawnAs.length = 0
+    await draw(chat('away', 'error'))
+    expect(drawnAs.at(-1)).toBe('waiting')
+    await act(async () => arrive({ waits: [raw('away', 9)] }))
+    expect(new Set(drawnAs.slice(1))).toEqual(new Set(['waiting']))
+    expect(drawnAs.at(-1)).toBe('waiting')
   })
 })
 
