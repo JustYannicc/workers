@@ -246,7 +246,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const hadTray = useRef(false)
   if (tray) hadTray.current = true
   const mountsTray = tray || (hadTray.current && folderShown)
-  const below = chat.showSuggestions
+  // Gone as a whole once the first message is on its way, and while a notice
+  // asks for another folder: the permissions are in the box then.
+  const below = chat.showSuggestions && folder.row
   const stripAbove = tray && !below
   const folderPicker: FolderPickerProps = {
     value: folder.value,

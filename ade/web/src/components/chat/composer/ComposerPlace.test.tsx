@@ -161,12 +161,15 @@ describe.each([
     expect(gone).not.toHaveBeenCalled()
   })
 
-  // Prevents: a branch to choose in a folder that isn't there any more.
-  it('hides the branch, still mounted, while a notice asks for the folder', async () => {
+  // Prevents: a branch to choose in a folder that isn't there any more, and a
+  // row that stays while the first message is on its way.
+  it('is out of sight, still mounted, while the folder is not to be chosen', async () => {
     await show({})
     const branch = document.querySelector('[data-branch]')
     await show({ folderRow: false })
-    expect(row()?.textContent).toContain('Manual')
+    expect(row()).toBeNull()
+    expect(strip()).toBeNull()
+    expect(permissions(card())).toBe(1)
     expect(branch?.isConnected).toBe(true)
     expect(branch?.closest('.hidden')).not.toBeNull()
     expect(gone).not.toHaveBeenCalled()

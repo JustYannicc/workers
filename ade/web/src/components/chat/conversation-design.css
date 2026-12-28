@@ -859,7 +859,7 @@
   :has(
     [data-new-chat-machine],
     [data-new-chat-permissions],
-    [data-project-controls]:not(.hidden) > *,
+    [data-project-controls] > *,
     [role="status"]
   )
 ) {

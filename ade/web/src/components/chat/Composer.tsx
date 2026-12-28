@@ -1841,6 +1841,10 @@ export function Composer({
       />
     </ComposerAttachmentsContext.Provider>
   )
+  // A new chat's row under the box. Gone as a whole once the first message is
+  // on its way, and while a notice asks for another folder: the permissions are
+  // in the box then.
+  const below = showSuggestions && folderRow
   // Anything but iii asking first is said in words, and on the folded line.
   const permissionsStandOut =
     Boolean(permissionNote) ||
@@ -1874,7 +1878,7 @@ export function Composer({
       <PermissionButton
         note={permissionNote}
         mode={permissionModeLoading ? null : permissionMode}
-        named={showSuggestions}
+        named={below}
         // A note is explained in the sheet; a mode is picked on its page.
         onOpen={() => openSettings(permissionNote ? 'settings' : 'permissions')}
       />
@@ -1890,7 +1894,7 @@ export function Composer({
     <span
       className="composer-fold flex shrink-0 items-center"
       data-fold="permissions"
-      data-quiet={permissionsStandOut || showSuggestions ? undefined : ''}
+      data-quiet={permissionsStandOut || below ? undefined : ''}
     >
       <PermissionModePicker
         value={permissionMode}
@@ -1926,12 +1930,12 @@ export function Composer({
   useEffect(() => {
     if (!folderRequest || handledFolderRequest.current === folderRequest) return
     handledFolderRequest.current = folderRequest
-    if (showSuggestions && folderRequest.part === 'folder') openInHeadline?.()
+    if (below && folderRequest.part === 'folder') openInHeadline?.()
     else if (showTray && folderRequest.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [folderRequest, showTray, showSuggestions, openInHeadline])
+  }, [folderRequest, showTray, below, openInHeadline])
 
   // A desktop's "+" lists at least the files and the commands.
   const listsMore =
@@ -2175,7 +2179,7 @@ export function Composer({
                 </ComposerActionsSlot>
               </span>
               {oneLine ? null : renderModelPicker('narrow')}
-              {showSuggestions || (folded && !permissionsStandOut)
+              {below || (folded && !permissionsStandOut)
                 ? null
                 : permissionButton}
               {oneLine ? null : <span aria-hidden className="min-w-0 flex-1" />}
@@ -2286,7 +2290,7 @@ export function Composer({
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
               {renderModelPicker('wide')}
-              {showSuggestions ? null : permissionPicker}
+              {below ? null : permissionPicker}
               {/* Mid-stream the end shows Stop, but the moment the composer
                   holds queueable content (text or attachments) it flips to
                   send: the editor advertises "queue a message…", and the click
@@ -2308,7 +2312,7 @@ export function Composer({
       </div>
       <ComposerPlace
         ref={trayRef}
-        below={showSuggestions}
+        below={below}
         strip={showTray}
         picker={
           showTray || (hadTray.current && workingDirShown) ? (
@@ -2318,10 +2322,7 @@ export function Composer({
               locked={workingDirLocked}
               // Out of sight it takes no request, now or once it is back.
               disabled={
-                optionsDisabled ||
-                workingDirPending ||
-                !showTray ||
-                showSuggestions
+                optionsDisabled || workingDirPending || !showTray || below
               }
               openRequest={
                 folderRequest?.part === 'folder' ? folderRequest.seq : undefined

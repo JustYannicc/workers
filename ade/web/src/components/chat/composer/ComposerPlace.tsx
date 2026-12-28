@@ -23,8 +23,7 @@ export function ComposerPlace({
   ref?: Ref<HTMLDivElement>
   /** A new chat: the row under the box. */
   below: boolean
-  /** The folder and its controls can be chosen: not once the chat has started,
-   *  nor while a notice asks for another folder. */
+  /** The strip on top of it, where it isn't one. */
   strip: boolean
   /** The folder's picker, for as long as it has to stay mounted. */
   picker: ReactNode
@@ -58,13 +57,7 @@ export function ComposerPlace({
         {below ? problem : null}
         <div
           data-project-controls=""
-          className={
-            !below
-              ? 'contents'
-              : strip
-                ? 'flex min-w-0 items-center gap-0.5'
-                : 'hidden'
-          }
+          className={below ? 'flex min-w-0 items-center gap-0.5' : 'contents'}
         >
           {picker ? controls : null}
         </div>
