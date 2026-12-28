@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { useListedRows } from '@/hooks/use-listed-rows'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
 import { savedState, useSavedState } from '@/hooks/use-saved-state'
@@ -599,11 +600,12 @@ export function ConversationSidebar({
   /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
+  const listed = useListedRows(conversations)
   const started = useMemo(
     // A side chat (and what it spawned) lives in its conversation's side
     // panel until it is kept.
-    () => hideSideChats(conversations.filter((c) => !c.draft)),
-    [conversations],
+    () => hideSideChats(listed),
+    [listed],
   )
   const visible = useMemo(
     () => filterConversationsByKind(started, view.kinds),

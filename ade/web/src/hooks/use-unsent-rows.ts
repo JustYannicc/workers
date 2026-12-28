@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { deriveTitle } from '@/hooks/use-conversations'
 import { hideSideChats } from '@/lib/chat-aside'
+import { isChatStarting } from '@/lib/chat-start'
 import { hasDraftSend } from '@/lib/composer-insert'
 import { liveDraftText, subscribeLiveDrafts } from '@/lib/live-drafts'
 import { isOnlyInTab, isUnsent, unsentText } from '@/lib/unsent-chats'
@@ -87,7 +88,8 @@ export function useUnsentRows(
   const read = () =>
     JSON.stringify(
       drafts.map((c) => {
-        const now = unsentPreview(c)
+        // One that starts has its row among the chats, whatever is typed since.
+        const now = isChatStarting(c.id) ? '' : unsentPreview(c)
         // Emptied while open: there is nothing left to keep a row for.
         return [now && (c.id === openId ? openPreview : now), isOnlyInTab(c.id)]
       }),

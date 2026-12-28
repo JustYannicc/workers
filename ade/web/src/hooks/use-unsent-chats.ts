@@ -13,11 +13,16 @@ import {
   useRef,
   useState,
 } from 'react'
+import {
+  draftWithPulledBack,
+  filesWithPulledBack,
+} from '@/components/chat/stop-queued'
 import type { DraftAttachmentStore } from '@/lib/attachments/draft-attachments'
 import {
   restoreChatDraftSeed,
   retireChatDraftSeed,
 } from '@/lib/chat-draft-seeds'
+import { startingMessage } from '@/lib/chat-start'
 import { claimDraftSend } from '@/lib/composer-insert'
 import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
 import {
@@ -71,6 +76,23 @@ function withStored(chips: Attachment[], stored: readonly Attachment[]) {
     return { ...chip, attachmentId }
   })
   return [...left, ...known]
+}
+
+/** What the record of a chat has to hold: what stands in its composer, and
+ *  while it starts, ahead of that, the message on its way. */
+function withStartingMessage(
+  chat: Conversation,
+  text: string | undefined,
+  files: readonly Attachment[],
+) {
+  const message = isUnsent(chat) ? startingMessage(chat.id) : undefined
+  if (!message) return { text, files: [...files] }
+  const { id, content, attachments } = message
+  const row = [{ id, text: content, attachments }]
+  return {
+    text: draftWithPulledBack(text, row),
+    files: filesWithPulledBack(files, row, text),
+  }
 }
 
 const notReadBack = (names: readonly string[]) =>
@@ -171,12 +193,15 @@ export function useUnsentChats({
         }
       }
       // Emptied into a send, not by the person.
-      if (!text && sending.current.has(id)) return
-      sending.current.delete(id)
+      const starts = startingMessage(id) !== undefined
+      if (!text && sending.current.has(id) && !starts) return
+      if (!starts) sending.current.delete(id)
       // The live files: the conversation may not have their latest yet.
-      const draftAttachments =
-        draftAttachmentsRef.current.get(id) ?? conv.draftAttachments
-      keepWritten(unsentChatOf({ ...conv, draftAttachments }, text))
+      const live = draftAttachmentsRef.current.get(id) ?? conv.draftAttachments
+      const all = withStartingMessage(conv, text, live ?? [])
+      keepWritten(
+        unsentChatOf({ ...conv, draftAttachments: all.files }, all.text),
+      )
     },
     [conversationsRef, draftAttachmentsRef, keptFrom],
   )
@@ -268,20 +293,25 @@ export function useUnsentChats({
         await readFiles(c.id, named)
         return
       }
-      if (files.length === 0 && sending.current.has(c.id)) return
-      sending.current.delete(c.id)
-      const stored = await keepUnsentFiles(c.id, files)
+      const starts = () => startingMessage(c.id) !== undefined
+      if (files.length === 0 && sending.current.has(c.id) && !starts()) return
+      if (!starts()) sending.current.delete(c.id)
+      const stored = await keepUnsentFiles(
+        c.id,
+        withStartingMessage(c, undefined, files).files,
+      )
       // Sent meanwhile: the record stays as it is until that went through.
-      if (sending.current.has(c.id)) return
+      if (sending.current.has(c.id) && !starts()) return
       const now = conversationsRef.current.find((other) => other.id === c.id)
       if (!now || !isUnsent(now)) return
       // Named in the record only now that the bytes are safe.
-      const draftAttachments = draftAttachmentsRef.current.get(c.id)
+      const all = withStartingMessage(
+        now,
+        draftTextsRef.current.get(c.id),
+        draftAttachmentsRef.current.get(c.id) ?? files,
+      )
       keepWritten(
-        unsentChatOf(
-          { ...now, draftAttachments: draftAttachments ?? files },
-          draftTextsRef.current.get(c.id),
-        ),
+        unsentChatOf({ ...now, draftAttachments: all.files }, all.text),
       )
       if (!stored && files.length > 0)
         notice(
@@ -348,6 +378,9 @@ export function useUnsentChats({
         : (record?.files ?? []).map(
             (file) => mine.find((a) => a.id === file.id) ?? file,
           )
+      // Without the message that went out: a reload must not offer it again.
+      if (own && here)
+        keepWritten(unsentChatOf({ ...here, draftAttachments: named }, text))
       try {
         const { attachments, unread } = await withBytes(id, named)
         if (unread) throw new Error('the files could not be read')
@@ -404,9 +437,18 @@ export function useUnsentChats({
           void keepFiles(c)
         }
         if (before === c) continue
-        const chat = unsentChatOf(c, draftTextsRef.current.get(c.id))
+        const all = withStartingMessage(
+          c,
+          draftTextsRef.current.get(c.id),
+          c.draftAttachments ?? [],
+        )
+        const chat = unsentChatOf(
+          { ...c, draftAttachments: all.files },
+          all.text,
+        )
+        const holds = isWritten(c) || startingMessage(c.id) !== undefined
         // One the browser had no room for is tried again with the next change.
-        if (!isWritten(c) || keepChoices(chat)) keptFrom.set(c.id, c)
+        if (!holds || keepChoices(chat)) keptFrom.set(c.id, c)
         else kept = false
       } else if (!c.draft && (before || isRemembered(c.id))) {
         if (handing.current.has(c.id)) continue
@@ -577,6 +619,8 @@ export function useUnsentChats({
   /** It didn't go out: an empty composer is the person's own doing again. */
   const endSend = useCallback(
     (id: string) => {
+      // A second message came back; the first one is still on its way.
+      if (startingMessage(id)) return
       sending.current.delete(id)
       const chat = conversationsRef.current.find((c) => c.id === id)
       // Without a session of this tab's making, another tab may send it next.
