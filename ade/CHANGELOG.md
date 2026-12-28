@@ -162,6 +162,18 @@
 
 ### Added
 
+- **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
+  worktree" (off by default), or a project's own choice in its dialog. The first message makes the
+  worktree beside the repository, on a new branch from the newest commit of the default branch, and
+  the chat works there, in the same subfolder. A line in the chat names the folder and the branch,
+  and says when the remote could not be reached or local commits stayed out. The message shows at
+  once, with "preparing worktree"; Stop ends the wait and gives it back. If making the worktree
+  fails, nothing is sent and the text goes back into the composer. A folder that can have none is
+  used as it is, and the chat says why, unless it is in no git repository at all. The worktree does
+  not become the next chat's folder, and the chat stays in its project. Needs a harness whose chat
+  settings have `worktrees` and an IDE worker with `shell::worktree::create`.
+- **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
+  chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
 - **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
   keeps the place while the person types on, sends or opens another chat, and puts the text there in
   one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.

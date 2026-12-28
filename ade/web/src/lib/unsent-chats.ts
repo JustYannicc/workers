@@ -21,6 +21,8 @@ const CHOICES = [
   'thinkingLevel',
   'speed',
   'workingDir',
+  'keepFolder',
+  'ownWorktree',
   'noProject',
   'projectId',
   'harness',

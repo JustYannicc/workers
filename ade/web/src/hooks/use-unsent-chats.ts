@@ -14,10 +14,12 @@ import {
   useState,
 } from 'react'
 import type { DraftAttachmentStore } from '@/lib/attachments/draft-attachments'
+import { shiftOffsets } from '@/lib/attachments/placement'
 import {
   restoreChatDraftSeed,
   retireChatDraftSeed,
 } from '@/lib/chat-draft-seeds'
+import { isChatStarting, startingMessage } from '@/lib/chat-start'
 import { claimDraftSend } from '@/lib/composer-insert'
 import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
 import {
@@ -71,6 +73,25 @@ function withStored(chips: Attachment[], stored: readonly Attachment[]) {
     return { ...chip, attachmentId }
   })
   return [...left, ...known]
+}
+
+/** What a reload has to offer of a chat that starts: the message on its way,
+ *  and what was typed and attached behind it since. */
+function withStartingMessage(
+  id: string,
+  text: string,
+  files: readonly Attachment[],
+) {
+  const message = startingMessage(id)
+  if (!message) return { text, files: [...files] }
+  const lead = message.content && text ? `${message.content}\n\n` : ''
+  return {
+    text: text ? lead + text : message.content,
+    files: [
+      ...(message.attachments ?? []),
+      ...shiftOffsets(files, lead.length),
+    ],
+  }
 }
 
 const notReadBack = (names: readonly string[]) =>
@@ -172,10 +193,17 @@ export function useUnsentChats({
       }
       // Emptied into a send, not by the person.
       if (!text && sending.current.has(id)) return
-      sending.current.delete(id)
       // The live files: the conversation may not have their latest yet.
       const draftAttachments =
         draftAttachmentsRef.current.get(id) ?? conv.draftAttachments
+      if (isChatStarting(id)) {
+        const all = withStartingMessage(id, text, draftAttachments ?? [])
+        keepWritten(
+          unsentChatOf({ ...conv, draftAttachments: all.files }, all.text),
+        )
+        return
+      }
+      sending.current.delete(id)
       keepWritten(unsentChatOf({ ...conv, draftAttachments }, text))
     },
     [conversationsRef, draftAttachmentsRef, keptFrom],
@@ -269,19 +297,24 @@ export function useUnsentChats({
         return
       }
       if (files.length === 0 && sending.current.has(c.id)) return
-      sending.current.delete(c.id)
-      const stored = await keepUnsentFiles(c.id, files)
+      if (!isChatStarting(c.id)) sending.current.delete(c.id)
+      const stored = await keepUnsentFiles(
+        c.id,
+        withStartingMessage(c.id, '', files).files,
+      )
+      const starts = isChatStarting(c.id)
       // Sent meanwhile: the record stays as it is until that went through.
-      if (sending.current.has(c.id)) return
+      if (sending.current.has(c.id) && !starts) return
       const now = conversationsRef.current.find((other) => other.id === c.id)
       if (!now || !isUnsent(now)) return
       // Named in the record only now that the bytes are safe.
-      const draftAttachments = draftAttachmentsRef.current.get(c.id)
+      const live = draftAttachmentsRef.current.get(c.id) ?? files
+      const text = draftTextsRef.current.get(c.id)
+      const all = starts
+        ? withStartingMessage(c.id, text ?? '', live)
+        : { text, files: live }
       keepWritten(
-        unsentChatOf(
-          { ...now, draftAttachments: draftAttachments ?? files },
-          draftTextsRef.current.get(c.id),
-        ),
+        unsentChatOf({ ...now, draftAttachments: all.files }, all.text),
       )
       if (!stored && files.length > 0)
         notice(
