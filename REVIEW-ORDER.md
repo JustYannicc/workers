@@ -1,24 +1,24 @@
 # The order of my open pull requests at iii-hq/workers
 
-Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it: see the guide in the issue. Within a stack, a pull request comes after everything it stands on, and those that let the most others through come early. "Only its own change" compares a branch with the one directly below it; where a pull request stands on several, its description says what is new.
+Made from GitHub and git on 28 December 2026, 22:31 (Swiss time). How to use it: see the guide in the issue. Within a stack, a pull request comes after everything it stands on, and those that let the most others through come early. "Only its own change" compares a branch with the one directly below it; where a pull request stands on several, its description says what is new.
 
-708 open, 55 stacks, 173 single ones.
+715 open, 54 stacks, 178 single ones.
 
-## Stack 1: 237 parts
+## Stack 1: 248 parts
 
 1. [#2661](https://github.com/iii-hq/workers/pull/2661) fix(ade): an Enter waits for the list of models instead of failing without one
 2. [#2622](https://github.com/iii-hq/workers/pull/2622) fix(ade): Stop brings a queued message back after a break in the connection · stands on [#2661](https://github.com/iii-hq/workers/pull/2661) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/enter-waits-for-the-model...ade/queue-read-again)
 3. [#2674](https://github.com/iii-hq/workers/pull/2674) feat(ade): the text engine for a TipTap composer, reading today's drafts
 4. [#2596](https://github.com/iii-hq/workers/pull/2596) refactor(ade): the chat talks to its composer through one typed host
 5. [#2705](https://github.com/iii-hq/workers/pull/2705) feat(ade): a TipTap editor for the chat's draft · stands on [#2674](https://github.com/iii-hq/workers/pull/2674) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/text-engine...composer/tiptap-editor)
-6. [#2848](https://github.com/iii-hq/workers/pull/2848) feat(ade): ↑ in an empty composer brings back what you sent · stands on [#2596](https://github.com/iii-hq/workers/pull/2596), [#2622](https://github.com/iii-hq/workers/pull/2622), [#2705](https://github.com/iii-hq/workers/pull/2705)
+6. [#2845](https://github.com/iii-hq/workers/pull/2845) feat(ade): a lock on the send button · stands on [#2596](https://github.com/iii-hq/workers/pull/2596), [#2622](https://github.com/iii-hq/workers/pull/2622), [#2705](https://github.com/iii-hq/workers/pull/2705)
 7. [#2681](https://github.com/iii-hq/workers/pull/2681) fix(ade): the chat list goes on past the newest 200 sessions
 8. [#2682](https://github.com/iii-hq/workers/pull/2682) fix(ade): a pinned chat stays in the list, however old it is · stands on [#2681](https://github.com/iii-hq/workers/pull/2681) · [only its own change](https://github.com/JustYannicc/workers/compare/chats/list-loads-older...chats/pinned-chats-stay)
-9. [#2739](https://github.com/iii-hq/workers/pull/2739) feat(ade): pinning and archiving in the chat list can be undone · stands on [#2682](https://github.com/iii-hq/workers/pull/2682) · [only its own change](https://github.com/JustYannicc/workers/compare/chats/pinned-chats-stay...sidebar/undo)
-10. [#2667](https://github.com/iii-hq/workers/pull/2667) feat(ade): the CI count of a pull request, live
+9. [#2667](https://github.com/iii-hq/workers/pull/2667) feat(ade): the CI count of a pull request, live
+10. [#2739](https://github.com/iii-hq/workers/pull/2739) feat(ade): pinning and archiving in the chat list can be undone · stands on [#2682](https://github.com/iii-hq/workers/pull/2682) · [only its own change](https://github.com/JustYannicc/workers/compare/chats/pinned-chats-stay...sidebar/undo)
 11. [#2741](https://github.com/iii-hq/workers/pull/2741) feat(ade): a chat with something unsent in its composer says so in the list · stands on [#2739](https://github.com/iii-hq/workers/pull/2739) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/undo...sidebar/unsent-marks)
 12. [#2804](https://github.com/iii-hq/workers/pull/2804) fix(ade): a chat that finishes out of sight no longer misses its mark
-13. [#2706](https://github.com/iii-hq/workers/pull/2706) feat(ade): a rich text composer behind a switch · stands on [#2848](https://github.com/iii-hq/workers/pull/2848) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/recall-sent-messages...composer/rich-composer-next)
+13. [#2706](https://github.com/iii-hq/workers/pull/2706) feat(ade): a rich text composer behind a switch · stands on [#2845](https://github.com/iii-hq/workers/pull/2845) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/send-lock-on-rich...composer/rich-composer-next)
 14. [#2742](https://github.com/iii-hq/workers/pull/2742) feat(ade): a chat's row says in words what the chat does
 15. [#2716](https://github.com/iii-hq/workers/pull/2716) feat(ade): link a pull request or an issue to a chat, and take it off again · stands on [#2667](https://github.com/iii-hq/workers/pull/2667) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/live-ci-count...ade/linked-items-panel)
 16. [#2852](https://github.com/iii-hq/workers/pull/2852) feat(ade): chat rows show the project, the harness and more · stands on [#2741](https://github.com/iii-hq/workers/pull/2741), [#2742](https://github.com/iii-hq/workers/pull/2742), [#2804](https://github.com/iii-hq/workers/pull/2804)
@@ -46,203 +46,214 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 38. [#3068](https://github.com/iii-hq/workers/pull/3068) feat(ade): the issues page reads Jira · stands on [#3061](https://github.com/iii-hq/workers/pull/3061) · [only its own change](https://github.com/JustYannicc/workers/compare/items/comment-on-lines...items/jira-read)
 39. [#2880](https://github.com/iii-hq/workers/pull/2880) feat(ade): the slash menu lists everything, and workers bring commands
 40. [#2695](https://github.com/iii-hq/workers/pull/2695) feat(ide): the worker makes git worktrees, from the remote's newest commit
-41. [#2862](https://github.com/iii-hq/workers/pull/2862) feat(ade): a chat's row shows the pull requests and issues it is linked to · stands on [#3199](https://github.com/iii-hq/workers/pull/3199) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/archive-opens-next...sidebar/n18-row-badges)
+41. [#2729](https://github.com/iii-hq/workers/pull/2729) feat(harness, session-manager): a message remembers which chat sent it
 42. [#2635](https://github.com/iii-hq/workers/pull/2635) feat(ade): T3 Code's model picker, on iii's models
 43. [#2996](https://github.com/iii-hq/workers/pull/2996) feat(harness,provider-claude-code): /clear starts a fresh session · stands on [#2790](https://github.com/iii-hq/workers/pull/2790) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/every-stop-holds...queue/stands-alone)
-44. [#2908](https://github.com/iii-hq/workers/pull/2908) feat(ade): one system for messages in the corner
-45. [#2708](https://github.com/iii-hq/workers/pull/2708) fix(harness): a question card without a stored entry is answered once
-46. [#2666](https://github.com/iii-hq/workers/pull/2666) perf(ade): a streamed reply redraws only its own row · stands on [#2637](https://github.com/iii-hq/workers/pull/2637) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/react-compiler-on...ade/message-list-redraws)
-47. [#3015](https://github.com/iii-hq/workers/pull/3015) feat(ade): a new chat can get a git worktree of its own · stands on [#2858](https://github.com/iii-hq/workers/pull/2858) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/ask-first...worktrees/first-message)
-48. [#2640](https://github.com/iii-hq/workers/pull/2640) feat(ade): the console picks harness, model and options in T3 Code's picker · stands on [#2635](https://github.com/iii-hq/workers/pull/2635) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-steady...ade/picker-stars)
-49. [#2746](https://github.com/iii-hq/workers/pull/2746) feat(harness, provider-claude-code): an option of a question can show a preview · stands on [#2708](https://github.com/iii-hq/workers/pull/2708) · [only its own change](https://github.com/JustYannicc/workers/compare/questions/answered-once...questions/option-previews)
-50. [#2993](https://github.com/iii-hq/workers/pull/2993) feat(iii-directory): a skill can be asked for in plain words · stands on [#2877](https://github.com/iii-hq/workers/pull/2877) · [only its own change](https://github.com/JustYannicc/workers/compare/commands/skill-origin...skills/phrases-field)
-51. [#2921](https://github.com/iii-hq/workers/pull/2921) feat(ide): a new worktree shares its files with a kept checkout · stands on [#2695](https://github.com/iii-hq/workers/pull/2695) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/create...worktrees/fast-checkout)
-52. [#3118](https://github.com/iii-hq/workers/pull/3118) feat(ade): the rich text composer's / menu lists everything, best match first · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#2880](https://github.com/iii-hq/workers/pull/2880)
-53. [#2800](https://github.com/iii-hq/workers/pull/2800) fix(ade): a sent message no longer comes back as a draft
-54. [#3016](https://github.com/iii-hq/workers/pull/3016) fix(harness): the turn loop leaves room on the stack in a debug build
-55. [#2792](https://github.com/iii-hq/workers/pull/2792) feat(harness, acp-client): a stopped or failed chat can go on, in every harness · stands on [#2790](https://github.com/iii-hq/workers/pull/2790) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/every-stop-holds...resume/any-harness)
-56. [#2753](https://github.com/iii-hq/workers/pull/2753) feat(harness): a question can leave the agent working · stands on [#2746](https://github.com/iii-hq/workers/pull/2746) · [only its own change](https://github.com/JustYannicc/workers/compare/questions/option-previews...questions/keep-working)
-57. [#3022](https://github.com/iii-hq/workers/pull/3022) fix(ade): a message waits for the chat's permission mode
-58. [#2902](https://github.com/iii-hq/workers/pull/2902) feat(session-manager, harness): conversations can be snoozed, and grouped
-59. [#2868](https://github.com/iii-hq/workers/pull/2868) feat(voice): dictation goes in where the caret is
-60. [#2983](https://github.com/iii-hq/workers/pull/2983) feat(harness): a chat at its usage limit carries on by itself
-61. [#2896](https://github.com/iii-hq/workers/pull/2896) feat(ade): a line map beside a chat · stands on [#2666](https://github.com/iii-hq/workers/pull/2666) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/message-list-redraws...chat/line-map)
-62. [#2976](https://github.com/iii-hq/workers/pull/2976) feat(ade): T3 Code's "Add project" screen · stands on [#2858](https://github.com/iii-hq/workers/pull/2858), [#2908](https://github.com/iii-hq/workers/pull/2908)
-63. [#3048](https://github.com/iii-hq/workers/pull/3048) feat(ade): write "babysit this PR", and the skill comes along · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#2993](https://github.com/iii-hq/workers/pull/2993)
-64. [#3122](https://github.com/iii-hq/workers/pull/3122) feat(iii-directory): the skill list says each skill's name
-65. [#3117](https://github.com/iii-hq/workers/pull/3117) feat(ade): the card of a skill opens its instructions · stands on [#3048](https://github.com/iii-hq/workers/pull/3048) · [only its own change](https://github.com/JustYannicc/workers/compare/skills/phrases-light-up...skills/view-the-instructions)
-66. [#2697](https://github.com/iii-hq/workers/pull/2697) feat(harness): a project says whether new chats get a worktree, and holds its scripts
-67. [#2840](https://github.com/iii-hq/workers/pull/2840) feat(ade, harness): the send button goes on where a chat stopped · stands on [#2792](https://github.com/iii-hq/workers/pull/2792) · [only its own change](https://github.com/JustYannicc/workers/compare/resume/any-harness...resume/button)
-68. [#2754](https://github.com/iii-hq/workers/pull/2754) feat(harness, provider-claude-code): an answer can carry files · stands on [#2753](https://github.com/iii-hq/workers/pull/2753) · [only its own change](https://github.com/JustYannicc/workers/compare/questions/keep-working...questions/answer-files)
-69. [#3032](https://github.com/iii-hq/workers/pull/3032) feat(ade): a chat at its usage limit says when it carries on, with what you can do
-70. [#2789](https://github.com/iii-hq/workers/pull/2789) feat(ade): themes, one for light and one for dark · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...appearance/built-in-themes)
-71. [#2958](https://github.com/iii-hq/workers/pull/2958) feat(ade): Settings › Engines, a page for every engine this browser knows
-72. [#2924](https://github.com/iii-hq/workers/pull/2924) feat(ide): what a worktree costs in disk space is known before · stands on [#2921](https://github.com/iii-hq/workers/pull/2921) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/fast-checkout...worktrees/disk-room)
-73. [#2856](https://github.com/iii-hq/workers/pull/2856) feat(ade): a chat has an address of its own · stands on [#2800](https://github.com/iii-hq/workers/pull/2800) · [only its own change](https://github.com/JustYannicc/workers/compare/fix/sent-message-stays-sent...ade/chat-address)
-74. [#2872](https://github.com/iii-hq/workers/pull/2872) feat(ade): the rich composer keeps the caret's place for dictation · stands on [#2848](https://github.com/iii-hq/workers/pull/2848), [#2868](https://github.com/iii-hq/workers/pull/2868)
-75. [#3025](https://github.com/iii-hq/workers/pull/3025) feat(ade): Cmd+Enter starts a new chat in the background · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#3015](https://github.com/iii-hq/workers/pull/3015), [#3022](https://github.com/iii-hq/workers/pull/3022)
-76. [#2809](https://github.com/iii-hq/workers/pull/2809) feat(ade): a dangerous yes says what it does
-77. [#3181](https://github.com/iii-hq/workers/pull/3181) feat(ade): the rich text composer's menus show the chosen row in full · stands on [#3118](https://github.com/iii-hq/workers/pull/3118) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/menu-commands...composer/menu-descriptions)
-78. [#3166](https://github.com/iii-hq/workers/pull/3166) feat(ade): a new chat asks what to build in the project
-79. [#3284](https://github.com/iii-hq/workers/pull/3284) fix(ade): a chat whose folder is gone stays where it is
-80. [#3228](https://github.com/iii-hq/workers/pull/3228) feat(ade): a new chat's project is picked in the command palette · stands on [#2976](https://github.com/iii-hq/workers/pull/2976) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/add-project...palette/new-chat-in)
-81. [#2881](https://github.com/iii-hq/workers/pull/2881) feat(ide): a chat's terminals come back with it · stands on [#2696](https://github.com/iii-hq/workers/pull/2696) · [only its own change](https://github.com/JustYannicc/workers/compare/panels/agent-opens-for-its-chat...next/terminals-pr-2696)
-82. [#2875](https://github.com/iii-hq/workers/pull/2875) feat(browser): a tab knows the chat it was opened from, and the page shows that chat's tabs · stands on [#2696](https://github.com/iii-hq/workers/pull/2696) · [only its own change](https://github.com/JustYannicc/workers/compare/panels/agent-opens-for-its-chat...next/tabs-know-their-chat)
-83. [#2946](https://github.com/iii-hq/workers/pull/2946) feat(harness): the harness decides once what the person is told, and where · stands on [#2902](https://github.com/iii-hq/workers/pull/2902) · [only its own change](https://github.com/JustYannicc/workers/compare/session-manager/snooze-and-groups-2...harness/notices-2)
-84. [#3125](https://github.com/iii-hq/workers/pull/3125) feat(ade,ide): one shared terminal on Ghostty's engine, and the IDE on it
-85. [#3127](https://github.com/iii-hq/workers/pull/3127) feat(ade): dictated words light up a skill · stands on [#2872](https://github.com/iii-hq/workers/pull/2872), [#3117](https://github.com/iii-hq/workers/pull/3117)
-86. [#2895](https://github.com/iii-hq/workers/pull/2895) feat(ade): a chat opens where you left it, and the line you read stays · stands on [#2896](https://github.com/iii-hq/workers/pull/2896) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/line-map...chat/reading-place)
-87. [#3003](https://github.com/iii-hq/workers/pull/3003) feat(ade): choose which single rows the Context panel shows · stands on [#2716](https://github.com/iii-hq/workers/pull/2716) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/linked-items-panel...ade/panel-choose-rows)
-88. [#3151](https://github.com/iii-hq/workers/pull/3151) feat(ade): code in a reply says which file it is from · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...md/code-names)
-89. [#3329](https://github.com/iii-hq/workers/pull/3329) feat(ade): the copy button of your own message stands under the bubble
-90. [#3229](https://github.com/iii-hq/workers/pull/3229) feat(ade): the command palette finds projects · stands on [#3228](https://github.com/iii-hq/workers/pull/3228) · [only its own change](https://github.com/JustYannicc/workers/compare/palette/new-chat-in...palette/projects-found)
-91. [#3183](https://github.com/iii-hq/workers/pull/3183) feat(ade): $ lists the skills in the rich text composer, and : puts in a skill's text · stands on [#3181](https://github.com/iii-hq/workers/pull/3181) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/menu-descriptions...composer/skill-signs)
-92. [#2823](https://github.com/iii-hq/workers/pull/2823) fix(ade): the composer says what really holds for permissions
-93. [#3202](https://github.com/iii-hq/workers/pull/3202) feat(ade): several chats of the list at once · stands on [#3199](https://github.com/iii-hq/workers/pull/3199) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/archive-opens-next...sidebar/select-several)
-94. [#3136](https://github.com/iii-hq/workers/pull/3136) refactor(ade): the console's warnings are drawn by one part · stands on [#2809](https://github.com/iii-hq/workers/pull/2809) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/names-and-marks...ade/one-banner)
-95. [#3077](https://github.com/iii-hq/workers/pull/3077) feat(harness, session-manager): a failed session says why as a code, so a list can tell a used-up limit
-96. [#2897](https://github.com/iii-hq/workers/pull/2897) feat(ade): the side panel says what a chat is watching, and why it stopped
-97. [#2974](https://github.com/iii-hq/workers/pull/2974) feat(ade): add an engine without leaving the one you are on · stands on [#2958](https://github.com/iii-hq/workers/pull/2958) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/engines-page...ade/add-engine-dialog)
-98. [#3040](https://github.com/iii-hq/workers/pull/3040) feat(ade): find in the whole chat · stands on [#2895](https://github.com/iii-hq/workers/pull/2895) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/reading-place...chat/find)
-99. [#3283](https://github.com/iii-hq/workers/pull/3283) feat(ade): a sentence that means a skill gets an offer · stands on [#3127](https://github.com/iii-hq/workers/pull/3127) · [only its own change](https://github.com/JustYannicc/workers/compare/skills/phrases-you-say...skills/phrases-by-meaning)
-100. [#2791](https://github.com/iii-hq/workers/pull/2791) feat(ade): your own themes, from a file or made in the settings · stands on [#2789](https://github.com/iii-hq/workers/pull/2789) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/built-in-themes...appearance/themes)
-101. [#3035](https://github.com/iii-hq/workers/pull/3035) feat(ade): a pull request's row has a button for what comes next · stands on [#2893](https://github.com/iii-hq/workers/pull/2893) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/merge-when-ready-asks...ade/panel-pr-buttons)
-102. [#3062](https://github.com/iii-hq/workers/pull/3062) feat(harness): a private card for a secret · stands on [#2754](https://github.com/iii-hq/workers/pull/2754), [#3016](https://github.com/iii-hq/workers/pull/3016)
-103. [#3212](https://github.com/iii-hq/workers/pull/3212) feat(ade): a new chat says what waits for you and where you left off · stands on [#2852](https://github.com/iii-hq/workers/pull/2852), [#3166](https://github.com/iii-hq/workers/pull/3166)
-104. [#3176](https://github.com/iii-hq/workers/pull/3176) feat(ade,ide): a terminal button for every chat · stands on [#2881](https://github.com/iii-hq/workers/pull/2881), [#3125](https://github.com/iii-hq/workers/pull/3125)
-105. [#3057](https://github.com/iii-hq/workers/pull/3057) feat(ade): the end of a chat says what it waits for · stands on [#3032](https://github.com/iii-hq/workers/pull/3032) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/limit-in-the-chat...waiting/row-on-limit)
-106. [#3269](https://github.com/iii-hq/workers/pull/3269) feat(ade): a default merge method, for all projects or for one · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...settings/repositories)
-107. [#3238](https://github.com/iii-hq/workers/pull/3238) feat(ade): a setting whether the files of a pull request start folded · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/start-folded)
-108. [#3385](https://github.com/iii-hq/workers/pull/3385) fix(ade): a folder dropped on a chat says that it can't be attached
-109. [#2824](https://github.com/iii-hq/workers/pull/2824) feat(ade): the permissions are in sight on a phone too · stands on [#2823](https://github.com/iii-hq/workers/pull/2823) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/permissions-say-what-holds...ade/permissions-on-the-phone)
-110. [#3203](https://github.com/iii-hq/workers/pull/3203) feat(ade): archive and pin the open chat by key · stands on [#3202](https://github.com/iii-hq/workers/pull/3202) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/select-several...sidebar/archive-and-pin-keys)
-111. [#3272](https://github.com/iii-hq/workers/pull/3272) feat(ade,ide): find text in the terminal · stands on [#3176](https://github.com/iii-hq/workers/pull/3176) · [only its own change](https://github.com/JustYannicc/workers/compare/terminal/chat-button...terminal/find)
-112. [#3226](https://github.com/iii-hq/workers/pull/3226) feat(ade): the chat list starts with one row: Search, view options, New chat
-113. [#2847](https://github.com/iii-hq/workers/pull/2847) feat(ade): type or paste from anywhere, and it lands in the chat · stands on [#2848](https://github.com/iii-hq/workers/pull/2848) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/recall-sent-messages...composer/type-or-paste-from-anywhere)
-114. [#3311](https://github.com/iii-hq/workers/pull/3311) feat(ade): a new chat says which pull requests wait for you · stands on [#3212](https://github.com/iii-hq/workers/pull/3212) · [only its own change](https://github.com/JustYannicc/workers/compare/new-chat/what-waits...new-chat/pull-requests)
-115. [#3236](https://github.com/iii-hq/workers/pull/3236) feat(ade): the @ menu finds names with spaces
-116. [#3237](https://github.com/iii-hq/workers/pull/3237) feat(ade): a chat dragged from the list into a chat is mentioned there
-117. [#3184](https://github.com/iii-hq/workers/pull/3184) feat(ade): # finds the repository's pull requests in the rich text composer · stands on [#3183](https://github.com/iii-hq/workers/pull/3183) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/skill-signs...composer/hash-pull-requests)
-118. [#2894](https://github.com/iii-hq/workers/pull/2894) ci: warn about new long files and new lint findings, not old ones
-119. [#3163](https://github.com/iii-hq/workers/pull/3163) feat(session-manager): a session says since when it has its status · stands on [#3077](https://github.com/iii-hq/workers/pull/3077) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/limited-status-2...session-manager/status-since)
-120. [#3179](https://github.com/iii-hq/workers/pull/3179) feat(ade): every source in "Add project" · stands on [#2976](https://github.com/iii-hq/workers/pull/2976) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/add-project...projects/sources-always)
-121. [#3144](https://github.com/iii-hq/workers/pull/3144) feat(ade, harness): a pasted API key stays out of the message · stands on [#3062](https://github.com/iii-hq/workers/pull/3062) · [only its own change](https://github.com/JustYannicc/workers/compare/next/secret-card...next/pasted-key)
-122. [#2987](https://github.com/iii-hq/workers/pull/2987) feat(ade): start a new chat on another engine · stands on [#2974](https://github.com/iii-hq/workers/pull/2974) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/add-engine-dialog...ade/run-on)
-123. [#2843](https://github.com/iii-hq/workers/pull/2843) feat(ade): a chat keeps the folder it was started in, and the row to choose it goes · stands on [#3284](https://github.com/iii-hq/workers/pull/3284) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/folder-is-gone...ade/folder-row-while-new)
-124. [#2870](https://github.com/iii-hq/workers/pull/2870) feat(ade): coming back after a break keeps the page
-125. [#2752](https://github.com/iii-hq/workers/pull/2752) feat(ade): lint text that would stand still in a compiled component · stands on [#2637](https://github.com/iii-hq/workers/pull/2637) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/react-compiler-on...ade/lint-hidden-reads)
-126. [#2961](https://github.com/iii-hq/workers/pull/2961) feat(ade): ask an agent for a theme · stands on [#2791](https://github.com/iii-hq/workers/pull/2791) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/themes...appearance/themes-from-agents)
-127. [#2925](https://github.com/iii-hq/workers/pull/2925) feat(ide): the worker clones repositories in the background · stands on [#2924](https://github.com/iii-hq/workers/pull/2924) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/disk-room...projects/clone)
-128. [#3167](https://github.com/iii-hq/workers/pull/3167) feat(ade): copy a link to a chat or to one message · stands on [#2856](https://github.com/iii-hq/workers/pull/2856), [#3329](https://github.com/iii-hq/workers/pull/3329)
-129. [#2901](https://github.com/iii-hq/workers/pull/2901) feat(ade): open a chat in its own browser window · stands on [#2856](https://github.com/iii-hq/workers/pull/2856) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/chat-address...ade/chat-window)
-130. [#3279](https://github.com/iii-hq/workers/pull/3279) feat(ade): a folded heading says what waits inside, and its name has the whole line · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/folded-with-room)
-131. [#3033](https://github.com/iii-hq/workers/pull/3033) feat(harness): /goal keeps the agent going until it is met · stands on [#2996](https://github.com/iii-hq/workers/pull/2996), [#3016](https://github.com/iii-hq/workers/pull/3016)
-132. [#3066](https://github.com/iii-hq/workers/pull/3066) feat(ade): /clear starts a fresh session in the same chat · stands on [#2880](https://github.com/iii-hq/workers/pull/2880), [#2996](https://github.com/iii-hq/workers/pull/2996)
-133. [#3366](https://github.com/iii-hq/workers/pull/3366) feat(ade): phrases light up in /goal and the agent's own commands · stands on [#3118](https://github.com/iii-hq/workers/pull/3118), [#3283](https://github.com/iii-hq/workers/pull/3283)
-134. [#3029](https://github.com/iii-hq/workers/pull/3029) feat(ade): one question to several models · stands on [#2640](https://github.com/iii-hq/workers/pull/2640), [#3025](https://github.com/iii-hq/workers/pull/3025)
-135. [#3038](https://github.com/iii-hq/workers/pull/3038) feat(ade): the side panel can show what is left of the limits and the context · stands on [#3003](https://github.com/iii-hq/workers/pull/3003) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/panel-choose-rows...ade/panel-limits-and-context)
-136. [#3395](https://github.com/iii-hq/workers/pull/3395) test(ide): the fast checkout's tests can't skip themselves in CI · stands on [#2921](https://github.com/iii-hq/workers/pull/2921) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/fast-checkout...worktrees/clone-in-ci)
-137. [#3240](https://github.com/iii-hq/workers/pull/3240) feat(ade): the order of comments on a pull request is remembered · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/keep-order)
-138. [#3108](https://github.com/iii-hq/workers/pull/3108) feat(ade): "Needs you" in the chat list for what only you can do · stands on [#2852](https://github.com/iii-hq/workers/pull/2852) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-rows...sidebar/needs-you-action)
-139. [#3415](https://github.com/iii-hq/workers/pull/3415) feat(ade): an agent's open asks the page whose it is · stands on [#2875](https://github.com/iii-hq/workers/pull/2875) · [only its own change](https://github.com/JustYannicc/workers/compare/next/tabs-know-their-chat...panels/page-says-whose-it-is)
-140. [#3096](https://github.com/iii-hq/workers/pull/3096) feat(ade): the effort one level up or down with a key · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...composer/effort-up-and-down)
-141. [#3259](https://github.com/iii-hq/workers/pull/3259) feat(ade): the model's button says the level by its name, and the picker says who serves it · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...ade/level-by-its-name)
-142. [#3344](https://github.com/iii-hq/workers/pull/3344) feat(ade): a chat whose worktree was cleaned up gets it back · stands on [#3284](https://github.com/iii-hq/workers/pull/3284) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/folder-is-gone...worktrees/bring-back-page)
-143. [#3191](https://github.com/iii-hq/workers/pull/3191) feat(ade): a link to a chat shows the chat · stands on [#3167](https://github.com/iii-hq/workers/pull/3167) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/copy-link...chat/links-as-chips)
-144. [#3100](https://github.com/iii-hq/workers/pull/3100) feat(ade): a chat that waits for something only you can do says so at its end · stands on [#3057](https://github.com/iii-hq/workers/pull/3057) · [only its own change](https://github.com/JustYannicc/workers/compare/waiting/row-on-limit...waiting/on-you)
-145. [#3282](https://github.com/iii-hq/workers/pull/3282) feat(ade): the code of a pull request without its tests, and source first · stands on [#3238](https://github.com/iii-hq/workers/pull/3238) · [only its own change](https://github.com/JustYannicc/workers/compare/items/start-folded...items/hide-tests)
-146. [#3241](https://github.com/iii-hq/workers/pull/3241) feat(ade): what is attached to a pull request has a tab · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/artifacts)
-147. [#3397](https://github.com/iii-hq/workers/pull/3397) feat(ade,ide): a file path in the terminal opens in the editor · stands on [#3272](https://github.com/iii-hq/workers/pull/3272) · [only its own change](https://github.com/JustYannicc/workers/compare/terminal/find...terminal/open-files)
-148. [#2919](https://github.com/iii-hq/workers/pull/2919) feat(ade): menus the page can shine through, solid by default · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...appearance/see-through-menus)
-149. [#3139](https://github.com/iii-hq/workers/pull/3139) feat(ade): a search hit opens the chat at its message · stands on [#3040](https://github.com/iii-hq/workers/pull/3040) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/find...chat/open-at-the-hit)
-150. [#2740](https://github.com/iii-hq/workers/pull/2740) feat(ade): a chat you wrote but never sent stays in the list · stands on [#2741](https://github.com/iii-hq/workers/pull/2741) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/unsent-marks...sidebar/drafts)
-151. [#3342](https://github.com/iii-hq/workers/pull/3342) feat(harness): ask whether a chat would run into its usage limit · stands on [#2983](https://github.com/iii-hq/workers/pull/2983) · [only its own change](https://github.com/JustYannicc/workers/compare/limits/harness-waits...limits/can-it-run-now)
-152. [#3338](https://github.com/iii-hq/workers/pull/3338) feat(ade): add a secret to a message on purpose · stands on [#3144](https://github.com/iii-hq/workers/pull/3144) · [only its own change](https://github.com/JustYannicc/workers/compare/next/pasted-key...next/add-secret)
-153. [#3239](https://github.com/iii-hq/workers/pull/3239) feat(ade): #123, @name and a commit are links on the pull requests pages · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/linked-words)
-154. [#3312](https://github.com/iii-hq/workers/pull/3312) feat(ade): a new chat suggests what iii can do for you · stands on [#3311](https://github.com/iii-hq/workers/pull/3311) · [only its own change](https://github.com/JustYannicc/workers/compare/new-chat/pull-requests...new-chat/suggestions)
-155. [#3300](https://github.com/iii-hq/workers/pull/3300) feat(ade): Cmd+Enter in a chat sends and goes to the next one · stands on [#3025](https://github.com/iii-hq/workers/pull/3025) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/start-in-background-on-main...chat/send-and-next)
-156. [#2808](https://github.com/iii-hq/workers/pull/2808) feat(ade): a link to a pull request or an issue has its symbol in the chat · stands on [#2716](https://github.com/iii-hq/workers/pull/2716) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/linked-items-panel...ade/linked-items-text)
-157. [#3309](https://github.com/iii-hq/workers/pull/3309) feat(ade): agent credits are taken out of what a merge writes · stands on [#3269](https://github.com/iii-hq/workers/pull/3269) · [only its own change](https://github.com/JustYannicc/workers/compare/settings/repositories...settings/agent-credits)
-158. [#3036](https://github.com/iii-hq/workers/pull/3036) feat(ade): the empty composer suggests what you might write next · stands on [#3025](https://github.com/iii-hq/workers/pull/3025) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/start-in-background-on-main...composer/next-prompt)
-159. [#3359](https://github.com/iii-hq/workers/pull/3359) feat(ade): what is read is the same on every device · stands on [#3203](https://github.com/iii-hq/workers/pull/3203) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/archive-and-pin-keys...ade/read-marks)
-160. [#3224](https://github.com/iii-hq/workers/pull/3224) feat(ade): a pull request or an issue opens beside the chat · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/beside)
-161. [#3190](https://github.com/iii-hq/workers/pull/3190) feat(ade): the pull requests pages have no clock for what their worker watches · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/no-clock)
-162. [#3178](https://github.com/iii-hq/workers/pull/3178) feat(ide): a worktree that was cleaned up can come back · stands on [#2924](https://github.com/iii-hq/workers/pull/2924) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/disk-room...worktrees/bring-back)
-163. [#3337](https://github.com/iii-hq/workers/pull/3337) feat(system): the machine's processor, memory and disk in a chat's side panel · stands on [#3038](https://github.com/iii-hq/workers/pull/3038) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/panel-limits-and-context...ade/panel-machine-load)
-164. [#3304](https://github.com/iii-hq/workers/pull/3304) feat(ade): a picture of your own behind the messages · stands on [#2789](https://github.com/iii-hq/workers/pull/2789) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/built-in-themes...appearance/background-picture)
-165. [#3372](https://github.com/iii-hq/workers/pull/3372) feat(ade): Traces comes back the way it was left, per chat · stands on [#2693](https://github.com/iii-hq/workers/pull/2693) · [only its own change](https://github.com/JustYannicc/workers/compare/panels/belong-to-their-chat...panels/traces-as-you-left-it)
-166. [#3348](https://github.com/iii-hq/workers/pull/3348) feat(ade): drag a chat onto another project, and search where to move it · stands on [#3279](https://github.com/iii-hq/workers/pull/3279) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/folded-with-room...sidebar/move-chats-by-hand)
-167. [#3301](https://github.com/iii-hq/workers/pull/3301) feat(ide): the steps of a worktree that is being made, and a way to stop it · stands on [#2695](https://github.com/iii-hq/workers/pull/2695) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/create...worktrees/setup-steps)
-168. [#3294](https://github.com/iii-hq/workers/pull/3294) feat(ade): your own CSS, for the text of the chat on this device · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...appearance/own-css)
-169. [#2936](https://github.com/iii-hq/workers/pull/2936) feat(ide): the worker makes a new repository from a name · stands on [#2925](https://github.com/iii-hq/workers/pull/2925) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/clone...projects/new-repository)
-170. [#2883](https://github.com/iii-hq/workers/pull/2883) feat(ade): /usage-limits shows how much of the plan is used · stands on [#2880](https://github.com/iii-hq/workers/pull/2880) · [only its own change](https://github.com/JustYannicc/workers/compare/slash/own-commands...slash/usage-limits)
-171. [#3306](https://github.com/iii-hq/workers/pull/3306) feat(ade): a card shows how a new chat's worktree is set up · stands on [#3015](https://github.com/iii-hq/workers/pull/3015) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/first-message...worktrees/setup-card)
-172. [#2963](https://github.com/iii-hq/workers/pull/2963) feat(ade): a map of your engines in Settings · stands on [#2958](https://github.com/iii-hq/workers/pull/2958) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/engines-page...ade/engines-map)
-173. [#2703](https://github.com/iii-hq/workers/pull/2703) feat(console-ui): build a worker page with the React Compiler, Functions and Observers first · stands on [#2637](https://github.com/iii-hq/workers/pull/2637) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/react-compiler-on...ui/react-compiler-option)
-174. [#2900](https://github.com/iii-hq/workers/pull/2900) feat(ade): give the chat T3 Code's measures · stands on [#3151](https://github.com/iii-hq/workers/pull/3151) · [only its own change](https://github.com/JustYannicc/workers/compare/md/code-names...chat/look)
-175. [#3044](https://github.com/iii-hq/workers/pull/3044) feat(ade): a chat's side panel lists its running servers, opens and stops them · stands on [#3003](https://github.com/iii-hq/workers/pull/3003) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/panel-choose-rows...ade/panel-servers)
-176. [#3173](https://github.com/iii-hq/workers/pull/3173) feat(ade): a Markdown block can be shown as the finished text · stands on [#3151](https://github.com/iii-hq/workers/pull/3151) · [only its own change](https://github.com/JustYannicc/workers/compare/md/code-names...md/markdown-eye)
-177. [#2928](https://github.com/iii-hq/workers/pull/2928) feat(ade): a default model for new chats · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...ade/default-model-for-new-chats)
-178. [#2860](https://github.com/iii-hq/workers/pull/2860) feat(ade): put a prompt aside with ⌘S, and get it back in any chat · stands on [#2847](https://github.com/iii-hq/workers/pull/2847) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/type-or-paste-from-anywhere...composer/stash-on-rich)
-179. [#2864](https://github.com/iii-hq/workers/pull/2864) feat(ade): Archive in the chat list archives the chat, on every device · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n18-archive)
-180. [#2750](https://github.com/iii-hq/workers/pull/2750) perf(ade): a reply being written leaves the chat list and the composer alone · stands on [#2666](https://github.com/iii-hq/workers/pull/2666) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/message-list-redraws...ade/react-compiler-chat)
-181. [#3393](https://github.com/iii-hq/workers/pull/3393) feat(ade): the boxes of a pull request and an issue can have a text written · stands on [#3269](https://github.com/iii-hq/workers/pull/3269) · [only its own change](https://github.com/JustYannicc/workers/compare/settings/repositories...items/writing)
-182. [#2906](https://github.com/iii-hq/workers/pull/2906) feat(ade): check counts follow GitHub's event where the chat watches · stands on [#2667](https://github.com/iii-hq/workers/pull/2667), [#2897](https://github.com/iii-hq/workers/pull/2897)
-183. [#2947](https://github.com/iii-hq/workers/pull/2947) feat(harness): what the person is told can go to a phone · stands on [#2946](https://github.com/iii-hq/workers/pull/2946) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/notices-2...harness/notices-phone)
-184. [#3223](https://github.com/iii-hq/workers/pull/3223) refactor(ade): the limit card and the failed turn's card look like the other warnings · stands on [#3032](https://github.com/iii-hq/workers/pull/3032), [#3136](https://github.com/iii-hq/workers/pull/3136)
-185. [#3305](https://github.com/iii-hq/workers/pull/3305) feat(ade): formulas in replies, for a device that turns them on · stands on [#2637](https://github.com/iii-hq/workers/pull/2637), [#2781](https://github.com/iii-hq/workers/pull/2781)
-186. [#2912](https://github.com/iii-hq/workers/pull/2912) perf(ade): after a break the console asks only which chats changed (stands on #2682 and #2870) · stands on [#2682](https://github.com/iii-hq/workers/pull/2682), [#2870](https://github.com/iii-hq/workers/pull/2870)
-187. [#3343](https://github.com/iii-hq/workers/pull/3343) feat(session-manager): what the person has read is kept with the conversation · stands on [#2902](https://github.com/iii-hq/workers/pull/2902), [#3163](https://github.com/iii-hq/workers/pull/3163)
-188. [#3297](https://github.com/iii-hq/workers/pull/3297) feat(ade): one side panel width in every chat, for whoever wants it · stands on [#2696](https://github.com/iii-hq/workers/pull/2696), [#2781](https://github.com/iii-hq/workers/pull/2781)
-189. [#2846](https://github.com/iii-hq/workers/pull/2846) feat(ade): the changes open beside a chat when its turn finishes, if asked to · stands on [#2696](https://github.com/iii-hq/workers/pull/2696), [#2820](https://github.com/iii-hq/workers/pull/2820)
-190. [#3050](https://github.com/iii-hq/workers/pull/3050) feat(ade): an eye on the pull request a chat watches · stands on [#2897](https://github.com/iii-hq/workers/pull/2897), [#3035](https://github.com/iii-hq/workers/pull/3035)
-191. [#3182](https://github.com/iii-hq/workers/pull/3182) refactor(ade): the warning in "Add engine" is a StatusPanel · stands on [#2987](https://github.com/iii-hq/workers/pull/2987), [#3136](https://github.com/iii-hq/workers/pull/3136)
-192. [#3010](https://github.com/iii-hq/workers/pull/3010) feat(ade): the console can speak another language, the General page first · stands on [#2752](https://github.com/iii-hq/workers/pull/2752), [#2894](https://github.com/iii-hq/workers/pull/2894)
-193. [#2911](https://github.com/iii-hq/workers/pull/2911) feat(ade): chats can be snoozed, and those at work can have a section · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n19-snooze)
-194. [#2914](https://github.com/iii-hq/workers/pull/2914) feat(ade): groups of chats, made by the person · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n19-groups)
-195. [#3233](https://github.com/iii-hq/workers/pull/3233) feat(ade): a folded message opens for the hit in it · stands on [#3040](https://github.com/iii-hq/workers/pull/3040), [#3151](https://github.com/iii-hq/workers/pull/3151)
-196. [#3382](https://github.com/iii-hq/workers/pull/3382) feat(ade): swipe a chat in the list to archive, snooze or pin it · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...phone/swipe-a-chat)
-197. [#2984](https://github.com/iii-hq/workers/pull/2984) feat(ade): a chat at its usage limit says when it carries on · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n19-limit-waits)
-198. [#3074](https://github.com/iii-hq/workers/pull/3074) feat(ade): fix a pull request in a new chat with a worktree of its own · stands on [#3015](https://github.com/iii-hq/workers/pull/3015), [#3035](https://github.com/iii-hq/workers/pull/3035)
-199. [#3383](https://github.com/iii-hq/workers/pull/3383) feat(ade): a new chat in this project, or without one, with one key · stands on [#3226](https://github.com/iii-hq/workers/pull/3226), [#3229](https://github.com/iii-hq/workers/pull/3229)
-200. [#3230](https://github.com/iii-hq/workers/pull/3230) feat(ade): the ways to add a project are found where projects are · stands on [#3179](https://github.com/iii-hq/workers/pull/3179), [#3229](https://github.com/iii-hq/workers/pull/3229)
-201. [#3417](https://github.com/iii-hq/workers/pull/3417) fix(ade): the rich composer says that a folder can't be attached, too · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#3385](https://github.com/iii-hq/workers/pull/3385)
-202. [#2948](https://github.com/iii-hq/workers/pull/2948) feat(ade): notices about chats, decided once for every device · stands on [#2901](https://github.com/iii-hq/workers/pull/2901), [#2908](https://github.com/iii-hq/workers/pull/2908)
-203. [#3330](https://github.com/iii-hq/workers/pull/3330) feat(ade): a chat dragged from the list is mentioned in the rich composer too · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#3237](https://github.com/iii-hq/workers/pull/3237)
-204. [#2907](https://github.com/iii-hq/workers/pull/2907) feat(ade): one "Chat options" menu in the rich text composer · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#2824](https://github.com/iii-hq/workers/pull/2824), [#2843](https://github.com/iii-hq/workers/pull/2843)
-205. [#3303](https://github.com/iii-hq/workers/pull/3303) feat(ade): the effort beside the model as a word or as bars · stands on [#2640](https://github.com/iii-hq/workers/pull/2640), [#2781](https://github.com/iii-hq/workers/pull/2781)
-206. [#3067](https://github.com/iii-hq/workers/pull/3067) feat(ade): the goal of a chat above its composer · stands on [#3033](https://github.com/iii-hq/workers/pull/3033), [#3066](https://github.com/iii-hq/workers/pull/3066)
-207. [#3367](https://github.com/iii-hq/workers/pull/3367) feat(ade): the rich text composer's @ menu finds names with spaces · stands on [#3184](https://github.com/iii-hq/workers/pull/3184), [#3236](https://github.com/iii-hq/workers/pull/3236)
-208. [#3027](https://github.com/iii-hq/workers/pull/3027) feat(ade): install agents of the ACP registry from Settings · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...agents/install-in-the-console)
-209. [#2835](https://github.com/iii-hq/workers/pull/2835) feat(ade, harness): a question from the agent takes the composer's place · stands on [#2754](https://github.com/iii-hq/workers/pull/2754), [#2848](https://github.com/iii-hq/workers/pull/2848)
-210. [#3325](https://github.com/iii-hq/workers/pull/3325) feat(ade): ask an agent to arrange the chat rows, and undo it · stands on [#2862](https://github.com/iii-hq/workers/pull/2862), [#2961](https://github.com/iii-hq/workers/pull/2961)
-211. [#2845](https://github.com/iii-hq/workers/pull/2845) feat(ade): a lock on the send button · stands on [#2848](https://github.com/iii-hq/workers/pull/2848) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/recall-sent-messages...composer/send-lock-on-rich)
-212. [#3121](https://github.com/iii-hq/workers/pull/3121) feat(ade): a localhost link in a chat opens in iii's browser · stands on [#2875](https://github.com/iii-hq/workers/pull/2875) · [only its own change](https://github.com/JustYannicc/workers/compare/next/tabs-know-their-chat...ade/links-in-iiis-browser)
-213. [#3084](https://github.com/iii-hq/workers/pull/3084) feat(ade): keys for the previous and the next turn of a chat · stands on [#2896](https://github.com/iii-hq/workers/pull/2896) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/line-map...chat/turn-keys)
-214. [#2922](https://github.com/iii-hq/workers/pull/2922) feat(ide): the worker removes the worktrees it made, when nothing gets lost · stands on [#2924](https://github.com/iii-hq/workers/pull/2924) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/disk-room...worktrees/tidy)
-215. [#2943](https://github.com/iii-hq/workers/pull/2943) feat(ide, harness): a chat's running servers, live, and Stop for the right one · has a conflict, skip it for now
-216. [#2994](https://github.com/iii-hq/workers/pull/2994) feat(harness, ide, provider-claude-code): one list of what a chat waits for · stands on [#2943](https://github.com/iii-hq/workers/pull/2943) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/running-servers...waiting/list-on-main)
-217. [#2997](https://github.com/iii-hq/workers/pull/2997) feat(ide, provider-claude-code): a background command that a restart ends or loses says so in its chat · stands on [#2994](https://github.com/iii-hq/workers/pull/2994) · [only its own change](https://github.com/JustYannicc/workers/compare/waiting/list-on-main...waiting/lost-on-main)
-218. [#3129](https://github.com/iii-hq/workers/pull/3129) feat(browser): a new tab lists the running servers, and a tab waits for one that isn't up yet · stands on [#2875](https://github.com/iii-hq/workers/pull/2875), [#2943](https://github.com/iii-hq/workers/pull/2943)
-219. [#3293](https://github.com/iii-hq/workers/pull/3293) feat(harness): skills and MCP servers on or off, per project · has a conflict, skip it for now
-220. [#3307](https://github.com/iii-hq/workers/pull/3307) feat(ade): switch skills and MCP servers off in the settings · stands on [#2877](https://github.com/iii-hq/workers/pull/2877), [#3122](https://github.com/iii-hq/workers/pull/3122), [#3293](https://github.com/iii-hq/workers/pull/3293) · has a conflict, skip it for now
-221. [#3030](https://github.com/iii-hq/workers/pull/3030) feat(harness): the queue waits along at a usage limit, and goes on after the answer · stands on [#2840](https://github.com/iii-hq/workers/pull/2840), [#2983](https://github.com/iii-hq/workers/pull/2983), [#2996](https://github.com/iii-hq/workers/pull/2996) · has a conflict, skip it for now
-222. [#3381](https://github.com/iii-hq/workers/pull/3381) feat(ade): a project switches skills and MCP servers on or off for itself · stands on [#3307](https://github.com/iii-hq/workers/pull/3307) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/switches-page...projects/switches-in-a-project) · has a conflict, skip it for now
-223. [#2855](https://github.com/iii-hq/workers/pull/2855) feat(harness): a project's script needs a person's yes to its command · stands on [#2697](https://github.com/iii-hq/workers/pull/2697) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/setting...worktrees/confirm) · has a conflict, skip it for now
-224. [#3207](https://github.com/iii-hq/workers/pull/3207) feat(harness, ade): choose whether a message joins the running turn, and send a waiting one now · stands on [#3030](https://github.com/iii-hq/workers/pull/3030) · [only its own change](https://github.com/JustYannicc/workers/compare/limits/queue-on-resume...queue/when-it-goes) · has a conflict, skip it for now
-225. [#3387](https://github.com/iii-hq/workers/pull/3387) feat(harness, ade): the page names the agents that don't go by the switches · stands on [#3381](https://github.com/iii-hq/workers/pull/3381) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/switches-in-a-project...projects/who-goes-by-the-switches) · has a conflict, skip it for now
-226. [#2857](https://github.com/iii-hq/workers/pull/2857) feat(harness): a sub-agent can have a git worktree of its own · stands on [#2855](https://github.com/iii-hq/workers/pull/2855) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/confirm...worktrees/spawn) · has a conflict, skip it for now
-227. [#3411](https://github.com/iii-hq/workers/pull/3411) feat(harness, ade): edit a waiting message beside a draft, and lose neither · stands on [#3207](https://github.com/iii-hq/workers/pull/3207) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/when-it-goes...queue/edit-beside-a-draft) · has a conflict, skip it for now
-228. [#3277](https://github.com/iii-hq/workers/pull/3277) feat(harness): a notice says when only the person can do it · stands on [#2946](https://github.com/iii-hq/workers/pull/2946), [#2994](https://github.com/iii-hq/workers/pull/2994) · has a conflict, skip it for now
-229. [#3094](https://github.com/iii-hq/workers/pull/3094) feat(harness): an agent can say what only the person can do · stands on [#2997](https://github.com/iii-hq/workers/pull/2997), [#3277](https://github.com/iii-hq/workers/pull/3277)
-230. [#2671](https://github.com/iii-hq/workers/pull/2671) feat(harness, ade): context-items counts a pull request's checks · stands on [#2667](https://github.com/iii-hq/workers/pull/2667) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/live-ci-count...harness/check-counts) · has a conflict, skip it for now
-231. [#3416](https://github.com/iii-hq/workers/pull/3416) feat(ade): waiting messages stand at the end of the chat, in full · stands on [#3411](https://github.com/iii-hq/workers/pull/3411) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/edit-beside-a-draft...queue/at-the-end) · has a conflict, skip it for now
-232. [#2923](https://github.com/iii-hq/workers/pull/2923) feat(harness): old worktrees go by themselves, when the person wants that · stands on [#2857](https://github.com/iii-hq/workers/pull/2857) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/spawn...worktrees/tidy-runs) · has a conflict, skip it for now
-233. [#3205](https://github.com/iii-hq/workers/pull/3205) feat(harness, session-manager, ade): "Edit from here" takes a chat back to one of your messages · stands on [#2996](https://github.com/iii-hq/workers/pull/2996) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/stands-alone...chats/go-back) · has a conflict, skip it for now
-234. [#3120](https://github.com/iii-hq/workers/pull/3120) test(ade): the row at the end of a chat, with the real shell on a real engine · stands on [#2994](https://github.com/iii-hq/workers/pull/2994), [#3057](https://github.com/iii-hq/workers/pull/3057) · has a conflict, skip it for now
-235. [#3405](https://github.com/iii-hq/workers/pull/3405) feat(ade): a skill that is off leaves the / menu, and its full name brings it once · stands on [#3366](https://github.com/iii-hq/workers/pull/3366), [#3387](https://github.com/iii-hq/workers/pull/3387) · has a conflict, skip it for now
-236. [#3070](https://github.com/iii-hq/workers/pull/3070) test(ade): one question to two models, with real worktrees and a real approval gate · stands on [#2695](https://github.com/iii-hq/workers/pull/2695), [#2697](https://github.com/iii-hq/workers/pull/2697), [#2994](https://github.com/iii-hq/workers/pull/2994), [#3029](https://github.com/iii-hq/workers/pull/3029) · has a conflict, skip it for now
-237. [#3322](https://github.com/iii-hq/workers/pull/3322) fix(ide): background jobs end with a worker that is killed or crashes · stands on [#2943](https://github.com/iii-hq/workers/pull/2943) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/running-servers...ade/jobs-end-with-the-worker) · has a conflict, skip it for now
+44. [#2862](https://github.com/iii-hq/workers/pull/2862) feat(ade): a chat's row shows the pull requests and issues it is linked to · stands on [#3199](https://github.com/iii-hq/workers/pull/3199) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/archive-opens-next...sidebar/n18-row-badges)
+45. [#2908](https://github.com/iii-hq/workers/pull/2908) feat(ade): one system for messages in the corner
+46. [#2708](https://github.com/iii-hq/workers/pull/2708) fix(harness): a question card without a stored entry is answered once
+47. [#2666](https://github.com/iii-hq/workers/pull/2666) perf(ade): a streamed reply redraws only its own row · stands on [#2637](https://github.com/iii-hq/workers/pull/2637) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/react-compiler-on...ade/message-list-redraws)
+48. [#3015](https://github.com/iii-hq/workers/pull/3015) feat(ade): a new chat can get a git worktree of its own · stands on [#2858](https://github.com/iii-hq/workers/pull/2858) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/ask-first...worktrees/first-message)
+49. [#2640](https://github.com/iii-hq/workers/pull/2640) feat(ade): the console picks harness, model and options in T3 Code's picker · stands on [#2635](https://github.com/iii-hq/workers/pull/2635) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-steady...ade/picker-stars)
+50. [#2746](https://github.com/iii-hq/workers/pull/2746) feat(harness, provider-claude-code): an option of a question can show a preview · stands on [#2708](https://github.com/iii-hq/workers/pull/2708) · [only its own change](https://github.com/JustYannicc/workers/compare/questions/answered-once...questions/option-previews)
+51. [#2993](https://github.com/iii-hq/workers/pull/2993) feat(iii-directory): a skill can be asked for in plain words · stands on [#2877](https://github.com/iii-hq/workers/pull/2877) · [only its own change](https://github.com/JustYannicc/workers/compare/commands/skill-origin...skills/phrases-field)
+52. [#2921](https://github.com/iii-hq/workers/pull/2921) feat(ide): a new worktree shares its files with a kept checkout · stands on [#2695](https://github.com/iii-hq/workers/pull/2695) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/create...worktrees/fast-checkout)
+53. [#2902](https://github.com/iii-hq/workers/pull/2902) feat(session-manager, harness): conversations can be snoozed, and grouped
+54. [#2730](https://github.com/iii-hq/workers/pull/2730) feat(harness): a run remembers which chat stopped it · stands on [#2729](https://github.com/iii-hq/workers/pull/2729) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/message-sender...harness/run-stopped-by)
+55. [#3118](https://github.com/iii-hq/workers/pull/3118) feat(ade): the rich text composer's / menu lists everything, best match first · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#2880](https://github.com/iii-hq/workers/pull/2880)
+56. [#2800](https://github.com/iii-hq/workers/pull/2800) fix(ade): a sent message no longer comes back as a draft
+57. [#3016](https://github.com/iii-hq/workers/pull/3016) fix(harness): the turn loop leaves room on the stack in a debug build
+58. [#2792](https://github.com/iii-hq/workers/pull/2792) feat(harness, acp-client): a stopped or failed chat can go on, in every harness · stands on [#2790](https://github.com/iii-hq/workers/pull/2790) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/every-stop-holds...resume/any-harness)
+59. [#2753](https://github.com/iii-hq/workers/pull/2753) feat(harness): a question can leave the agent working · stands on [#2746](https://github.com/iii-hq/workers/pull/2746) · [only its own change](https://github.com/JustYannicc/workers/compare/questions/option-previews...questions/keep-working)
+60. [#3022](https://github.com/iii-hq/workers/pull/3022) fix(ade): a message waits for the chat's permission mode
+61. [#2868](https://github.com/iii-hq/workers/pull/2868) feat(voice): dictation goes in where the caret is
+62. [#2983](https://github.com/iii-hq/workers/pull/2983) feat(harness): a chat at its usage limit carries on by itself
+63. [#2895](https://github.com/iii-hq/workers/pull/2895) feat(ade): a chat opens where you left it, and the line you read stays · stands on [#2666](https://github.com/iii-hq/workers/pull/2666) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/message-list-redraws...chat/reading-place)
+64. [#2976](https://github.com/iii-hq/workers/pull/2976) feat(ade): T3 Code's "Add project" screen · stands on [#2858](https://github.com/iii-hq/workers/pull/2858), [#2908](https://github.com/iii-hq/workers/pull/2908)
+65. [#3048](https://github.com/iii-hq/workers/pull/3048) feat(ade): write "babysit this PR", and the skill comes along · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#2993](https://github.com/iii-hq/workers/pull/2993)
+66. [#3122](https://github.com/iii-hq/workers/pull/3122) feat(iii-directory): the skill list says each skill's name
+67. [#2731](https://github.com/iii-hq/workers/pull/2731) feat(harness): the agent is told that another chat wrote to it · stands on [#2730](https://github.com/iii-hq/workers/pull/2730) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/run-stopped-by...harness/sender-note)
+68. [#3117](https://github.com/iii-hq/workers/pull/3117) feat(ade): the card of a skill opens its instructions · stands on [#3048](https://github.com/iii-hq/workers/pull/3048) · [only its own change](https://github.com/JustYannicc/workers/compare/skills/phrases-light-up...skills/view-the-instructions)
+69. [#2697](https://github.com/iii-hq/workers/pull/2697) feat(harness): a project says whether new chats get a worktree, and holds its scripts
+70. [#2840](https://github.com/iii-hq/workers/pull/2840) feat(ade, harness): the send button goes on where a chat stopped · stands on [#2792](https://github.com/iii-hq/workers/pull/2792) · [only its own change](https://github.com/JustYannicc/workers/compare/resume/any-harness...resume/button)
+71. [#2754](https://github.com/iii-hq/workers/pull/2754) feat(harness, provider-claude-code): an answer can carry files · stands on [#2753](https://github.com/iii-hq/workers/pull/2753) · [only its own change](https://github.com/JustYannicc/workers/compare/questions/keep-working...questions/answer-files)
+72. [#3032](https://github.com/iii-hq/workers/pull/3032) feat(ade): a chat at its usage limit says when it carries on, with what you can do
+73. [#2789](https://github.com/iii-hq/workers/pull/2789) feat(ade): themes, one for light and one for dark · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...appearance/built-in-themes)
+74. [#2958](https://github.com/iii-hq/workers/pull/2958) feat(ade): Settings › Engines, a page for every engine this browser knows
+75. [#2924](https://github.com/iii-hq/workers/pull/2924) feat(ide): what a worktree costs in disk space is known before · stands on [#2921](https://github.com/iii-hq/workers/pull/2921) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/fast-checkout...worktrees/disk-room)
+76. [#2856](https://github.com/iii-hq/workers/pull/2856) feat(ade): a chat has an address of its own · stands on [#2800](https://github.com/iii-hq/workers/pull/2800) · [only its own change](https://github.com/JustYannicc/workers/compare/fix/sent-message-stays-sent...ade/chat-address)
+77. [#2872](https://github.com/iii-hq/workers/pull/2872) feat(ade): the rich composer keeps the caret's place for dictation · stands on [#2845](https://github.com/iii-hq/workers/pull/2845), [#2868](https://github.com/iii-hq/workers/pull/2868)
+78. [#3025](https://github.com/iii-hq/workers/pull/3025) feat(ade): Cmd+Enter starts a new chat in the background · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#3015](https://github.com/iii-hq/workers/pull/3015), [#3022](https://github.com/iii-hq/workers/pull/3022)
+79. [#3329](https://github.com/iii-hq/workers/pull/3329) feat(ade): the copy button of your own message stands under the bubble
+80. [#2809](https://github.com/iii-hq/workers/pull/2809) feat(ade): a dangerous yes says what it does
+81. [#3181](https://github.com/iii-hq/workers/pull/3181) feat(ade): the rich text composer's menus show the chosen row in full · stands on [#3118](https://github.com/iii-hq/workers/pull/3118) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/menu-commands...composer/menu-descriptions)
+82. [#3166](https://github.com/iii-hq/workers/pull/3166) feat(ade): a new chat asks what to build in the project
+83. [#3284](https://github.com/iii-hq/workers/pull/3284) fix(ade): a chat whose folder is gone stays where it is
+84. [#3228](https://github.com/iii-hq/workers/pull/3228) feat(ade): a new chat's project is picked in the command palette · stands on [#2976](https://github.com/iii-hq/workers/pull/2976) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/add-project...palette/new-chat-in)
+85. [#3003](https://github.com/iii-hq/workers/pull/3003) feat(ade): choose which single rows the Context panel shows · stands on [#2716](https://github.com/iii-hq/workers/pull/2716) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/linked-items-panel...ade/panel-choose-rows)
+86. [#2881](https://github.com/iii-hq/workers/pull/2881) feat(ide): a chat's terminals come back with it · stands on [#2696](https://github.com/iii-hq/workers/pull/2696) · [only its own change](https://github.com/JustYannicc/workers/compare/panels/agent-opens-for-its-chat...next/terminals-pr-2696)
+87. [#2875](https://github.com/iii-hq/workers/pull/2875) feat(browser): a tab knows the chat it was opened from, and the page shows that chat's tabs · stands on [#2696](https://github.com/iii-hq/workers/pull/2696) · [only its own change](https://github.com/JustYannicc/workers/compare/panels/agent-opens-for-its-chat...next/tabs-know-their-chat)
+88. [#2946](https://github.com/iii-hq/workers/pull/2946) feat(harness): the harness decides once what the person is told, and where · stands on [#2902](https://github.com/iii-hq/workers/pull/2902) · [only its own change](https://github.com/JustYannicc/workers/compare/session-manager/snooze-and-groups-2...harness/notices-2)
+89. [#3125](https://github.com/iii-hq/workers/pull/3125) feat(ade,ide): one shared terminal on Ghostty's engine, and the IDE on it
+90. [#3030](https://github.com/iii-hq/workers/pull/3030) feat(harness): the queue waits along at a usage limit, and goes on after the answer · stands on [#2840](https://github.com/iii-hq/workers/pull/2840), [#2983](https://github.com/iii-hq/workers/pull/2983), [#2996](https://github.com/iii-hq/workers/pull/2996)
+91. [#3127](https://github.com/iii-hq/workers/pull/3127) feat(ade): dictated words light up a skill · stands on [#2872](https://github.com/iii-hq/workers/pull/2872), [#3117](https://github.com/iii-hq/workers/pull/3117)
+92. [#3151](https://github.com/iii-hq/workers/pull/3151) feat(ade): code in a reply says which file it is from · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...md/code-names)
+93. [#3229](https://github.com/iii-hq/workers/pull/3229) feat(ade): the command palette finds projects · stands on [#3228](https://github.com/iii-hq/workers/pull/3228) · [only its own change](https://github.com/JustYannicc/workers/compare/palette/new-chat-in...palette/projects-found)
+94. [#3183](https://github.com/iii-hq/workers/pull/3183) feat(ade): $ lists the skills in the rich text composer, and : puts in a skill's text · stands on [#3181](https://github.com/iii-hq/workers/pull/3181) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/menu-descriptions...composer/skill-signs)
+95. [#2823](https://github.com/iii-hq/workers/pull/2823) fix(ade): the composer says what really holds for permissions
+96. [#3202](https://github.com/iii-hq/workers/pull/3202) feat(ade): several chats of the list at once · stands on [#3199](https://github.com/iii-hq/workers/pull/3199) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/archive-opens-next...sidebar/select-several)
+97. [#3136](https://github.com/iii-hq/workers/pull/3136) refactor(ade): the console's warnings are drawn by one part · stands on [#2809](https://github.com/iii-hq/workers/pull/2809) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/names-and-marks...ade/one-banner)
+98. [#3077](https://github.com/iii-hq/workers/pull/3077) feat(harness, session-manager): a failed session says why as a code, so a list can tell a used-up limit
+99. [#2897](https://github.com/iii-hq/workers/pull/2897) feat(ade): the side panel says what a chat is watching, and why it stopped
+100. [#2974](https://github.com/iii-hq/workers/pull/2974) feat(ade): add an engine without leaving the one you are on · stands on [#2958](https://github.com/iii-hq/workers/pull/2958) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/engines-page...ade/add-engine-dialog)
+101. [#3040](https://github.com/iii-hq/workers/pull/3040) feat(ade): find in the whole chat · stands on [#2895](https://github.com/iii-hq/workers/pull/2895) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/reading-place...chat/find)
+102. [#3283](https://github.com/iii-hq/workers/pull/3283) feat(ade): a sentence that means a skill gets an offer · stands on [#3127](https://github.com/iii-hq/workers/pull/3127) · [only its own change](https://github.com/JustYannicc/workers/compare/skills/phrases-you-say...skills/phrases-by-meaning)
+103. [#3207](https://github.com/iii-hq/workers/pull/3207) feat(harness, ade): choose whether a message joins the running turn, and send a waiting one now · stands on [#3030](https://github.com/iii-hq/workers/pull/3030) · [only its own change](https://github.com/JustYannicc/workers/compare/limits/queue-on-resume...queue/when-it-goes)
+104. [#2791](https://github.com/iii-hq/workers/pull/2791) feat(ade): your own themes, from a file or made in the settings · stands on [#2789](https://github.com/iii-hq/workers/pull/2789) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/built-in-themes...appearance/themes)
+105. [#3035](https://github.com/iii-hq/workers/pull/3035) feat(ade): a pull request's row has a button for what comes next · stands on [#2893](https://github.com/iii-hq/workers/pull/2893) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/merge-when-ready-asks...ade/panel-pr-buttons)
+106. [#3062](https://github.com/iii-hq/workers/pull/3062) feat(harness): a private card for a secret · stands on [#2754](https://github.com/iii-hq/workers/pull/2754), [#3016](https://github.com/iii-hq/workers/pull/3016)
+107. [#3212](https://github.com/iii-hq/workers/pull/3212) feat(ade): a new chat says what waits for you and where you left off · stands on [#2852](https://github.com/iii-hq/workers/pull/2852), [#3166](https://github.com/iii-hq/workers/pull/3166)
+108. [#3176](https://github.com/iii-hq/workers/pull/3176) feat(ade,ide): a terminal button for every chat · stands on [#2881](https://github.com/iii-hq/workers/pull/2881), [#3125](https://github.com/iii-hq/workers/pull/3125)
+109. [#3057](https://github.com/iii-hq/workers/pull/3057) feat(ade): the end of a chat says what it waits for · stands on [#3032](https://github.com/iii-hq/workers/pull/3032) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/limit-in-the-chat...waiting/row-on-limit)
+110. [#3269](https://github.com/iii-hq/workers/pull/3269) feat(ade): a default merge method, for all projects or for one · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...settings/repositories)
+111. [#3238](https://github.com/iii-hq/workers/pull/3238) feat(ade): a setting whether the files of a pull request start folded · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/start-folded)
+112. [#3385](https://github.com/iii-hq/workers/pull/3385) fix(ade): a folder dropped on a chat says that it can't be attached
+113. [#2824](https://github.com/iii-hq/workers/pull/2824) feat(ade): the permissions are in sight on a phone too · stands on [#2823](https://github.com/iii-hq/workers/pull/2823) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/permissions-say-what-holds...ade/permissions-on-the-phone)
+114. [#3203](https://github.com/iii-hq/workers/pull/3203) feat(ade): archive and pin the open chat by key · stands on [#3202](https://github.com/iii-hq/workers/pull/3202) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/select-several...sidebar/archive-and-pin-keys)
+115. [#3272](https://github.com/iii-hq/workers/pull/3272) feat(ade,ide): find text in the terminal · stands on [#3176](https://github.com/iii-hq/workers/pull/3176) · [only its own change](https://github.com/JustYannicc/workers/compare/terminal/chat-button...terminal/find)
+116. [#3226](https://github.com/iii-hq/workers/pull/3226) feat(ade): the chat list starts with one row: Search, view options, New chat
+117. [#3311](https://github.com/iii-hq/workers/pull/3311) feat(ade): a new chat says which pull requests wait for you · stands on [#3212](https://github.com/iii-hq/workers/pull/3212) · [only its own change](https://github.com/JustYannicc/workers/compare/new-chat/what-waits...new-chat/pull-requests)
+118. [#3236](https://github.com/iii-hq/workers/pull/3236) feat(ade): the @ menu finds names with spaces
+119. [#3237](https://github.com/iii-hq/workers/pull/3237) feat(ade): a chat dragged from the list into a chat is mentioned there
+120. [#2929](https://github.com/iii-hq/workers/pull/2929) feat(harness): messages and chats name the worker or the agent behind them · stands on [#2729](https://github.com/iii-hq/workers/pull/2729) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/message-sender...harness/worker-sends-named)
+121. [#3184](https://github.com/iii-hq/workers/pull/3184) feat(ade): # finds the repository's pull requests in the rich text composer · stands on [#3183](https://github.com/iii-hq/workers/pull/3183) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/skill-signs...composer/hash-pull-requests)
+122. [#2894](https://github.com/iii-hq/workers/pull/2894) ci: warn about new long files and new lint findings, not old ones
+123. [#3163](https://github.com/iii-hq/workers/pull/3163) feat(session-manager): a session says since when it has its status · stands on [#3077](https://github.com/iii-hq/workers/pull/3077) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/limited-status-2...session-manager/status-since)
+124. [#3411](https://github.com/iii-hq/workers/pull/3411) feat(harness, ade): edit a waiting message beside a draft, and lose neither · stands on [#3207](https://github.com/iii-hq/workers/pull/3207) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/when-it-goes...queue/edit-beside-a-draft)
+125. [#3179](https://github.com/iii-hq/workers/pull/3179) feat(ade): every source in "Add project" · stands on [#2976](https://github.com/iii-hq/workers/pull/2976) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/add-project...projects/sources-always)
+126. [#3144](https://github.com/iii-hq/workers/pull/3144) feat(ade, harness): a pasted API key stays out of the message · stands on [#3062](https://github.com/iii-hq/workers/pull/3062) · [only its own change](https://github.com/JustYannicc/workers/compare/next/secret-card...next/pasted-key)
+127. [#2987](https://github.com/iii-hq/workers/pull/2987) feat(ade): start a new chat on another engine · stands on [#2974](https://github.com/iii-hq/workers/pull/2974) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/add-engine-dialog...ade/run-on)
+128. [#2843](https://github.com/iii-hq/workers/pull/2843) feat(ade): a chat keeps the folder it was started in, and the row to choose it goes · stands on [#3284](https://github.com/iii-hq/workers/pull/3284) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/folder-is-gone...ade/folder-row-while-new)
+129. [#2870](https://github.com/iii-hq/workers/pull/2870) feat(ade): coming back after a break keeps the page
+130. [#2752](https://github.com/iii-hq/workers/pull/2752) feat(ade): lint text that would stand still in a compiled component · stands on [#2637](https://github.com/iii-hq/workers/pull/2637) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/react-compiler-on...ade/lint-hidden-reads)
+131. [#2961](https://github.com/iii-hq/workers/pull/2961) feat(ade): ask an agent for a theme · stands on [#2791](https://github.com/iii-hq/workers/pull/2791) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/themes...appearance/themes-from-agents)
+132. [#2925](https://github.com/iii-hq/workers/pull/2925) feat(ide): the worker clones repositories in the background · stands on [#2924](https://github.com/iii-hq/workers/pull/2924) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/disk-room...projects/clone)
+133. [#3167](https://github.com/iii-hq/workers/pull/3167) feat(ade): copy a link to a chat or to one message · stands on [#2856](https://github.com/iii-hq/workers/pull/2856), [#3329](https://github.com/iii-hq/workers/pull/3329)
+134. [#3038](https://github.com/iii-hq/workers/pull/3038) feat(ade): the side panel can show what is left of the limits and the context · stands on [#3003](https://github.com/iii-hq/workers/pull/3003) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/panel-choose-rows...ade/panel-limits-and-context)
+135. [#2901](https://github.com/iii-hq/workers/pull/2901) feat(ade): open a chat in its own browser window · stands on [#2856](https://github.com/iii-hq/workers/pull/2856) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/chat-address...ade/chat-window)
+136. [#3339](https://github.com/iii-hq/workers/pull/3339) feat(harness,session-manager,ade): an agent knows which device a message was written on · stands on [#2731](https://github.com/iii-hq/workers/pull/2731) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/sender-note...harness/sent-from)
+137. [#3279](https://github.com/iii-hq/workers/pull/3279) feat(ade): a folded heading says what waits inside, and its name has the whole line · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/folded-with-room)
+138. [#2847](https://github.com/iii-hq/workers/pull/2847) feat(ade): type or paste from anywhere, and it lands in the chat · stands on [#2845](https://github.com/iii-hq/workers/pull/2845) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/send-lock-on-rich...composer/type-or-paste-from-anywhere)
+139. [#3033](https://github.com/iii-hq/workers/pull/3033) feat(harness): /goal keeps the agent going until it is met · stands on [#2996](https://github.com/iii-hq/workers/pull/2996), [#3016](https://github.com/iii-hq/workers/pull/3016)
+140. [#2848](https://github.com/iii-hq/workers/pull/2848) feat(ade): ↑ in an empty composer brings back what you sent · stands on [#2845](https://github.com/iii-hq/workers/pull/2845) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/send-lock-on-rich...composer/recall-sent-messages)
+141. [#3066](https://github.com/iii-hq/workers/pull/3066) feat(ade): /clear starts a fresh session in the same chat · stands on [#2880](https://github.com/iii-hq/workers/pull/2880), [#2996](https://github.com/iii-hq/workers/pull/2996)
+142. [#3366](https://github.com/iii-hq/workers/pull/3366) feat(ade): phrases light up in /goal and the agent's own commands · stands on [#3118](https://github.com/iii-hq/workers/pull/3118), [#3283](https://github.com/iii-hq/workers/pull/3283)
+143. [#3029](https://github.com/iii-hq/workers/pull/3029) feat(ade): one question to several models · stands on [#2640](https://github.com/iii-hq/workers/pull/2640), [#3025](https://github.com/iii-hq/workers/pull/3025)
+144. [#2896](https://github.com/iii-hq/workers/pull/2896) feat(ade): a line map beside a chat · stands on [#2895](https://github.com/iii-hq/workers/pull/2895) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/reading-place...chat/line-map)
+145. [#2953](https://github.com/iii-hq/workers/pull/2953) fix(harness): what another chat sent is not listed as the person's · stands on [#2731](https://github.com/iii-hq/workers/pull/2731) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/sender-note...harness/context-items-sender)
+146. [#3395](https://github.com/iii-hq/workers/pull/3395) test(ide): the fast checkout's tests can't skip themselves in CI · stands on [#2921](https://github.com/iii-hq/workers/pull/2921) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/fast-checkout...worktrees/clone-in-ci)
+147. [#3084](https://github.com/iii-hq/workers/pull/3084) feat(ade): keys for the previous and the next turn of a chat · stands on [#2896](https://github.com/iii-hq/workers/pull/2896) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/line-map...chat/turn-keys)
+148. [#3240](https://github.com/iii-hq/workers/pull/3240) feat(ade): the order of comments on a pull request is remembered · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/keep-order)
+149. [#3415](https://github.com/iii-hq/workers/pull/3415) feat(ade): an agent's open asks the page whose it is · stands on [#2875](https://github.com/iii-hq/workers/pull/2875) · [only its own change](https://github.com/JustYannicc/workers/compare/next/tabs-know-their-chat...panels/page-says-whose-it-is)
+150. [#3096](https://github.com/iii-hq/workers/pull/3096) feat(ade): the effort one level up or down with a key · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...composer/effort-up-and-down)
+151. [#3259](https://github.com/iii-hq/workers/pull/3259) feat(ade): the model's button says the level by its name, and the picker says who serves it · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...ade/level-by-its-name)
+152. [#3344](https://github.com/iii-hq/workers/pull/3344) feat(ade): a chat whose worktree was cleaned up gets it back · stands on [#3284](https://github.com/iii-hq/workers/pull/3284) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/folder-is-gone...worktrees/bring-back-page)
+153. [#3191](https://github.com/iii-hq/workers/pull/3191) feat(ade): a link to a chat shows the chat · stands on [#3167](https://github.com/iii-hq/workers/pull/3167) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/copy-link...chat/links-as-chips)
+154. [#3282](https://github.com/iii-hq/workers/pull/3282) feat(ade): the code of a pull request without its tests, and source first · stands on [#3238](https://github.com/iii-hq/workers/pull/3238) · [only its own change](https://github.com/JustYannicc/workers/compare/items/start-folded...items/hide-tests)
+155. [#3241](https://github.com/iii-hq/workers/pull/3241) feat(ade): what is attached to a pull request has a tab · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/artifacts)
+156. [#3397](https://github.com/iii-hq/workers/pull/3397) feat(ade,ide): a file path in the terminal opens in the editor · stands on [#3272](https://github.com/iii-hq/workers/pull/3272) · [only its own change](https://github.com/JustYannicc/workers/compare/terminal/find...terminal/open-files)
+157. [#2919](https://github.com/iii-hq/workers/pull/2919) feat(ade): menus the page can shine through, solid by default · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...appearance/see-through-menus)
+158. [#3139](https://github.com/iii-hq/workers/pull/3139) feat(ade): a search hit opens the chat at its message · stands on [#3040](https://github.com/iii-hq/workers/pull/3040) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/find...chat/open-at-the-hit)
+159. [#3342](https://github.com/iii-hq/workers/pull/3342) feat(harness): ask whether a chat would run into its usage limit · stands on [#2983](https://github.com/iii-hq/workers/pull/2983) · [only its own change](https://github.com/JustYannicc/workers/compare/limits/harness-waits...limits/can-it-run-now)
+160. [#3338](https://github.com/iii-hq/workers/pull/3338) feat(ade): add a secret to a message on purpose · stands on [#3144](https://github.com/iii-hq/workers/pull/3144) · [only its own change](https://github.com/JustYannicc/workers/compare/next/pasted-key...next/add-secret)
+161. [#3239](https://github.com/iii-hq/workers/pull/3239) feat(ade): #123, @name and a commit are links on the pull requests pages · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/linked-words)
+162. [#3312](https://github.com/iii-hq/workers/pull/3312) feat(ade): a new chat suggests what iii can do for you · stands on [#3311](https://github.com/iii-hq/workers/pull/3311) · [only its own change](https://github.com/JustYannicc/workers/compare/new-chat/pull-requests...new-chat/suggestions)
+163. [#3300](https://github.com/iii-hq/workers/pull/3300) feat(ade): Cmd+Enter in a chat sends and goes to the next one · stands on [#3025](https://github.com/iii-hq/workers/pull/3025) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/start-in-background-on-main...chat/send-and-next)
+164. [#2808](https://github.com/iii-hq/workers/pull/2808) feat(ade): a link to a pull request or an issue has its symbol in the chat · stands on [#2716](https://github.com/iii-hq/workers/pull/2716) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/linked-items-panel...ade/linked-items-text)
+165. [#3309](https://github.com/iii-hq/workers/pull/3309) feat(ade): agent credits are taken out of what a merge writes · stands on [#3269](https://github.com/iii-hq/workers/pull/3269) · [only its own change](https://github.com/JustYannicc/workers/compare/settings/repositories...settings/agent-credits)
+166. [#3036](https://github.com/iii-hq/workers/pull/3036) feat(ade): the empty composer suggests what you might write next · stands on [#3025](https://github.com/iii-hq/workers/pull/3025) · [only its own change](https://github.com/JustYannicc/workers/compare/composer/start-in-background-on-main...composer/next-prompt)
+167. [#3359](https://github.com/iii-hq/workers/pull/3359) feat(ade): what is read is the same on every device · stands on [#3203](https://github.com/iii-hq/workers/pull/3203) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/archive-and-pin-keys...ade/read-marks)
+168. [#3224](https://github.com/iii-hq/workers/pull/3224) feat(ade): a pull request or an issue opens beside the chat · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/beside)
+169. [#3190](https://github.com/iii-hq/workers/pull/3190) feat(ade): the pull requests pages have no clock for what their worker watches · stands on [#3068](https://github.com/iii-hq/workers/pull/3068) · [only its own change](https://github.com/JustYannicc/workers/compare/items/jira-read...items/no-clock)
+170. [#3178](https://github.com/iii-hq/workers/pull/3178) feat(ide): a worktree that was cleaned up can come back · stands on [#2924](https://github.com/iii-hq/workers/pull/2924) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/disk-room...worktrees/bring-back)
+171. [#3337](https://github.com/iii-hq/workers/pull/3337) feat(system): the machine's processor, memory and disk in a chat's side panel · stands on [#3038](https://github.com/iii-hq/workers/pull/3038) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/panel-limits-and-context...ade/panel-machine-load)
+172. [#3243](https://github.com/iii-hq/workers/pull/3243) feat(harness): an agent hears that its sub-agent was stopped, and gets a late report · stands on [#2730](https://github.com/iii-hq/workers/pull/2730) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/run-stopped-by...harness/late-and-stopped-reports)
+173. [#3304](https://github.com/iii-hq/workers/pull/3304) feat(ade): a picture of your own behind the messages · stands on [#2789](https://github.com/iii-hq/workers/pull/2789) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/built-in-themes...appearance/background-picture)
+174. [#3372](https://github.com/iii-hq/workers/pull/3372) feat(ade): Traces comes back the way it was left, per chat · stands on [#2693](https://github.com/iii-hq/workers/pull/2693) · [only its own change](https://github.com/JustYannicc/workers/compare/panels/belong-to-their-chat...panels/traces-as-you-left-it)
+175. [#3348](https://github.com/iii-hq/workers/pull/3348) feat(ade): drag a chat onto another project, and search where to move it · stands on [#3279](https://github.com/iii-hq/workers/pull/3279) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/folded-with-room...sidebar/move-chats-by-hand)
+176. [#3301](https://github.com/iii-hq/workers/pull/3301) feat(ide): the steps of a worktree that is being made, and a way to stop it · stands on [#2695](https://github.com/iii-hq/workers/pull/2695) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/create...worktrees/setup-steps)
+177. [#3294](https://github.com/iii-hq/workers/pull/3294) feat(ade): your own CSS, for the text of the chat on this device · stands on [#2781](https://github.com/iii-hq/workers/pull/2781) · [only its own change](https://github.com/JustYannicc/workers/compare/appearance/size-and-contrast...appearance/own-css)
+178. [#3416](https://github.com/iii-hq/workers/pull/3416) feat(ade): waiting messages stand at the end of the chat, in full · stands on [#3411](https://github.com/iii-hq/workers/pull/3411) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/edit-beside-a-draft...queue/at-the-end)
+179. [#3426](https://github.com/iii-hq/workers/pull/3426) feat(session-manager): a conversation can be settled, done and still there · stands on [#2902](https://github.com/iii-hq/workers/pull/2902) · [only its own change](https://github.com/JustYannicc/workers/compare/session-manager/snooze-and-groups-2...session-manager/settle)
+180. [#2936](https://github.com/iii-hq/workers/pull/2936) feat(ide): the worker makes a new repository from a name · stands on [#2925](https://github.com/iii-hq/workers/pull/2925) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/clone...projects/new-repository)
+181. [#2883](https://github.com/iii-hq/workers/pull/2883) feat(ade): /usage-limits shows how much of the plan is used · stands on [#2880](https://github.com/iii-hq/workers/pull/2880) · [only its own change](https://github.com/JustYannicc/workers/compare/slash/own-commands...slash/usage-limits)
+182. [#3306](https://github.com/iii-hq/workers/pull/3306) feat(ade): a card shows how a new chat's worktree is set up · stands on [#3015](https://github.com/iii-hq/workers/pull/3015) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/first-message...worktrees/setup-card)
+183. [#2963](https://github.com/iii-hq/workers/pull/2963) feat(ade): a map of your engines in Settings · stands on [#2958](https://github.com/iii-hq/workers/pull/2958) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/engines-page...ade/engines-map)
+184. [#2703](https://github.com/iii-hq/workers/pull/2703) feat(console-ui): build a worker page with the React Compiler, Functions and Observers first · stands on [#2637](https://github.com/iii-hq/workers/pull/2637) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/react-compiler-on...ui/react-compiler-option)
+185. [#2900](https://github.com/iii-hq/workers/pull/2900) feat(ade): give the chat T3 Code's measures · stands on [#3151](https://github.com/iii-hq/workers/pull/3151) · [only its own change](https://github.com/JustYannicc/workers/compare/md/code-names...chat/look)
+186. [#3044](https://github.com/iii-hq/workers/pull/3044) feat(ade): a chat's side panel lists its running servers, opens and stops them · stands on [#3003](https://github.com/iii-hq/workers/pull/3003) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/panel-choose-rows...ade/panel-servers)
+187. [#3173](https://github.com/iii-hq/workers/pull/3173) feat(ade): a Markdown block can be shown as the finished text · stands on [#3151](https://github.com/iii-hq/workers/pull/3151) · [only its own change](https://github.com/JustYannicc/workers/compare/md/code-names...md/markdown-eye)
+188. [#2928](https://github.com/iii-hq/workers/pull/2928) feat(ade): a default model for new chats · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...ade/default-model-for-new-chats)
+189. [#2864](https://github.com/iii-hq/workers/pull/2864) feat(ade): Archive in the chat list archives the chat, on every device · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n18-archive)
+190. [#2750](https://github.com/iii-hq/workers/pull/2750) perf(ade): a reply being written leaves the chat list and the composer alone · stands on [#2666](https://github.com/iii-hq/workers/pull/2666) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/message-list-redraws...ade/react-compiler-chat)
+191. [#3393](https://github.com/iii-hq/workers/pull/3393) feat(ade): the boxes of a pull request and an issue can have a text written · stands on [#3269](https://github.com/iii-hq/workers/pull/3269) · [only its own change](https://github.com/JustYannicc/workers/compare/settings/repositories...items/writing)
+192. [#2906](https://github.com/iii-hq/workers/pull/2906) feat(ade): check counts follow GitHub's event where the chat watches · stands on [#2667](https://github.com/iii-hq/workers/pull/2667), [#2897](https://github.com/iii-hq/workers/pull/2897)
+193. [#2947](https://github.com/iii-hq/workers/pull/2947) feat(harness): what the person is told can go to a phone · stands on [#2946](https://github.com/iii-hq/workers/pull/2946) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/notices-2...harness/notices-phone)
+194. [#3223](https://github.com/iii-hq/workers/pull/3223) refactor(ade): the limit card and the failed turn's card look like the other warnings · stands on [#3032](https://github.com/iii-hq/workers/pull/3032), [#3136](https://github.com/iii-hq/workers/pull/3136)
+195. [#3011](https://github.com/iii-hq/workers/pull/3011) feat(harness): a chat that moves to another agent says how that went · stands on [#2731](https://github.com/iii-hq/workers/pull/2731) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/sender-note...harness/handover-told)
+196. [#3305](https://github.com/iii-hq/workers/pull/3305) feat(ade): formulas in replies, for a device that turns them on · stands on [#2637](https://github.com/iii-hq/workers/pull/2637), [#2781](https://github.com/iii-hq/workers/pull/2781)
+197. [#3100](https://github.com/iii-hq/workers/pull/3100) feat(ade): a chat that waits for something only you can do says so at its end · stands on [#3057](https://github.com/iii-hq/workers/pull/3057) · [only its own change](https://github.com/JustYannicc/workers/compare/waiting/row-on-limit...waiting/on-you)
+198. [#2912](https://github.com/iii-hq/workers/pull/2912) perf(ade): after a break the console asks only which chats changed (stands on #2682 and #2870) · stands on [#2682](https://github.com/iii-hq/workers/pull/2682), [#2870](https://github.com/iii-hq/workers/pull/2870)
+199. [#3343](https://github.com/iii-hq/workers/pull/3343) feat(session-manager): what the person has read is kept with the conversation · stands on [#2902](https://github.com/iii-hq/workers/pull/2902), [#3163](https://github.com/iii-hq/workers/pull/3163)
+200. [#3297](https://github.com/iii-hq/workers/pull/3297) feat(ade): one side panel width in every chat, for whoever wants it · stands on [#2696](https://github.com/iii-hq/workers/pull/2696), [#2781](https://github.com/iii-hq/workers/pull/2781)
+201. [#2740](https://github.com/iii-hq/workers/pull/2740) feat(ade): a chat you wrote but never sent stays in the list · stands on [#2741](https://github.com/iii-hq/workers/pull/2741) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/unsent-marks...sidebar/drafts)
+202. [#3425](https://github.com/iii-hq/workers/pull/3425) feat(ade): the device of a message stands in the row under its bubble · stands on [#3329](https://github.com/iii-hq/workers/pull/3329), [#3339](https://github.com/iii-hq/workers/pull/3339)
+203. [#2846](https://github.com/iii-hq/workers/pull/2846) feat(ade): the changes open beside a chat when its turn finishes, if asked to · stands on [#2696](https://github.com/iii-hq/workers/pull/2696), [#2820](https://github.com/iii-hq/workers/pull/2820)
+204. [#3050](https://github.com/iii-hq/workers/pull/3050) feat(ade): an eye on the pull request a chat watches · stands on [#2897](https://github.com/iii-hq/workers/pull/2897), [#3035](https://github.com/iii-hq/workers/pull/3035)
+205. [#3182](https://github.com/iii-hq/workers/pull/3182) refactor(ade): the warning in "Add engine" is a StatusPanel · stands on [#2987](https://github.com/iii-hq/workers/pull/2987), [#3136](https://github.com/iii-hq/workers/pull/3136)
+206. [#3010](https://github.com/iii-hq/workers/pull/3010) feat(ade): the console can speak another language, the General page first · stands on [#2752](https://github.com/iii-hq/workers/pull/2752), [#2894](https://github.com/iii-hq/workers/pull/2894)
+207. [#2911](https://github.com/iii-hq/workers/pull/2911) feat(ade): chats can be snoozed, and those at work can have a section · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n19-snooze)
+208. [#2914](https://github.com/iii-hq/workers/pull/2914) feat(ade): groups of chats, made by the person · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n19-groups)
+209. [#3233](https://github.com/iii-hq/workers/pull/3233) feat(ade): a folded message opens for the hit in it · stands on [#3040](https://github.com/iii-hq/workers/pull/3040), [#3151](https://github.com/iii-hq/workers/pull/3151)
+210. [#3382](https://github.com/iii-hq/workers/pull/3382) feat(ade): swipe a chat in the list to archive, snooze or pin it · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...phone/swipe-a-chat)
+211. [#2984](https://github.com/iii-hq/workers/pull/2984) feat(ade): a chat at its usage limit says when it carries on · stands on [#2862](https://github.com/iii-hq/workers/pull/2862) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-row-badges...sidebar/n19-limit-waits)
+212. [#3108](https://github.com/iii-hq/workers/pull/3108) feat(ade): "Needs you" in the chat list for what only you can do · stands on [#2852](https://github.com/iii-hq/workers/pull/2852) · [only its own change](https://github.com/JustYannicc/workers/compare/sidebar/n18-rows...sidebar/needs-you-action)
+213. [#3074](https://github.com/iii-hq/workers/pull/3074) feat(ade): fix a pull request in a new chat with a worktree of its own · stands on [#3015](https://github.com/iii-hq/workers/pull/3015), [#3035](https://github.com/iii-hq/workers/pull/3035)
+214. [#3383](https://github.com/iii-hq/workers/pull/3383) feat(ade): a new chat in this project, or without one, with one key · stands on [#3226](https://github.com/iii-hq/workers/pull/3226), [#3229](https://github.com/iii-hq/workers/pull/3229)
+215. [#3230](https://github.com/iii-hq/workers/pull/3230) feat(ade): the ways to add a project are found where projects are · stands on [#3179](https://github.com/iii-hq/workers/pull/3179), [#3229](https://github.com/iii-hq/workers/pull/3229)
+216. [#3417](https://github.com/iii-hq/workers/pull/3417) fix(ade): the rich composer says that a folder can't be attached, too · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#3385](https://github.com/iii-hq/workers/pull/3385)
+217. [#2948](https://github.com/iii-hq/workers/pull/2948) feat(ade): notices about chats, decided once for every device · stands on [#2901](https://github.com/iii-hq/workers/pull/2901), [#2908](https://github.com/iii-hq/workers/pull/2908)
+218. [#3330](https://github.com/iii-hq/workers/pull/3330) feat(ade): a chat dragged from the list is mentioned in the rich composer too · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#3237](https://github.com/iii-hq/workers/pull/3237)
+219. [#2860](https://github.com/iii-hq/workers/pull/2860) feat(ade): put a prompt aside with ⌘S, and get it back in any chat · stands on [#2847](https://github.com/iii-hq/workers/pull/2847), [#2848](https://github.com/iii-hq/workers/pull/2848)
+220. [#2907](https://github.com/iii-hq/workers/pull/2907) feat(ade): one "Chat options" menu in the rich text composer · stands on [#2706](https://github.com/iii-hq/workers/pull/2706), [#2824](https://github.com/iii-hq/workers/pull/2824), [#2843](https://github.com/iii-hq/workers/pull/2843)
+221. [#3303](https://github.com/iii-hq/workers/pull/3303) feat(ade): the effort beside the model as a word or as bars · stands on [#2640](https://github.com/iii-hq/workers/pull/2640), [#2781](https://github.com/iii-hq/workers/pull/2781)
+222. [#3067](https://github.com/iii-hq/workers/pull/3067) feat(ade): the goal of a chat above its composer · stands on [#3033](https://github.com/iii-hq/workers/pull/3033), [#3066](https://github.com/iii-hq/workers/pull/3066)
+223. [#3367](https://github.com/iii-hq/workers/pull/3367) feat(ade): the rich text composer's @ menu finds names with spaces · stands on [#3184](https://github.com/iii-hq/workers/pull/3184), [#3236](https://github.com/iii-hq/workers/pull/3236)
+224. [#3027](https://github.com/iii-hq/workers/pull/3027) feat(ade): install agents of the ACP registry from Settings · stands on [#2640](https://github.com/iii-hq/workers/pull/2640) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/picker-stars...agents/install-in-the-console)
+225. [#2835](https://github.com/iii-hq/workers/pull/2835) feat(ade, harness): a question from the agent takes the composer's place · stands on [#2754](https://github.com/iii-hq/workers/pull/2754), [#2845](https://github.com/iii-hq/workers/pull/2845)
+226. [#3325](https://github.com/iii-hq/workers/pull/3325) feat(ade): ask an agent to arrange the chat rows, and undo it · stands on [#2862](https://github.com/iii-hq/workers/pull/2862), [#2961](https://github.com/iii-hq/workers/pull/2961)
+227. [#3121](https://github.com/iii-hq/workers/pull/3121) feat(ade): a localhost link in a chat opens in iii's browser · stands on [#2875](https://github.com/iii-hq/workers/pull/2875) · [only its own change](https://github.com/JustYannicc/workers/compare/next/tabs-know-their-chat...ade/links-in-iiis-browser)
+228. [#2922](https://github.com/iii-hq/workers/pull/2922) feat(ide): the worker removes the worktrees it made, when nothing gets lost · stands on [#2924](https://github.com/iii-hq/workers/pull/2924) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/disk-room...worktrees/tidy)
+229. [#2943](https://github.com/iii-hq/workers/pull/2943) feat(ide, harness): a chat's running servers, live, and Stop for the right one · has a conflict, skip it for now
+230. [#2994](https://github.com/iii-hq/workers/pull/2994) feat(harness, ide, provider-claude-code): one list of what a chat waits for · stands on [#2943](https://github.com/iii-hq/workers/pull/2943) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/running-servers...waiting/list-on-main)
+231. [#2997](https://github.com/iii-hq/workers/pull/2997) feat(ide, provider-claude-code): a background command that a restart ends or loses says so in its chat · stands on [#2994](https://github.com/iii-hq/workers/pull/2994) · [only its own change](https://github.com/JustYannicc/workers/compare/waiting/list-on-main...waiting/lost-on-main)
+232. [#3129](https://github.com/iii-hq/workers/pull/3129) feat(browser): a new tab lists the running servers, and a tab waits for one that isn't up yet · stands on [#2875](https://github.com/iii-hq/workers/pull/2875), [#2943](https://github.com/iii-hq/workers/pull/2943)
+233. [#3120](https://github.com/iii-hq/workers/pull/3120) test(ade): the row at the end of a chat, with the real shell on a real engine · stands on [#2994](https://github.com/iii-hq/workers/pull/2994), [#3057](https://github.com/iii-hq/workers/pull/3057)
+234. [#3070](https://github.com/iii-hq/workers/pull/3070) test(ade): one question to two models, with real worktrees and a real approval gate · stands on [#2695](https://github.com/iii-hq/workers/pull/2695), [#2697](https://github.com/iii-hq/workers/pull/2697), [#2994](https://github.com/iii-hq/workers/pull/2994), [#3029](https://github.com/iii-hq/workers/pull/3029)
+235. [#3293](https://github.com/iii-hq/workers/pull/3293) feat(harness): skills and MCP servers on or off, per project · has a conflict, skip it for now
+236. [#3307](https://github.com/iii-hq/workers/pull/3307) feat(ade): switch skills and MCP servers off in the settings · stands on [#2877](https://github.com/iii-hq/workers/pull/2877), [#3122](https://github.com/iii-hq/workers/pull/3122), [#3293](https://github.com/iii-hq/workers/pull/3293) · has a conflict, skip it for now
+237. [#3381](https://github.com/iii-hq/workers/pull/3381) feat(ade): a project switches skills and MCP servers on or off for itself · stands on [#3307](https://github.com/iii-hq/workers/pull/3307) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/switches-page...projects/switches-in-a-project) · has a conflict, skip it for now
+238. [#2855](https://github.com/iii-hq/workers/pull/2855) feat(harness): a project's script needs a person's yes to its command · stands on [#2697](https://github.com/iii-hq/workers/pull/2697) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/setting...worktrees/confirm) · has a conflict, skip it for now
+239. [#3387](https://github.com/iii-hq/workers/pull/3387) feat(harness, ade): the page names the agents that don't go by the switches · stands on [#3381](https://github.com/iii-hq/workers/pull/3381) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/switches-in-a-project...projects/who-goes-by-the-switches) · has a conflict, skip it for now
+240. [#2857](https://github.com/iii-hq/workers/pull/2857) feat(harness): a sub-agent can have a git worktree of its own · stands on [#2855](https://github.com/iii-hq/workers/pull/2855) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/confirm...worktrees/spawn) · has a conflict, skip it for now
+241. [#3277](https://github.com/iii-hq/workers/pull/3277) feat(harness): a notice says when only the person can do it · stands on [#2946](https://github.com/iii-hq/workers/pull/2946), [#2994](https://github.com/iii-hq/workers/pull/2994) · has a conflict, skip it for now
+242. [#3094](https://github.com/iii-hq/workers/pull/3094) feat(harness): an agent can say what only the person can do · stands on [#2997](https://github.com/iii-hq/workers/pull/2997), [#3277](https://github.com/iii-hq/workers/pull/3277)
+243. [#2671](https://github.com/iii-hq/workers/pull/2671) feat(harness, ade): context-items counts a pull request's checks · stands on [#2667](https://github.com/iii-hq/workers/pull/2667) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/live-ci-count...harness/check-counts) · has a conflict, skip it for now
+244. [#2923](https://github.com/iii-hq/workers/pull/2923) feat(harness): old worktrees go by themselves, when the person wants that · stands on [#2857](https://github.com/iii-hq/workers/pull/2857) · [only its own change](https://github.com/JustYannicc/workers/compare/worktrees/spawn...worktrees/tidy-runs) · has a conflict, skip it for now
+245. [#2930](https://github.com/iii-hq/workers/pull/2930) feat(harness): the pre-call hook says which chat started this one · stands on [#2929](https://github.com/iii-hq/workers/pull/2929) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/worker-sends-named...harness/started-in) · has a conflict, skip it for now
+246. [#3205](https://github.com/iii-hq/workers/pull/3205) feat(harness, session-manager, ade): "Edit from here" takes a chat back to one of your messages · stands on [#2996](https://github.com/iii-hq/workers/pull/2996) · [only its own change](https://github.com/JustYannicc/workers/compare/queue/stands-alone...chats/go-back) · has a conflict, skip it for now
+247. [#3405](https://github.com/iii-hq/workers/pull/3405) feat(ade): a skill that is off leaves the / menu, and its full name brings it once · stands on [#3366](https://github.com/iii-hq/workers/pull/3366), [#3387](https://github.com/iii-hq/workers/pull/3387) · has a conflict, skip it for now
+248. [#3322](https://github.com/iii-hq/workers/pull/3322) fix(ide): background jobs end with a worker that is killed or crashes · stands on [#2943](https://github.com/iii-hq/workers/pull/2943) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/running-servers...ade/jobs-end-with-the-worker) · has a conflict, skip it for now
 
 ## Stack 2: 41 parts
 
@@ -292,47 +303,47 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 
 1. [#2689](https://github.com/iii-hq/workers/pull/2689) feat(ci): warn about a worker whose changes nobody can observe
 2. [#2751](https://github.com/iii-hq/workers/pull/2751) feat(email): an opt-in catch-up on mail that arrived while the IDLE listener was away
-3. [#2977](https://github.com/iii-hq/workers/pull/2977) feat(slack): slack::on-message says that a message arrived · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...slack/on-message)
-4. [#2725](https://github.com/iii-hq/workers/pull/2725) feat(kits/base): "babysit this" watches one thing for a chat until it is done · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...kits/babysit-skill)
-5. [#2690](https://github.com/iii-hq/workers/pull/2690) feat(ci): a worker that changes data needs an event · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...watch/standard-required)
-6. [#2755](https://github.com/iii-hq/workers/pull/2755) feat(web): a chat can watch a website and is told when it changed · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...web/watch-page)
-7. [#2978](https://github.com/iii-hq/workers/pull/2978) feat(slack): a chat follows a channel, a thread or a person until it ends · stands on [#2977](https://github.com/iii-hq/workers/pull/2977) · [only its own change](https://github.com/JustYannicc/workers/compare/slack/on-message...slack/follow-messages)
-8. [#3054](https://github.com/iii-hq/workers/pull/3054) feat(email): a new mail's event has an id that stays the same · stands on [#2689](https://github.com/iii-hq/workers/pull/2689), [#2751](https://github.com/iii-hq/workers/pull/2751) · has a conflict, skip it for now
-9. [#2807](https://github.com/iii-hq/workers/pull/2807) feat(github): watch a pull request without webhooks · stands on [#3054](https://github.com/iii-hq/workers/pull/3054) · [only its own change](https://github.com/JustYannicc/workers/compare/email/event-id...github/watch-without-webhooks)
-10. [#2811](https://github.com/iii-hq/workers/pull/2811) feat(github): a watch tells only what needs somebody, and loses nothing in between · stands on [#2807](https://github.com/iii-hq/workers/pull/2807) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-without-webhooks...github/watch-only-what-matters)
-11. [#2816](https://github.com/iii-hq/workers/pull/2816) feat(github): a watch ends by itself and says why · stands on [#2811](https://github.com/iii-hq/workers/pull/2811) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-only-what-matters...github/watch-ends)
-12. [#2837](https://github.com/iii-hq/workers/pull/2837) feat(github): watch an issue until it is closed · stands on [#2816](https://github.com/iii-hq/workers/pull/2816) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-ends...github/watch-an-issue)
-13. [#2838](https://github.com/iii-hq/workers/pull/2838) feat(github): an event for whatever concerns the signed-in account · stands on [#2837](https://github.com/iii-hq/workers/pull/2837) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-an-issue...github/on-notification)
-14. [#3039](https://github.com/iii-hq/workers/pull/3039) feat(github): list pull requests and issues over all repositories, and tell what changed · stands on [#2838](https://github.com/iii-hq/workers/pull/2838) · [only its own change](https://github.com/JustYannicc/workers/compare/github/on-notification...github/items-list)
-15. [#3042](https://github.com/iii-hq/workers/pull/3042) feat(github): read one item whole, with what can be done with it now · stands on [#3039](https://github.com/iii-hq/workers/pull/3039) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-list...github/items-read)
-16. [#3045](https://github.com/iii-hq/workers/pull/3045) feat(github): work on a pull request or an issue without leaving iii · stands on [#3042](https://github.com/iii-hq/workers/pull/3042) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-read...github/items-work)
-17. [#3046](https://github.com/iii-hq/workers/pull/3046) feat(github): read the code of a pull request, and comment on the line that was read · stands on [#3045](https://github.com/iii-hq/workers/pull/3045) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-work...github/items-code)
-18. [#2724](https://github.com/iii-hq/workers/pull/2724) docs(ade,kanban): agents that build a worker give it events and a watch · stands on [#3054](https://github.com/iii-hq/workers/pull/3054) · [only its own change](https://github.com/JustYannicc/workers/compare/email/event-id...watch/builders-know)
-19. [#3056](https://github.com/iii-hq/workers/pull/3056) feat(email): new mail is announced on a server without IDLE too · stands on [#3054](https://github.com/iii-hq/workers/pull/3054) · [only its own change](https://github.com/JustYannicc/workers/compare/email/event-id...email/without-idle) · has a conflict, skip it for now
-20. [#3059](https://github.com/iii-hq/workers/pull/3059) feat(email): a sent mail's Message-ID is known to its sender · stands on [#3056](https://github.com/iii-hq/workers/pull/3056) · [only its own change](https://github.com/JustYannicc/workers/compare/email/without-idle...email/message-id) · has a conflict, skip it for now
-21. [#3047](https://github.com/iii-hq/workers/pull/3047) feat(github): a merge names the commit that was read, and a lost answer is no refusal · stands on [#3046](https://github.com/iii-hq/workers/pull/3046) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-code...github/items-merge) · has a conflict, skip it for now
-22. [#3313](https://github.com/iii-hq/workers/pull/3313) feat(github): the worker looks, and a page needs no timer · stands on [#3047](https://github.com/iii-hq/workers/pull/3047) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-merge...github/items-clock) · has a conflict, skip it for now
-23. [#3063](https://github.com/iii-hq/workers/pull/3063) feat(email): a chat can wait for a reply, a sender or any new mail · stands on [#3059](https://github.com/iii-hq/workers/pull/3059) · [only its own change](https://github.com/JustYannicc/workers/compare/email/message-id...email/watch-for-mail) · has a conflict, skip it for now
+3. [#3054](https://github.com/iii-hq/workers/pull/3054) feat(email): a new mail's event has an id that stays the same · stands on [#2689](https://github.com/iii-hq/workers/pull/2689), [#2751](https://github.com/iii-hq/workers/pull/2751)
+4. [#2807](https://github.com/iii-hq/workers/pull/2807) feat(github): watch a pull request without webhooks · stands on [#3054](https://github.com/iii-hq/workers/pull/3054) · [only its own change](https://github.com/JustYannicc/workers/compare/email/event-id...github/watch-without-webhooks)
+5. [#2811](https://github.com/iii-hq/workers/pull/2811) feat(github): a watch tells only what needs somebody, and loses nothing in between · stands on [#2807](https://github.com/iii-hq/workers/pull/2807) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-without-webhooks...github/watch-only-what-matters)
+6. [#2816](https://github.com/iii-hq/workers/pull/2816) feat(github): a watch ends by itself and says why · stands on [#2811](https://github.com/iii-hq/workers/pull/2811) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-only-what-matters...github/watch-ends)
+7. [#2837](https://github.com/iii-hq/workers/pull/2837) feat(github): watch an issue until it is closed · stands on [#2816](https://github.com/iii-hq/workers/pull/2816) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-ends...github/watch-an-issue)
+8. [#2838](https://github.com/iii-hq/workers/pull/2838) feat(github): an event for whatever concerns the signed-in account · stands on [#2837](https://github.com/iii-hq/workers/pull/2837) · [only its own change](https://github.com/JustYannicc/workers/compare/github/watch-an-issue...github/on-notification)
+9. [#3039](https://github.com/iii-hq/workers/pull/3039) feat(github): list pull requests and issues over all repositories, and tell what changed · stands on [#2838](https://github.com/iii-hq/workers/pull/2838) · [only its own change](https://github.com/JustYannicc/workers/compare/github/on-notification...github/items-list)
+10. [#3042](https://github.com/iii-hq/workers/pull/3042) feat(github): read one item whole, with what can be done with it now · stands on [#3039](https://github.com/iii-hq/workers/pull/3039) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-list...github/items-read)
+11. [#3045](https://github.com/iii-hq/workers/pull/3045) feat(github): work on a pull request or an issue without leaving iii · stands on [#3042](https://github.com/iii-hq/workers/pull/3042) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-read...github/items-work)
+12. [#3056](https://github.com/iii-hq/workers/pull/3056) feat(email): new mail is announced on a server without IDLE too · stands on [#3054](https://github.com/iii-hq/workers/pull/3054) · [only its own change](https://github.com/JustYannicc/workers/compare/email/event-id...email/without-idle)
+13. [#3046](https://github.com/iii-hq/workers/pull/3046) feat(github): read the code of a pull request, and comment on the line that was read · stands on [#3045](https://github.com/iii-hq/workers/pull/3045) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-work...github/items-code)
+14. [#3059](https://github.com/iii-hq/workers/pull/3059) feat(email): a sent mail's Message-ID is known to its sender · stands on [#3056](https://github.com/iii-hq/workers/pull/3056) · [only its own change](https://github.com/JustYannicc/workers/compare/email/without-idle...email/message-id)
+15. [#3047](https://github.com/iii-hq/workers/pull/3047) feat(github): a merge names the commit that was read, and a lost answer is no refusal · stands on [#3046](https://github.com/iii-hq/workers/pull/3046) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-code...github/items-merge)
+16. [#2977](https://github.com/iii-hq/workers/pull/2977) feat(slack): slack::on-message says that a message arrived · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...slack/on-message)
+17. [#2724](https://github.com/iii-hq/workers/pull/2724) docs(ade,kanban): agents that build a worker give it events and a watch · stands on [#3054](https://github.com/iii-hq/workers/pull/3054) · [only its own change](https://github.com/JustYannicc/workers/compare/email/event-id...watch/builders-know)
+18. [#2725](https://github.com/iii-hq/workers/pull/2725) feat(kits/base): "babysit this" watches one thing for a chat until it is done · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...kits/babysit-skill)
+19. [#2690](https://github.com/iii-hq/workers/pull/2690) feat(ci): a worker that changes data needs an event · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...watch/standard-required)
+20. [#3313](https://github.com/iii-hq/workers/pull/3313) feat(github): the worker looks, and a page needs no timer · stands on [#3047](https://github.com/iii-hq/workers/pull/3047) · [only its own change](https://github.com/JustYannicc/workers/compare/github/items-merge...github/items-clock)
+21. [#2755](https://github.com/iii-hq/workers/pull/2755) feat(web): a chat can watch a website and is told when it changed · stands on [#2689](https://github.com/iii-hq/workers/pull/2689) · [only its own change](https://github.com/JustYannicc/workers/compare/watch/standard-warning...web/watch-page)
+22. [#3063](https://github.com/iii-hq/workers/pull/3063) feat(email): a chat can wait for a reply, a sender or any new mail · stands on [#3059](https://github.com/iii-hq/workers/pull/3059) · [only its own change](https://github.com/JustYannicc/workers/compare/email/message-id...email/watch-for-mail)
+23. [#2978](https://github.com/iii-hq/workers/pull/2978) feat(slack): a chat follows a channel, a thread or a person until it ends · stands on [#2977](https://github.com/iii-hq/workers/pull/2977) · [only its own change](https://github.com/JustYannicc/workers/compare/slack/on-message...slack/follow-messages)
 
 ## Stack 4: 17 parts
 
 1. [#3213](https://github.com/iii-hq/workers/pull/3213) feat(harness): on-pre-call hooks can cover other harnesses' chats
-2. [#3216](https://github.com/iii-hq/workers/pull/3216) feat(provider-claude-code): iii's hooks can refuse Claude Code's tool calls · stands on [#3213](https://github.com/iii-hq/workers/pull/3213) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/other-harnesses...hooks/claude-code-calls)
-3. [#2698](https://github.com/iii-hq/workers/pull/2698) feat(harness,ade): the pre-turn hook reads the prompt, and its refusal says so · stands on [#3213](https://github.com/iii-hq/workers/pull/3213) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/other-harnesses...hooks/prompt-text) · has a conflict, skip it for now
-4. [#2744](https://github.com/iii-hq/workers/pull/2744) feat(harness): hooks before the agent adds or completes a task · stands on [#2698](https://github.com/iii-hq/workers/pull/2698) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/prompt-text...hooks/tasks) · has a conflict, skip it for now
-5. [#2745](https://github.com/iii-hq/workers/pull/2745) feat(harness,ade): a hook before a compaction stops it or says what it keeps · stands on [#2744](https://github.com/iii-hq/workers/pull/2744) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/tasks...hooks/compaction) · has a conflict, skip it for now
-6. [#2762](https://github.com/iii-hq/workers/pull/2762) feat(harness,ade): a hook after a batch of calls · stands on [#2745](https://github.com/iii-hq/workers/pull/2745) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/compaction...hooks/call-batch) · has a conflict, skip it for now
-7. [#2969](https://github.com/iii-hq/workers/pull/2969) feat(harness): a hook before a sub-agent starts, and its parent at the end · stands on [#2762](https://github.com/iii-hq/workers/pull/2762) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/call-batch...hooks/before-a-sub-agent) · has a conflict, skip it for now
-8. [#2970](https://github.com/iii-hq/workers/pull/2970) feat(harness): a hook at a session's start · stands on [#2969](https://github.com/iii-hq/workers/pull/2969) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/before-a-sub-agent...hooks/at-a-sessions-start) · has a conflict, skip it for now
-9. [#2973](https://github.com/iii-hq/workers/pull/2973) feat(harness): hooks before and after a model switch · stands on [#2970](https://github.com/iii-hq/workers/pull/2970) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/at-a-sessions-start...hooks/around-a-model-switch) · has a conflict, skip it for now
-10. [#3222](https://github.com/iii-hq/workers/pull/3222) feat(harness): hooks for a turn that failed and a call that was refused · stands on [#2973](https://github.com/iii-hq/workers/pull/2973) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/around-a-model-switch...hooks/failed-and-refused) · has a conflict, skip it for now
-11. [#3260](https://github.com/iii-hq/workers/pull/3260) feat(harness): the hook list names the events other workers announce · stands on [#3222](https://github.com/iii-hq/workers/pull/3222) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/failed-and-refused...hooks/other-events) · has a conflict, skip it for now
-12. [#3261](https://github.com/iii-hq/workers/pull/3261) feat(harness): a hook before a slash command · stands on [#3260](https://github.com/iii-hq/workers/pull/3260) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/other-events...hooks/pre-command) · has a conflict, skip it for now
-13. [#3263](https://github.com/iii-hq/workers/pull/3263) feat(harness): a hook after a conversation moved to another folder · stands on [#3261](https://github.com/iii-hq/workers/pull/3261) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/pre-command...hooks/folder-change) · has a conflict, skip it for now
-14. [#3264](https://github.com/iii-hq/workers/pull/3264) feat(harness,context-manager): the compaction hook is asked inside a turn too · stands on [#3263](https://github.com/iii-hq/workers/pull/3263) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/folder-change...hooks/pre-compact-everywhere) · has a conflict, skip it for now
-15. [#3265](https://github.com/iii-hq/workers/pull/3265) feat(harness): a hook that sets a folder up once · stands on [#3264](https://github.com/iii-hq/workers/pull/3264) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/pre-compact-everywhere...hooks/folder-opened) · has a conflict, skip it for now
-16. [#3266](https://github.com/iii-hq/workers/pull/3266) feat(harness,ade): a hook decides what is shown of a reply · stands on [#3265](https://github.com/iii-hq/workers/pull/3265) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/folder-opened...hooks/message-shown) · has a conflict, skip it for now
-17. [#3026](https://github.com/iii-hq/workers/pull/3026) test(harness): real-engine scenarios for the sub-agent and the batch hook · stands on [#2973](https://github.com/iii-hq/workers/pull/2973) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/around-a-model-switch...hooks/real-engine-scenarios) · has a conflict, skip it for now
+2. [#2698](https://github.com/iii-hq/workers/pull/2698) feat(harness,ade): the pre-turn hook reads the prompt, and its refusal says so · stands on [#3213](https://github.com/iii-hq/workers/pull/3213) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/other-harnesses...hooks/prompt-text)
+3. [#2744](https://github.com/iii-hq/workers/pull/2744) feat(harness): hooks before the agent adds or completes a task · stands on [#2698](https://github.com/iii-hq/workers/pull/2698) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/prompt-text...hooks/tasks)
+4. [#2745](https://github.com/iii-hq/workers/pull/2745) feat(harness,ade): a hook before a compaction stops it or says what it keeps · stands on [#2744](https://github.com/iii-hq/workers/pull/2744) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/tasks...hooks/compaction)
+5. [#2762](https://github.com/iii-hq/workers/pull/2762) feat(harness,ade): a hook after a batch of calls · stands on [#2745](https://github.com/iii-hq/workers/pull/2745) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/compaction...hooks/call-batch)
+6. [#2969](https://github.com/iii-hq/workers/pull/2969) feat(harness): a hook before a sub-agent starts, and its parent at the end · stands on [#2762](https://github.com/iii-hq/workers/pull/2762) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/call-batch...hooks/before-a-sub-agent)
+7. [#2970](https://github.com/iii-hq/workers/pull/2970) feat(harness): a hook at a session's start · stands on [#2969](https://github.com/iii-hq/workers/pull/2969) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/before-a-sub-agent...hooks/at-a-sessions-start)
+8. [#2973](https://github.com/iii-hq/workers/pull/2973) feat(harness): hooks before and after a model switch · stands on [#2970](https://github.com/iii-hq/workers/pull/2970) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/at-a-sessions-start...hooks/around-a-model-switch)
+9. [#3222](https://github.com/iii-hq/workers/pull/3222) feat(harness): hooks for a turn that failed and a call that was refused · stands on [#2973](https://github.com/iii-hq/workers/pull/2973) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/around-a-model-switch...hooks/failed-and-refused)
+10. [#3260](https://github.com/iii-hq/workers/pull/3260) feat(harness): the hook list names the events other workers announce · stands on [#3222](https://github.com/iii-hq/workers/pull/3222) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/failed-and-refused...hooks/other-events)
+11. [#3261](https://github.com/iii-hq/workers/pull/3261) feat(harness): a hook before a slash command · stands on [#3260](https://github.com/iii-hq/workers/pull/3260) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/other-events...hooks/pre-command)
+12. [#3263](https://github.com/iii-hq/workers/pull/3263) feat(harness): a hook after a conversation moved to another folder · stands on [#3261](https://github.com/iii-hq/workers/pull/3261) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/pre-command...hooks/folder-change)
+13. [#3264](https://github.com/iii-hq/workers/pull/3264) feat(harness,context-manager): the compaction hook is asked inside a turn too · stands on [#3263](https://github.com/iii-hq/workers/pull/3263) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/folder-change...hooks/pre-compact-everywhere)
+14. [#3265](https://github.com/iii-hq/workers/pull/3265) feat(harness): a hook that sets a folder up once · stands on [#3264](https://github.com/iii-hq/workers/pull/3264) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/pre-compact-everywhere...hooks/folder-opened)
+15. [#3026](https://github.com/iii-hq/workers/pull/3026) test(harness): real-engine scenarios for the sub-agent and the batch hook · stands on [#2973](https://github.com/iii-hq/workers/pull/2973) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/around-a-model-switch...hooks/real-engine-scenarios)
+16. [#3266](https://github.com/iii-hq/workers/pull/3266) feat(harness,ade): a hook decides what is shown of a reply · stands on [#3265](https://github.com/iii-hq/workers/pull/3265) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/folder-opened...hooks/message-shown)
+17. [#3216](https://github.com/iii-hq/workers/pull/3216) feat(provider-claude-code): iii's hooks can refuse Claude Code's tool calls · stands on [#3213](https://github.com/iii-hq/workers/pull/3213) · [only its own change](https://github.com/JustYannicc/workers/compare/hooks/other-harnesses...hooks/claude-code-calls)
 
 ## Stack 5: 15 parts
 
@@ -345,12 +356,12 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 7. [#2992](https://github.com/iii-hq/workers/pull/2992) feat(harness,session-manager,ade): a chat's title can be written again · stands on [#2683](https://github.com/iii-hq/workers/pull/2683), [#2684](https://github.com/iii-hq/workers/pull/2684)
 8. [#2988](https://github.com/iii-hq/workers/pull/2988) feat(ide): the writing worker writes the commit message, in your style · stands on [#2683](https://github.com/iii-hq/workers/pull/2683) · [only its own change](https://github.com/JustYannicc/workers/compare/text/drafts-and-kinds...writing/commit-box)
 9. [#3376](https://github.com/iii-hq/workers/pull/3376) fix(ide): Generate only names protected files
-10. [#3099](https://github.com/iii-hq/workers/pull/3099) feat(ide): Generate follows the project's and the repository's writing settings · stands on [#2988](https://github.com/iii-hq/workers/pull/2988) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/commit-box...writing/commit-box-project)
-11. [#3071](https://github.com/iii-hq/workers/pull/3071) feat(writing): check whether an agent's turn shows that a goal is met · stands on [#2949](https://github.com/iii-hq/workers/pull/2949) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/prompts-weekly...writing/goal-check)
-12. [#2995](https://github.com/iii-hq/workers/pull/2995) feat(writing): one page in ADE's settings for how iii writes short texts · stands on [#2992](https://github.com/iii-hq/workers/pull/2992) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/regenerate-title...writing/page-in-settings)
-13. [#3287](https://github.com/iii-hq/workers/pull/3287) feat(ide): Generate names branches and stashes, in the person's style · stands on [#3099](https://github.com/iii-hq/workers/pull/3099), [#3376](https://github.com/iii-hq/workers/pull/3376)
-14. [#3034](https://github.com/iii-hq/workers/pull/3034) feat(harness): what the person might write next in an open chat · stands on [#2992](https://github.com/iii-hq/workers/pull/2992) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/regenerate-title...harness/next-prompt) · has a conflict, skip it for now
-15. [#3064](https://github.com/iii-hq/workers/pull/3064) test(writing): the weekly run tries the suggested next prompt too · stands on [#3034](https://github.com/iii-hq/workers/pull/3034) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/next-prompt...writing/next-prompt-weekly) · has a conflict, skip it for now
+10. [#3034](https://github.com/iii-hq/workers/pull/3034) feat(harness): what the person might write next in an open chat · stands on [#2992](https://github.com/iii-hq/workers/pull/2992) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/regenerate-title...harness/next-prompt)
+11. [#3099](https://github.com/iii-hq/workers/pull/3099) feat(ide): Generate follows the project's and the repository's writing settings · stands on [#2988](https://github.com/iii-hq/workers/pull/2988) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/commit-box...writing/commit-box-project)
+12. [#3064](https://github.com/iii-hq/workers/pull/3064) test(writing): the weekly run tries the suggested next prompt too · stands on [#3034](https://github.com/iii-hq/workers/pull/3034) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/next-prompt...writing/next-prompt-weekly)
+13. [#3071](https://github.com/iii-hq/workers/pull/3071) feat(writing): check whether an agent's turn shows that a goal is met · stands on [#2949](https://github.com/iii-hq/workers/pull/2949) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/prompts-weekly...writing/goal-check)
+14. [#2995](https://github.com/iii-hq/workers/pull/2995) feat(writing): one page in ADE's settings for how iii writes short texts · stands on [#2992](https://github.com/iii-hq/workers/pull/2992) · [only its own change](https://github.com/JustYannicc/workers/compare/writing/regenerate-title...writing/page-in-settings)
+15. [#3287](https://github.com/iii-hq/workers/pull/3287) feat(ide): Generate names branches and stashes, in the person's style · stands on [#3099](https://github.com/iii-hq/workers/pull/3099), [#3376](https://github.com/iii-hq/workers/pull/3376)
 
 ## Stack 6: 14 parts
 
@@ -361,12 +372,12 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 5. [#3214](https://github.com/iii-hq/workers/pull/3214) feat(ade): what goes wrong around the model is one quiet row · stands on [#3201](https://github.com/iii-hq/workers/pull/3201) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/turn-folds...chat/one-row-per-trouble)
 6. [#2874](https://github.com/iii-hq/workers/pull/2874) feat(session-manager, ade): a running answer sends only its new text
 7. [#3377](https://github.com/iii-hq/workers/pull/3377) fix(ade): a finished call keeps its row when a later one has the same id
-8. [#3004](https://github.com/iii-hq/workers/pull/3004) feat(session-manager): a long result reaches an open chat as its brief · stands on [#2874](https://github.com/iii-hq/workers/pull/2874), [#3001](https://github.com/iii-hq/workers/pull/3001)
-9. [#3401](https://github.com/iii-hq/workers/pull/3401) fix(ade): many rows at once show no empty frame, and a jump lands on its approval · stands on [#3106](https://github.com/iii-hq/workers/pull/3106) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/quiet-tool-rows...chat/list-follow-ups)
-10. [#3402](https://github.com/iii-hq/workers/pull/3402) fix(ade): a question for approval stands at its own call · stands on [#2668](https://github.com/iii-hq/workers/pull/2668), [#3377](https://github.com/iii-hq/workers/pull/3377)
-11. [#3251](https://github.com/iii-hq/workers/pull/3251) feat(ade): work without an answer yet folds as "so far" · stands on [#3214](https://github.com/iii-hq/workers/pull/3214) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/one-row-per-trouble...chat/turn-folds-so-far) · has a conflict, skip it for now
-12. [#3006](https://github.com/iii-hq/workers/pull/3006) feat(ade): a long output is fetched when its row is opened · stands on [#2668](https://github.com/iii-hq/workers/pull/2668), [#3001](https://github.com/iii-hq/workers/pull/3001) · has a conflict, skip it for now
-13. [#3252](https://github.com/iii-hq/workers/pull/3252) feat(ade): an update that a newer answer replaces folds away · stands on [#3251](https://github.com/iii-hq/workers/pull/3251) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/turn-folds-so-far...chat/fold-updates-2) · has a conflict, skip it for now
+8. [#3251](https://github.com/iii-hq/workers/pull/3251) feat(ade): work without an answer yet folds as "so far" · stands on [#3214](https://github.com/iii-hq/workers/pull/3214) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/one-row-per-trouble...chat/turn-folds-so-far)
+9. [#3004](https://github.com/iii-hq/workers/pull/3004) feat(session-manager): a long result reaches an open chat as its brief · stands on [#2874](https://github.com/iii-hq/workers/pull/2874), [#3001](https://github.com/iii-hq/workers/pull/3001)
+10. [#3401](https://github.com/iii-hq/workers/pull/3401) fix(ade): many rows at once show no empty frame, and a jump lands on its approval · stands on [#3106](https://github.com/iii-hq/workers/pull/3106) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/quiet-tool-rows...chat/list-follow-ups)
+11. [#3252](https://github.com/iii-hq/workers/pull/3252) feat(ade): an update that a newer answer replaces folds away · stands on [#3251](https://github.com/iii-hq/workers/pull/3251) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/turn-folds-so-far...chat/fold-updates-2)
+12. [#3402](https://github.com/iii-hq/workers/pull/3402) fix(ade): a question for approval stands at its own call · stands on [#2668](https://github.com/iii-hq/workers/pull/2668), [#3377](https://github.com/iii-hq/workers/pull/3377)
+13. [#3006](https://github.com/iii-hq/workers/pull/3006) feat(ade): a long output is fetched when its row is opened · stands on [#2668](https://github.com/iii-hq/workers/pull/2668), [#3001](https://github.com/iii-hq/workers/pull/3001) · has a conflict, skip it for now
 14. [#3009](https://github.com/iii-hq/workers/pull/3009) feat(ade): a long result arrives in an open chat as its brief · stands on [#3004](https://github.com/iii-hq/workers/pull/3004), [#3006](https://github.com/iii-hq/workers/pull/3006) · has a conflict, skip it for now
 
 ## Stack 7: 13 parts
@@ -395,8 +406,8 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 6. [#2932](https://github.com/iii-hq/workers/pull/2932) feat(ade): a chat an agent started names the chat it came from · stands on [#2676](https://github.com/iii-hq/workers/pull/2676), [#2735](https://github.com/iii-hq/workers/pull/2735)
 7. [#2798](https://github.com/iii-hq/workers/pull/2798) feat(ade): a message from another chat says which one, and so does a run it stopped · stands on [#2676](https://github.com/iii-hq/workers/pull/2676) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/chat-name...ade/who-sent-it)
 8. [#2866](https://github.com/iii-hq/workers/pull/2866) feat(ade): stop a sub-agent from the list · stands on [#2834](https://github.com/iii-hq/workers/pull/2834) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/family-open...ade/family-stop)
-9. [#3165](https://github.com/iii-hq/workers/pull/3165) feat(ade): a message names the schedule, workflow or worker that sent it · stands on [#2798](https://github.com/iii-hq/workers/pull/2798) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/who-sent-it...ade/message-from-a-worker)
-10. [#3174](https://github.com/iii-hq/workers/pull/3174) feat(ade): the chat's header says where the chat belongs · stands on [#2932](https://github.com/iii-hq/workers/pull/2932) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/started-by-a-chat-next...ade/chat-breadcrumb)
+9. [#3174](https://github.com/iii-hq/workers/pull/3174) feat(ade): the chat's header says where the chat belongs · stands on [#2932](https://github.com/iii-hq/workers/pull/2932) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/started-by-a-chat-next...ade/chat-breadcrumb)
+10. [#3165](https://github.com/iii-hq/workers/pull/3165) feat(ade): a message names the schedule, workflow or worker that sent it · stands on [#2798](https://github.com/iii-hq/workers/pull/2798) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/who-sent-it...ade/message-from-a-worker)
 11. [#3013](https://github.com/iii-hq/workers/pull/3013) feat(ade, harness): how long a sub-agent took · stands on [#2866](https://github.com/iii-hq/workers/pull/2866) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/family-stop...ade/family-time)
 12. [#3353](https://github.com/iii-hq/workers/pull/3353) feat(ade): a schedule's name on its message opens it · stands on [#3165](https://github.com/iii-hq/workers/pull/3165), [#3174](https://github.com/iii-hq/workers/pull/3174)
 13. [#2871](https://github.com/iii-hq/workers/pull/2871) fix(ade): the names of chats are read again after a break · stands on [#2676](https://github.com/iii-hq/workers/pull/2676) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/chat-name...ade/names-after-a-break)
@@ -428,19 +439,7 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 9. [#3000](https://github.com/iii-hq/workers/pull/3000) feat(tailscale): the page shows egress routes and chooses their exit node · stands on [#2796](https://github.com/iii-hq/workers/pull/2796) · [only its own change](https://github.com/JustYannicc/workers/compare/tailscale/egress-route-lock...tailscale/routes-page)
 10. [#2780](https://github.com/iii-hq/workers/pull/2780) feat(tailscale): an egress route can make its node's auth key · stands on [#2603](https://github.com/iii-hq/workers/pull/2603), [#2776](https://github.com/iii-hq/workers/pull/2776)
 
-## Stack 11: 9 parts
-
-1. [#2729](https://github.com/iii-hq/workers/pull/2729) feat(harness, session-manager): a message remembers which chat sent it
-2. [#2730](https://github.com/iii-hq/workers/pull/2730) feat(harness): a run remembers which chat stopped it · stands on [#2729](https://github.com/iii-hq/workers/pull/2729) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/message-sender...harness/run-stopped-by)
-3. [#2731](https://github.com/iii-hq/workers/pull/2731) feat(harness): the agent is told that another chat wrote to it · stands on [#2730](https://github.com/iii-hq/workers/pull/2730) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/run-stopped-by...harness/sender-note)
-4. [#2929](https://github.com/iii-hq/workers/pull/2929) feat(harness): messages and chats name the worker or the agent behind them · stands on [#2729](https://github.com/iii-hq/workers/pull/2729) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/message-sender...harness/worker-sends-named)
-5. [#2953](https://github.com/iii-hq/workers/pull/2953) fix(harness): what another chat sent is not listed as the person's · stands on [#2731](https://github.com/iii-hq/workers/pull/2731) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/sender-note...harness/context-items-sender)
-6. [#3243](https://github.com/iii-hq/workers/pull/3243) feat(harness): an agent hears that its sub-agent was stopped, and gets a late report · stands on [#2730](https://github.com/iii-hq/workers/pull/2730) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/run-stopped-by...harness/late-and-stopped-reports)
-7. [#3011](https://github.com/iii-hq/workers/pull/3011) feat(harness): a chat that moves to another agent says how that went · stands on [#2731](https://github.com/iii-hq/workers/pull/2731) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/sender-note...harness/handover-told)
-8. [#3339](https://github.com/iii-hq/workers/pull/3339) feat(harness,session-manager,ade): an agent knows which device a message was written on · stands on [#2731](https://github.com/iii-hq/workers/pull/2731) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/sender-note...harness/sent-from)
-9. [#2930](https://github.com/iii-hq/workers/pull/2930) feat(harness): the pre-call hook says which chat started this one · stands on [#2929](https://github.com/iii-hq/workers/pull/2929) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/worker-sends-named...harness/started-in) · has a conflict, skip it for now
-
-## Stack 12: 8 parts
+## Stack 11: 8 parts
 
 1. [#2934](https://github.com/iii-hq/workers/pull/2934) fix(harness, acp-client): side chats work in every agent's conversation
 2. [#2802](https://github.com/iii-hq/workers/pull/2802) feat(harness, session-manager): merge a fork back into the chat it came from
@@ -451,7 +450,7 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 7. [#3403](https://github.com/iii-hq/workers/pull/3403) feat(harness, acp-client): a fork can go on in a copy of the agent's own session · stands on [#2980](https://github.com/iii-hq/workers/pull/2980) · [only its own change](https://github.com/JustYannicc/workers/compare/forks/fork-a-chat...forks/agents-own-copy) · has a conflict, skip it for now
 8. [#3020](https://github.com/iii-hq/workers/pull/3020) feat(ade): fork a chat from any reply · stands on [#2980](https://github.com/iii-hq/workers/pull/2980) · [only its own change](https://github.com/JustYannicc/workers/compare/forks/fork-a-chat...forks/fork-from-a-reply) · has a conflict, skip it for now
 
-## Stack 13: 7 parts
+## Stack 12: 7 parts
 
 1. [#2734](https://github.com/iii-hq/workers/pull/2734) feat(ide): a CSV or TSV file opens as a table
 2. [#2810](https://github.com/iii-hq/workers/pull/2810) feat(ide): sound, video and font files open · stands on [#2734](https://github.com/iii-hq/workers/pull/2734) · [only its own change](https://github.com/JustYannicc/workers/compare/ide/csv-as-a-table...ide/media-and-fonts)
@@ -461,7 +460,7 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 6. [#2851](https://github.com/iii-hq/workers/pull/2851) feat(ide): a PDF opens in the browser's viewer · stands on [#2828](https://github.com/iii-hq/workers/pull/2828) · [only its own change](https://github.com/JustYannicc/workers/compare/ide/office-files...ide/pdf-viewer)
 7. [#3326](https://github.com/iii-hq/workers/pull/3326) feat(ide): a Mermaid file opens as its diagram · stands on [#2734](https://github.com/iii-hq/workers/pull/2734) · [only its own change](https://github.com/JustYannicc/workers/compare/ide/csv-as-a-table...ide/mermaid-files)
 
-## Stack 14: 7 parts
+## Stack 13: 7 parts
 
 1. [#2916](https://github.com/iii-hq/workers/pull/2916) feat(approval-gate): a worker can mark a function as needing a person
 2. [#2917](https://github.com/iii-hq/workers/pull/2917) feat(approval-gate,ade): a mark that no "always" lifts · stands on [#2916](https://github.com/iii-hq/workers/pull/2916) · [only its own change](https://github.com/JustYannicc/workers/compare/approvals/needs-human-mark...approvals/needs-human-each-time)
@@ -471,7 +470,7 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 6. [#3409](https://github.com/iii-hq/workers/pull/3409) feat(approval-gate): a shell command that only lists needs nobody · stands on [#3396](https://github.com/iii-hq/workers/pull/3396) · [only its own change](https://github.com/JustYannicc/workers/compare/approval-gate/ask-unmarked-in-full...approval-gate/listing-commands)
 7. [#3368](https://github.com/iii-hq/workers/pull/3368) feat(ade): a person's own permission lists in Settings · stands on [#2971](https://github.com/iii-hq/workers/pull/2971) · [only its own change](https://github.com/JustYannicc/workers/compare/approvals/card-describes-the-function...settings/own-lists)
 
-## Stack 15: 5 parts
+## Stack 14: 5 parts
 
 1. [#2650](https://github.com/iii-hq/workers/pull/2650) feat(ade): personal details are covered until you point at them
 2. [#2839](https://github.com/iii-hq/workers/pull/2839) feat(ade): broadcast mode hides personal details on a shared screen · stands on [#2650](https://github.com/iii-hq/workers/pull/2650) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/hide-personal-details...ade/broadcast-mode)
@@ -479,7 +478,7 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 4. [#2873](https://github.com/iii-hq/workers/pull/2873) feat(whatsapp): phone numbers are covered until you point at them · stands on [#2869](https://github.com/iii-hq/workers/pull/2869) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/worker-page-details...whatsapp/cover-phone-numbers)
 5. [#3107](https://github.com/iii-hq/workers/pull/3107) feat(tailscale): addresses and sign-in emails are covered on its page · stands on [#2873](https://github.com/iii-hq/workers/pull/2873) · [only its own change](https://github.com/JustYannicc/workers/compare/whatsapp/cover-phone-numbers...tailscale/cover-addresses)
 
-## Stack 16: 5 parts
+## Stack 15: 5 parts
 
 1. [#3169](https://github.com/iii-hq/workers/pull/3169) feat(voice): the word you hear lights up, and a click reads on from there
 2. [#3170](https://github.com/iii-hq/workers/pull/3170) feat(voice): read aloud under every reply, and from any marked place · stands on [#3169](https://github.com/iii-hq/workers/pull/3169) · [only its own change](https://github.com/JustYannicc/workers/compare/voice/read-words-light-up...voice/words-light-up)
@@ -487,7 +486,7 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 4. [#3362](https://github.com/iii-hq/workers/pull/3362) feat(voice): how you like to be read to, per person: speed, volume, voice, language, what is left out · stands on [#3171](https://github.com/iii-hq/workers/pull/3171) · [only its own change](https://github.com/JustYannicc/workers/compare/voice/read-aloud-player...voice/reading-settings)
 5. [#3363](https://github.com/iii-hq/workers/pull/3363) feat(voice): one switch each for dictation, reading aloud and voice chat; off means gone · stands on [#3362](https://github.com/iii-hq/workers/pull/3362) · [only its own change](https://github.com/JustYannicc/workers/compare/voice/reading-settings...voice/switches)
 
-## Stack 17: 5 parts
+## Stack 16: 5 parts
 
 1. [#3314](https://github.com/iii-hq/workers/pull/3314) fix(voice): only the shortcut that started a dictation finishes it, not the next capital letter
 2. [#3316](https://github.com/iii-hq/workers/pull/3316) fix(voice): Escape ends the recording and not the agent, and a recording is always in sight · stands on [#3314](https://github.com/iii-hq/workers/pull/3314) · [only its own change](https://github.com/JustYannicc/workers/compare/voice/only-its-own-keys-finish...voice/escape-ends-the-recording)
@@ -495,211 +494,211 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 4. [#3318](https://github.com/iii-hq/workers/pull/3318) feat(ade, voice): speak and send in one press · stands on [#3317](https://github.com/iii-hq/workers/pull/3317) · [only its own change](https://github.com/JustYannicc/workers/compare/voice/kept-dictation...voice/speak-and-send)
 5. [#3361](https://github.com/iii-hq/workers/pull/3361) feat(voice): a mic in every box where sentences are written · stands on [#3316](https://github.com/iii-hq/workers/pull/3316) · [only its own change](https://github.com/JustYannicc/workers/compare/voice/escape-ends-the-recording...voice/mic-in-text-boxes)
 
-## Stack 18: 4 parts
+## Stack 17: 4 parts
 
 1. [#2761](https://github.com/iii-hq/workers/pull/2761) perf(browser,computer,database,iii-directory,memory,sandbox-code-runner,workflow,worktree): the pages leave out zod's texts in other languages
 2. [#2779](https://github.com/iii-hq/workers/pull/2779) feat(console-ui): worker pages keep up with bursts of events, and the page check knows more · stands on [#2761](https://github.com/iii-hq/workers/pull/2761) · [only its own change](https://github.com/JustYannicc/workers/compare/console-ui/zod-one-language...console-ui/one-push)
 3. [#3156](https://github.com/iii-hq/workers/pull/3156) feat(pages): a risky button says what it does · stands on [#2779](https://github.com/iii-hq/workers/pull/2779) · [only its own change](https://github.com/JustYannicc/workers/compare/console-ui/one-push...pages/risky-buttons)
 4. [#3086](https://github.com/iii-hq/workers/pull/3086) feat(console-ui): a new worker page starts with every rule of the page check · stands on [#2779](https://github.com/iii-hq/workers/pull/2779) · [only its own change](https://github.com/JustYannicc/workers/compare/console-ui/one-push...console-ui/new-pages-strict)
 
-## Stack 19: 4 parts
+## Stack 18: 4 parts
 
 1. [#2658](https://github.com/iii-hq/workers/pull/2658) fix(ade): a file named with its line opens from inline code
 2. [#2678](https://github.com/iii-hq/workers/pull/2678) feat(ade): a clicked file offers to add or start the IDE · stands on [#2658](https://github.com/iii-hq/workers/pull/2658) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/line-references-open...ade/ide-one-click)
 3. [#3328](https://github.com/iii-hq/workers/pull/3328) feat(ade): a whole path with a line opens from running text · stands on [#2658](https://github.com/iii-hq/workers/pull/2658) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/line-references-open...ade/paths-in-running-text)
 4. [#2679](https://github.com/iii-hq/workers/pull/2679) feat(ade, ide): a folder in a reply opens in the IDE · stands on [#2678](https://github.com/iii-hq/workers/pull/2678) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/ide-one-click...ade/folders-open)
 
-## Stack 20: 4 parts
+## Stack 19: 4 parts
 
 1. [#2664](https://github.com/iii-hq/workers/pull/2664) feat(harness): pull requests, issues and tickets are linked to a chat
 2. [#2794](https://github.com/iii-hq/workers/pull/2794) feat(harness): linked items show how they stand now · stands on [#2664](https://github.com/iii-hq/workers/pull/2664) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/linked-items...harness/linked-items-refresh)
 3. [#2797](https://github.com/iii-hq/workers/pull/2797) feat(harness): a pull request the agent opens is linked to its chat · stands on [#2794](https://github.com/iii-hq/workers/pull/2794) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/linked-items-refresh...harness/linked-items-created)
 4. [#2803](https://github.com/iii-hq/workers/pull/2803) feat(harness): the pull requests of a chat's branch are linked to it · stands on [#2797](https://github.com/iii-hq/workers/pull/2797) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/linked-items-created...harness/linked-items-branch)
 
-## Stack 21: 4 parts
+## Stack 20: 4 parts
 
 1. [#3168](https://github.com/iii-hq/workers/pull/3168) feat: a project can have an icon of its own
 2. [#3255](https://github.com/iii-hq/workers/pull/3255) feat: a project shows the icon from its repository, or letters · stands on [#3168](https://github.com/iii-hq/workers/pull/3168) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/icons-web...projects/icons-found)
 3. [#3271](https://github.com/iii-hq/workers/pull/3271) feat: more places for a project icon, and a picture dropped or pasted · stands on [#3255](https://github.com/iii-hq/workers/pull/3255) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/icons-found...projects/icons-wider)
 4. [#3310](https://github.com/iii-hq/workers/pull/3310) feat: a repository suggests its project's name, colour and icon · stands on [#3271](https://github.com/iii-hq/workers/pull/3271) · [only its own change](https://github.com/JustYannicc/workers/compare/projects/icons-wider...projects/project-file)
 
-## Stack 22: 3 parts
+## Stack 21: 3 parts
 
 1. [#2759](https://github.com/iii-hq/workers/pull/2759) perf(session-manager): trim superseded lines out of a chat's file
 2. [#2777](https://github.com/iii-hq/workers/pull/2777) feat(session-manager,ade,context-manager): what old tool output would go, and a chat that shows what is gone · stands on [#2759](https://github.com/iii-hq/workers/pull/2759) · [only its own change](https://github.com/JustYannicc/workers/compare/session-manager/trim-dead-lines...session-manager/old-tool-output)
 3. [#2787](https://github.com/iii-hq/workers/pull/2787) feat(session-manager): delete old tool output each night, if switched on · stands on [#2777](https://github.com/iii-hq/workers/pull/2777) · [only its own change](https://github.com/JustYannicc/workers/compare/session-manager/old-tool-output...session-manager/nightly-clean-up)
 
-## Stack 23: 3 parts
+## Stack 22: 3 parts
 
 1. [#2662](https://github.com/iii-hq/workers/pull/2662) fix(ade): search finds a chat however old it is
 2. [#3132](https://github.com/iii-hq/workers/pull/3132) fix(ade): the palette's search finds chats, not their sub-agents · stands on [#2662](https://github.com/iii-hq/workers/pull/2662) · [only its own change](https://github.com/JustYannicc/workers/compare/chats/search-finds-every-chat...chats/search-without-sub-agents)
 3. [#3398](https://github.com/iii-hq/workers/pull/3398) feat(ade): the palette's search finds archived chats · stands on [#3132](https://github.com/iii-hq/workers/pull/3132) · [only its own change](https://github.com/JustYannicc/workers/compare/chats/search-without-sub-agents...chats/search-finds-archived)
 
-## Stack 24: 3 parts
+## Stack 23: 3 parts
 
 1. [#2878](https://github.com/iii-hq/workers/pull/2878) test(ade): measure switching between workspaces, and limit what it may cost
 2. [#2886](https://github.com/iii-hq/workers/pull/2886) feat(ade): keep the workspaces used last as they were left · stands on [#2878](https://github.com/iii-hq/workers/pull/2878) · [only its own change](https://github.com/JustYannicc/workers/compare/console/switching-tests...console/kept-workspaces)
 3. [#2888](https://github.com/iii-hq/workers/pull/2888) feat(ade): a worker's page can say that it is resumable · stands on [#2886](https://github.com/iii-hq/workers/pull/2886) · [only its own change](https://github.com/JustYannicc/workers/compare/console/kept-workspaces...console/resumable-pages)
 
-## Stack 25: 3 parts
+## Stack 24: 3 parts
 
 1. [#2795](https://github.com/iii-hq/workers/pull/2795) feat(ade): load a worker's settings form when its settings open
 2. [#2842](https://github.com/iii-hq/workers/pull/2842) fix(ade): a retried lazy module gets an address of its own · stands on [#2795](https://github.com/iii-hq/workers/pull/2795) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/settings-forms-on-open...ade/retry-lazy-modules)
 3. [#2944](https://github.com/iii-hq/workers/pull/2944) feat(console-ui,judge): offer settings forms the console loads when opened · stands on [#2795](https://github.com/iii-hq/workers/pull/2795) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/settings-forms-on-open...console-ui/settings-form-asset)
 
-## Stack 26: 3 parts
+## Stack 25: 3 parts
 
 1. [#2954](https://github.com/iii-hq/workers/pull/2954) fix(ios-simulator): Xcode's own simulators use up no quota, and a failed boot hides no later one
 2. [#2957](https://github.com/iii-hq/workers/pull/2957) feat(ios-simulator): a person can take control of a simulator, and agents wait until they give it back
 3. [#2962](https://github.com/iii-hq/workers/pull/2962) feat(ios-simulator): one chat uses a simulator at a time, unused ones shut down, and a boot says what is missing · stands on [#2954](https://github.com/iii-hq/workers/pull/2954), [#2957](https://github.com/iii-hq/workers/pull/2957)
 
-## Stack 27: 3 parts
+## Stack 26: 3 parts
 
 1. [#2905](https://github.com/iii-hq/workers/pull/2905) feat(providers): declare which chat inputs each route maps
 2. [#3332](https://github.com/iii-hq/workers/pull/3332) feat(llm-router,provider-openai): send audio to a model and a build that both take it · stands on [#2905](https://github.com/iii-hq/workers/pull/2905) · [only its own change](https://github.com/JustYannicc/workers/compare/llm-router/declarations...llm-router/audio-input)
 3. [#3419](https://github.com/iii-hq/workers/pull/3419) feat(llm-router,provider-openai): send audio through a gateway the operator lists · stands on [#3332](https://github.com/iii-hq/workers/pull/3332) · [only its own change](https://github.com/JustYannicc/workers/compare/llm-router/audio-input...provider-openai/audio-relays)
 
-## Stack 28: 3 parts
+## Stack 27: 3 parts
 
 1. [#3115](https://github.com/iii-hq/workers/pull/3115) feat(ade,harness,providers): compact a long chat when you return to it
 2. [#3247](https://github.com/iii-hq/workers/pull/3247) feat(harness,ade): the summary of a long chat can be written in the background · stands on [#3115](https://github.com/iii-hq/workers/pull/3115) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/compact-when-you-return...harness/summary-ahead)
 3. [#3375](https://github.com/iii-hq/workers/pull/3375) feat(harness): the background summary reads the chat from the provider's cache · stands on [#3247](https://github.com/iii-hq/workers/pull/3247) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/summary-ahead...harness/summary-from-the-cache)
 
-## Stack 29: 3 parts
+## Stack 28: 3 parts
 
 1. [#3160](https://github.com/iii-hq/workers/pull/3160) feat(mcp-server): list, read and wait for chats
 2. [#3374](https://github.com/iii-hq/workers/pull/3374) feat(mcp-server): an endpoint says which chats its callers may see · stands on [#3160](https://github.com/iii-hq/workers/pull/3160) · [only its own change](https://github.com/JustYannicc/workers/compare/outside/chat-tools...chat-tools/who-may-see)
 3. [#3386](https://github.com/iii-hq/workers/pull/3386) fix(mcp-server): full pages in the list of chats, and nothing about the ones not shown · stands on [#3374](https://github.com/iii-hq/workers/pull/3374) · [only its own change](https://github.com/JustYannicc/workers/compare/chat-tools/who-may-see...chat-tools/hide-in-lists)
 
-## Stack 30: 3 parts
+## Stack 29: 3 parts
 
 1. [#3113](https://github.com/iii-hq/workers/pull/3113) fix(ide): Source Control commits no conflict markers and can finish a merge
 2. [#3123](https://github.com/iii-hq/workers/pull/3123) fix(ide): rolling back one file no longer touches files its name matches · stands on [#3113](https://github.com/iii-hq/workers/pull/3113) · [only its own change](https://github.com/JustYannicc/workers/compare/ide/commit-conflicts...ide/names-with-brackets)
 3. [#3134](https://github.com/iii-hq/workers/pull/3134) fix(ide): a refused commit leaves the staging as it was · stands on [#3113](https://github.com/iii-hq/workers/pull/3113) · [only its own change](https://github.com/JustYannicc/workers/compare/ide/commit-conflicts...ide/refused-commit) · has a conflict, skip it for now
 
-## Stack 31: 3 parts
+## Stack 30: 3 parts
 
 1. [#3089](https://github.com/iii-hq/workers/pull/3089) fix(ade): a picture is sent as what its bytes are, and a damaged one is left out
 2. [#3098](https://github.com/iii-hq/workers/pull/3098) feat(ade): say at once that a HEIC photo can't be converted here · stands on [#3089](https://github.com/iii-hq/workers/pull/3089) · [only its own change](https://github.com/JustYannicc/workers/compare/attachments/look-at-the-bytes...attachments/heic-said-at-once)
 3. [#3092](https://github.com/iii-hq/workers/pull/3092) feat(ade): attached pictures keep more detail · stands on [#3089](https://github.com/iii-hq/workers/pull/3089) · [only its own change](https://github.com/JustYannicc/workers/compare/attachments/look-at-the-bytes...attachments/pictures-keep-detail)
 
-## Stack 32: 3 parts
+## Stack 31: 3 parts
 
 1. [#3072](https://github.com/iii-hq/workers/pull/3072) feat(acp-client): a used-up usage limit ends the turn as one, with its reset
 2. [#3073](https://github.com/iii-hq/workers/pull/3073) feat(acp-client): a failed turn can be tried again · stands on [#3072](https://github.com/iii-hq/workers/pull/3072) · [only its own change](https://github.com/JustYannicc/workers/compare/acp-client/usage-limit-on-main...acp-client/retry-a-failed-turn)
 3. [#3321](https://github.com/iii-hq/workers/pull/3321) feat(harness, acp-client): turns of other harnesses are in the usage over a window · stands on [#3073](https://github.com/iii-hq/workers/pull/3073) · [only its own change](https://github.com/JustYannicc/workers/compare/acp-client/retry-a-failed-turn...usage/turns-of-other-harnesses)
 
-## Stack 33: 2 parts
+## Stack 32: 2 parts
 
 1. [#2607](https://github.com/iii-hq/workers/pull/2607) feat(ade): a reply shows the reply, and the rest when you need it
 2. [#3088](https://github.com/iii-hq/workers/pull/3088) feat(ade): a worker can put a button under a reply · stands on [#2607](https://github.com/iii-hq/workers/pull/2607) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/quiet-replies...chat/reply-actions)
 
-## Stack 34: 2 parts
+## Stack 33: 2 parts
 
 1. [#2414](https://github.com/iii-hq/workers/pull/2414) feat(voice): speech presets and per-language voices in one settings record
 2. [#2415](https://github.com/iii-hq/workers/pull/2415) feat(voice): a Voices section for presets, language voices and speed · stands on [#2414](https://github.com/iii-hq/workers/pull/2414) · [only its own change](https://github.com/JustYannicc/workers/compare/voice/presets...voice/voices-page)
 
-## Stack 35: 2 parts
+## Stack 34: 2 parts
 
 1. [#2747](https://github.com/iii-hq/workers/pull/2747) feat(github): read title, state and checks of many linked items at once
 2. [#2960](https://github.com/iii-hq/workers/pull/2960) feat(github): linked items know their stack, and a branch finds its pull requests · stands on [#2747](https://github.com/iii-hq/workers/pull/2747) · [only its own change](https://github.com/JustYannicc/workers/compare/github/linked-items-read...github/linked-items-find-next)
 
-## Stack 36: 2 parts
+## Stack 35: 2 parts
 
 1. [#2738](https://github.com/iii-hq/workers/pull/2738) feat(session-manager): find a chat by its pull request
 2. [#2818](https://github.com/iii-hq/workers/pull/2818) feat(session-manager): find a chat by its branch · stands on [#2738](https://github.com/iii-hq/workers/pull/2738) · [only its own change](https://github.com/JustYannicc/workers/compare/sessions/search-branch-and-pr...sessions/search-by-branch)
 
-## Stack 37: 2 parts
+## Stack 36: 2 parts
 
 1. [#2726](https://github.com/iii-hq/workers/pull/2726) feat(ade): open a chat's folder in your editor, from anywhere in the chat
 2. [#2727](https://github.com/iii-hq/workers/pull/2727) feat(ade): your editor opens files on another machine over SSH · stands on [#2726](https://github.com/iii-hq/workers/pull/2726) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/open-in-editor...ade/open-in-editor-ssh)
 
-## Stack 38: 2 parts
+## Stack 37: 2 parts
 
 1. [#2653](https://github.com/iii-hq/workers/pull/2653) perf(ade): send compressed what gets smaller
 2. [#2685](https://github.com/iii-hq/workers/pull/2685) perf(ade): the console reads the engine's function list once · stands on [#2653](https://github.com/iii-hq/workers/pull/2653) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/compress-what-is-sent...ade/one-function-list)
 
-## Stack 39: 2 parts
+## Stack 38: 2 parts
 
 1. [#2806](https://github.com/iii-hq/workers/pull/2806) fix(whatsapp): the page's statuses update by themselves again
 2. [#3355](https://github.com/iii-hq/workers/pull/3355) feat(whatsapp): the worker tells when it has taken over a configuration, and the page listens · stands on [#2806](https://github.com/iii-hq/workers/pull/2806) · [only its own change](https://github.com/JustYannicc/workers/compare/whatsapp/page-refreshes-itself...whatsapp/tells-of-its-configuration)
 
-## Stack 40: 2 parts
+## Stack 39: 2 parts
 
 1. [#2967](https://github.com/iii-hq/workers/pull/2967) feat(session-manager): a draft stays a draft until it is sent
 2. [#3083](https://github.com/iii-hq/workers/pull/3083) feat(computer): SnapShots, a shortcut that puts a picture of the front window into your draft · stands on [#2967](https://github.com/iii-hq/workers/pull/2967) · [only its own change](https://github.com/JustYannicc/workers/compare/session-manager/a-draft-stays-a-draft...computer/snapshots)
 
-## Stack 41: 2 parts
+## Stack 40: 2 parts
 
 1. [#2931](https://github.com/iii-hq/workers/pull/2931) feat(ade): print a chat, not a picture of the console
 2. [#2939](https://github.com/iii-hq/workers/pull/2939) feat(ade): Select all, then copy, takes the whole chat · stands on [#2931](https://github.com/iii-hq/workers/pull/2931) · [only its own change](https://github.com/JustYannicc/workers/compare/chat/print...chat/copy-all)
 
-## Stack 42: 2 parts
+## Stack 41: 2 parts
 
 1. [#2918](https://github.com/iii-hq/workers/pull/2918) fix(ade): no permission mode shows before the gate has said which one holds
 2. [#3350](https://github.com/iii-hq/workers/pull/3350) feat(approval-gate, ade): a chat's changed permission settings are an event, and the console listens · stands on [#2918](https://github.com/iii-hq/workers/pull/2918) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/no-mode-before-it-is-known...approval-gate/on-settings-changed)
 
-## Stack 43: 2 parts
+## Stack 42: 2 parts
 
 1. [#2898](https://github.com/iii-hq/workers/pull/2898) feat(wrapped): count the year a person spent with their agents
 2. [#2903](https://github.com/iii-hq/workers/pull/2903) feat(wrapped): play the year as a story, with a card to share · stands on [#2898](https://github.com/iii-hq/workers/pull/2898) · [only its own change](https://github.com/JustYannicc/workers/compare/wrapped/worker...wrapped/story)
 
-## Stack 44: 2 parts
+## Stack 43: 2 parts
 
 1. [#3276](https://github.com/iii-hq/workers/pull/3276) feat(ade): a table in a reply can be copied
 2. [#3320](https://github.com/iii-hq/workers/pull/3320) feat(ade): a marked part of a chat is copied as Markdown · stands on [#3276](https://github.com/iii-hq/workers/pull/3276) · [only its own change](https://github.com/JustYannicc/workers/compare/md/copy-table...md/copy-selection)
 
-## Stack 45: 2 parts
+## Stack 44: 2 parts
 
 1. [#3014](https://github.com/iii-hq/workers/pull/3014) feat(acp-client): look through the ACP registry and install an agent from it
 2. [#3274](https://github.com/iii-hq/workers/pull/3274) feat(acp-client): a library can be installed, and a program of iii's own runs it · stands on [#3014](https://github.com/iii-hq/workers/pull/3014) · [only its own change](https://github.com/JustYannicc/workers/compare/agents/from-the-registry...agents/library-install)
 
-## Stack 46: 2 parts
+## Stack 45: 2 parts
 
 1. [#3186](https://github.com/iii-hq/workers/pull/3186) feat(ade): each browser tab of the console has its own layout
 2. [#3235](https://github.com/iii-hq/workers/pull/3235) feat(ade): a page can tell which console window it is in · stands on [#3186](https://github.com/iii-hq/workers/pull/3186) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/own-layout-per-window...ade/window-id-for-pages)
 
-## Stack 47: 2 parts
+## Stack 46: 2 parts
 
 1. [#3204](https://github.com/iii-hq/workers/pull/3204) fix(ade): pictures reach the model in the order the sentence names them
 2. [#3218](https://github.com/iii-hq/workers/pull/3218) feat(ade): what you attached stays in your sentence · stands on [#3204](https://github.com/iii-hq/workers/pull/3204) · [only its own change](https://github.com/JustYannicc/workers/compare/attachments/pictures-in-place...attachments/chips-in-the-sentence)
 
-## Stack 48: 2 parts
+## Stack 47: 2 parts
 
 1. [#3194](https://github.com/iii-hq/workers/pull/3194) fix(harness): why an answer failed stays out of the next request
 2. [#3400](https://github.com/iii-hq/workers/pull/3400) fix(acp-client, session-manager): an answer that failed marks why · stands on [#3194](https://github.com/iii-hq/workers/pull/3194) · [only its own change](https://github.com/JustYannicc/workers/compare/harness/errors-stay-out-of-the-request...errors/marked-in-the-answer)
 
-## Stack 49: 2 parts
+## Stack 48: 2 parts
 
 1. [#3145](https://github.com/iii-hq/workers/pull/3145) fix(ade): on a phone, Return starts a new line and the button sends
 2. [#3154](https://github.com/iii-hq/workers/pull/3154) fix(ade): on a phone, pulling the conversation down puts the keyboard away · stands on [#3145](https://github.com/iii-hq/workers/pull/3145) · [only its own change](https://github.com/JustYannicc/workers/compare/phone/return-new-line...phone/pull-hides-keyboard)
 
-## Stack 50: 2 parts
+## Stack 49: 2 parts
 
 1. [#3133](https://github.com/iii-hq/workers/pull/3133) fix(ade): saving a worker's settings keeps what changed elsewhere
 2. [#3140](https://github.com/iii-hq/workers/pull/3140) fix(ade): saving a provider's settings keeps what changed elsewhere · stands on [#3133](https://github.com/iii-hq/workers/pull/3133) · [only its own change](https://github.com/JustYannicc/workers/compare/settings/keep-changes-from-elsewhere...settings/save-only-if-unchanged)
 
-## Stack 51: 2 parts
+## Stack 50: 2 parts
 
 1. [#3091](https://github.com/iii-hq/workers/pull/3091) refactor(ade): a dialog in sections is a look of the shared dialog
 2. [#3097](https://github.com/iii-hq/workers/pull/3097) refactor(ade): the email prompt looks like the other dialogs · stands on [#3091](https://github.com/iii-hq/workers/pull/3091) · [only its own change](https://github.com/JustYannicc/workers/compare/ade/dialog-sections...ade/email-prompt-shared-look)
 
-## Stack 52: 2 parts
+## Stack 51: 2 parts
 
 1. [#3065](https://github.com/iii-hq/workers/pull/3065) feat(ide): env of shell::exec takes fewer variables
 2. [#3051](https://github.com/iii-hq/workers/pull/3051) feat(ide): a command can use a secret its caller isn't given · stands on [#3065](https://github.com/iii-hq/workers/pull/3065) · [only its own change](https://github.com/JustYannicc/workers/compare/shell/env-names...shell/secret-env)
 
-## Stack 53: 2 parts
+## Stack 52: 2 parts
 
 1. [#3315](https://github.com/iii-hq/workers/pull/3315) fix(ide): undoing a turn deletes no file that was there before · has a conflict, skip it for now
-2. [#3384](https://github.com/iii-hq/workers/pull/3384) fix(ide): "Undo this turn" brings back links and permissions, and stays within the turn's files · stands on [#3315](https://github.com/iii-hq/workers/pull/3315) · [only its own change](https://github.com/JustYannicc/workers/compare/ide/undo-keeps-old-files...ide/undo-brings-everything-back) · has a conflict, skip it for now
+2. [#3384](https://github.com/iii-hq/workers/pull/3384) fix(ide): "Undo this turn" brings back links and permissions, and stays within the turn's files · stands on [#3315](https://github.com/iii-hq/workers/pull/3315) · [only its own change](https://github.com/JustYannicc/workers/compare/ide/undo-keeps-old-files...ide/undo-brings-everything-back)
 
-## Stack 54: 2 parts
+## Stack 53: 2 parts
 
 1. [#3298](https://github.com/iii-hq/workers/pull/3298) fix(session-manager): the search reads a link by its words, not its address
 2. [#3354](https://github.com/iii-hq/workers/pull/3354) feat(session-manager): a search finds a word with or without its accents, and inside Chinese text · stands on [#3298](https://github.com/iii-hq/workers/pull/3298) · [only its own change](https://github.com/JustYannicc/workers/compare/session/search-reads-words...session/search-with-accents)
 
-## Stack 55: 2 parts
+## Stack 54: 2 parts
 
 1. [#3334](https://github.com/iii-hq/workers/pull/3334) feat(system): say when the machine runs out of memory, disk or CPU
 2. [#3335](https://github.com/iii-hq/workers/pull/3335) feat(ade): a notice in the header while the machine runs out · stands on [#3334](https://github.com/iii-hq/workers/pull/3334) · [only its own change](https://github.com/JustYannicc/workers/compare/system/trouble...ade/machine-trouble)
@@ -777,77 +776,81 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 67. [#2836](https://github.com/iii-hq/workers/pull/2836) fix(ade): an Enter in the chat is never lost
 68. [#3130](https://github.com/iii-hq/workers/pull/3130) feat(ade): a whole chat can be copied or saved
 69. [#2675](https://github.com/iii-hq/workers/pull/2675) perf(ade): a screen's code loads when it is opened
-70. [#3093](https://github.com/iii-hq/workers/pull/3093) feat(ade): turn a chat's folder into a project
-71. [#2643](https://github.com/iii-hq/workers/pull/2643) perf(ade): draw diagrams with pele instead of mermaid
-72. [#3217](https://github.com/iii-hq/workers/pull/3217) feat(ade): the chat list is there at once after a reload
-73. [#3193](https://github.com/iii-hq/workers/pull/3193) feat(device-contract): what an app offers of the device it runs on
-74. [#2737](https://github.com/iii-hq/workers/pull/2737) fix(harness, ade): a file in an old reply opens from the folder it was written in · has a conflict, skip it for now
+70. [#3421](https://github.com/iii-hq/workers/pull/3421) feat(ade): a file link in a chat can open in a window over the chat
+71. [#3093](https://github.com/iii-hq/workers/pull/3093) feat(ade): turn a chat's folder into a project
+72. [#2643](https://github.com/iii-hq/workers/pull/2643) perf(ade): draw diagrams with pele instead of mermaid
+73. [#3217](https://github.com/iii-hq/workers/pull/3217) feat(ade): the chat list is there at once after a reload
+74. [#3193](https://github.com/iii-hq/workers/pull/3193) feat(device-contract): what an app offers of the device it runs on
+75. [#2737](https://github.com/iii-hq/workers/pull/2737) fix(harness, ade): a file in an old reply opens from the folder it was written in · has a conflict, skip it for now
 
 ### The harness and the agents
 
 1. [#3270](https://github.com/iii-hq/workers/pull/3270) test(harness): a switch of accounts comes after the sign-in it belongs to
 2. [#3177](https://github.com/iii-hq/workers/pull/3177) fix(acp-client): in a conversation with limits, a yes holds for one command
-3. [#3124](https://github.com/iii-hq/workers/pull/3124) fix(acp-client): a Codex command that does several things shows without its shell
-4. [#3256](https://github.com/iii-hq/workers/pull/3256) fix(acp-client): a warning an agent gives twice in a row shows once
-5. [#2656](https://github.com/iii-hq/workers/pull/2656) feat(harness, provider-claude-code, acp-client): agents link the chats they name
-6. [#2774](https://github.com/iii-hq/workers/pull/2774) feat(harness): harness::ask::list says how many entries it could not read
-7. [#3410](https://github.com/iii-hq/workers/pull/3410) fix(harness): a side chat reads a notification as one, not as the person's words
-8. [#2904](https://github.com/iii-hq/workers/pull/2904) fix(provider-command-code): send the session ID Command Code requires
-9. [#3219](https://github.com/iii-hq/workers/pull/3219) fix(provider-claude-code): a photo Claude Code can't open is the picture the app made of it
-10. [#3370](https://github.com/iii-hq/workers/pull/3370) fix(harness): a local model's path stays out of the usage reports
-11. [#2956](https://github.com/iii-hq/workers/pull/2956) fix(harness): a question card of a later harness can be closed
-12. [#3404](https://github.com/iii-hq/workers/pull/3404) perf(harness): a step that asks Memory reads a compacted chat from its last summary
-13. [#2775](https://github.com/iii-hq/workers/pull/2775) fix(acp-client, harness-tui): a sub-agent keeps the name a person gave it
-14. [#3365](https://github.com/iii-hq/workers/pull/3365) fix(harness,llm-router): an answer's stream says why it ended early
-15. [#3138](https://github.com/iii-hq/workers/pull/3138) fix(provider-claude-code): a conversation no longer hangs on a dead connection after sleep or a change of Wi-Fi
-16. [#3291](https://github.com/iii-hq/workers/pull/3291) fix(provider-claude-code): an answer given right after a restart is not lost
-17. [#3180](https://github.com/iii-hq/workers/pull/3180) fix(provider-claude-code): a project's disableAllHooks no longer turns off the hooks iii adds
-18. [#3288](https://github.com/iii-hq/workers/pull/3288) fix(provider-claude-code): a background sub-agent keeps its question when the turn finishes
-19. [#3349](https://github.com/iii-hq/workers/pull/3349) fix(harness): a held call that uses an id again shows its card
-20. [#2773](https://github.com/iii-hq/workers/pull/2773) fix(provider-openai-codex): a used-up ChatGPT plan is a usage limit, with its reset
-21. [#3080](https://github.com/iii-hq/workers/pull/3080) fix(harness): a finished answer is kept while the session store is away
-22. [#2743](https://github.com/iii-hq/workers/pull/2743) fix(context-manager): a router that is away for a moment doesn't get a conversation shortened
-23. [#3278](https://github.com/iii-hq/workers/pull/3278) fix(harness): a new worker's functions are there at once
-24. [#2619](https://github.com/iii-hq/workers/pull/2619) fix(provider-claude-code): a message sent as the worker starts is not lost
-25. [#3137](https://github.com/iii-hq/workers/pull/3137) fix(provider-claude-code): an answer that broke off and was asked for again stands in the chat once
-26. [#3031](https://github.com/iii-hq/workers/pull/3031) fix(acp-client): a turn shows under its chat in the console's Traces
-27. [#2979](https://github.com/iii-hq/workers/pull/2979) feat(provider-openai,provider-anthropic): a gateway with no account left is a usage limit
-28. [#3157](https://github.com/iii-hq/workers/pull/3157) feat(llm-router, provider-elevenlabs, provider-sarvam): names and terms a recogniser listens for
-29. [#2717](https://github.com/iii-hq/workers/pull/2717) fix(harness-tui): an approval shows what the call would do
-30. [#3413](https://github.com/iii-hq/workers/pull/3413) fix(harness): a stop reaches a sub-agent that is just starting
-31. [#2748](https://github.com/iii-hq/workers/pull/2748) feat(harness,session-manager): a conversation says who started it
-32. [#3041](https://github.com/iii-hq/workers/pull/3041) feat(harness): name a model or a project in a chat with @
-33. [#3341](https://github.com/iii-hq/workers/pull/3341) feat(context-manager): a summary can be asked for in the chat's own request
-34. [#3111](https://github.com/iii-hq/workers/pull/3111) fix(harness): a picture the provider refuses is left out, and the chat goes on
-35. [#2711](https://github.com/iii-hq/workers/pull/2711) feat(session-manager): a session remembers which harnesses ran it before
-36. [#2991](https://github.com/iii-hq/workers/pull/2991) feat(session-manager): find a text in one chat, page by page
-37. [#2799](https://github.com/iii-hq/workers/pull/2799) feat(session-manager): session::changes tells a client which sessions changed while it was away
-38. [#2720](https://github.com/iii-hq/workers/pull/2720) fix(harness): a parent hears of its sub-agent's end after a start whose first read failed
-39. [#2821](https://github.com/iii-hq/workers/pull/2821) feat(approval-gate): functions the policy judges in every mode (always_judge)
-40. [#3215](https://github.com/iii-hq/workers/pull/3215) feat(harness): an agent can show a message in full while its turn runs
-41. [#2733](https://github.com/iii-hq/workers/pull/2733) feat(harness): a key ties another harness's agent to its chat
-42. [#3187](https://github.com/iii-hq/workers/pull/3187) feat(harness): a chat without a project gets a folder of its own
-43. [#3242](https://github.com/iii-hq/workers/pull/3242) feat(harness): the person is asked after 60 sub-agents in a day
-44. [#3268](https://github.com/iii-hq/workers/pull/3268) feat(session-manager): take a chat out whole and put it back, on this engine or another
-45. [#3420](https://github.com/iii-hq/workers/pull/3420) feat(harness,ade): a picture of the app an MCP tool brings
-46. [#2411](https://github.com/iii-hq/workers/pull/2411) feat(llm-router,providers): tool_choice on the router
-47. [#2966](https://github.com/iii-hq/workers/pull/2966) feat(harness): archiving a conversation pauses the observers that notify it
-48. [#2937](https://github.com/iii-hq/workers/pull/2937) feat(harness): a project from a repository's address, or from nothing
-49. [#2793](https://github.com/iii-hq/workers/pull/2793) fix(harness): a send no longer asks the engine for its function list · has a conflict, skip it for now
-50. [#3275](https://github.com/iii-hq/workers/pull/3275) feat(harness, ade): the agent knows which day it is · has a conflict, skip it for now
-51. [#2850](https://github.com/iii-hq/workers/pull/2850) fix(harness): Stop answers at once, whatever the turn waits for · has a conflict, skip it for now
+3. [#2793](https://github.com/iii-hq/workers/pull/2793) fix(harness): a send no longer asks the engine for its function list
+4. [#3124](https://github.com/iii-hq/workers/pull/3124) fix(acp-client): a Codex command that does several things shows without its shell
+5. [#3256](https://github.com/iii-hq/workers/pull/3256) fix(acp-client): a warning an agent gives twice in a row shows once
+6. [#2656](https://github.com/iii-hq/workers/pull/2656) feat(harness, provider-claude-code, acp-client): agents link the chats they name
+7. [#2774](https://github.com/iii-hq/workers/pull/2774) feat(harness): harness::ask::list says how many entries it could not read
+8. [#3410](https://github.com/iii-hq/workers/pull/3410) fix(harness): a side chat reads a notification as one, not as the person's words
+9. [#2904](https://github.com/iii-hq/workers/pull/2904) fix(provider-command-code): send the session ID Command Code requires
+10. [#3219](https://github.com/iii-hq/workers/pull/3219) fix(provider-claude-code): a photo Claude Code can't open is the picture the app made of it
+11. [#3370](https://github.com/iii-hq/workers/pull/3370) fix(harness): a local model's path stays out of the usage reports
+12. [#2956](https://github.com/iii-hq/workers/pull/2956) fix(harness): a question card of a later harness can be closed
+13. [#3404](https://github.com/iii-hq/workers/pull/3404) perf(harness): a step that asks Memory reads a compacted chat from its last summary
+14. [#2775](https://github.com/iii-hq/workers/pull/2775) fix(acp-client, harness-tui): a sub-agent keeps the name a person gave it
+15. [#3365](https://github.com/iii-hq/workers/pull/3365) fix(harness,llm-router): an answer's stream says why it ended early
+16. [#3138](https://github.com/iii-hq/workers/pull/3138) fix(provider-claude-code): a conversation no longer hangs on a dead connection after sleep or a change of Wi-Fi
+17. [#3291](https://github.com/iii-hq/workers/pull/3291) fix(provider-claude-code): an answer given right after a restart is not lost
+18. [#3180](https://github.com/iii-hq/workers/pull/3180) fix(provider-claude-code): a project's disableAllHooks no longer turns off the hooks iii adds
+19. [#3288](https://github.com/iii-hq/workers/pull/3288) fix(provider-claude-code): a background sub-agent keeps its question when the turn finishes
+20. [#3349](https://github.com/iii-hq/workers/pull/3349) fix(harness): a held call that uses an id again shows its card
+21. [#2773](https://github.com/iii-hq/workers/pull/2773) fix(provider-openai-codex): a used-up ChatGPT plan is a usage limit, with its reset
+22. [#3080](https://github.com/iii-hq/workers/pull/3080) fix(harness): a finished answer is kept while the session store is away
+23. [#2743](https://github.com/iii-hq/workers/pull/2743) fix(context-manager): a router that is away for a moment doesn't get a conversation shortened
+24. [#3278](https://github.com/iii-hq/workers/pull/3278) fix(harness): a new worker's functions are there at once
+25. [#2619](https://github.com/iii-hq/workers/pull/2619) fix(provider-claude-code): a message sent as the worker starts is not lost
+26. [#3137](https://github.com/iii-hq/workers/pull/3137) fix(provider-claude-code): an answer that broke off and was asked for again stands in the chat once
+27. [#3031](https://github.com/iii-hq/workers/pull/3031) fix(acp-client): a turn shows under its chat in the console's Traces
+28. [#2979](https://github.com/iii-hq/workers/pull/2979) feat(provider-openai,provider-anthropic): a gateway with no account left is a usage limit
+29. [#3157](https://github.com/iii-hq/workers/pull/3157) feat(llm-router, provider-elevenlabs, provider-sarvam): names and terms a recogniser listens for
+30. [#3424](https://github.com/iii-hq/workers/pull/3424) feat(harness): a standing rule keeps the user's own words
+31. [#2717](https://github.com/iii-hq/workers/pull/2717) fix(harness-tui): an approval shows what the call would do
+32. [#3413](https://github.com/iii-hq/workers/pull/3413) fix(harness): a stop reaches a sub-agent that is just starting
+33. [#2748](https://github.com/iii-hq/workers/pull/2748) feat(harness,session-manager): a conversation says who started it
+34. [#3041](https://github.com/iii-hq/workers/pull/3041) feat(harness): name a model or a project in a chat with @
+35. [#3341](https://github.com/iii-hq/workers/pull/3341) feat(context-manager): a summary can be asked for in the chat's own request
+36. [#3111](https://github.com/iii-hq/workers/pull/3111) fix(harness): a picture the provider refuses is left out, and the chat goes on
+37. [#2711](https://github.com/iii-hq/workers/pull/2711) feat(session-manager): a session remembers which harnesses ran it before
+38. [#2991](https://github.com/iii-hq/workers/pull/2991) feat(session-manager): find a text in one chat, page by page
+39. [#2799](https://github.com/iii-hq/workers/pull/2799) feat(session-manager): session::changes tells a client which sessions changed while it was away
+40. [#2720](https://github.com/iii-hq/workers/pull/2720) fix(harness): a parent hears of its sub-agent's end after a start whose first read failed
+41. [#2850](https://github.com/iii-hq/workers/pull/2850) fix(harness): Stop answers at once, whatever the turn waits for
+42. [#2821](https://github.com/iii-hq/workers/pull/2821) feat(approval-gate): functions the policy judges in every mode (always_judge)
+43. [#3215](https://github.com/iii-hq/workers/pull/3215) feat(harness): an agent can show a message in full while its turn runs
+44. [#2733](https://github.com/iii-hq/workers/pull/2733) feat(harness): a key ties another harness's agent to its chat
+45. [#3187](https://github.com/iii-hq/workers/pull/3187) feat(harness): a chat without a project gets a folder of its own
+46. [#3242](https://github.com/iii-hq/workers/pull/3242) feat(harness): the person is asked after 60 sub-agents in a day
+47. [#3268](https://github.com/iii-hq/workers/pull/3268) feat(session-manager): take a chat out whole and put it back, on this engine or another
+48. [#3420](https://github.com/iii-hq/workers/pull/3420) feat(harness,ade): a picture of the app an MCP tool brings
+49. [#2411](https://github.com/iii-hq/workers/pull/2411) feat(llm-router,providers): tool_choice on the router
+50. [#2966](https://github.com/iii-hq/workers/pull/2966) feat(harness): archiving a conversation pauses the observers that notify it
+51. [#2937](https://github.com/iii-hq/workers/pull/2937) feat(harness): a project from a repository's address, or from nothing
+52. [#3275](https://github.com/iii-hq/workers/pull/3275) feat(harness, ade): the agent knows which day it is · has a conflict, skip it for now
 
 ### The IDE and git
 
 1. [#2933](https://github.com/iii-hq/workers/pull/2933) test(ide): the test of moved and deleted trees waits for what it needs
 2. [#3104](https://github.com/iii-hq/workers/pull/3104) fix(ide): shell::exec returns at its limit when a process can't be killed
-3. [#2831](https://github.com/iii-hq/workers/pull/2831) feat(github): mark the functions that only read
-4. [#2935](https://github.com/iii-hq/workers/pull/2935) fix(ide): a big deletion no longer hides the files a call writes after it
-5. [#2913](https://github.com/iii-hq/workers/pull/2913) fix(ide): replayed output does not answer terminal queries a second time
-6. [#2758](https://github.com/iii-hq/workers/pull/2758) feat(github): let an approval policy tell pull requests apart by repository
-7. [#2700](https://github.com/iii-hq/workers/pull/2700) feat(github): typed github::gist::* functions for gists, their revisions and comments
-8. [#3135](https://github.com/iii-hq/workers/pull/3135) fix(ide): every way to revert a turn asks first · has a conflict, skip it for now
-9. [#3002](https://github.com/iii-hq/workers/pull/3002) fix(tmux): keep an account's folder while Claude Code uses it · has a conflict, skip it for now
+3. [#3423](https://github.com/iii-hq/workers/pull/3423) fix(ide): an open picture shows its new version
+4. [#3135](https://github.com/iii-hq/workers/pull/3135) fix(ide): every way to revert a turn asks first
+5. [#2831](https://github.com/iii-hq/workers/pull/2831) feat(github): mark the functions that only read
+6. [#2935](https://github.com/iii-hq/workers/pull/2935) fix(ide): a big deletion no longer hides the files a call writes after it
+7. [#3422](https://github.com/iii-hq/workers/pull/3422) feat(ide): a file can be downloaded
+8. [#2913](https://github.com/iii-hq/workers/pull/2913) fix(ide): replayed output does not answer terminal queries a second time
+9. [#2758](https://github.com/iii-hq/workers/pull/2758) feat(github): let an approval policy tell pull requests apart by repository
+10. [#2700](https://github.com/iii-hq/workers/pull/2700) feat(github): typed github::gist::* functions for gists, their revisions and comments
+11. [#3002](https://github.com/iii-hq/workers/pull/3002) fix(tmux): keep an account's folder while Claude Code uses it · has a conflict, skip it for now
 
 ### Browser, computer, voice
 
@@ -866,31 +869,32 @@ Made from GitHub and git on 28 December 2026, 22:08 (Swiss time). How to use it:
 
 ### Everything else
 
-1. [#2999](https://github.com/iii-hq/workers/pull/2999) perf(kanban): the agent tree hears that something happened, not all of it
-2. [#2981](https://github.com/iii-hq/workers/pull/2981) fix(claude-code): each block of a sub-agent's reply is stored once
-3. [#3345](https://github.com/iii-hq/workers/pull/3345) feat(tailscale): a worker without a default port publishes only on a port that is named
-4. [#2867](https://github.com/iii-hq/workers/pull/2867) fix(iii-directory): a kit update no longer saves one conflict's text for the next one
-5. [#3324](https://github.com/iii-hq/workers/pull/3324) fix(harness,cron): timers are not late by the time the computer slept
-6. [#3290](https://github.com/iii-hq/workers/pull/3290) feat(cron): a setting lets saved schedules start agents only
-7. [#3110](https://github.com/iii-hq/workers/pull/3110) test(home): a new function elsewhere no longer breaks Home's tests
-8. [#3225](https://github.com/iii-hq/workers/pull/3225) fix(state): a claim answers once it is saved
-9. [#2965](https://github.com/iii-hq/workers/pull/2965) build: the worker pages type check with TypeScript 7
-10. [#3081](https://github.com/iii-hq/workers/pull/3081) ci: warn about files and exports a pull request leaves unused
-11. [#3075](https://github.com/iii-hq/workers/pull/3075) ci: open pull requests get a label with their size
-12. [#3037](https://github.com/iii-hq/workers/pull/3037) feat(cron): a saved schedule can run once, at a time written in plain words
-13. [#3221](https://github.com/iii-hq/workers/pull/3221) feat(mcp-client): sign in to an MCP server from the call that failed for it
-14. [#3155](https://github.com/iii-hq/workers/pull/3155) feat(whatsapp,slack,email): say which functions need a person
-15. [#2447](https://github.com/iii-hq/workers/pull/2447) fix(release): prepare the exact worker version before building
-16. [#3286](https://github.com/iii-hq/workers/pull/3286) feat: 15 more workers say which functions need a person
-17. [#2757](https://github.com/iii-hq/workers/pull/2757) feat(workflow,harness): a node can run in another harness
-18. [#2590](https://github.com/iii-hq/workers/pull/2590) fix(iii-directory): keep known contracts when a catalog refresh is incomplete
-19. [#2713](https://github.com/iii-hq/workers/pull/2713) feat(mcp-client): import the MCP servers Claude Code and Codex already have
-20. [#3049](https://github.com/iii-hq/workers/pull/3049) feat(secrets): values that one worker may read once
-21. [#3333](https://github.com/iii-hq/workers/pull/3333) feat(onepassword): keep the secrets worker's values in a 1Password vault
-22. [#2760](https://github.com/iii-hq/workers/pull/2760) feat(tailscale): read, validate and save the access policy, with rollback
-23. [#2899](https://github.com/iii-hq/workers/pull/2899) feat(slack): a message, an answer and a reaction say in one line what they do
-24. [#2982](https://github.com/iii-hq/workers/pull/2982) feat(mcp-client): a tool call that needs a person's approval waits for it on the page
-25. [#3346](https://github.com/iii-hq/workers/pull/3346) feat(reader): web::fetch reads PDFs and office files
-26. [#2950](https://github.com/iii-hq/workers/pull/2950) feat(backup): take encrypted Compose snapshots and verify isolated restores
-27. [#3360](https://github.com/iii-hq/workers/pull/3360) feat(oauth): sign in to other services, and give workers a fresh token
+1. [#3427](https://github.com/iii-hq/workers/pull/3427) fix(home): the kanban's six widgets have their row in Home's table
+2. [#2999](https://github.com/iii-hq/workers/pull/2999) perf(kanban): the agent tree hears that something happened, not all of it
+3. [#2981](https://github.com/iii-hq/workers/pull/2981) fix(claude-code): each block of a sub-agent's reply is stored once
+4. [#3345](https://github.com/iii-hq/workers/pull/3345) feat(tailscale): a worker without a default port publishes only on a port that is named
+5. [#2867](https://github.com/iii-hq/workers/pull/2867) fix(iii-directory): a kit update no longer saves one conflict's text for the next one
+6. [#3324](https://github.com/iii-hq/workers/pull/3324) fix(harness,cron): timers are not late by the time the computer slept
+7. [#3290](https://github.com/iii-hq/workers/pull/3290) feat(cron): a setting lets saved schedules start agents only
+8. [#3110](https://github.com/iii-hq/workers/pull/3110) test(home): a new function elsewhere no longer breaks Home's tests
+9. [#3225](https://github.com/iii-hq/workers/pull/3225) fix(state): a claim answers once it is saved
+10. [#2965](https://github.com/iii-hq/workers/pull/2965) build: the worker pages type check with TypeScript 7
+11. [#3081](https://github.com/iii-hq/workers/pull/3081) ci: warn about files and exports a pull request leaves unused
+12. [#3075](https://github.com/iii-hq/workers/pull/3075) ci: open pull requests get a label with their size
+13. [#3037](https://github.com/iii-hq/workers/pull/3037) feat(cron): a saved schedule can run once, at a time written in plain words
+14. [#3221](https://github.com/iii-hq/workers/pull/3221) feat(mcp-client): sign in to an MCP server from the call that failed for it
+15. [#3155](https://github.com/iii-hq/workers/pull/3155) feat(whatsapp,slack,email): say which functions need a person
+16. [#2447](https://github.com/iii-hq/workers/pull/2447) fix(release): prepare the exact worker version before building
+17. [#3286](https://github.com/iii-hq/workers/pull/3286) feat: 15 more workers say which functions need a person
+18. [#2757](https://github.com/iii-hq/workers/pull/2757) feat(workflow,harness): a node can run in another harness
+19. [#2590](https://github.com/iii-hq/workers/pull/2590) fix(iii-directory): keep known contracts when a catalog refresh is incomplete
+20. [#2713](https://github.com/iii-hq/workers/pull/2713) feat(mcp-client): import the MCP servers Claude Code and Codex already have
+21. [#3049](https://github.com/iii-hq/workers/pull/3049) feat(secrets): values that one worker may read once
+22. [#3333](https://github.com/iii-hq/workers/pull/3333) feat(onepassword): keep the secrets worker's values in a 1Password vault
+23. [#2760](https://github.com/iii-hq/workers/pull/2760) feat(tailscale): read, validate and save the access policy, with rollback
+24. [#2899](https://github.com/iii-hq/workers/pull/2899) feat(slack): a message, an answer and a reaction say in one line what they do
+25. [#2982](https://github.com/iii-hq/workers/pull/2982) feat(mcp-client): a tool call that needs a person's approval waits for it on the page
+26. [#3346](https://github.com/iii-hq/workers/pull/3346) feat(reader): web::fetch reads PDFs and office files
+27. [#2950](https://github.com/iii-hq/workers/pull/2950) feat(backup): take encrypted Compose snapshots and verify isolated restores
+28. [#3360](https://github.com/iii-hq/workers/pull/3360) feat(oauth): sign in to other services, and give workers a fresh token
 
