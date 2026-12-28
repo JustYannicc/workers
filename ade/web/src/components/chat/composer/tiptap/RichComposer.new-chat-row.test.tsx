@@ -159,3 +159,17 @@ it('leads the palette to the headline for the folder, to the row for the branch'
   expect(openInHeadline).toHaveBeenCalledOnce()
   expect(document.activeElement?.hasAttribute('data-branch')).toBe(true)
 })
+
+it('hands the focus on when the permissions move into the box', async () => {
+  await show({})
+  const button = row()?.querySelector<HTMLElement>(
+    '[data-new-chat-permissions] button',
+  )
+  await act(async () => button?.focus())
+  expect(document.activeElement).toBe(button)
+  await show({ showSuggestions: false, folderRow: false })
+  await act(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+  expect(
+    document.activeElement?.hasAttribute('data-chat-options-trigger'),
+  ).toBe(true)
+})

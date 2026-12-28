@@ -324,6 +324,20 @@ describe('the folder row', () => {
     expect(row()).toBeNull()
   })
 
+  // Prevents: a new chat's row, and its words, in a side chat with nothing in it.
+  it('is not there in an empty side chat', async () => {
+    side = {
+      since: 0,
+      empty: null,
+      placeholder: 'Ask on the side',
+      locked: { label: 'Astra', model: MODEL },
+    }
+    await open(newChat)
+    expect(row()).toBeNull()
+    expect(host.innerHTML).toContain('Ask on the side')
+    expect(host.innerHTML).not.toContain('Ask anything.')
+  })
+
   it('is not there while a chat still loads', async () => {
     await open({ ...newChat, draft: false, hydrated: false })
     expect(row()).toBeNull()

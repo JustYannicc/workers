@@ -853,6 +853,19 @@
   container-type: inline-size;
 }
 
+/* One machine, no folder and no permissions: nothing to say. */
+.composer-shell
+.composer-context-row:not(
+  :has(
+    [data-new-chat-machine],
+    [data-new-chat-permissions],
+    [data-project-controls] > *,
+    [role="status"]
+  )
+) {
+  display: none;
+}
+
 /* With the machine named, the branch goes to the end too. */
 .composer-context-row:has([data-new-chat-machine]) [data-project-controls],
 .composer-context-row:not(:has([data-new-chat-machine]))
