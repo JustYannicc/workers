@@ -439,7 +439,8 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     let said = with_days(with_points(words(&spoken(raw))));
     let (text, markers) = without_markers(cleaned);
     let kept = with_days(with_points(words(&spoken(&text))));
-    if ratio > MAX_LENGTH_RATIO
+    if kept.is_empty()
+        || ratio > MAX_LENGTH_RATIO
         || said.len() < FEW_WORDS
         || said.len().max(kept.len()) > MOST_WORDS
         || !share_is_enough(&said, &kept, hints)
@@ -482,7 +483,6 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     if says_the_contrary(&said, &kept, &lost, &new)
         || is_german
             && (german::says_another(&said, &kept, &lost, &new, cleaned)
-                || german::has_what_was_taken_back(&said, &kept, &there, &taken_back)
                 || german::lost_a_denial(&said, &kept, &taken_back))
         || changed_order
         || lost.iter().any(|word| is(word, &[ASKS]))
@@ -502,7 +502,11 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
         signs.any(|(sign, _)| is_within_a_word(*sign, cleaned))
     };
     let explained = |word: &str| {
-        is(word, &[SMALL, FILLERS])
+        let may_go = match is_german {
+            true => german::may_go(word),
+            false => is(word, &[SMALL, FILLERS]),
+        };
+        may_go
             || markers > 0 && is(word, &[ORDER])
             || new.iter().any(|new| alike(new, word))
             || is_named(&kept_names, word)
@@ -512,7 +516,11 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     let misheard = new.iter().filter(|word| hinted.contains(**word)).count();
     let unexplained = |at: &&usize| !in_a_number(&was, **at) && !explained(&said[**at]);
     let left_out = lost_at.iter().filter(unexplained).count();
-    if left_out > misheard + said.len() / WORDS_TO_ONE_LEFT_OUT {
+    let without_a_reason = match is_german {
+        true => 0,
+        false => said.len() / WORDS_TO_ONE_LEFT_OUT,
+    };
+    if left_out > misheard + without_a_reason {
         return false;
     }
 
@@ -520,7 +528,8 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     let explained = |at: usize| {
         let word = kept[at].as_str();
         in_a_number(&is_now, at)
-            || is(word, &[SMALL])
+            || is_german && german::may_come(word)
+            || !is_german && is(word, &[SMALL])
             || hinted.contains(word)
             || word.chars().any(|c| c.is_ascii_digit())
             || is_a_sign(word)
@@ -1534,6 +1543,8 @@ mod tests {
         assert!(!takes(raw, &good.replace("and tell me", "and not tell me")));
         assert!(!takes(raw, &good.replace("src/sync.ts", "src/async.ts")));
         assert!(!takes(raw, &format!("Sure! {good}")));
+        // No words at all.
+        assert!(!takes(raw, "..."));
     }
 
     #[test]
