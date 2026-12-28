@@ -18,9 +18,10 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { MessageSquare, RefreshCw, ShieldCheck, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { parseView } from './kept-view'
 import { ScanRequestForm } from './ScanRequestForm'
 import { buildStatusOptions } from './security-dashboard.js'
 import { SecurityRunDetail } from './SecurityRunDetail'
@@ -170,15 +171,24 @@ function RunListRow({
 export function SecurityScanPage({
   host,
   panelSide = 'left',
+  tabId = '',
+  paneId = '',
   onRequestClose,
   conversationId,
 }: { host: Host } & Partial<PageRenderProps>) {
-  const [filters, setFilters] = useState<RunFilters>({
-    repository: '',
-    status: '',
-  })
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [narrowDetailOpen, setNarrowDetailOpen] = useState(false)
+  const [kept, keep] = usePaneState<unknown>(`security-scan:${paneId || tabId}:view`, null)
+  const [left] = useState(() => parseView(kept))
+  const [filters, setFilters] = useState<RunFilters>(left.filters)
+  const [selectedId, setSelectedId] = useState(left.runId)
+  /** The run a person opened. The page shows the newest one by itself, and that isn't kept. */
+  const [pickedId, setPickedId] = useState(left.runId)
+  const [narrowDetailOpen, setNarrowDetailOpen] = useState(left.detailOpen)
+  /** Still the run it came back to: nobody asked for the focus, which may be in the chat. */
+  const cameBackRef = useRef(left.detailOpen)
+  useEffect(
+    () => keep({ filters, runId: pickedId === selectedId ? pickedId : null, detailOpen: narrowDetailOpen }),
+    [keep, filters, pickedId, selectedId, narrowDetailOpen],
+  )
   const [retryStates, setRetryStates] = useState<RetryStates>({})
   const [suggestionState, setSuggestionState] = useState<SuggestionState | null>(null)
   const [pendingSuggestionRunId, setPendingSuggestionRunId] = useState<string | null>(null)
@@ -278,6 +288,7 @@ export function SecurityScanPage({
     if (!pendingId) return
     if (!runs.some((run) => run.run_id === pendingId)) return
     setSelectedId(pendingId)
+    setPickedId(pendingId)
     setPendingNewRunId(null)
     setPendingSuggestionRunId(null)
     if (narrow) setNarrowDetailOpen(true)
@@ -286,9 +297,10 @@ export function SecurityScanPage({
   useEffect(() => {
     if (loading) return
     if (runs.length === 0) {
-      if (pendingNewRunId || pendingSuggestionRunId) return
+      // A list that failed says nothing about the run.
+      if (listError || pendingNewRunId || pendingSuggestionRunId) return
       const focusTarget = automaticFocusTarget(narrow, narrowDetailOpen, null)
-      if (focusTarget) restoreFocusTargetRef.current = focusTarget
+      if (focusTarget && !cameBackRef.current) restoreFocusTargetRef.current = focusTarget
       setSelectedId(null)
       setNarrowDetailOpen(false)
       return
@@ -296,14 +308,16 @@ export function SecurityScanPage({
     if (!selectedId || !runs.some((run) => run.run_id === selectedId)) {
       const nextRunId = runs[0].run_id
       const focusTarget = automaticFocusTarget(narrow, narrowDetailOpen, nextRunId)
-      if (focusTarget) restoreFocusTargetRef.current = focusTarget
+      if (focusTarget && !cameBackRef.current) restoreFocusTargetRef.current = focusTarget
       setSelectedId(nextRunId)
       setNarrowDetailOpen(false)
     }
-  }, [loading, narrow, narrowDetailOpen, pendingNewRunId, pendingSuggestionRunId, runs, selectedId])
+  }, [listError, loading, narrow, narrowDetailOpen, pendingNewRunId, pendingSuggestionRunId, runs, selectedId])
 
   useEffect(() => {
     if (!narrow) return
+    if (cameBackRef.current && narrowDetailOpen) return
+    cameBackRef.current = false
     const frame = window.requestAnimationFrame(() => {
       if (narrowDetailOpen) {
         detailBackRef.current?.focus()
@@ -325,6 +339,7 @@ export function SecurityScanPage({
 
   const selectRun = (runId: string) => {
     setSelectedId(runId)
+    setPickedId(runId)
     if (narrow) setNarrowDetailOpen(true)
   }
 
