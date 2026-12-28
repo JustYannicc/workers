@@ -78,7 +78,7 @@ import {
   withMissing,
   withMissingPaths,
 } from './missing-files'
-import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceValidate } from './coder'
+import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceHome, workspaceValidate } from './coder'
 import { createTurnCache, loadDiffContents, sameDiffContents } from './diff-load'
 import { type DiffSource, diffSourceFollowsDisk } from './diff-source'
 import { DEFAULT_DIFF_OPTIONS, DiffTab, type DiffOptions, type DiffTabActions, type DiffTabState } from './DiffTab'
@@ -115,7 +115,7 @@ import { parseShellPanelContext, shownFileContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
-import { dirname, isUnder } from './paths'
+import { dirname, expandHome, isUnder } from './paths'
 import { SaveNotice } from './SaveNotice'
 import { useSaveFile } from './save-file'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
@@ -1952,6 +1952,9 @@ export function ShellExplorerPage({
   openChatBesideRef.current = openChatBeside
 
   const appliedContextRef = useRef(0)
+  // Asked for with the first `~/` path, and again with the next one after no
+  // answer.
+  const [home, setHome] = useState<{ askedFor: number; path: string | null } | null>(null)
   useEffect(() => {
     if (!panelContext || panelContext.id === appliedContextRef.current) return
     const context = parseShellPanelContext(panelContext.context)
@@ -1960,7 +1963,16 @@ export function ShellExplorerPage({
     // root necessarily resolves. Leave file events unapplied until the safe
     // open pipeline can accept them.
     if (context.type === 'file') {
-      if (!openContextFile(context.path, context.line, context.endLine, context.column)) return
+      if (context.path.startsWith('~/') && !home?.path && home?.askedFor !== panelContext.id) {
+        let current = true
+        void workspaceHome(host).then((path) => {
+          if (current) setHome({ askedFor: panelContext.id, path })
+        })
+        return () => {
+          current = false
+        }
+      }
+      if (!openContextFile(expandHome(context.path, home?.path), context.line, context.endLine, context.column)) return
       appliedContextRef.current = panelContext.id
       return
     }
@@ -2006,7 +2018,7 @@ export function ShellExplorerPage({
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl, offersTerminal])
+  }, [panelContext, home, host, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl, offersTerminal])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null

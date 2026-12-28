@@ -11,6 +11,7 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { MOBILE_LAYOUT_QUERY } from '@/hooks/use-media-query'
 import type { Message } from '@/types/chat'
 import type { PanelOpenRequest } from '@/types/injectable-ui'
+import { type DownloadOptions, downloadFile, readFileBlob } from './download-file'
 import { loadFileLinkTarget } from './file-link-target'
 import type { FileMentionRef } from './file-mention-token'
 import {
@@ -29,6 +30,31 @@ export const FileNavigationContext = createContext<
   | undefined
 >(undefined)
 export const FileMessageContext = createContext<string | undefined>(undefined)
+
+/** Where a reference points. `relative`: from its message's folder, when the
+    file is in it. */
+export interface FileLinkPlace {
+  path: string
+  relative: string | null
+}
+
+/** What the menu of a file link does besides opening the file. */
+export interface FileLinkActions {
+  /** Throws when the reference names no file, or its folder isn't known. */
+  locate: (ref: FileMentionRef, messageId?: string) => FileLinkPlace
+  /** Hands the path to `take`, which reads the file, once it's sure that the
+      person means it. */
+  withFile: (
+    ref: FileMentionRef,
+    messageId: string | undefined,
+    verb: string,
+    take: (path: string) => Promise<void>,
+  ) => Promise<void>
+}
+
+const FileLinkActionsContext = createContext<FileLinkActions | undefined>(
+  undefined,
+)
 
 export interface FileDirectory {
   path: string | null
@@ -68,6 +94,12 @@ export function messageFileDirectories(
   return result
 }
 
+/** A path that needs no folder. What `~/` stands for, only the IDE's worker
+    knows: it may run on another machine than this console. */
+function standsAlone({ path, fromCall }: FileMentionRef): boolean {
+  return path.startsWith('/') || (path.startsWith('~/') && !fromCall)
+}
+
 /** Validate a local path and its coordinates without bypassing worker-side authorization. */
 export function resolveChatFile(
   ref: FileMentionRef,
@@ -98,7 +130,7 @@ export function resolveChatFile(
   ) {
     throw new Error('The file reference has an invalid line range or column.')
   }
-  if (ref.path.startsWith('/')) return ref.path
+  if (standsAlone(ref)) return ref.path
   if (!workingDir?.startsWith('/')) {
     throw new Error(
       'The original folder for this reference is unavailable. Use an absolute file path or select the correct conversation folder and try again.',
@@ -107,6 +139,14 @@ export function resolveChatFile(
   // Do not collapse .. client-side: symlink traversal belongs to the worker,
   // which canonicalizes and enforces its existing filesystem permissions.
   return `${workingDir.replace(/\/+$/, '')}/${ref.path}`
+}
+
+function relativePath(path: string, folder: string | null): string | null {
+  const root = folder?.replace(/\/+$/, '')
+  if (!root || !path.startsWith(`${root}/`)) return null
+  const rest = path.slice(root.length + 1).replace(/^(?:\.\/)+/, '')
+  // `..` can lead out of the folder, or through a link anywhere.
+  return rest.split('/').includes('..') ? null : rest
 }
 
 /** On a phone the panel already fills the screen, a swipe from the chat. */
@@ -177,6 +217,13 @@ export function ChatFileNavigation({
     () => messageFileDirectories(messages ?? [], workingDir, historyComplete),
     [messages, workingDir, historyComplete],
   )
+  const directoryOf = useCallback(
+    (messageId?: string): FileDirectory =>
+      messageId && messages
+        ? (directories.get(messageId) ?? { path: null, recorded: true })
+        : { path: workingDir, recorded: messages === undefined },
+    [directories, messages, workingDir],
+  )
   const open = useCallback(
     async (ref: FileMentionRef, messageId?: string) => {
       const sequence = ++requestSeq.current
@@ -190,12 +237,9 @@ export function ChatFileNavigation({
           'The IDE is not available. Enable or reconnect its worker, then click this reference again.',
         )
       }
-      const directory =
-        messageId && messages
-          ? (directories.get(messageId) ?? { path: null, recorded: true })
-          : { path: workingDir, recorded: messages === undefined }
+      const directory = directoryOf(messageId)
       const path = resolveChatFile(ref, directory.path)
-      if (!ref.path.startsWith('/') && !directory.recorded) {
+      if (!standsAlone(ref) && !directory.recorded) {
         const accepted = await confirm({
           title: 'Confirm the folder for this reference',
           description: `This message has no recorded working folder. Open ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
@@ -216,11 +260,43 @@ export function ChatFileNavigation({
       }
       openChatFile(ref, directory.path, { chatId, workingDir, opener })
     },
-    [chatId, workingDir, enabled, directories, messages, confirm],
+    [chatId, workingDir, enabled, directoryOf, confirm],
   )
+  const actions = useMemo<FileLinkActions>(() => {
+    const locate: FileLinkActions['locate'] = (ref, messageId) => {
+      const directory = directoryOf(messageId)
+      const path = resolveChatFile(ref, directory.path)
+      return { path, relative: relativePath(path, directory.path) }
+    }
+    return {
+      locate,
+      withFile: async (ref, messageId, verb, take) => {
+        if (!enabled)
+          throw new Error('File navigation is disabled for this conversation.')
+        // Its worker reads the bytes, with the same permissions as for opening.
+        if (!getExtPage('ide')) {
+          throw new Error(
+            'The IDE is not available. Enable or reconnect its worker, then try again.',
+          )
+        }
+        const { path } = locate(ref, messageId)
+        if (!standsAlone(ref) && !directoryOf(messageId).recorded) {
+          const accepted = await confirm({
+            title: 'Confirm the folder for this reference',
+            description: `This message has no recorded working folder. ${verb} ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
+            confirmLabel: `${verb} file`,
+          })
+          if (!accepted) return
+        }
+        await take(path)
+      },
+    }
+  }, [enabled, directoryOf, confirm])
   return (
     <FileNavigationContext.Provider value={open}>
-      {children}
+      <FileLinkActionsContext.Provider value={actions}>
+        {children}
+      </FileLinkActionsContext.Provider>
       {dialog}
     </FileNavigationContext.Provider>
   )
@@ -231,4 +307,34 @@ export function useOpenMessageFile() {
   const open = useContext(FileNavigationContext)
   const messageId = useContext(FileMessageContext)
   return open ? (ref: FileMentionRef) => open(ref, messageId) : undefined
+}
+
+/** The menu's actions, for the message the link is in. */
+export function useFileLinkActions() {
+  const actions = useContext(FileLinkActionsContext)
+  const messageId = useContext(FileMessageContext)
+  return useMemo(
+    () =>
+      actions && {
+        locate: (ref: FileMentionRef) => actions.locate(ref, messageId),
+        /** Saves the file on the computer the browser runs on. */
+        download: (ref: FileMentionRef, options?: DownloadOptions) =>
+          actions.withFile(ref, messageId, 'Download', (path) =>
+            downloadFile(path, options),
+          ),
+        /** The picture's bytes; null when the person said no, or left. */
+        picture: async (
+          ref: FileMentionRef,
+          type: string,
+          options?: DownloadOptions,
+        ) => {
+          let picture: Blob | null = null
+          await actions.withFile(ref, messageId, 'Open', async (path) => {
+            picture = await readFileBlob(path, type, options)
+          })
+          return picture as Blob | null
+        },
+      },
+    [actions, messageId],
+  )
 }

@@ -293,6 +293,9 @@
   invisible, the others pale.
 - **An open picture shows its new version** when an agent or a command writes it
   again. It stayed the old one until the tab was closed and opened.
+- **A path that begins with `~/` opens.** A file link from a chat opens in the
+  home folder. `shell::workspace::roots`, which the console calls, says where
+  that is (`home`).
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
