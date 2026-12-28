@@ -2,10 +2,13 @@ pub mod exec;
 pub mod exec_bg;
 pub mod kill;
 pub mod list;
+pub mod project_file;
+mod project_folder;
 pub mod scm;
 pub mod status;
 pub mod types;
 pub mod workspace;
+pub mod workspace_icon;
 
 pub mod fs_chmod;
 pub mod fs_dispatch;

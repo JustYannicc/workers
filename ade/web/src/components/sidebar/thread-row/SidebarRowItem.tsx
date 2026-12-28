@@ -10,6 +10,7 @@
 import { Bot, Monitor } from '@iii-workers/icons'
 import { Fragment, type ReactNode } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   Tooltip,
   TooltipContent,
@@ -101,7 +102,11 @@ function SidebarRowItem({
         </span>
       )
     case 'projectIcon':
-      return <ProjectDot color={row.project?.color} />
+      return row.project ? (
+        <ProjectIcon project={row.project} />
+      ) : (
+        <ProjectDot color={undefined} />
+      )
     case 'projectName':
       return (
         <span
