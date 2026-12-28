@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef } from 'react'
 import { useFunctionCallRenderers, useTraceSource } from '../host'
 import { spanRawRedactor } from '../lib/functionCallFromSpan'
+import { onScreen } from '../lib/onScreen'
 import { selfTimeMs } from '../lib/selfTime'
 import { formatSpanLabel } from '../lib/spanLabel'
 import { getWorkerColor } from '../lib/traceColors'
@@ -117,7 +118,7 @@ export function SpanPanel({
       const tryFocus = () => {
         const active = document.activeElement
         if (active && active !== document.body) return
-        const target = document.querySelector<HTMLElement>(
+        const target = onScreen(
           `button[data-trace-span-id="${sel}"], [data-waterfall-span-id="${sel}"]`,
         )
         if (target) target.focus()

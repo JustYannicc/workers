@@ -339,7 +339,14 @@ function DownloadButton({
 }) {
   const [state, setState] = useState<DownloadState>({ phase: 'idle' })
   const resetTimer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(resetTimer.current), [])
+  useEffect(
+    () => () => {
+      window.clearTimeout(resetTimer.current)
+      // Without its timer the failure would stay, and no button with it.
+      setState((now) => (now.phase === 'failed' ? { phase: 'idle' } : now))
+    },
+    [],
+  )
 
   const fail = (reason: string) => {
     setState({ phase: 'failed', reason })

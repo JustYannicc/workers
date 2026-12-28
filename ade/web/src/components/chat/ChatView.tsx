@@ -35,6 +35,7 @@ import { PageHeader } from '@/components/ui/PageChrome'
 import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
@@ -1364,16 +1365,25 @@ export function ChatView({
   // harness drains them into the transcript. Each draft carries the predicted
   // entry id of its eventual transcript row.
   const [queuedDrafts, setQueuedDrafts] = useState<UserMessage[]>([])
+  const awayRef = useRef(false)
   // Queue rows read `delivering…` instead of `queued` while this is set —
   // see the drain-window block below `queuedStrip` for who sets/clears it.
   const [drainingQueue, setDrainingQueue] = useState(false)
 
   // Drafts belong to one conversation; never leak across switches. The
   // drain flag rides along — it describes the previous conversation's turn.
+  // As the chat is left, not as it is shown: coming back to it after the turn
+  // ended, the flush below would find them first and show them as sent.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on id change only
   useEffect(() => {
-    setQueuedDrafts([])
-    setDrainingQueue(false)
+    awayRef.current = false
+    return () => {
+      awayRef.current = true
+      setQueuedDrafts([])
+      setDrainingQueue(false)
+      // The message box gives an edited one back as it goes.
+      setBrowsedQueuedId(null)
+    }
   }, [conversation.id])
 
   // Pop a draft into the chat the moment its drained row (same predicted
@@ -1436,6 +1446,16 @@ export function ChatView({
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
   }, [conversation.id])
+  // The message box doesn't wait out of sight with the chat: it starts over
+  // with the draft as it is by then. Its editor ends with its effects and would
+  // come back with the text it first had, and a send that waited in it would
+  // go out by itself. As the chat is left, so that the old box is gone before
+  // an effect of it runs again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per leaving
+  useEffect(
+    () => () => setComposerGeneration((generation) => generation + 1),
+    [conversation.id],
+  )
   // Answers waiting until the chat can send (`Composer`). One that still
   // waits when the chat closes stays in its draft.
   const heldSendsRef = useRef<string[]>([])
@@ -3105,10 +3125,12 @@ export function ChatView({
         )
       })
       .finally(() => {
-        hydratingRef.current.delete(conversationId)
+        if (!cancelled) hydratingRef.current.delete(conversationId)
       })
     return () => {
       cancelled = true
+      // Nobody takes these any more: the next visit fetches them again.
+      hydratingRef.current.delete(conversationId)
     }
   }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
 
@@ -3878,7 +3900,8 @@ export function ChatView({
         // Also a Stop pressed while this send was prepared.
         if (stopped()) return
         goesOut()
-        setQueuedDrafts((drafts) => [...drafts, userMsg])
+        // Nor for a chat left meanwhile, which has dropped its own (above).
+        if (!awayRef.current) setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
           const queued = backend.queueMessage(
@@ -6055,6 +6078,8 @@ export function ChatView({
   const section = (
     <section
       ref={viewRef}
+      // Leaving gives up a model switch halfway through its check.
+      {...(modelSwitch.pending ? UNMOUNT_WHEN_LEFT : null)}
       data-chat-session-id={conversation.id}
       data-chat-session-hydrated={conversation.hydrated}
       data-phone-chrome={phoneViewport ? '' : undefined}

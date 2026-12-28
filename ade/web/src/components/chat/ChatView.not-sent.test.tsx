@@ -4,7 +4,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { KeptWorkspace } from '@/components/workspace/kept-workspaces'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import { type Cite, citeAttachment, citeOf } from '@/lib/cites/cite'
 import { parseCiteBlock } from '@/lib/cites/message'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
@@ -18,6 +20,8 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
+  /** What a send waits for before it goes, when set. */
+  preparing: null as Promise<void> | null,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
@@ -26,6 +30,18 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => mocks.ctx,
 }))
+vi.mock('@/lib/attachments', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/attachments')>()
+  return {
+    ...real,
+    expandAttachments: async (
+      ...given: Parameters<typeof real.expandAttachments>
+    ) => {
+      await mocks.preparing
+      return real.expandAttachments(...given)
+    },
+  }
+})
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ChatAside: () => null,
@@ -74,8 +90,13 @@ beforeEach(() => {
       error: null,
     },
     getDraftText: () => draft.text,
-    setDraftText: (_id: string, text: string) => {
+    setDraftText: (_id: string, text: string, places?: DraftPlaces) => {
       draft.text = text
+      if (places)
+        draft.attachments = draft.attachments?.map((file) => ({
+          ...file,
+          offset: places.get(file.id),
+        }))
     },
     getDraftAttachments: () => draft.attachments,
     saveDraftNow: async () => true,
@@ -124,26 +145,29 @@ async function open(
   conversation: Conversation,
   backend: Partial<ChatBackend>,
   onUsed?: () => void,
+  shown = true,
 ) {
   const noop = vi.fn()
   commands = []
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          conversation={conversation}
-          backend={{ id: 'mock', ...backend } as unknown as ChatBackend}
-          modelOptions={[{ id: MODEL, label: 'Astra' }]}
-          catalogLoading={false}
-          commands={{ register } as PageCommandsApi}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={(_id, message) => said.push(message)}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-          onUsed={onUsed}
-        />
+        <KeptWorkspace shown={shown}>
+          <ChatView
+            conversation={conversation}
+            backend={{ id: 'mock', ...backend } as unknown as ChatBackend}
+            modelOptions={[{ id: MODEL, label: 'Astra' }]}
+            catalogLoading={false}
+            commands={{ register } as PageCommandsApi}
+            onUpdateModel={noop}
+            onUpdateThinkingLevel={noop}
+            onUpdateWorkingDir={noop}
+            onAppendMessage={(_id, message) => said.push(message)}
+            onPatchMessage={noop}
+            onCompactConversation={noop}
+            onUsed={onUsed}
+          />
+        </KeptWorkspace>
       </TooltipProvider>,
     ),
   )
@@ -702,4 +726,81 @@ it('a message that comes back does not take the caret from somebody writing else
   expect(editor().textContent).toContain('And the plums')
   expect(document.activeElement).toBe(elsewhere)
   elsewhere.remove()
+})
+
+it('coming back after the turn does not show a queued message as sent', async () => {
+  const backend = { queueMessage: vi.fn(async () => {}) }
+  draft.text = 'And the plums'
+  await open(working, backend)
+  await send()
+  expect(backend.queueMessage).toHaveBeenCalledOnce()
+  await open(working, backend, undefined, false)
+  // Meanwhile the turn ends, and the message was taken out of the queue.
+  await open(chat, backend)
+  expect(asks()).toEqual([])
+})
+
+it('nor one that was still being prepared as the chat was left', async () => {
+  let ready = () => {}
+  mocks.preparing = new Promise((resolve) => {
+    ready = resolve
+  })
+  // Only a real one prepares files.
+  const backend = { id: 'real', queueMessage: vi.fn(async () => {}) } as const
+  await open(working, backend)
+  await write('And the plums', 'plan.txt')
+  await send()
+  expect(backend.queueMessage).not.toHaveBeenCalled()
+  await open(working, backend, undefined, false)
+  await act(async () => ready())
+  await settle()
+  mocks.preparing = null
+  // It goes all the same; the chat only learns of it from the harness.
+  expect(backend.queueMessage).toHaveBeenCalledOnce()
+  await open(chat, backend)
+  expect(asks()).toEqual([])
+})
+
+it('coming back to a chat finds what was typed last, sent by nobody', async () => {
+  draft.text = 'The first draft'
+  const backend = { queueMessage: vi.fn(async () => {}) }
+  await open(chat, backend)
+  await write(' and the plums', 'plan.txt')
+  const typed = editor().textContent
+  const saved = draft.text
+  for (const _ of ['once', 'again']) {
+    await open(chat, backend, undefined, false)
+    await open(chat, backend)
+    expect(editor().textContent).toBe(typed)
+    expect(files()).toEqual(['plan.txt'])
+    expect(draft.text).toBe(saved)
+  }
+  // It is the live box that is on screen, not a picture of the old one.
+  await write(' and a pear')
+  expect(draft.text).toContain('and a pear')
+  expect(asks()).toEqual([])
+  expect(backend.queueMessage).not.toHaveBeenCalled()
+})
+
+it('coming back to a chat finds a draft that was changed or sent elsewhere', async () => {
+  draft.text = 'Written here'
+  await open(chat, {})
+  await open(chat, {}, undefined, false)
+  draft.text = 'Written on the phone'
+  await open(chat, {})
+  expect(editor().textContent).toBe('Written on the phone')
+  await open(chat, {}, undefined, false)
+  draft.text = undefined
+  await open(chat, {})
+  expect(editor().textContent).toBe('')
+})
+
+it('coming back to an empty box leaves a draft from elsewhere alone', async () => {
+  await open(chat, {})
+  await open(chat, {}, undefined, false)
+  draft.text = 'Written on the phone'
+  await open(chat, {})
+  await act(async () => editor().focus())
+  await settle()
+  expect(draft.text).toBe('Written on the phone')
 })

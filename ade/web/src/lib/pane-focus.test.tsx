@@ -7,6 +7,7 @@ import { TabStrip } from '@/components/workspace/TabStrip'
 import {
   clearPaneFocusRequest,
   focusPane,
+  paneRoot,
   requestPaneFocus,
   takePaneFocusRequest,
   usePaneFocus,
@@ -37,6 +38,14 @@ function pane(id: string) {
   document.body.append(el)
   return el
 }
+
+it('finds the copy of a panel that is on screen, never one that waits', () => {
+  const waiting = pane('shared')
+  waiting.style.setProperty('display', 'none', 'important')
+  expect(paneRoot('shared')).toBeNull()
+  const onScreen = pane('shared')
+  expect(paneRoot('shared')).toBe(onScreen)
+})
 
 function mount(parent: HTMLElement) {
   const target = document.createElement('section')

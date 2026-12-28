@@ -158,6 +158,9 @@ export function useComposerQuestions(
   }, [offered, sessionId, known])
 
   const [reseeds, setReseeds] = useState(0)
+  // The answer box ends as its chat goes out of sight. On return a new one is
+  // drawn, with what was typed.
+  useEffect(() => () => setReseeds((count) => count + 1), [])
   // Counted, not named: switched there and back is another box, too.
   const [drawnIn, setDrawnIn] = useState(composer)
   if (drawnIn !== composer) {

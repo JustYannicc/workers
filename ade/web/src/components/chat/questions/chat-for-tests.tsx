@@ -8,6 +8,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { KeptWorkspace } from '@/components/workspace/kept-workspaces'
 import type { ChatBackend } from '@/lib/backend'
 import type { AskAnswer, AskEntry } from '@/lib/backend/ask-questions'
 import type { Attachment, Conversation } from '@/types/chat'
@@ -204,25 +205,30 @@ export const until = async (holds: () => void) => {
   await act(async () => vi.waitFor(holds, { timeout: 10_000 }))
   await settled()
 }
-export const show = async (conversation = chat, views = ['a']) => {
+export const show = async (
+  conversation = chat,
+  views = ['a'],
+  shown = true,
+) => {
   const testBackend = { ...backend, ...extras }
   await act(async () =>
     root.render(
       <TooltipProvider>
         {views.map((view) => (
-          <ChatView
-            key={view}
-            conversation={conversation}
-            backend={testBackend}
-            modelOptions={[]}
-            catalogLoading={false}
-            onUpdateModel={noop}
-            onUpdateThinkingLevel={noop}
-            onUpdateWorkingDir={noop}
-            onAppendMessage={appended}
-            onPatchMessage={noop}
-            onCompactConversation={noop}
-          />
+          <KeptWorkspace key={view} shown={shown}>
+            <ChatView
+              conversation={conversation}
+              backend={testBackend}
+              modelOptions={[]}
+              catalogLoading={false}
+              onUpdateModel={noop}
+              onUpdateThinkingLevel={noop}
+              onUpdateWorkingDir={noop}
+              onAppendMessage={appended}
+              onPatchMessage={noop}
+              onCompactConversation={noop}
+            />
+          </KeptWorkspace>
         ))}
       </TooltipProvider>,
     ),

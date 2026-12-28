@@ -14,9 +14,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/PageChrome'
 import { PageSidebar } from '@/components/ui/PageSidebar'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import type { LiveAnnouncement } from '@/hooks/use-live-announcer'
 import { getDefaultBackend } from '@/lib/backend'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
@@ -263,8 +264,11 @@ function WorkersPage({
     [],
   )
 
+  /** What the palette asked for, until the list has it. */
+  const [pending, setPending] = useState<string | null>(null)
   const select = useCallback(
     (name: string) => {
+      setPending(null)
       setSelection(name)
       setDrilled(true)
     },
@@ -440,9 +444,18 @@ function WorkersPage({
 
   // The palette opens this screen on the worker it picked: select it when it
   // is here, otherwise filter the list by what was asked for.
-  const [pending, setPending] = useState(takePendingWorkerSearch)
+  const dataRef = useRef(data)
+  dataRef.current = data
+  /** What was read before it was asked for: the worker may be newer. */
+  const readBefore = useRef(data)
   useEffect(() => {
-    if (!pending || !data) return
+    const asked = takePendingWorkerSearch()
+    if (!asked) return
+    readBefore.current = dataRef.current
+    setPending(asked)
+  }, [])
+  useEffect(() => {
+    if (!pending || !data || data === readBefore.current) return
     setPending(null)
     if (
       data.workers.some((w) => w.name === pending) ||
@@ -481,6 +494,7 @@ function WorkersPage({
           title: 'Filter workers',
           keywords: ['search', 'find'],
           run: () => {
+            setPending(null)
             setDrilled(false)
             window.requestAnimationFrame(() => filterRef.current?.focus())
           },
@@ -550,7 +564,10 @@ function WorkersPage({
         composed={!!data?.composed}
         groups={groups}
         query={query}
-        onQueryChange={setQuery}
+        onQueryChange={(next) => {
+          setPending(null)
+          setQuery(next)
+        }}
         selection={selection}
         onSelect={select}
         project={{
@@ -571,7 +588,12 @@ function WorkersPage({
   )
 
   return (
-    <PageShell className={cn('wk-shell', SURFACE)} aria-label="workers">
+    <PageShell
+      className={cn('wk-shell', SURFACE)}
+      aria-label="workers"
+      // Leaving ends the wait for a running operation, not the operation.
+      {...(busy ? UNMOUNT_WHEN_LEFT : null)}
+    >
       <PageHeader
         className="wk-header"
         icon={<Layers />}
@@ -613,7 +635,10 @@ function WorkersPage({
                 <Button
                   variant="ghost"
                   className="wk-back wk-press"
-                  onClick={() => setDrilled(false)}
+                  onClick={() => {
+                    setPending(null)
+                    setDrilled(false)
+                  }}
                 >
                   <ChevronLeft data-icon="inline-start" />
                   Workers

@@ -29,6 +29,7 @@ export function setPaneDirty(
   paneId: string,
   reason: string | false,
 ): void {
+  withdrawn.delete(paneId)
   if (reason === false) {
     if (!entries.delete(paneId)) return
   } else {
@@ -37,6 +38,48 @@ export function setPaneDirty(
     entries.set(paneId, { tabId, paneId, reason })
   }
   emit()
+}
+
+const outOfSight = new Set<string>()
+/** Taken back by a page out of sight, which still has the work in it. */
+const withdrawn = new Set<string>()
+
+/** The tabs mounted behind the one on screen. */
+export function setTabsOutOfSight(tabIds: readonly string[]): void {
+  outOfSight.clear()
+  for (const id of tabIds) outOfSight.add(id)
+}
+
+/**
+ * What a page says about its own work. Not heard while its tab is out of
+ * sight: a page takes its reason back when its effects are cleaned up, and
+ * there that means hidden, with the unsaved work still in it.
+ */
+export function reportPaneDirty(
+  tabId: string,
+  paneId: string,
+  reason: string | false,
+): void {
+  const entry = entries.get(paneId)
+  if (outOfSight.has(tabId)) {
+    if (reason === false && entry) withdrawn.add(paneId)
+    return
+  }
+  // A chat's own panel can also wait in another tab, with unsaved work of its
+  // own. This one has none, which says nothing about that.
+  const otherHasIt =
+    entry && entry.tabId !== tabId && outOfSight.has(entry.tabId)
+  if (reason === false && otherHasIt) return
+  setPaneDirty(tabId, paneId, reason)
+}
+
+/** What a tab's pages took back out of sight is gone: they came back without it, or were unmounted. */
+export function dropWithdrawnDirty(tabId: string): void {
+  for (const k of [...withdrawn]) {
+    const entry = entries.get(k)
+    if (!entry) withdrawn.delete(k)
+    else if (entry.tabId === tabId) setPaneDirty(tabId, entry.paneId, false)
+  }
 }
 
 type PaneIds = ReadonlySet<string>
@@ -122,5 +165,7 @@ export function usePaneDirty(
 /** Test seam. */
 export function resetDirtyRegistry(): void {
   entries.clear()
+  outOfSight.clear()
+  withdrawn.clear()
   emit()
 }

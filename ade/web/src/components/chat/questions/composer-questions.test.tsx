@@ -207,3 +207,18 @@ describe('a question in the composer', () => {
     expect(document.activeElement).toBe(field())
   })
 })
+
+it('coming back to the chat finds the answer half typed, and the message behind it', async () => {
+  state.draft = 'a message set aside'
+  await show()
+  await arrives(ask({ questions: [place] }))
+  await type('a half typed answer')
+  await show(undefined, ['a'], false)
+  await show()
+  expect(field().textContent).toBe('a half typed answer')
+  expect(state.draft).toBe('a message set aside')
+  expect(answer).not.toHaveBeenCalled()
+  await type('the whole answer')
+  await enter()
+  expect(sent()).toEqual([[{ header: 'Place', other: 'the whole answer' }]])
+})

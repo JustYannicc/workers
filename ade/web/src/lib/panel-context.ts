@@ -130,6 +130,19 @@ export function useFreshContext(
   useEffect(() => {
     if (paneId && fresh) deliveredToPane.set(paneId, id)
   }, [paneId, fresh, id])
+  // Out of sight with its workspace the page starts over, and this stays: the
+  // pane had these too.
+  useEffect(
+    () => () => {
+      const had = deliveredToPane.get(paneId) ?? 0
+      setSeen((now) =>
+        source !== null && now.source === source && had > now.upTo
+          ? { source, upTo: had }
+          : now,
+      )
+    },
+    [paneId, source],
+  )
   return fresh ? event : undefined
 }
 

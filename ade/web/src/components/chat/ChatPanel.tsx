@@ -13,6 +13,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
@@ -292,7 +293,20 @@ export function ChatPanel({
   /** The active chat a waiting pane last had no part in. */
   const givenIdRef = useRef<string | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => (ownKey ? mountChatPane(ownKey) : undefined), [ownKey])
+  // Also when a workspace kept behind another comes back to the screen.
+  useEffect(() => {
+    if (!ownKey) return
+    const asked = pendingShownChat()
+    if (asked) {
+      ownIdRef.current = asked
+      setOwnId(asked)
+      setNarrowView('chat')
+    }
+    handedBackRef.current = false
+    // What became active out of sight is another pane's doing.
+    givenIdRef.current = null
+    return mountChatPane(ownKey)
+  }, [ownKey])
   useEffect(() => {
     if (ownKey === undefined) return
     const leads = isChatPaneLead(ownKey)
@@ -476,6 +490,7 @@ export function ChatPanel({
   // Header-level actions can create/select a conversation outside this
   // component. On phones, follow that new active id into the chat page.
   const stayOnListRef = useRef(false)
+  const followed = useRef<string | null>(null)
   const displayedIdRef = useRef(displayedId)
   displayedIdRef.current = displayedId
   useEffect(() => {
@@ -483,8 +498,11 @@ export function ChatPanel({
     broughtBackRef.current = null
     const stay = stayOnListRef.current
     stayOnListRef.current = false
-    if (mobileViewport && displayedId && !byItself && !stay)
-      setNarrowView('chat')
+    // Not when the pane only comes back to the screen: it may show the list.
+    const shown = mobileViewport ? displayedId : null
+    const isNew = shown !== null && shown !== followed.current
+    if (isNew && !byItself && !stay) setNarrowView('chat')
+    followed.current = shown
   }, [displayedId, mobileViewport])
 
   const handleDiscardDraft = useCallback(
@@ -773,6 +791,8 @@ export function ChatPanel({
         surfaceRef.current = node
         rootRef(node)
       }}
+      // Leaving ends the wait for a delete, not the delete.
+      {...(checkingRemoval || removalPending ? UNMOUNT_WHEN_LEFT : null)}
       className={cn(
         'chat-surface flex min-h-0 min-w-0 flex-1 flex-col font-inter',
         NEUTRAL_SURFACE,

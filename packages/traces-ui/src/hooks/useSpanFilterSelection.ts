@@ -19,7 +19,7 @@
 // then simply lives in memory for the session. Cross-tab concurrency is
 // last-write-wins, same as saved views.
 
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EMPTY_HIDDEN_IDS, sameHiddenIdSet } from '../api/hidden-functions'
 import { useTraceSource } from '../host'
@@ -36,6 +36,12 @@ import { useStoredSettings } from './useStoredSettings'
 const TRACE_HIDDEN_FUNCTIONS_QUERY_KEY = ['traceHiddenFunctions']
 
 const SAVE_DEBOUNCE_MS = 400
+
+const samePrefs = (a: SpanFilterPrefs, b: SpanFilterPrefs) =>
+  sameHiddenIdSet(a.hiddenGroups, b.hiddenGroups) &&
+  sameHiddenIdSet(a.hiddenWorkers, b.hiddenWorkers) &&
+  sameHiddenIdSet(a.shownGroups, b.shownGroups) &&
+  sameHiddenIdSet(a.shownInternal, b.shownInternal)
 
 export function useSpanFilterSelection(): SpanFilterControls {
   const { settings, data } = useStoredSettings()
@@ -69,21 +75,34 @@ export function useSpanFilterSelection(): SpanFilterControls {
   // Hydrate once from the server value; after that, local toggles win
   // over refetches (last-write-wins is fine for a single-operator tool).
   const hydrated = useRef(false)
+  const client = useQueryClient()
   useEffect(() => {
-    if (hydrated.current || data == null) return
+    if (hydrated.current || data == null || !settings) return
     hydrated.current = true
-    setPrefs(parseSpanFilters(data))
-  }, [data])
+    // `data` is as old as the last render, which a page out of sight skips.
+    const stored = client.getQueryData<typeof data>(settings.queryKey) ?? data
+    const next = parseSpanFilters(stored)
+    // The rows' verdicts hang off the selection's identity (above).
+    setPrefs((prev) => (samePrefs(prev, next) ? prev : next))
+  }, [data, client, settings])
 
+  // Out of sight another pane may change them: they are read again on return,
+  // but never from before a save of our own that is still on its way.
+  const away = useRef(false)
+  const saves = useRef(0)
   const persist = useCallback(
     async (next: SpanFilterPrefs) => {
       // Configuration worker unavailable — keep the selection in-memory.
       if (data == null || !settings) return
+      saves.current += 1
       try {
         settings.update((value) => withSpanFilters(value, next), data)
         await settings.settled()
       } catch {
         // Best-effort persistence; the in-memory selection stays live.
+      } finally {
+        saves.current -= 1
+        if (away.current && saves.current === 0) hydrated.current = false
       }
     },
     [data, settings],
@@ -94,9 +113,27 @@ export function useSpanFilterSelection(): SpanFilterControls {
   const dirty = useRef(false)
   useEffect(() => {
     if (!dirty.current) return
-    const timer = setTimeout(() => void persist(prefs), SAVE_DEBOUNCE_MS)
+    const timer = setTimeout(() => {
+      dirty.current = false
+      void persist(prefs)
+    }, SAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [prefs, persist])
+  // A toggle made just before the page is left is saved then: on return it
+  // could go over a newer one from another pane.
+  const latest = useRef({ prefs, persist })
+  latest.current = { prefs, persist }
+  useEffect(() => {
+    away.current = false
+    return () => {
+      away.current = true
+      if (dirty.current) {
+        dirty.current = false
+        void latest.current.persist(latest.current.prefs)
+      }
+      if (saves.current === 0) hydrated.current = false
+    }
+  }, [])
 
   const toggleGroup = useCallback((key: string) => {
     dirty.current = true

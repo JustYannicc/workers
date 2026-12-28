@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { Activity, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 
-const mocks = vi.hoisted(() => ({ useConversationsCtx: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  useConversationsCtx: vi.fn(),
+  phone: false,
+}))
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
@@ -15,7 +18,7 @@ vi.mock('@/hooks/use-container-narrow', () => ({
 }))
 vi.mock('@/hooks/use-media-query', () => ({
   DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
-  useMediaQuery: () => false,
+  useMediaQuery: () => mocks.phone,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
   ConversationSidebar: (props: {
@@ -50,9 +53,11 @@ import { requestChatShown } from '@/lib/chat-requests'
 import { ChatPanel } from './ChatPanel'
 
 // A fresh element each time, so a re-render reads the mocked context again.
-const panel = () => (
+const panel = (mode: 'visible' | 'hidden' = 'visible') => (
   <TooltipProvider>
-    <ChatPanel density="dock" />
+    <Activity mode={mode}>
+      <ChatPanel density="dock" />
+    </Activity>
   </TooltipProvider>
 )
 
@@ -151,6 +156,32 @@ describe('ChatPanel in a narrow desktop pane', () => {
     expect(shown('example')).toBe(true)
   })
 
+  it('leaves the list for a chat asked for while its workspace was away', async () => {
+    const show = (activeId: string, mode: 'visible' | 'hidden' = 'visible') => {
+      mocks.useConversationsCtx.mockReturnValue(ctx(['a', 'b'], activeId))
+      return act(async () =>
+        root?.render(
+          <TooltipProvider>
+            <Activity mode={mode}>
+              <ChatPanel density="dock" paneKey="tab:pane" />
+            </Activity>
+          </TooltipProvider>,
+        ),
+      )
+    }
+    await show('a')
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[data-chat-conversation-id]')
+        ?.click(),
+    )
+    expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
+    await show('a', 'hidden')
+    requestChatShown('b')
+    await show('b')
+    expect(shown('b')).toBe(true)
+  })
+
   it('stays on the list when the open chat is deleted from it', async () => {
     await onTheList(['older', 'current'], 'current')
     // A deletion clears the active chat, then the next one is picked.
@@ -194,4 +225,16 @@ describe('ChatPanel in a narrow desktop pane', () => {
     expect(await seen(10, { conversationsLoading: true })).toBe('failed')
     expect(await seen(500, { conversationsLoading: false })).toBe('')
   })
+})
+
+it('is still on the list when a phone comes back to its workspace', async () => {
+  mocks.phone = true
+  try {
+    await onTheList(['older', 'current'], 'current')
+    for (const mode of ['hidden', 'visible'] as const)
+      await act(async () => root?.render(panel(mode)))
+    expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
+  } finally {
+    mocks.phone = false
+  }
 })

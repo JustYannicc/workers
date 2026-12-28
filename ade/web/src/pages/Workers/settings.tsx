@@ -499,14 +499,18 @@ function SettingsForm({
     }
     previousNotice.current = notice
   }, [notice, saving])
+  const previewWasVisible = useRef(false)
   useEffect(() => {
-    if (previewVisible) {
+    const isAsked = reviewRequest !== focusedReviewRequest.current
+    // Not when the page only comes back to the screen with it.
+    if (previewVisible && (isAsked || !previewWasVisible.current)) {
       revealSettings(review.current, 'start')
-      if (reviewRequest !== focusedReviewRequest.current) {
+      if (isAsked) {
         review.current?.focus({ preventScroll: true })
         focusedReviewRequest.current = reviewRequest
       }
     }
+    previewWasVisible.current = previewVisible
   }, [previewVisible, reviewRequest])
   const begin = () => {
     focusResult.current = true
@@ -516,6 +520,7 @@ function SettingsForm({
   useEffect(
     () => () => {
       if (copyTimer.current) clearTimeout(copyTimer.current)
+      setCopied(false)
     },
     [],
   )

@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { KeptWorkspace } from '@/components/workspace/kept-workspaces'
 import { EMPTY_UPLOAD } from '@/lib/attachments/store'
 import type { ChatBackend } from '@/lib/backend'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -127,34 +128,37 @@ const OTHER = 'anthropic::other'
 async function show(
   conversation: Conversation,
   backend: Partial<ChatBackend> = {},
+  shown = true,
 ) {
   const noop = vi.fn()
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          key={conversation.id}
-          conversation={conversation}
-          backend={
-            {
-              id: 'real',
-              stream,
-              previewModelSwitch: preview,
-              ...backend,
-            } as unknown as ChatBackend
-          }
-          modelOptions={[
-            { id: MODEL, label: 'Claude' },
-            { id: OTHER, label: 'Other' },
-          ]}
-          catalogLoading={false}
-          onUpdateModel={updateModel}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={(_id, message) => said.push(message)}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-        />
+        <KeptWorkspace shown={shown}>
+          <ChatView
+            key={conversation.id}
+            conversation={conversation}
+            backend={
+              {
+                id: 'real',
+                stream,
+                previewModelSwitch: preview,
+                ...backend,
+              } as unknown as ChatBackend
+            }
+            modelOptions={[
+              { id: MODEL, label: 'Claude' },
+              { id: OTHER, label: 'Other' },
+            ]}
+            catalogLoading={false}
+            onUpdateModel={updateModel}
+            onUpdateThinkingLevel={noop}
+            onUpdateWorkingDir={noop}
+            onAppendMessage={(_id, message) => said.push(message)}
+            onPatchMessage={noop}
+            onCompactConversation={noop}
+          />
+        </KeptWorkspace>
       </TooltipProvider>,
     ),
   )
@@ -410,4 +414,18 @@ it('a second message does not overtake one whose file still goes up', async () =
   expect(turn.mock.invocationCallOrder[0]).toBeLessThan(
     queueMessage.mock.invocationCallOrder[0],
   )
+})
+
+it('an Enter that still waits as the chat is left does not go out on return', async () => {
+  mocks.draft.text = 'And the plums'
+  const checked = await turnEnds()
+  await pressEnter()
+  expect(sent()).toEqual([])
+  await show(done, {}, false)
+  await checked()
+  await show(done)
+  expect(sent()).toEqual([])
+  expect(editor().textContent).toBe('And the plums')
+  await pressEnter()
+  expect(sent()).toEqual(['And the plums'])
 })

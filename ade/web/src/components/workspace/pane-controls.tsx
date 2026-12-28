@@ -232,6 +232,7 @@ export function ResizeHandle({
     () => () => {
       if (pointerIdRef.current === null) return
       pointerIdRef.current = null
+      setActive(false)
       resizeEndRef.current?.()
     },
     [],

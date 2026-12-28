@@ -182,6 +182,9 @@ export function SelectionToolbar({
       document.removeEventListener('selectionchange', actions.selectionChanged)
       actions.dispose()
       actionsRef.current = null
+      // Nobody hears the selection go while the chat is out of sight.
+      setMarked(null)
+      setCopiedText(null)
     }
   }, [rootRef])
 
