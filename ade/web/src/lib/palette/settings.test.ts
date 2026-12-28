@@ -10,7 +10,7 @@ import {
   generalSearchFields,
 } from '@/pages/Configuration/lib/general-settings-index'
 import { settingEntries } from './settings'
-import { filterEntries, parseQuery } from './sources'
+import { filterEntries, type PaletteEntry, parseQuery } from './sources'
 
 beforeEach(() => open.mockReset())
 afterEach(() => vi.restoreAllMocks())
@@ -54,6 +54,23 @@ describe('settings in the palette', () => {
     expect(find('appearance')).toContain('Interface theme')
   })
 
+  it('stay below an action that is found by the same word', () => {
+    const action: PaletteEntry = {
+      id: 'action:tab',
+      kind: 'action',
+      title: 'New workspace',
+      keywords: ['tab'],
+      run: () => {},
+    }
+    const found = filterEntries(
+      [...settingEntries(generalSearchFields(true)), action],
+      'tab',
+      parseQuery('tab', 'all').kinds,
+    ).map((entry) => entry.title)
+    expect(found[0]).toBe('New workspace')
+    expect(found).toContain('Tab limit')
+  })
+
   it('have one id each', () => {
     const ids = settingEntries(
       generalSearchFields(true, {
@@ -61,6 +78,7 @@ describe('settings in the palette', () => {
         descriptions: true,
         claudeAccounts: true,
         skipPermissions: true,
+        nextPrompt: true,
         autocompact: true,
         harnesses: true,
       }),
