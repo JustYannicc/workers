@@ -10,6 +10,8 @@ interface ImportMetaEnv {
    * `wss://engine.example.com/ws`).
    */
   readonly VITE_ENGINE_WS_URL?: string
+  /** `on`: a message says a file's place in its words (`lib/attachments/marks`). */
+  readonly VITE_ADE_ATTACHMENT_MARKS?: string
 }
 
 interface ImportMeta {

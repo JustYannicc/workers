@@ -18,6 +18,7 @@ import type {
   ChecklistState,
   FinishedChecklist,
 } from '@/components/chat/checklist/checklist'
+import { readMarks, sendsMarks, writeMarks } from '@/lib/attachments/marks'
 import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
@@ -241,7 +242,10 @@ export function buildMessageInput(
   // at that point, a picture right behind its reference: the transcript keeps
   // where it was (placement.ts), and the model sees each picture where it is
   // spoken of.
-  const { lead, rest } = placeBlocks(prompt, attachedFiles, attachedImages)
+  const marked = sendsMarks()
+    ? writeMarks(prompt, attachedFiles, attachedImages)
+    : { prompt, files: attachedFiles, rest: attachedImages }
+  const { lead, rest } = placeBlocks(marked.prompt, marked.files, marked.rest)
   const blocks = attachedBlocks.map((text) => ({ type: 'text' as const, text }))
   // Another harness's agent reads a message that starts with `/` as a command
   // of its own, and `/skill:` is none: the skill's text goes first there.
@@ -615,9 +619,15 @@ async function realListQueued(
       b.type === 'text' && typeof b.text === 'string' ? [b.text] : [],
     )
     const cited = texts.map(parseCiteBlock)
+    const files = (row.message.content ?? []).flatMap((b) => {
+      const id = b.type === 'file' ? b.attachment_id : undefined
+      return id ? [{ id, attachmentId: id, name: '', size: 0, type: '' }] : []
+    })
+    // A file's mark is no word of the message. The preview doesn't show files.
+    const words = readMarks(texts.filter((_, i) => !cited[i]).join('\n'), files)
     const { text, attachments } = readCites(
       row.entry_id,
-      texts.filter((_, i) => !cited[i]).join('\n'),
+      words.text,
       cited.filter((cite) => cite !== null),
     )
     return {
