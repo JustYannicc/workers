@@ -604,7 +604,8 @@ export function Configuration({
                           onThemeChange={onThemeChange}
                           onClose={onClose}
                         />
-                        {!hiddenPages.has(page) ? null : chatCaps.loaded ? (
+                        {!hiddenPages.has(page) ? null : chatCaps.loaded ||
+                          getDefaultBackend().id !== 'real' ? (
                           <EditorEmptyState
                             title="Nothing to set here"
                             description="This engine doesn't offer it."
