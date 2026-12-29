@@ -316,8 +316,8 @@ test.describe('transcript window', () => {
     await expectAtTail(page)
   })
 
-  test('the viewport stays covered scrolling both ways', async ({ page }) => {
-    await open(page, 'turns=200')
+  const expectCoveredBothWays = async (page: Page, query: string) => {
+    await open(page, query)
     await page.hover('[data-message-list]')
     const wheel = (delta: number) => async () => {
       for (let step = 0; step < 40; step++) {
@@ -332,6 +332,16 @@ test.describe('transcript window', () => {
     }
     expect(await worstCoverage(page, wheel(-400))).toBeGreaterThan(0.5)
     expect(await worstCoverage(page, wheel(400))).toBeGreaterThan(0.5)
+  }
+
+  test('the viewport stays covered scrolling both ways', async ({ page }) => {
+    await expectCoveredBothWays(page, 'turns=200')
+  })
+
+  test('the viewport stays covered scrolling both ways over low rows', async ({
+    page,
+  }) => {
+    await expectCoveredBothWays(page, 'turns=400&low=1')
   })
 
   test('reaches the first row and stays bounded', async ({ page }) => {

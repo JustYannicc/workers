@@ -11,6 +11,7 @@
  *   ?headbatch=1  start the transcript on a batch, so a page can merge into it
  *   ?uniform=46  one prose row per turn, this many repeats tall (46 is about
  *  800px, well over the estimate) and short every fifth turn
+ *   ?low=1  one short note and one call per turn: no row is much over a line
  *   ?sidebar=300  the real `ConversationSidebar` over this many chats instead
  */
 
@@ -63,6 +64,7 @@ const initialTurns = Number(params.get('turns')) || 100
 const hasMore = params.get('more') === '1'
 const headBatch = params.get('headbatch') === '1'
 const uniform = Number(params.get('uniform')) || 0
+const low = params.get('low') === '1'
 
 const PROSE =
   'The transcript has to keep its reader in place while rows come and go. '
@@ -106,6 +108,18 @@ function turn(index: number): Message[] {
         stopReason: 'end',
         createdAt: 0,
       },
+    ]
+  }
+  if (low) {
+    return [
+      {
+        id: `note-${index}`,
+        role: 'assistant',
+        content: `Step ${index}.`,
+        stopReason: 'function_call',
+        createdAt: 0,
+      },
+      call(`call-${index}`),
     ]
   }
   const batch = (shape * 7) % 5
