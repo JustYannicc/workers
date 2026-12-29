@@ -1,6 +1,5 @@
 ADE third-party notices: the logos, the model picker and the search in the
 console, and source code from other projects
-ADE third-party notices: the logos in the console, and code from T3 Code
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -9,7 +8,7 @@ web/src/lib/logos/t3.ts and web/src/assets/logos/antigravity.png come from
 T3 Code (https://github.com/pingdotgg/t3code, commit
 e97577c6a7620c8b806ddd137900d7012a99a847): OpenAI and Codex, Claude,
 Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
-Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
+Grok, ElevenLabs, OpenRouter, Ollama and (commit 5a09406d4c) GitLab. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 (https://simpleicons.org, CC0 1.0).
@@ -110,6 +109,14 @@ has the notice of its own (`ide --notice`).
 So is how an SVG with colours for both themes is drawn in one of them:
 web/src/lib/project-icon-color-scheme.ts with its tests
 (projectFaviconColorScheme.ts).
+The "Add project" page of the command palette comes from T3 Code too (commit
+5a09406d4c), changed for iii and under the license above; each file says what
+changed. In web/src/components/projects/add-project: AddProjectPage.tsx,
+CommandPaletteAddProject.tsx, CommandPaletteContent.tsx, add-folder-project.ts,
+add-project-groups.tsx, clone-url.ts, filesystem.ts, new-project.ts,
+operations.ts, palette-logic.ts, paths.ts, sources.ts, use-add-project.ts,
+use-add-project-host.ts, use-add-project-views.ts and use-browse-folders.ts. In
+web/src: lib/project-clones.ts and lib/backend/project-clone-status.ts.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
