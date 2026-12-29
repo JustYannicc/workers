@@ -66,8 +66,8 @@ import { ProjectFileNote } from './ProjectFileNote'
 import { ProjectIconGlyph, ProjectIconPreview } from './ProjectIcon'
 import { ProjectIconSection } from './ProjectIconSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
-import { useProjectFile } from './use-project-file'
 import { ProjectWorktreeSection } from './ProjectWorktreeSection'
+import { useProjectFile } from './use-project-file'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
