@@ -98,7 +98,7 @@ test('a break in the connection keeps the page and brings what was missed', asyn
       }),
     ).toHaveCount(1)
     // Somebody else wrote in the chat meanwhile, so it leaves that to the person.
-    await expect(waiting(page)).toContainText('Somebody wrote here since')
+    await expect(waiting(page)).toContainText('happened here since. Send it?')
     await expect(
       page.locator('[data-message-role="user"]', { hasText: 'Half a thought' }),
     ).toHaveCount(0)
