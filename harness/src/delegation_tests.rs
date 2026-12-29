@@ -1458,7 +1458,7 @@ async fn an_end_told_twice_is_charged_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_goes_on_in_a_chat_whose_run_has_ended() {
     let stack = stack().await;
-    let parent = on_a_budget(&stack, Some(10_000), None);
+    let parent = on_a_budget(&stack, Some(1_000), None);
     let child = started(spawn_from(&stack, &parent, task(json!({}))).await);
     let usage = Some(json!({ "input": 400, "output": 50 }));
     end_with(&stack, &child, ReportStatus::Completed, None, usage.clone()).await;
@@ -1485,11 +1485,17 @@ async fn a_person_goes_on_in_a_chat_whose_run_has_ended() {
         ..child
     };
     end_with(&stack, &asked, ReportStatus::Completed, None, usage).await;
-    let data = stack.data.lock().unwrap();
-    let own = &data.state[&("harness_budget".to_string(), "root".to_string())];
-    assert_eq!(own["used_tokens"], 1_000, "the parent's own still pays");
-    assert!(
-        !data.state.contains_key(&ledger),
-        "and the run's stays gone"
-    );
+    {
+        let data = stack.data.lock().unwrap();
+        let own = &data.state[&("harness_budget".to_string(), "root".to_string())];
+        assert_eq!(own["used_tokens"], 1_000, "the parent's own still pays");
+        assert!(
+            !data.state.contains_key(&ledger),
+            "and the run's stays gone"
+        );
+    }
+    // Now that one is used up, which stops the person too.
+    let more = json!({ "session_id": "s-new", "message": "more", "idempotency_key": "k2" });
+    let failure = next(more).await.failure.expect("a failure");
+    assert_eq!(failure.code, "harness.budget_exceeded");
 }

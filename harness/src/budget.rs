@@ -971,21 +971,24 @@ impl ParentBudget {
         Ok(run.into_iter().chain(own).collect())
     }
 
-    /// Why no further turn may start on it: a ledger is used up, or gone.
+    /// Why no further turn may start on it: a ledger is used up, or, when
+    /// none is, one is gone.
     pub async fn refusal(&self, deps: &Deps) -> Result<Option<BudgetRejection>, HarnessError> {
+        let mut gone = None;
         for target in self.targets()? {
             let _guard = deps.locks.guard(&lock_key(target.scope, target.key)).await;
             let Some(state) = load_state(deps, target.scope, target.key).await? else {
-                return Ok(Some(BudgetRejection::Unavailable(format!(
+                gone = Some(BudgetRejection::Unavailable(format!(
                     "the shared budget {} no longer exists",
                     target.key
-                ))));
+                )));
+                continue;
             };
             if let Some(reason) = state.used_up() {
                 return Ok(Some(BudgetRejection::Exceeded(reason)));
             }
         }
-        Ok(None)
+        Ok(gone)
     }
 
     /// Charge the turn `turn_id` that ended, once: a repeat changes nothing.
