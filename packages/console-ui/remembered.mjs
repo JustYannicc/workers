@@ -51,6 +51,8 @@ function createMemory() {
       }
     },
     begin: () => ++reads,
+    /** Whether a read of it came to anything, a refusal too. */
+    knows: (key) => settled.has(key),
     recall(key) {
       // A timer stands still while the computer sleeps; the clock does not.
       if (open === 0 && Date.now() - closedAt >= KEPT_FOR_MS) settled.clear()

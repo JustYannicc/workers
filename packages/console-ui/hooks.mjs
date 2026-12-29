@@ -203,8 +203,8 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
   const current = settled.memory === memory && settled.key === key ? settled : NOT_SETTLED
   /** This browser's copy from before a reload. */
   const [copied, setCopied] = useState(NOT_SETTLED)
-  const copy = copied.memory === memory && copied.key === key ? copied.answer : null
-  const shown = current.answer === undefined ? (earlier ?? copy ?? null) : current.answer
+  const copy = (copied.memory === memory && copied.key === key && copied.answer) || null
+  const shown = current.answer === undefined ? (earlier ?? copy) : current.answer
   const [reading, setReading] = useState(true)
   const [live, setLive] = useState(false)
   const [token, setToken] = useState(0)
@@ -253,22 +253,24 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
   // After a reload the tab's memory is empty: this browser's copy stands in
   // until a read has come to something.
   useEffect(() => {
-    if (!keep || !memory || memory.recall(key)) return
+    if (!keep || !memory || memory.knows(key)) return
     let closed = false
-    const show = (answer) => {
-      if (!closed) setCopied({ memory, key, answer })
-    }
-    const offGone = keep.onGone(() => {
-      show(null)
+    const hide = () => {
       closed = true
-    })
+      setCopied(NOT_SETTLED)
+    }
+    const offGone = keep.onGone(hide)
     keep.read(key).then(
-      (saved) => saved && show({ data: saved.value, at: saved.savedAt }),
+      (saved) => {
+        if (closed || !saved || memory.knows(key)) return
+        setCopied({ memory, key, answer: { data: saved.value, at: saved.savedAt } })
+      },
       () => {},
     )
     return () => {
-      closed = true
       offGone()
+      // Out of sight it doesn't hear that the copy is gone: it is read again.
+      hide()
     }
   }, [keep, memory, key])
 

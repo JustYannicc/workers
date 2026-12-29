@@ -203,6 +203,25 @@ describe('useWorkerLive with keep', () => {
     expect(page.now).toMatchObject({ data: 'three orders', fresh: true })
   })
 
+  it('does not bring the copy back after a refusal, or when it ended out of sight', async () => {
+    const keep = browserCopy({ [key]: 'two orders' })
+    const page = await open(keep)
+    await page.fail({ code: 'forbidden', message: 'not yours' })
+    // As if the deletion were still on its way.
+    keep.values.set(key, 'two orders')
+    await page.turn('hidden')
+    await page.turn('visible')
+    expect(page.now.data).toBeNull()
+
+    const other = browserCopy({ [key]: 'two orders' })
+    const second = await open(other)
+    expect(second.now.data).toBe('two orders')
+    await second.turn('hidden')
+    other.values.clear()
+    await second.turn('visible')
+    expect(second.now.data).toBeNull()
+  })
+
   it('writes and deletes only what is newer than another pane was told', async () => {
     const keep = browserCopy()
     const one = tab()

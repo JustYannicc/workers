@@ -38,11 +38,15 @@ const NOW = 1_800_000_000_000
 /** Hashes on their way: they take real time. */
 const hashing = new Set<Promise<ArrayBuffer>>()
 const { subtle } = globalThis.crypto
+/** Everything that was begun is through. */
+const done = async () => {
+  while (hashing.size > 0) await Promise.all(hashing)
+  await new Promise((resolve) => setImmediate(resolve))
+}
 /** What is in the browser once every write is through. */
 const kept = async (key: string) => {
   await vi.advanceTimersByTimeAsync(1_000)
-  while (hashing.size > 0) await Promise.all(hashing)
-  await new Promise((resolve) => setImmediate(resolve))
+  await done()
   resetPageCopyForTests()
   return (await pageCopyOf('cron/page.js').read(key))?.value
 }
@@ -96,6 +100,8 @@ it('keeps what another tab was told later, whichever of them writes last', async
   // Written here, refused there by a later read, and only then saved here.
   here.write('list', 'two jobs', NOW)
   there.forget('list', NOW + 1)
+  // Before anything was ever saved in this browser.
+  await done()
   expect(await kept('list')).toBeUndefined()
   // A read that began before the refusal ends after it.
   here.write('list', 'two jobs', NOW - 5)

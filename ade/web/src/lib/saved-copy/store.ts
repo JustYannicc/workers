@@ -307,37 +307,45 @@ export function openSavedCopy(
               (record.savedAt === savedAt && record.key === refusedKey(name))),
         )
         if (isOld) return true
-        const isKept =
-          (JSON.stringify(value) ?? '').length <= SAVED_COPY_LIMITS.pageLength
         stores.index.delete(refusedKey(name))
-        if (isKept) stores.values.put(value, pageKey(name))
+        if (
+          (JSON.stringify(value) ?? '').length > SAVED_COPY_LIMITS.pageLength
+        ) {
+          stores.values.delete(pageKey(name))
+          stores.index.delete(pageKey(name))
+          return true
+        }
+        stores.values.put(value, pageKey(name))
         keepNewest(
           stores,
           records.filter(
-            (record) =>
-              record.key.startsWith(PAGE) && record.key !== pageKey(name),
+            ({ key }) => key.startsWith(PAGE) && key !== pageKey(name),
           ),
-          isKept ? { key: pageKey(name), savedAt } : undefined,
+          { key: pageKey(name), savedAt },
         )
-        if (!isKept) {
-          stores.values.delete(pageKey(name))
-          stores.index.delete(pageKey(name))
-        }
         return true
       }),
     deletePage: (name, at) =>
       run('readwrite', false, async (stores) => {
-        if (!(await own(stores))) return true
+        const owner = await answer(stores.values.get(ENGINE_KEY))
+        if (owner && owner !== engine) return true
+        // Nothing is saved yet, but another tab may be about to.
+        if (!owner) await claim(stores)
         const records: IndexRecord[] = await answer(stores.index.getAll())
-        const before = records.find((record) => record.key === pageKey(name))
-        if (before && current(before) && before.savedAt > at) return true
+        const isNewer = (record: IndexRecord) =>
+          current(record) && record.savedAt > at
+        const page = records.find(({ key }) => key === pageKey(name))
+        if (page && isNewer(page)) return true
         stores.values.delete(pageKey(name))
         stores.index.delete(pageKey(name))
-        const marks = records.filter(
-          (record) =>
-            record.key.startsWith(REFUSED) && record.key !== refusedKey(name),
+        const marks = records.filter(({ key }) => key.startsWith(REFUSED))
+        const before = marks.find(({ key }) => key === refusedKey(name))
+        if (before && isNewer(before)) return true
+        keepNewest(
+          stores,
+          marks.filter((mark) => mark !== before),
+          { key: refusedKey(name), savedAt: at },
         )
-        keepNewest(stores, marks, { key: refusedKey(name), savedAt: at })
         return true
       }),
   }
@@ -351,17 +359,16 @@ function current({ key, savedAt }: IndexRecord): boolean {
   return age >= 0 && age <= (isShort ? chatAgeMs : ageMs)
 }
 
-/** Add `added` to `records` of one kind, and drop the oldest over the limit. */
+/** Of `records` of one kind and `added`, the newest up to the limit. */
 function keepNewest(
   stores: Stores,
   records: readonly IndexRecord[],
-  added: IndexRecord | undefined,
+  added: IndexRecord,
 ): void {
-  if (added) stores.index.put(added)
-  const most = SAVED_COPY_LIMITS.pages - (added ? 1 : 0)
-  const others = [...records].sort((a, b) => b.savedAt - a.savedAt)
-  for (const [n, record] of others.entries()) {
-    if (current(record) && n < most) continue
+  stores.index.put(added)
+  const all = [added, ...records].sort((a, b) => b.savedAt - a.savedAt)
+  for (const [n, record] of all.entries()) {
+    if (current(record) && n < SAVED_COPY_LIMITS.pages) continue
     stores.index.delete(record.key)
     stores.values.delete(record.key)
   }

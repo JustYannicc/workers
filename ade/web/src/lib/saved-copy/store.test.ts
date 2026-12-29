@@ -356,6 +356,15 @@ describe('what a page showed', () => {
     expect(JSON.stringify(dump()).split('refused:')).toHaveLength(pages + 1)
     await copy.writePage(`page-${pages}`, 'late', NOW - 501)
     expect(await copy.readPage(`page-${pages}`)).toBeNull()
+
+    // An older refusal that comes later neither takes the place of the newer
+    // one nor pushes another one's out.
+    await copy.deletePage(`page-${pages}`, NOW - 900)
+    await copy.deletePage('old', NOW - 900)
+    await copy.writePage(`page-${pages}`, 'late', NOW - 800)
+    await copy.writePage('page-1', 'late', NOW - 800)
+    expect(await copy.readPage(`page-${pages}`)).toBeNull()
+    expect(await copy.readPage('page-1')).toBeNull()
   })
 
   it('keeps the newest ones, and leaves the chats alone', async () => {
