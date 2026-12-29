@@ -9,6 +9,7 @@
  * attributes. No props for groups, settling, jump hints or several selected.
  */
 import type { ComponentProps, MouseEvent, ReactNode, Ref } from 'react'
+import type { IconProject } from '@/components/projects/ProjectIcon'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { SidebarRowLayout } from '@/lib/sidebar-row-layout'
 import type { SidebarProviderEntry } from './SidebarProviderStack'
@@ -22,6 +23,8 @@ export interface SidebarRowProject {
   readonly color?: ProjectColor
   /** The folder the chat works in; absent when it has none. */
   readonly path?: string
+  /** The chat project it is, for its icon; absent for a plain folder. */
+  readonly chatProject?: IconProject
 }
 
 export interface SidebarThreadRowProps {
@@ -74,6 +77,8 @@ export interface SidebarThreadRowProps {
   touch?: boolean
   tag?: ReactNode
   caret?: ReactNode
+  /** Its status is the sign alone: a sub-agent's row has the least room. */
+  signOnly?: boolean
   /** The list's own attributes and drag handlers, on the row's surface. */
   surfaceProps?: Omit<ComponentProps<'div'>, 'className' | 'style'> & {
     [data: `data-${string}`]: string | number | boolean | undefined

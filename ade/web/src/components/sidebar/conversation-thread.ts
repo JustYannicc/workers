@@ -290,6 +290,7 @@ export function rowProject(
       name: project.name,
       color: project.color,
       path: path ?? undefined,
+      chatProject: project,
     }
   const listed = listedFolder(conversation)
   if (!path || !listed || listed === normalizeProjectPath(defaultFolder))

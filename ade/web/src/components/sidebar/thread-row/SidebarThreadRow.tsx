@@ -17,10 +17,10 @@ import {
   useState,
 } from 'react'
 import { SnoozeWakeLabel } from '@/components/chat/SnoozeMenu'
-import { ProjectDot } from '@/components/projects/ProjectDot'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
+import { SidebarProjectMark } from './SidebarProjectMark'
 import { CompactIcon, SidebarRowItems } from './SidebarRowItem'
 import { RowButton, SidebarStatusSlot, swallow } from './SidebarStatusSlot'
 import { SidebarThreadTooltip } from './SidebarThreadTooltip'
@@ -136,11 +136,10 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       topStatus={topStatus}
       status={status}
       thread={thread}
-      // On one line the title has the room.
-      iconOnly={variant !== 'card'}
+      iconOnly={props.signOnly}
     />
   ) : props.hasWoken ? (
-    <WokeLabel iconOnly={variant !== 'card'} />
+    <WokeLabel iconOnly={props.signOnly} />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
@@ -252,7 +251,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             'opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0',
         )}
       >
-        <ProjectDot color={project.color} />
+        <SidebarProjectMark project={project} />
       </span>
     ) : null
 
