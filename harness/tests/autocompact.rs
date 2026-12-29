@@ -2677,6 +2677,198 @@ async fn a_summary_is_not_used_once_the_setting_is_off() {
     assert!(stack.store().custom(S, "compaction", None).is_none());
 }
 
+impl Stack {
+    /// The `pre_compact` hook comes, for the conversations `args` names.
+    async fn hook(&self, args: Value) {
+        let hook = harness::hooks::ON_PRE_COMPACT_FN;
+        let observer = host::observer_added("o", hook, "test::compact-hook", args, json!({}));
+        self.push.send(observer).unwrap();
+        let iii = self.deps.iii.clone();
+        wait_until("the hook is observed", || iii.is_observed(hook)).await;
+    }
+
+    /// What the hook was asked about.
+    fn asked(&self) -> Vec<Value> {
+        let asked = self.store().sent("test::compact-hook");
+        asked.iter().map(|input| input["compact"].clone()).collect()
+    }
+}
+
+fn not_now() -> Value {
+    json!({ "decision": "deny", "reason": "Not now." })
+}
+
+/// The hook decides at the end of a turn, whether the summary is there or still
+/// being written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_the_compaction_at_a_turns_end_with_a_summary_ahead() {
+    for ready in [true, false] {
+        let mut world = ended_world(150_000, 12_000, 916_000);
+        world.hook_reply = not_now();
+        world.hold = (!ready).then_some("context::compact");
+        let stack = Stack::ahead_of(world).await;
+        stack.reply_at(140_000).await;
+        if ready {
+            stack.summary_ready().await;
+        } else {
+            stack.held("context::compact").await;
+        }
+        stack.hook(json!({})).await;
+        turn_at(&mut stack.store(), 162_000);
+
+        stack.run(S, 3).await;
+
+        let done = stack.completions(1).await;
+        stack.turn_completed().await;
+        assert_eq!(done[0]["status"], "refused", "ready: {ready}");
+        let asked = stack.asked();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["trigger"], "auto");
+        stack.release();
+        stack.a_moment().await;
+        assert!(!stack.has_one(), "ready: {ready}");
+        assert!(stack.store().custom(S, "compaction", None).is_none());
+        assert_eq!(stack.compactions_of(), 1, "only the one from before it");
+    }
+}
+
+/// And inside a turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_the_compaction_inside_a_turn_with_a_summary_ahead() {
+    let mut world = step_world();
+    world.hook_reply = not_now();
+    world.deferred_reply = json!({
+        "token_count": 181_000, "usable": 916_000, "effective_max_output_tokens": 64_000,
+        "applied": { "initial_token_count": 181_000 }, "compaction_budget": 180_000,
+        "compaction": { "trigger": "budget", "status": "deferred" },
+    });
+    let stack = Stack::ahead_of(world).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    stack.hook(json!({})).await;
+    turn_at(&mut stack.store(), 161_000);
+
+    stack.run(S, 0).await;
+
+    let asked = stack.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["trigger"], "inline");
+    assert!(!stack.has_one());
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+    assert_eq!(stack.compactions_of(), 1, "only the one from before it");
+}
+
+/// The conversation goes to no summariser while the hook watches it, beside a turn or
+/// by the timer, and what was kept goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_written_ahead_while_a_hook_watches() {
+    let stack = Stack::ahead_of(step_world()).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    stack.hook(json!({})).await;
+    stack.reply_at(150_000).await;
+    assert!(!stack.has_one());
+    stack.reply_at(155_000).await;
+    stack.a_moment().await;
+    assert!(!stack.has_one());
+    assert_eq!(stack.compactions_of(), 1, "only the one from before it");
+
+    // There before the turn ends, and only once the timer is set.
+    for first in [true, false] {
+        let stack = Stack::with_compaction(returned_world(), before_cache_ends(false)).await;
+        if first {
+            stack.hook(json!({})).await;
+        }
+        stack.goes_quiet(QUIET_AT, TWO_MINUTES + 3_000).await;
+        if !first {
+            stack.hook(json!({})).await;
+        }
+        assert_eq!(stack.compactions_of(), 0, "not due yet");
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        assert_eq!(stack.compactions_of(), 0, "first: {first}");
+        assert!(!stack.has_one(), "first: {first}");
+    }
+}
+
+/// A hook that comes while a summary is written: it is not kept, and a `/compact` waits
+/// for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_being_written_is_dropped_when_a_hook_comes() {
+    for command in [false, true] {
+        let mut world = ended_world(140_000, 1_000, 916_000);
+        world.hold = Some("context::compact");
+        let stack = Stack::ahead_of(world).await;
+        stack.reply_at(140_000).await;
+        stack.held("context::compact").await;
+        stack.hook(json!({})).await;
+        if command {
+            // The next one is answered at once; the first one stays held.
+            stack.store().hold = None;
+            let request = compact_request(MODEL, None);
+            let compacting = harness::functions::compact::handle(&stack.deps, request);
+            let done = tokio::time::timeout(Duration::from_secs(10), compacting).await;
+            done.expect("it does not wait for the first one").unwrap();
+            assert_eq!(stack.compactions_of(), 2);
+            assert_eq!(stack.asked().len(), 1);
+        } else {
+            assert!(stack.has_one());
+        }
+        stack.release();
+        wait_until("it is dropped", || !stack.has_one()).await;
+        stack.a_moment().await;
+        assert!(!stack.has_one());
+    }
+}
+
+/// What the hook wants kept counts for who returns, not the summary from before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_returning_message_gets_the_summary_its_hook_asks_for() {
+    let mut world = returned_world();
+    world.hook_reply = json!({ "mutations": { "instructions": "Keep the names." } });
+    let stack = Stack::ahead_of(world).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    stack.hook(json!({})).await;
+    {
+        let mut store = stack.store();
+        let mut turn = turn_record(&store, S);
+        turn["status"] = json!("completed");
+        store.put("harness_turn", S, turn);
+        gone_cold(&mut store);
+        store.compact_reply["summary"] = json!("## Goal\n- the names");
+    }
+    send_back(&stack, Some(true)).await;
+    stack.run(S, 0).await;
+
+    assert_eq!(stack.asked().len(), 1);
+    let store = stack.copy();
+    let sent = store.sent("context::compact");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["options"]["instructions"], "Keep the names.");
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["trigger"], "return");
+    assert_eq!(record["summary"], "## Goal\n- the names");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_for_another_conversation_leaves_the_summary_ahead() {
+    let mut world = ended_world(150_000, 12_000, 916_000);
+    world.hook_reply = not_now();
+    let stack = Stack::ahead_of(world).await;
+    stack.hook(json!({ "sessions": [SIDE] })).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    turn_at(&mut stack.store(), 162_000);
+
+    stack.run(S, 3).await;
+
+    let done = stack.completions(1).await;
+    assert_eq!(done[0]["status"], "ok");
+    assert_eq!(stack.compactions_of(), 1);
+    assert!(stack.asked().is_empty());
+    assert!(stack.store().custom(S, "compaction", None).is_some());
+}
+
 /// The first message after a pause takes it as well, instead of waiting for
 /// a new one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
