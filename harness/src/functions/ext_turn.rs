@@ -557,14 +557,17 @@ async fn unheld_end(
 /// would never get another answer here; what an agent sends stays refused.
 async fn over_budget(
     deps: &Deps,
+    target: &ForeignTarget,
     budget: &crate::budget::ParentBudget,
     person: bool,
-) -> Result<Option<TurnEnd>, HarnessError> {
+) -> Option<TurnEnd> {
     use crate::budget::BudgetRejection::Unavailable;
-    let rejection = match budget.refusal(deps).await? {
-        None => return Ok(None),
-        Some(Unavailable(_)) if person => return Ok(None),
-        Some(rejection) => rejection,
+    let rejection = match budget.refusal(deps).await {
+        Ok(None) => return None,
+        Ok(Some(Unavailable(_))) if person => return None,
+        Ok(Some(rejection)) => rejection,
+        // Not an error of the start: its message would be lost with it.
+        Err(error) => return Some(not_started(target, error.to_string())),
     };
     let failure = TurnFailure {
         code: rejection.code().into(),
@@ -572,7 +575,7 @@ async fn over_budget(
         details: None,
     };
     let reason = rejection.reason().to_string();
-    Ok(Some(TurnEnd::refused(reason, failure, None)))
+    Some(TurnEnd::refused(reason, failure, None))
 }
 
 /// Per-process state of foreign turns.
@@ -1475,7 +1478,7 @@ async fn launch(
         && !opts.already_runs
         && let Some(budget) = &opts.budget
     {
-        refused = over_budget(deps, budget, opts.person).await?;
+        refused = over_budget(deps, target, budget, opts.person).await;
     }
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -2150,10 +2153,12 @@ async fn settle(
 /// take, say) goes on with the queue, as before: the Chat offers a retry
 /// only on the cards it draws for a failure's code. `settle` keeps
 /// `undelivered_entry_id` and `failure` only on a failed undelivered end,
-/// so the record alone answers it.
+/// so the record alone answers it. A used-up budget holds nothing: no retry
+/// gets past it, and the parent that waits would never hear of an end.
 pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
+    let failure = record.failure.as_ref();
     record.status == TurnStatus::Failed
-        && record.failure.is_some()
+        && failure.is_some_and(|failure| !crate::budget::is_budget_code(&failure.code))
         && record.retry
         && record.undelivered_entry_id.is_some()
 }

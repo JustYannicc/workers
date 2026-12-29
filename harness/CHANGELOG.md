@@ -11,8 +11,10 @@
   as they were.
 - **A sub-agent in another harness counts into its parent's budget.** A conversation
   with `max_total_tokens` or `max_cost_usd`, or on a run's ledger, was charged for its
-  sub-agents in iii only. What one in Codex or another harness uses is charged when its
-  turn ends, as its worker reports it, and none starts once the budget is used up.
+  sub-agents in iii only. What one in another harness uses is now charged when its turn
+  ends, as far as its worker reports it, and none starts once the budget is used up.
+  `harness::budget::get` says how many of their turns reported too little
+  (`unreported_turns`), as all of Claude Code's do today.
 - **Turns of other harnesses are in the usage over a window.**
   `harness::metrics::usage` left out every conversation that runs in another
   harness, and could still answer `complete: true`. A turn there is now added to

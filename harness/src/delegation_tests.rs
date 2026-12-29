@@ -1499,3 +1499,65 @@ async fn a_person_goes_on_in_a_chat_whose_run_has_ended() {
     let failure = next(more).await.failure.expect("a failure");
     assert_eq!(failure.code, "harness.budget_exceeded");
 }
+
+/// Tokens of the parent's own budget that `s-new` used in one turn.
+fn input_of(input: u64) -> Option<Value> {
+    Some(json!({ "input": input, "output": 0 }))
+}
+
+// Prevents: a parent that waits forever for its sub-agent, whose next task the
+// used-up budget refused: a harness that retries keeps a refused message, and
+// with it the end, until a retry that can't help here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_budget_ends_a_sub_agent_that_has_another_task() {
+    let retries = json!({ "model": true, "effort": true, "stop": true, "permissions": true,
+        "delegation": true, "retry": true });
+    let stack = stack_with(describe_with(retries)).await;
+    let parent = on_a_budget(&stack, Some(1_000), None);
+    let first = started(spawn_from(&stack, &parent, task(json!({}))).await);
+    assert!(stack.record("s-new").await.retry);
+    let second = started(respawn(&stack, "p").await);
+    assert_eq!(second.turn_id, first.turn_id, "it waits behind the first");
+    end_with(&stack, &first, ReportStatus::Completed, None, input_of(900)).await;
+
+    let refused = stack.record("s-new").await;
+    assert_ne!(refused.turn_id, first.turn_id);
+    let failure = refused.failure.as_ref().expect("a failure");
+    assert_eq!(failure.code, "harness.budget_exceeded");
+    assert!(!crate::functions::ext_turn::holds_queue(&refused));
+    assert_eq!(stack.calls("cc::harness::turn").len(), 1);
+    let left = crate::state::list_queued(&stack.deps.iii, "s-new", 1_000).await;
+    assert!(left.unwrap().is_empty(), "nothing waits on");
+}
+
+// Prevents: a queued task that is gone for good because the budget could not
+// be read as its turn started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_budget_that_cannot_be_read_loses_no_task() {
+    let stack = stack().await;
+    let parent = on_a_budget(&stack, Some(1_000), None);
+    let first = started(spawn_from(&stack, &parent, task(json!({}))).await);
+    started(respawn(&stack, "p").await);
+    stack.data.lock().unwrap().fail_get = "harness_budget";
+    end_with(&stack, &first, ReportStatus::Completed, None, input_of(10)).await;
+    let failed = stack.record("s-new").await;
+    assert_ne!(failed.turn_id, first.turn_id);
+    assert_eq!(failed.status, TurnStatus::Failed);
+    assert!(failed.undelivered_entry_id.is_some(), "a retry has it");
+    assert!(failed.reason.unwrap().contains("state unavailable"));
+}
+
+// A turn the harness ends itself, its agent silent after a Stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_ended_without_a_report_counts_as_unreported() {
+    let stack = stack().await;
+    let parent = on_a_budget(&stack, Some(1_000), None);
+    started(spawn_from(&stack, &parent, task(json!({}))).await);
+    let stop = serde_json::from_value(json!({ "session_id": "s-new" })).unwrap();
+    crate::functions::ext_turn::stop_with_deadline(&stack.deps, &stop, 50)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(stack.record("s-new").await.status, TurnStatus::Cancelled);
+    assert_eq!(used(&stack), [(100, 1_000, 1), (100, 1_000, 1)]);
+}

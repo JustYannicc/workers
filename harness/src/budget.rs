@@ -12,11 +12,12 @@
 //! charges nothing; on an objective ledger (`wfo:`) the ones nothing can
 //! settle any more (a dead process's, a failed settle's) are charged in full.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+use crate::clients::router::ModelLookup;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::budget::{BudgetReport, CostAmounts, StrandedAmounts, TokenAmounts};
@@ -36,6 +37,8 @@ const LEDGER_SCOPE: &str = "harness_budget_ledger";
 const LEDGER_WORKER: &str = "workflow";
 const MAX_LEDGER_ID_CHARS: usize = 128;
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
+/// More than sub-agents in other harnesses end at once.
+const FOREIGN_KEPT: usize = 64;
 /// How often a generation waiting on a run ledger re-reads it.
 const RESERVE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// The ids of this process's [`BudgetReservation`]s still alive: only their
@@ -69,9 +72,10 @@ struct BudgetState {
     /// Objective ledgers only: at most this many entries in `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_parallel: Option<u32>,
-    /// The last turn charged of each sub-agent in another harness.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    foreign: BTreeMap<String, String>,
+    /// The turns of other harnesses charged last, [`FOREIGN_KEPT`] of them:
+    /// one told again, right after the harness stopped, is not charged twice.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    foreign: VecDeque<String>,
     /// [`BudgetReport::unreported_turns`].
     #[serde(default, skip_serializing_if = "is_zero")]
     unreported_turns: u64,
@@ -115,7 +119,7 @@ impl BudgetState {
             stranded_cost_microusd: 0,
             limits_rev: 0,
             max_parallel: target.max_parallel,
-            foreign: BTreeMap::new(),
+            foreign: VecDeque::new(),
             unreported_turns: 0,
         }
     }
@@ -213,14 +217,16 @@ impl BudgetState {
     /// it is charged already.
     fn charge_foreign(
         &mut self,
-        session_id: &str,
         turn_id: &str,
         (input, output): (Option<u64>, Option<u64>),
         cost_microusd: Option<u64>,
     ) -> bool {
-        let last = self.foreign.insert(session_id.into(), turn_id.into());
-        if last.as_deref() == Some(turn_id) {
+        if self.foreign.iter().any(|charged| charged == turn_id) {
             return false;
+        }
+        self.foreign.push_back(turn_id.to_string());
+        if self.foreign.len() > FOREIGN_KEPT {
+            self.foreign.pop_front();
         }
         let tokens = input.unwrap_or(0).saturating_add(output.unwrap_or(0));
         self.used_tokens = self.used_tokens.saturating_add(tokens);
@@ -401,10 +407,18 @@ impl BudgetRejection {
 
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Exceeded(_) => "harness.budget_exceeded",
-            Self::Unavailable(_) => "harness.budget_unavailable",
+            Self::Exceeded(_) => EXCEEDED,
+            Self::Unavailable(_) => UNAVAILABLE,
         }
     }
+}
+
+const EXCEEDED: &str = "harness.budget_exceeded";
+const UNAVAILABLE: &str = "harness.budget_unavailable";
+
+/// Whether `code` is a [`BudgetRejection`]'s.
+pub(crate) fn is_budget_code(code: &str) -> bool {
+    code == EXCEEDED || code == UNAVAILABLE
 }
 
 #[derive(Debug)]
@@ -1015,14 +1029,21 @@ impl ParentBudget {
             && limits_cost
             && let Some(model) = model
         {
-            let model = deps.router().await.models_get(None, model).await;
-            cost = model
-                .and_then(|model| model.pricing)
-                .and_then(|pricing| catalog_cost_microusd(usage, &pricing));
+            // Seconds at most: the conversation waits for its turn's end.
+            let rows = match deps.router().await.model_lookup(None, model).await {
+                ModelLookup::Found(model) => vec![*model],
+                ModelLookup::Shared(models) => models,
+                ModelLookup::Unlisted | ModelLookup::Failed(_) => Vec::new(),
+            };
+            // Of several providers' the highest: which one it was, nobody says.
+            let prices = rows.iter().filter_map(|model| model.pricing.as_ref());
+            cost = prices
+                .filter_map(|pricing| catalog_cost_microusd(usage, pricing))
+                .max();
         }
         for target in &targets {
             let change = |state: &mut BudgetState| {
-                state.charge_foreign(session_id, turn_id, (usage.input, usage.output), cost)
+                state.charge_foreign(turn_id, (usage.input, usage.output), cost)
             };
             let mut charged = update(deps, target.scope, target.key, change).await;
             if charged.as_ref().is_err_and(crate::state::is_timeout) {

@@ -64,6 +64,8 @@ pub(crate) struct Data {
     /// What a described harness's `*::harness::models` answers; unset, an
     /// error.
     pub(crate) models: Value,
+    /// `state::get` answers an error for this scope.
+    pub(crate) fail_get: &'static str,
     /// The prices `router::models::get` answers for every model; unset, an
     /// error.
     pub(crate) pricing: Value,
@@ -137,6 +139,9 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" | "harness::state::get" if scope == self.fail_get => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             // The state worker keeps a claimed scope from its public functions.
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
@@ -1056,6 +1061,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        budget: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1195,6 +1201,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        budget: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2086,6 +2093,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         instructions: None,
         limits: None,
         person: false,
+        budget: None,
     }
 }
 

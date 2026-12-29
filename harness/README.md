@@ -737,7 +737,8 @@ limit alone may not hold such a sub-agent, a token limit does. What a worker
 doesn't name isn't charged but counted: `unreported_turns` of
 `harness::budget::get` and of the `harness_budget` row says how many such turns
 there were, and `used` is then at least that much. Claude Code's worker names
-nothing today.
+nothing today. `max_parallel` doesn't count these sub-agents. A person can go on
+in such a chat after its workflow run has ended, an agent can't.
 
 A workflow run spans many root sessions, so the harness lets the workflow worker
 join each node session to one shared **ledger** instead. The workflow worker
@@ -804,7 +805,7 @@ shape:
 
 | | Run ledger (`wf:`) | Objective ledger (`wfo:`) |
 |---|---|---|
-| What is charged | Every generation of the sessions on it and their sub-agents: its worst case while in flight, then the usage the provider reported (the whole reservation when it reported none) | The same |
+| What is charged | Every generation of the sessions on it and their sub-agents: its worst case while in flight, then the usage the provider reported (the whole reservation when it reported none); of a sub-agent in another harness each turn, when it ends | The same |
 | When | Reserved before the router call, settled after it | The same |
 | What a harness restart does | A generation that was in flight keeps its reservation until the run's ledger is deleted | The next reserve, `get` or `raise` charges it in full (its worst case), adds it to `stranded` and frees its slot |
 | A settle that failed (see Risks) | Its reservation stays until the run's ledger is deleted | The next reserve, `get` or `raise` charges it in full like a stranded one |
@@ -813,8 +814,8 @@ shape:
 
 `harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
 remaining }, cost_usd: { … }, stranded: { tokens, cost_usd }, max_parallel?,
-open?, unreported_turns? }` (USD; `total` and `remaining` are null for a dimension without a
-cap; `stranded` is the part of `used` charged for generations a restart cut
+open?, unreported_turns? }` (USD; `total` and `remaining` are null for a
+dimension without a cap; `stranded` is the part of `used` charged for generations a restart cut
 off or whose settle failed, a worst case rather than observed use, and
 always zero on a run ledger; `max_parallel` is absent without one; `open`,
 the number of generations in flight, is present on objective ledgers only),
