@@ -5,11 +5,18 @@ import {
   getChatCapabilities,
   refreshChatCapabilities,
   setChatCapabilitiesForTests,
+  startChatCapabilities,
 } from './chat-capabilities'
 
-const mocks = vi.hoisted(() => ({ call: vi.fn() }))
+const mocks = vi.hoisted(() => ({ call: vi.fn(), on: vi.fn() }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+  getIiiClient: () =>
+    Promise.resolve({
+      call: mocks.call,
+      on: mocks.on,
+      observe: vi.fn(),
+      browserId: 'browser',
+    }),
 }))
 
 /** The engine of chat-projects D37: the control plane is internal. */
@@ -317,6 +324,40 @@ describe('chat capabilities (spec §0.2)', () => {
       await refreshChatCapabilities()
       await vi.advanceTimersByTimeAsync(120_000)
       expect(mocks.call).toHaveBeenCalledTimes(1)
+      expect(getChatCapabilities().projects).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads a worker change at once, also while the first read keeps failing', async () => {
+    vi.useFakeTimers()
+    try {
+      let fail: (cause: Error) => void = () => {}
+      mocks.on.mockReset()
+      mocks.call.mockReset()
+      // Five failed reads: the next wait would be 30 s.
+      for (let i = 0; i < 5; i++)
+        mocks.call.mockRejectedValueOnce(new Error('timed out'))
+      mocks.call
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              fail = reject
+            }),
+        )
+        .mockImplementation((_id: string, payload: object) =>
+          Promise.resolve(engineList(payload)),
+        )
+      startChatCapabilities()
+      await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000 + 8_000 + 16_000)
+      expect(mocks.call).toHaveBeenCalledTimes(6)
+
+      const changed = mocks.on.mock.calls[0]?.[1] as () => void
+      changed()
+      fail(new Error('timed out'))
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mocks.call).toHaveBeenCalledTimes(7)
       expect(getChatCapabilities().projects).toBe(true)
     } finally {
       vi.useRealTimers()

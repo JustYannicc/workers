@@ -273,8 +273,9 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
     }
   } catch {
     // Keep the last known answer. Without one, whole features stay hidden
-    // until a worker changes, which may be never: ask again.
-    if (seq === readSeq && !frozen && !current.loaded) {
+    // until a worker changes, which may be never: ask again. A change that
+    // already waits for its own read comes sooner and keeps its timer.
+    if (seq === readSeq && !frozen && !current.loaded && !settleTimer) {
       scheduleRefresh(Math.min(RETRY_MS * 2 ** failedReads++, RETRY_MAX_MS))
     }
   }
