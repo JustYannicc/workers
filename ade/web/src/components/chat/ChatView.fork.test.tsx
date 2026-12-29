@@ -27,6 +27,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => ({
     conversations: [],
+    hasConversation: (id: string) => id === 's_1',
     connectionState: 'connected',
     harnessStatus: { kind: 'ready' },
     getDraftText: () => draft.text,

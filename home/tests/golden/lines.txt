@@ -38,10 +38,12 @@ approval::on-pending-resolved  never
 approval::on-session-deleted  never
 approval::on-settings-changed  never
 approval::on-turn-completed  never
+approval::receipt::consume  never
 approval::remove-always-allow  never
 approval::resolve  never
 approval::set-mode  never
 browser::act  each time
+browser::appearance  each time
 browser::auto-fetch  each time
 browser::chromium::install  each time
 browser::chromium::status  each time
@@ -213,6 +215,10 @@ computer::sessions::list  each time
 computer::sessions::rename  each time
 computer::sessions::start  each time
 computer::sessions::stop  each time
+computer::snapshots::claim  each time
+computer::snapshots::done  each time
+computer::snapshots::read  each time
+computer::snapshots::waiting  each time
 context::assemble  asks
 context::compact  asks
 context::count-tokens  asks
@@ -245,7 +251,13 @@ eval::step  asks
 eval::sweep  asks
 github::api  each time
 github::branch::create  each time
+github::comment::delete  each time
+github::comment::edit  asks
+github::comment::react  asks
+github::comment::reactions  asks
+github::comment::read  asks
 github::commit::create  each time
+github::commit::files  asks
 github::exec  each time
 github::gist::comment  each time
 github::gist::comment::delete  each time
@@ -264,8 +276,17 @@ github::issue::create  each time
 github::issue::edit  each time
 github::issue::list  read
 github::issue::reopen  each time
+github::issue::unwatch  asks
 github::issue::view  read
+github::issue::watch  asks
+github::issue::watch-status  asks
 github::item  read
+github::items::choices  asks
+github::items::file  asks
+github::items::files  asks
+github::items::list  asks
+github::items::read  asks
+github::items::sources  asks
 github::linked-items::find  asks
 github::linked-items::read  asks
 github::pending  read
@@ -274,22 +295,29 @@ github::pr::artifact-media  asks
 github::pr::artifacts  read
 github::pr::attention  read
 github::pr::checks  read
+github::pr::close  asks
 github::pr::comment  each time
 github::pr::create  each time
+github::pr::create-any  asks
 github::pr::diff  read
 github::pr::disable-auto-merge  each time
 github::pr::dismiss-review  each time
 github::pr::edit  each time
 github::pr::event-detail  asks
 github::pr::files  read
+github::pr::leave-queue  asks
 github::pr::list  read
 github::pr::merge  each time
 github::pr::ready  each time
 github::pr::recover  asks
+github::pr::reopen  asks
 github::pr::reply  each time
+github::pr::resolve  asks
 github::pr::revert  each time
 github::pr::review  each time
+github::pr::reviewers  asks
 github::pr::unwatch  each time
+github::pr::update-branch  asks
 github::pr::view  read
 github::pr::viewed  act
 github::pr::watch  each time
@@ -298,10 +326,12 @@ github::release::create  each time
 github::release::list  read
 github::release::view  read
 github::repo::choices  read
+github::repo::file  asks
 github::repo::list  read
 github::repo::options  asks
 github::repo::overview  read
 github::repo::recent  read
+github::repo::templates  asks
 github::repo::view  read
 github::run::cancel  act
 github::run::failed-log  read
@@ -332,12 +362,19 @@ harness::accounts::update  each time
 harness::accounts::usage::read  read
 harness::agent-named  asks
 harness::agent::extend  asks
+harness::app::choose  asks
+harness::app::picture  asks
+harness::app::pictures  asks
+harness::app::servers  asks
 harness::ask  asks
 harness::ask::answer  asks
 harness::ask::dismiss  asks
 harness::ask::list  asks
 harness::ask::open  asks
 harness::ask::relay  asks
+harness::ask::secret  asks
+harness::ask::secret-card  asks
+harness::ask::secret-for  asks
 harness::ask::withdraw  asks
 harness::autocompact::log  asks
 harness::autocompact::models  asks
@@ -403,11 +440,12 @@ harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
 harness::needs-you::list  asks
+harness::new-chat-model  asks
+harness::next-prompt  asks
 harness::notices::list  asks
 harness::notices::on-changed  asks
 harness::notices::present  asks
 harness::notices::shown  asks
-harness::next-prompt  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read
@@ -417,12 +455,18 @@ harness::on-ask-settled  asks
 harness::on-needs-you  asks
 harness::on-session-tree-deletion  asks
 harness::projects::assign  asks
+harness::projects::clone  asks
 harness::projects::create  asks
+harness::projects::create-new  asks
 harness::projects::delete  each time
+harness::projects::icon  asks
 harness::projects::list  read
+harness::projects::retry-clone  asks
+harness::projects::stop-clone  asks
 harness::projects::update  asks
 harness::projects::upsert  asks
 harness::regenerate-title  asks
+harness::restart::preview  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
@@ -453,7 +497,6 @@ harness::usage-limits::check  asks
 harness::usage-limits::dont-wait  asks
 harness::usage-limits::list  asks
 harness::waiting::needs-person  act
-harness::waiting::needs-person  asks
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time
@@ -655,6 +698,7 @@ router::embed::providers  asks
 router::models::budget  read
 router::models::get  read
 router::models::list  read
+router::models::older  asks
 router::models::on-changed  asks
 router::models::reconcile  asks
 router::models::supports  read
@@ -734,6 +778,7 @@ sentinel::trace::get  asks
 session::append  never
 session::append-many  never
 session::archive  asks
+session::archived  asks
 session::attachments::mention::get  asks
 session::attachments::mention::search  asks
 session::changes  asks
@@ -743,6 +788,7 @@ session::delete  each time
 session::delete-attachment  each time
 session::ensure  asks
 session::export  asks
+session::find  asks
 session::fork  asks
 session::get  asks
 session::get-attachment  asks
@@ -818,6 +864,8 @@ session::store::put-meta  never
 session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
+session::tool-output::on-night  asks
+session::tool-output::report  asks
 session::unarchive  asks
 session::unpin  asks
 session::unsnooze  asks
@@ -857,7 +905,12 @@ slack::files::info  asks
 slack::files::list  asks
 slack::files::read  asks
 slack::files::upload  each time
+slack::message::on-event  asks
+slack::message::unwatch  asks
+slack::message::watch  asks
+slack::message::watch-status  asks
 slack::notify  each time
+slack::on-message  asks
 slack::on-message-added  asks
 slack::on-message-updated  asks
 slack::on-pending-created  asks

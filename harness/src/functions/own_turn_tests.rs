@@ -521,3 +521,134 @@ async fn what_waits_behind_an_edited_one_goes_on_without_it() {
     soon(&stack, "clear").await;
     assert_eq!(transcript(&stack).last().unwrap(), "clear");
 }
+
+/// [`later`] while hooks on `points` answer `answer`.
+async fn later_with_hook(points: &[crate::hooks::HookPoint], answer: Value) -> Stack {
+    let stack = Stack::with_hook(points, answer).await;
+    stack.reset("s", TurnStatus::Running).await;
+    stack
+}
+
+/// The inputs a hook got at `point`.
+fn asked(stack: &Stack, point: &str) -> Vec<Value> {
+    let data = stack.data.lock().unwrap();
+    let hooks = data.calls.iter().filter(|(f, _)| f == "test::hook");
+    let inputs = hooks.map(|(_, input)| input.clone());
+    inputs.filter(|input| input["point"] == point).collect()
+}
+
+async fn write_later_on(stack: &Stack, key: &str, model: &str) {
+    let mut req = request("s", key, Some(key), None);
+    req.model = Some(model.into());
+    req.options.as_mut().unwrap().after_turn = true;
+    let sent = Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+    assert_eq!(sent.queued, Some(true), "{key}");
+}
+
+// Prevents: a chat that a hook keeps on its model leaving it with a message that waited,
+// at the end of the turn or when the person goes on after a Stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_message_keeps_the_model_a_hook_decides_about() {
+    use crate::hooks::HookPoint::{PostModelSwitch, PreModelSwitch};
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+
+    let stack = later_with_hook(&[PreModelSwitch, PostModelSwitch], refusal.clone()).await;
+    let before = turn(&stack).await;
+    write_later_on(&stack, "a", "another").await;
+    end_turn(&stack.deps, "s").await;
+    let next = turn(&stack).await;
+    assert_ne!(next.turn_id, before.turn_id, "it has its turn");
+    assert_eq!(next.options.model, before.options.model);
+    assert_eq!(next.options.provider, before.options.provider);
+    assert_eq!(asked(&stack, "post_model_switch").len(), 0);
+
+    let stack = later_with_hook(&[PreModelSwitch], refusal).await;
+    write_later_on(&stack, "a", "another").await;
+    stopped(&stack).await;
+    resumed(&stack).await;
+    let next = turn(&stack).await;
+    assert_ne!(next.turn_id, before.turn_id, "it has its turn");
+    assert_eq!(next.options.model, before.options.model);
+}
+
+// Prevents: a switch that a waiting message makes going by unnoticed, since its turn starts
+// with the model already in place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_switch_of_a_waiting_message_is_told() {
+    let points = [crate::hooks::HookPoint::PostModelSwitch];
+    let stack = later_with_hook(&points, json!({})).await;
+    let before = turn(&stack).await.options.model;
+    write_later_on(&stack, "a", "another").await;
+    end_turn(&stack.deps, "s").await;
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(input) = asked(&stack, "post_model_switch").pop() {
+                break input;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the hook hears of it");
+    assert_eq!(told["turn_id"], turn(&stack).await.turn_id.as_str());
+    assert_eq!(told["switch"]["from"]["model"], before.as_str());
+    assert_eq!(told["switch"]["to"]["model"], "another");
+}
+
+// Prevents: a switch told of a turn that never started. The ended one has the model already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_whose_turn_did_not_start_is_not_told() {
+    let points = [crate::hooks::HookPoint::PostModelSwitch];
+    let stack = later_with_hook(&points, json!({})).await;
+    let last = turn(&stack).await;
+    let to = crate::hooks::ModelRef::of(&last.options);
+    let from = crate::hooks::ModelRef {
+        model: "before".into(),
+        ..to.clone()
+    };
+    let switch = || {
+        Some(crate::hooks::ModelSwitch {
+            from: from.clone(),
+            to: to.clone(),
+        })
+    };
+    crate::stands_alone::tell_switch(&stack.deps, "s", &last.turn_id, switch()).await;
+    // Told in the background: this one comes after it, and is the only one.
+    crate::stands_alone::tell_switch(&stack.deps, "s", "t-before", switch()).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while asked(&stack, "post_model_switch").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the one that started is told");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(asked(&stack, "post_model_switch").len(), 1);
+}
+
+// Prevents: a command that a hook would stop coming in by editing a message that waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_message_becomes_no_command_a_hook_stops() {
+    let refusal = json!({"decision": "deny", "reason": "This chat keeps every word."});
+    let stack = later_with_hook(&[crate::hooks::HookPoint::PreCommand], refusal).await;
+    write_later(&stack, "a", "a").await;
+    let edit = |text: &str| {
+        let edit = json!({ "session_id": "s", "entry_id": "e_idem_a", "message": text });
+        Box::pin(edit_queued(
+            &stack.deps,
+            serde_json::from_value(edit).unwrap(),
+        ))
+    };
+
+    for command in ["/clear", "/compact", "/compact keep the ids"] {
+        let error = edit(command).await.unwrap_err();
+        let code = error.rejected_code();
+        assert_eq!(code.as_deref(), Some("command_refused"), "{command}");
+        let row = rows(&stack).await.remove(0);
+        assert!(row.alone.is_none(), "{command}: it waits on as it was");
+        assert!(json!(row.message).to_string().contains("\"a\""));
+    }
+    assert_eq!(asked(&stack, "pre_command").len(), 3);
+    assert!(edit("a, better").await.unwrap().updated);
+    assert_eq!(asked(&stack, "pre_command").len(), 3, "that is no command");
+}

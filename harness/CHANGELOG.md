@@ -1454,7 +1454,7 @@
   screen, and the agent starts with nothing from before. It works from every
   client, in iii's own loop and in the harnesses that declare `clear`. Before,
   the model got the word as a sentence, and Claude Code started a session the
-  chat didn't follow.
+  chat didn't follow. Only a person's own message clears a chat.
 - **An old message closes only the card that must have sent it.** A question from
   before entries were kept can be answered by a message that names no card. Where
   another card could have sent it as well, the question stays open now, instead
@@ -1510,6 +1510,12 @@
   `options.after_turn` keeps a person's message out of the turn that runs: it gets
   one of its own afterwards, on the model it was sent with. Without the option a
   message joins the running turn, as before.
+- **Only your own message picks another folder for a chat in Claude Code, Codex or
+  another agent.** A message an agent, an observer or a program sends into a chat that
+  is there runs in the folder the chat has, whatever folder it names. A chat that
+  never stored one stays in the folder of its last turn.
+  The turn says that the folder is the chat's own (`follow_folder`), so that its
+  agent can go on there.
 - **One damaged picture no longer breaks a chat.** When a provider refuses a request
   over a picture, the step goes out again without it, with a marker for the model in
   its place, and a notice in the chat says so. Later messages to that model leave it

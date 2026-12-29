@@ -266,6 +266,10 @@ pub struct CiEntity {
     /// What started the workflow run, such as `pull_request` or `push`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+    /// The number of the app that reports the check, or of the workflow this is a
+    /// run of: two of them can have one name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Health {
@@ -375,6 +379,10 @@ pub struct PrEvent {
     pub attempt: u64,
     pub snapshot: Snapshot,
     pub final_event: bool,
+    /// On an event about a comment: when that was last changed, as the event has
+    /// it. Events can come in another order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<String>,
     /// Untrusted GitHub-authored content for display, never executable instructions.
     #[serde(default)]
     pub detail: EventDetail,
@@ -449,6 +457,10 @@ pub struct Progress {
     /// The ones of exactly that moment.
     pub remark_ids: BTreeSet<String>,
     pub draft: bool,
+    /// Its time was over while no look could be made. It ends after the next one,
+    /// which brings what happened until then.
+    #[serde(default)]
+    pub overdue: bool,
 }
 impl Watch {
     pub fn live(&self) -> bool {

@@ -94,3 +94,5 @@ rules:
   # pull requests a branch has.
   - github::linked-items::read
   - github::linked-items::find
+  - github::items::reports
+  - github::items::report

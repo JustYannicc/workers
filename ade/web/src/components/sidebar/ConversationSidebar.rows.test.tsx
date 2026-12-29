@@ -279,7 +279,7 @@ describe('the chat list’s row forms', () => {
 
   it('follows the layout this browser keeps, in the open list too', () => {
     render({ grouping: 'recent' })
-    expect(row('Webhooks').textContent).toMatch(/^acme-webWorking/)
+    expect(row('Webhooks').textContent).toMatch(/^AWacme-webWorking/)
     act(() =>
       saveSidebarRowLayout(
         moveSidebarRowToken(
@@ -290,7 +290,7 @@ describe('the chat list’s row forms', () => {
         ),
       ),
     )
-    expect(row('Webhooks').textContent).toMatch(/^Working/)
+    expect(row('Webhooks').textContent).toMatch(/^AWWorking/)
     act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
   })
 
@@ -457,7 +457,7 @@ describe('the chat list’s row forms', () => {
     const draft = () =>
       host.querySelector('[data-unsent-chat="new"]') as HTMLElement
     render({ grouping: 'recent' }, { conversations })
-    expect(draft().textContent).toBe('acme-webFix the build')
+    expect(draft().textContent).toBe('AWacme-webFix the build')
     expect(draft().getAttribute('data-row-variant')).toBe('card')
     expect(draft().compareDocumentPosition(row('Loose'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,

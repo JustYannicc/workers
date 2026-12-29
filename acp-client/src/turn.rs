@@ -19,7 +19,6 @@ use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption, keeps_going};
 use crate::checked::{Checked, Unstarted};
-use crate::codex;
 use crate::config::{AgentEntry, AutoAllow, Origin};
 use crate::delegated;
 use crate::descriptors::EFFORT;
@@ -947,7 +946,6 @@ impl Turn {
             }
         };
         let app_server = self.manager.app_server_of(&self.entry);
-        let app_server_args = codex::server::ARGS.map(str::to_string);
         // Cleared when this computer's Codex is missing or too old for it:
         // the adapter brings its own.
         let mut direct = app_server;
@@ -1021,18 +1019,11 @@ impl Turn {
                 _ => Path::new(cwd),
             };
             let spec = SpawnSpec {
-                command: direct.unwrap_or(&entry.command),
-                args: match direct {
-                    Some(_) => &app_server_args[..],
-                    None => &entry.args[..],
-                },
+                command: &entry.command,
+                args: &entry.args,
                 env: &env,
                 engine_url: engine_url.as_deref(),
-                // It is the adapter's; the app server gets it per thread.
-                iii_env: match direct {
-                    Some(_) => &[],
-                    None => crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
-                },
+                iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
                 // A process serves one conversation for its whole life.
                 session: Some((&self.req.session_id, &harness_id)),
                 path: agent_path.as_deref(),
@@ -1040,18 +1031,12 @@ impl Turn {
                 also: &[],
                 checked: &checked,
             };
-            let spawned = match direct {
-                Some(_) => process::spawn_app_server(
-                    &spec,
-                    codex::bridge::Options {
-                        iii_url: engine_url.clone(),
-                        host: Some(self.manager.host().clone()),
-                        off: self.req.tools_off.clone().unwrap_or_default(),
-                    },
-                ),
-                None => process::spawn(&spec),
+            let options = codex::bridge::Options {
+                iii_url: engine_url.clone(),
+                host: Some(self.manager.host().clone()),
+                off: self.req.tools_off.clone().unwrap_or_default(),
             };
-            let (process, mut inbound) = match spawned {
+            let (process, mut inbound) = match process::spawn_direct(&spec, direct, options) {
                 Ok(spawned) => spawned,
                 // Not there, or not one this computer can run.
                 Err(_) if direct.is_some() => {
@@ -1477,7 +1462,7 @@ impl Turn {
                 self.save().await;
                 return Err(failure);
             }
-            Err(Failure::Other(error) | Failure::InUse(error)) => error,
+            Err(Failure::Other(error) | Failure::NoMethod(error) | Failure::InUse(error)) => error,
             Err(Failure::Agent { reason, .. }) => reason,
         };
         tracing::warn!(session_id = %self.req.session_id, %error, "the agent could not copy its session");

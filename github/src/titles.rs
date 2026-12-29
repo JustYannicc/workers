@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 106] = [
+const TITLES: [(&str, &str); 108] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
     ("github::items::sources", "See which accounts can be listed"),
@@ -21,6 +21,11 @@ const TITLES: [(&str, &str); 106] = [
         "github::items::choices",
         "Find people, labels and milestones",
     ),
+    (
+        "github::items::reports",
+        "List what is attached to a pull request",
+    ),
+    ("github::items::report", "Read one attached report"),
     (
         "github::linked-items::read",
         "See how a chat's linked items stand",
@@ -182,11 +187,27 @@ const TITLES: [(&str, &str); 106] = [
 /// metadata, for a policy or a tool list that must not go by the name, and for
 /// a live binding of `a2ui`, which may query them. `tests/titles.rs` holds them
 /// to `iii-permissions.yaml`.
-const READS: [&str; 32] = [
+const READS: [&str; 50] = [
+    "github::comment::reactions",
+    "github::comment::read",
+    "github::commit::files",
+    "github::gist::comments",
+    "github::gist::revisions",
     "github::info",
     "github::issue::list",
     "github::issue::view",
+    "github::issue::watch-status",
     "github::item",
+    "github::items::choices",
+    "github::items::file",
+    "github::items::files",
+    "github::items::list",
+    "github::items::read",
+    "github::items::report",
+    "github::items::reports",
+    "github::items::sources",
+    "github::linked-items::find",
+    "github::linked-items::read",
     "github::pending",
     "github::pr::artifact",
     "github::pr::artifact-media",
@@ -202,9 +223,11 @@ const READS: [&str; 32] = [
     "github::release::list",
     "github::release::view",
     "github::repo::choices",
+    "github::repo::file",
     "github::repo::list",
     "github::repo::overview",
     "github::repo::recent",
+    "github::repo::templates",
     "github::repo::view",
     "github::run::failed-log",
     "github::run::list",

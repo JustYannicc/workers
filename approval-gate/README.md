@@ -126,14 +126,15 @@ implementation):
 9. a write to the gate's own configuration entry that all of this allows →
    **hold**, in every mode
 10. a call that is still allowed, of a function its own worker marks as
-    needing a person (`metadata.needs_human`) → **hold**, in every mode. An
+    needing a person (`metadata.needs_human`) → **hold** in `manual` and `auto`,
+    and in `full` with `ask_unmarked_in_full`. An
     `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
     be read; `needs_no_human` lifts it always (below)
 11. with `ask_unmarked_in_full`, a call that only mode `full` allows, of a
     function without a mark → **hold** (below)
 
-With `allow_listing_commands`, a shell command that only lists runs where step 8 without
-a `policy`, or step 11, would ask ([below](#shell-commands-judged-by-the-command)).
+With `allow_listing_commands`, a shell command that only lists runs at step 8 before the
+`policy` is asked, and where step 11 would ask ([below](#shell-commands-judged-by-the-command)).
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -311,11 +312,12 @@ there as before. Only a caller `deciders` names may say it (see
 | `auto` | deny | hold | allow¹ | allow | allow | allow | deny | policy / hold |
 | `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
 
-Unless `needs_no_human` lists it, a function its worker marks (`needs_human`)
-holds wherever this table says allow, except in the columns with
-`approved_always`. There only `"each_time"` and a mark that cannot be read hold
-it. With `ask_unmarked_in_full`, the last two columns of `full` hold a function
-nobody marked, unless a `rules` line allows the call.
+In `manual` and `auto`, unless `needs_no_human` lists it, a function its worker
+marks (`needs_human`) holds wherever this table says allow, except in the columns
+with `approved_always`. There only `"each_time"` and a mark that cannot be read
+hold it. `full` doesn't read the mark, unless `ask_unmarked_in_full` is on. Then
+it does the same, and its last two columns also hold a function nobody marked,
+unless a `rules` line allows the call.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -349,9 +351,11 @@ A worker says so itself when it registers the function:
 { "id": "mail::send", "metadata": { "needs_human": true } }
 ```
 
-The gate then holds each call in every mode, past allow rules, trust entries
-and the policy's allow. An "approve always" grant for the function in this
-session lifts it. The gate reads the mark from the
+The gate then holds each call in `manual` and `auto`, past allow rules, trust
+entries and the policy's allow. In `full` it runs like any other: that mode is
+for people who don't want to be asked (`ask_unmarked_in_full`, below, changes
+that). An "approve always" grant for the
+function in this session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
 in; when it cannot read it, the call holds. `approval::evaluate` answers with
 an error then (`approval/mark_unavailable`), not with a verdict.
@@ -389,9 +393,10 @@ an error then (`approval/mark_unavailable`), not with a verdict.
 - **You have the last word.** `always_ask` makes a function ask whatever its
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
-- **Mode `full` can ask about functions nobody marked:** set
-  `ask_unmarked_in_full` (default `false`). A call that nothing but the mode
-  allows then waits when its function has no mark or `false`. An `allow` line in
+- **Mode `full` can ask, about functions nobody marked too:** set
+  `ask_unmarked_in_full` (default `false`). A marked function then waits as in
+  the other modes, and a call that nothing but the mode allows also waits when
+  its function has no mark or `false`. An `allow` line in
   `rules`, an "always" given in the chat and `needs_no_human` are your own word
   about a function, so those calls run. `manual` and `auto` ask about unmarked
   functions either way.
@@ -736,15 +741,18 @@ One function, `shell::exec`, covers listing a folder and deleting it. With
 - **A command that shows what is in a file asks as before:** `cat`, `head`,
   `tail`, `grep`, `rg`, `sed`, `sort`, `diff` and the like, whatever file it is.
 - **Everything else asks as before:** an unknown program or option, a path that
-  may be outside, `env`, `stdin` or a sandbox `target`, a chat without a folder.
+  may be outside, `env`, `stdin` or a sandbox `target`, a chat without a folder,
+  a call to another namespace than the chat's own.
 - **A line for `sh -c` or `bash -c` is taken apart** at `&&`, `||`, `;`, `|` and
   new lines, and every command in it is judged. With anything the gate cannot
   read for sure in it (a variable, `$(…)`, a wildcard outside quotes, a
   redirection into a file, `&`), the whole line asks.
 - **It overrules nobody.** `never`, `always_ask`, a matching line in `rules`, a
-  worker's mark and a session's own limits decide as they do without it, and with a
-  `policy` configured it changes nothing. In mode `full` it matters only
-  together with `ask_unmarked_in_full`.
+  worker's mark and a session's own limits decide as they do without it. In mode
+  `full` it matters only together with `ask_unmarked_in_full`.
+- **It comes before the `policy`,** which is not asked about such a command and
+  so can't deny it either. Leave this setting off where the policy must judge
+  every command.
 - `git` asks: with some options it does more than list. The list lives in
   `src/shell_judge/commands.rs`.
 - **It reads names, not the machine:** which file `ls` is on that machine and
@@ -877,7 +885,7 @@ stored values are never overwritten except to add a missing `rules` field.
   "deciders": ["*"],               // who may decide (default); see "Who decides"
   "always_judge": ["web::fetch"],  // the policy is asked first in every mode; no answer holds (default [])
   "needs_no_human": ["mail::draft"], // ignore these functions' own needs_human mark (default [])
-  "ask_unmarked_in_full": false,   // true: mode full asks about functions nobody marked (default false)
+  "ask_unmarked_in_full": false,   // true: mode full asks about marked functions and those nobody marked (default false)
   "allow_listing_commands": false          // true: a shell command that only lists runs without a question (default false)
 }
 ```

@@ -521,7 +521,7 @@ impl Worker {
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
         self.settle_skip_seen(id).await;
-        let Some((bg_id, claude, started, launch, now_on, cwd, folder, delegated)) =
+        let Some((bg_id, claude, started, launch, now_on, (cwd, goes_to), folder, delegated)) =
             self.with(id, |s| {
                 (
                     s.bg.clone(),
@@ -529,7 +529,7 @@ impl Worker {
                     s.started,
                     s.launch.clone(),
                     s.went.clone().map(|went| went.to),
-                    s.cwd.clone(),
+                    (s.cwd.clone(), s.goes_to.clone()),
                     s.config_dir.clone(),
                     s.delegated,
                 )
@@ -595,10 +595,16 @@ impl Worker {
             _ => false,
         };
         let moving = folder != wanted;
+        // The chat works in another folder now. Claude Code never leaves the
+        // one it started in, so it starts there, by the rules of a move. A
+        // restart on its sign-in has no time for that: the next turn has.
+        let goes_to = goes_to.filter(|_| restart.is_none());
+        let cwd = goes_to.clone().unwrap_or(cwd);
         // The daemon of the folder it starts in keeps its saved options. A
         // move has the new folder's daemon forget the session, so it starts
         // there with every flag.
-        let fits_folder = !moving && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
+        let fits_folder =
+            !moving && goes_to.is_none() && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
         // A launch whose daemon forgot the session since fits none
         // (`Launch::forget`): it starts with every flag.
         let fits_with = |model: Option<&String>| {
@@ -838,8 +844,13 @@ impl Worker {
             );
             // Said once in the Chat, until the restart happens; a move to
             // another account says where it goes and what holds it (D391).
-            self.tell_held(id, moving, wanted.as_deref(), on_account.as_deref(), holds)
-                .await;
+            match &goes_to {
+                Some(to) if !moving => self.tell_goes_later(id, to).await,
+                _ => {
+                    self.tell_held(id, moving, wanted.as_deref(), on_account.as_deref(), holds)
+                        .await;
+                }
+            }
         } else if fits {
             // Nothing waits any more (the setting went back, say).
             self.with(id, |s| s.restart_held_told = false);
@@ -871,6 +882,10 @@ impl Worker {
         // checked, before anything of the running session stops.
         if delegated && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd)) {
             return Err(EnsureError::Failed(why));
+        }
+        // Nor does anything stop for a folder that is not there.
+        if let Some(to) = goes_to.as_deref().filter(|to| !Path::new(to).is_dir()) {
+            return Err(EnsureError::Failed(crate::cli::goes_to::gone(to)));
         }
         if skipping {
             // Where Claude Code would not run without questions, the turn
@@ -1056,6 +1071,20 @@ impl Worker {
             }
             moved.map_err(EnsureError::Failed)?;
         }
+        if let Some(to) = &goes_to {
+            // Run to its end as well.
+            let (went, ended) = self
+                .watching_stop(
+                    id,
+                    asking.as_deref(),
+                    self.goes_to(id, to, ran_in.as_deref()),
+                )
+                .await;
+            if ended {
+                return Err(EnsureError::Stopped);
+            }
+            went.map_err(EnsureError::Failed)?;
+        }
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
@@ -1227,9 +1256,12 @@ impl Worker {
                 return Err(EnsureError::Failed(error.to_string()));
             }
         };
-        if let Some(old) = bg_id.as_ref().filter(|old| **old != new_bg && !moving) {
+        if let Some(old) = bg_id
+            .as_ref()
+            .filter(|old| **old != new_bg && !moving && goes_to.is_none())
+        {
             // The old session ended above; its conversation stays on disk.
-            // (A move had the old folder forget it already.)
+            // (A move, or another folder, had the daemon forget it already.)
             self.forget_bg(id, &config, old, ran_in.as_deref()).await;
         }
         let copy = claude.as_ref().is_some_and(|c| *c != new_claude);
@@ -1325,7 +1357,10 @@ impl Worker {
                 ", without permission prompts"
             } else {
                 ""
-            }
+            },
+            goes_to
+                .map(|to| format!(", now in {to}"))
+                .unwrap_or_default(),
         );
         tracing::info!(
             session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how, skip = skip_now, sign_in,
@@ -1521,6 +1556,7 @@ impl Worker {
                 true
             }
         };
+        self.with(&session_id, |s| crate::cli::goes_to::from_turn(s, &payload));
         // The account the harness resolved for this turn (none without tmux),
         // which the stream proxy signs the conversation's requests with.
         let account = crate::cli::accounts::SessAccount::from_turn(&payload);

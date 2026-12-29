@@ -159,7 +159,7 @@ describe('with formulas on', () => {
       '# Title \\[ x\n=\ny \\]',
       '\\[Note] about `x`\n=\nsee \\]',
     ]) {
-      expect(draw(text).innerHTML, text).toBe(
+      expect(renderToStaticMarkup(markdownTree(text, false, math)), text).toBe(
         renderToStaticMarkup(markdownTree(text, false)),
       )
     }
@@ -196,7 +196,7 @@ describe('with formulas on', () => {
       'Edit [$a](/skills/a.md:6) and [$b](/skills/b.md:6).',
     ]) {
       expect(formulas(text), text).toEqual([])
-      expect(draw(text).innerHTML, text).toBe(
+      expect(renderToStaticMarkup(markdownTree(text, false, math)), text).toBe(
         renderToStaticMarkup(markdownTree(text, false)),
       )
     }

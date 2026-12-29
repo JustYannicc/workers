@@ -5,6 +5,7 @@ static ABSENT_SUBSCRIBERS: std::sync::Mutex<std::collections::BTreeSet<String>> 
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 use super::again::Untold;
 use super::*;
+use crate::reads::budget;
 use sha2::Digest;
 
 // Hash both components so the longest valid identities fit the 128-byte limit.
@@ -599,7 +600,7 @@ impl Service {
         // installed. Do not let an unrelated CI read block terminal cleanup.
         let terminal = snapshot.merged
             || (w.spec.stop_on == StopOn::Closed && snapshot.state.as_deref() == Some("closed"));
-        let snapshot = if !terminal && w.spec.events.contains(&Category::Ci) {
+        let mut snapshot = if !terminal && w.spec.events.contains(&Category::Ci) {
             self.reconcile_ci(&w.spec.repo, snapshot).await?
         } else {
             snapshot
@@ -607,6 +608,11 @@ impl Service {
         let policy = self.cell.read().await.webhooks.notifications.clone();
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
+            for (key, now) in &mut snapshot.ci {
+                if let Some(old) = w.snapshot.ci.get_mut(key) {
+                    normalize::share_source(old, now);
+                }
+            }
             let changed = w.snapshot != snapshot || w.status == WatchState::Preparing;
             let first = w.snapshot.head_sha.is_none();
             w.snapshot = snapshot;
@@ -886,6 +892,8 @@ impl Service {
     }
     async fn maintain_locked(&self) -> Result<OperationResponse> {
         let policy = self.cell.read().await.webhooks.notifications.clone();
+        let cfg = self.cell.read().await.clone();
+        let wait = budget::waits(&cfg, None).is_some();
         self.store()?.change(|d| {
             let expired: Vec<_> = d
                 .watches
@@ -894,7 +902,17 @@ impl Service {
                 .map(|w| w.spec.watch_id.clone())
                 .collect();
             for id in expired {
-                ends::end(d, &id, ends::StoppedBecause::Expired, &policy);
+                let Some(w) = d.watches.get(&id) else {
+                    continue;
+                };
+                let overdue = w.progress.overdue;
+                // One that nobody hears is never looked at.
+                let looked_at = self.looks_at(w.spec.topic) && super::listeners::heard(d, &id, w);
+                if !looked_at || !(wait || overdue) {
+                    ends::end(d, &id, ends::StoppedBecause::Expired, &policy);
+                } else if !overdue && let Some(w) = d.watches.get_mut(&id) {
+                    w.progress.overdue = true;
+                }
             }
             Ok(())
         })?;
@@ -910,10 +928,18 @@ impl Service {
             tracing::info!(watches = ?orphaned, "stopped watches that stayed without listeners past the grace period");
         }
         let data = self.store()?.read()?;
-        if !held::heard_again(&data).is_empty() {
+        let edits_wait = data.jobs.keys().any(|id| edits::waits(id));
+        if edits_wait || !held::heard_again(&data).is_empty() {
             let policy = self.policy(&data).await;
             self.store()?.change(|d| {
-                held::tell(d, &policy, Utc::now().timestamp_millis());
+                let now = Utc::now().timestamp_millis();
+                held::tell(d, &policy, now);
+                // Of a watch that is looked at, the next look says it.
+                let looked_at = |w: &Watch| w.live() && self.looks_at(w.spec.topic);
+                let watches = d.watches.clone();
+                edits::settle(d, &policy, now, |edit, quiet_until, _| {
+                    quiet_until <= now && !watches.get(&edit.watch_id).is_some_and(looked_at)
+                });
                 Ok(())
             })?;
         }

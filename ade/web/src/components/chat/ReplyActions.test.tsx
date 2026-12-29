@@ -64,7 +64,7 @@ const show = (node: React.ReactNode) =>
   )
 const buttons = () =>
   Array.from(
-    host.querySelectorAll('[data-reply-actions] button'),
+    host.querySelectorAll('[data-reply-footer] button'),
     (button) => button.getAttribute('aria-label') ?? button.textContent,
   )
 
@@ -76,7 +76,12 @@ it('stands after Copy, in its order, and only under a finished text', () => {
   show(reply('e1:0', 'Hello', true))
   expect(buttons()).toEqual([])
   show(reply('e1:0', 'Hello'))
-  expect(buttons()).toEqual(['Copy reply', 'Read', 'Late'])
+  expect(buttons()).toEqual([
+    'Copy reply',
+    'Read',
+    'Late',
+    'More reply actions',
+  ])
 })
 
 it('gets the text, where it is drawn, and a way to it, also after it is gone', () => {
@@ -178,6 +183,7 @@ it('stands under a text between two rounds of calls too', () => {
   show(
     <MessageList
       sessionId="s1"
+      foldTurns={false}
       messages={[
         text('e1:0', 'First'),
         call('c1'),
@@ -189,9 +195,9 @@ it('stands under a text between two rounds of calls too', () => {
       ]}
     />,
   )
-  expect(buttons().filter((name) => name !== 'Copy reply')).toEqual([
-    'First',
-    'Between',
-    'Last',
-  ])
+  expect(
+    buttons().filter(
+      (name) => name !== 'Copy reply' && name !== 'More reply actions',
+    ),
+  ).toEqual(['First', 'Between', 'Last'])
 })

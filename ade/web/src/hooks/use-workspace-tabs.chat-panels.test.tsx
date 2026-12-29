@@ -50,7 +50,7 @@ function Probe({ follow }: { follow: boolean }) {
   return null
 }
 
-const client = new QueryClient()
+let client: QueryClient
 async function render(follow = true) {
   await act(async () =>
     root.render(
@@ -77,7 +77,10 @@ async function open(screen: string) {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
-  client.clear()
+  client = new QueryClient()
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   resetChatsOnScreenForTest()
   server = {
     tabs: [

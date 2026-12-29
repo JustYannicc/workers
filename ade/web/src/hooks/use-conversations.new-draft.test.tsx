@@ -10,7 +10,11 @@ import {
 } from '@/lib/background-notices'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
-import { onComposerFocusRequest } from '@/lib/composer-insert'
+import {
+  claimDraftSend,
+  onComposerFocusRequest,
+  sendDraftWhenReady,
+} from '@/lib/composer-insert'
 import {
   forgetPageForTests,
   heldMessages,
@@ -18,10 +22,9 @@ import {
   holdOn,
   returnMessage,
 } from '@/lib/held-message'
-import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { getIiiClient } from '@/lib/iii-client'
-import { placeWasChosen } from '@/lib/new-chat-places'
 import { onDraftReplaced } from '@/lib/live-drafts'
+import { placeWasChosen } from '@/lib/new-chat-places'
 import {
   deleteAttachment,
   ensureSession,
@@ -42,14 +45,18 @@ import {
   saveLastSpeed,
   saveLastThinkingLevel,
 } from '@/lib/storage'
-import { isOnlyInTab } from '@/lib/unsent-chats'
+import { hearUnsentChat, isOnlyInTab } from '@/lib/unsent-chats'
 import type { Attachment, Conversation } from '@/types/chat'
-import { type ConversationsApi, newSessionProjectId, useConversations } from './use-conversations'
+import {
+  type ConversationsApi,
+  newSessionProjectId,
+  useConversations,
+} from './use-conversations'
 
-vi.mock('@/lib/attachments/store', async (original) => ({
-  ...(await original<typeof import('@/lib/attachments/store')>()),
-  uploadAttachments: vi.fn(),
-}))
+vi.mock('@/lib/attachments/store', async (original) => {
+  const store = await original<typeof import('@/lib/attachments/store')>()
+  return { ...store, uploadAttachments: vi.fn(store.uploadAttachments) }
+})
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
@@ -155,6 +162,7 @@ beforeEach(() => {
   } as never)
   vi.mocked(subscribeSessionDirectory).mockImplementation(() => () => {})
   vi.mocked(listSessions).mockResolvedValue([])
+  vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
   vi.mocked(putAttachment).mockImplementation(
     async ({ name }) =>
       ({ block: { attachment_id: `at-${name}`, name } }) as never,
@@ -172,8 +180,15 @@ afterEach(async () => {
   Object.assign(reading, { wait: undefined, page: undefined, fails: false })
 })
 
-const hold = (id: string, text: string, choices: Partial<Conversation> = {}) =>
+const hold = (
+  id: string,
+  text: string,
+  choices: Partial<Conversation> = {},
+) => {
+  // These ids are reused across tests. Start with this browser's record.
+  hearUnsentChat(id)
   holdMessage({ id, ...choices } as Conversation, text, [])
+}
 describe('unsent chats', () => {
   const drafts = () => api.conversations.filter((c) => c.draft)
 
@@ -699,47 +714,44 @@ describe('unsent chats', () => {
   it.each([
     ['', 'with files'],
     ['with files!', 'with files!'],
-  ])(
-    'hands over a file that only the record names, or says that it is gone (typed meanwhile: "%s")',
-    async (typed, text) => {
-      const id = 'console-named'
-      const [there, gone] = ['there', 'gone'].map(chipOf)
-      const named = [there, gone].map(({ file: _file, ...chip }) => chip)
-      files.set(id, new Map([['there', there.file]]))
-      localStorage.setItem(
-        KEY + id,
-        JSON.stringify({ id, text: 'with files', createdAt: 5, files: named }),
-      )
-      vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
-      // The list has its session before the page has read them back.
-      let read = () => {}
-      reading.page = new Promise<void>((resolve) => {
-        read = resolve
-      })
-      const session = { session_id: id, title: 'x', status: 'idle' }
-      vi.mocked(listSessions).mockResolvedValue([
-        { ...session, created_at: 1, updated_at: 1, message_count: 1 },
-      ] as never)
-      vi.mocked(getSession).mockReturnValue(new Promise(() => {}))
-      await boot()
-      await act(async () => {})
-      // By name for now, and nothing of it is gone from the composer.
-      const names = api.getDraftAttachments(id)?.map((a) => a.id)
-      expect(names).toEqual(['there', 'gone'])
-      if (typed) await act(async () => api.setDraftText(id, typed))
-      await settle()
-      const [back, ...others] = api.getDraftAttachments(id) ?? []
-      expect(back).toMatchObject({ id: 'there' })
-      expect(await back.file?.text()).toBe('there')
-      expect(others).toEqual([])
-      expect(api.getDraftText(id)).toBe(text)
-      reading.page = undefined
-      await act(async () => read())
-      const { messages } = api.conversations.find((c) => c.id === id) ?? {}
-      const said = JSON.stringify(messages).split('gone.txt could not be read')
-      expect(said).toHaveLength(2)
-    },
-  )
+  ])('hands over a file that only the record names, or says that it is gone (typed meanwhile: "%s")', async (typed, text) => {
+    const id = 'console-named'
+    const [there, gone] = ['there', 'gone'].map(chipOf)
+    const named = [there, gone].map(({ file: _file, ...chip }) => chip)
+    files.set(id, new Map([['there', there.file]]))
+    localStorage.setItem(
+      KEY + id,
+      JSON.stringify({ id, text: 'with files', createdAt: 5, files: named }),
+    )
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    // The list has its session before the page has read them back.
+    let read = () => {}
+    reading.page = new Promise<void>((resolve) => {
+      read = resolve
+    })
+    const session = { session_id: id, title: 'x', status: 'idle' }
+    vi.mocked(listSessions).mockResolvedValue([
+      { ...session, created_at: 1, updated_at: 1, message_count: 1 },
+    ] as never)
+    vi.mocked(getSession).mockReturnValue(new Promise(() => {}))
+    await boot()
+    await act(async () => {})
+    // By name for now, and nothing of it is gone from the composer.
+    const names = api.getDraftAttachments(id)?.map((a) => a.id)
+    expect(names).toEqual(['there', 'gone'])
+    if (typed) await act(async () => api.setDraftText(id, typed))
+    await settle()
+    const [back, ...others] = api.getDraftAttachments(id) ?? []
+    expect(back).toMatchObject({ id: 'there' })
+    expect(await back.file?.text()).toBe('there')
+    expect(others).toEqual([])
+    expect(api.getDraftText(id)).toBe(text)
+    reading.page = undefined
+    await act(async () => read())
+    const { messages } = api.conversations.find((c) => c.id === id) ?? {}
+    const said = JSON.stringify(messages).split('gone.txt could not be read')
+    expect(said).toHaveLength(2)
+  })
 
   /** A reload finds the session in the list, and its record beside it. */
   const listed = async (chat: object, meta: object = {}) => {
@@ -759,18 +771,18 @@ describe('unsent chats', () => {
     return id
   }
 
-  it.each([undefined, 'older words'])(
-    "keeps the record's words when a file comes before they are handed over (the session's: %s)",
-    async (draft) => {
-      const id = await listed({}, { draft })
-      await act(async () => api.setDraftAttachments(id, [chipOf('new')]))
-      expect(record(id)).toMatchObject({ text: 'my words' })
-      await settle()
-      expect(api.getDraftText(id)).toBe('my words')
-      const saved = vi.mocked(setSessionDraft).mock.calls.map((c) => c[1])
-      expect(saved).toContain('my words')
-    },
-  )
+  it.each([
+    undefined,
+    'older words',
+  ])("keeps the record's words when a file comes before they are handed over (the session's: %s)", async (draft) => {
+    const id = await listed({}, { draft })
+    await act(async () => api.setDraftAttachments(id, [chipOf('new')]))
+    expect(record(id)).toMatchObject({ text: 'my words' })
+    await settle()
+    expect(api.getDraftText(id)).toBe('my words')
+    const saved = vi.mocked(setSessionDraft).mock.calls.map((c) => c[1])
+    expect(saved).toContain('my words')
+  })
 
   it("adds the file that only the record names to the session's", async () => {
     const chips = ['stored', 'not-yet'].map(chipOf)
@@ -833,36 +845,36 @@ describe('unsent chats', () => {
     expect(putAttachment).not.toHaveBeenCalled()
   })
 
-  it.each(['image.png', 'image-2.png'])(
-    'loses neither of two files of one name when only one was stored, as %s',
-    async (name) => {
-      const picked = ['first', 'second'].map((id) => ({
-        ...chipOf(id),
-        name: 'image.png',
-      }))
-      files.set(
-        'console-listed',
-        new Map(picked.map((chip) => [chip.id, chip.file])),
-      )
-      const id = await listed(
-        { files: picked.map(({ file: _file, ...chip }) => chip) },
-        {
-          draft_attachments: [
-            { attachment_id: 'at-one', name, size: 1, mime: 'x' },
-          ],
-        },
-      )
-      await settle()
-      // Nobody can tell whose copy it is, so both are stored again.
-      const sent = vi.mocked(putAttachment).mock.calls.map(([a]) => a.data)
-      expect(sent).toEqual([btoa('first'), btoa('second')])
-      expect(api.getDraftAttachments(id)?.map((a) => a.id)).toEqual([
-        'at-one',
-        'first',
-        'second',
-      ])
-    },
-  )
+  it.each([
+    'image.png',
+    'image-2.png',
+  ])('loses neither of two files of one name when only one was stored, as %s', async (name) => {
+    const picked = ['first', 'second'].map((id) => ({
+      ...chipOf(id),
+      name: 'image.png',
+    }))
+    files.set(
+      'console-listed',
+      new Map(picked.map((chip) => [chip.id, chip.file])),
+    )
+    const id = await listed(
+      { files: picked.map(({ file: _file, ...chip }) => chip) },
+      {
+        draft_attachments: [
+          { attachment_id: 'at-one', name, size: 1, mime: 'x' },
+        ],
+      },
+    )
+    await settle()
+    // Nobody can tell whose copy it is, so both are stored again.
+    const sent = vi.mocked(putAttachment).mock.calls.map(([a]) => a.data)
+    expect(sent).toEqual([btoa('first'), btoa('second')])
+    expect(api.getDraftAttachments(id)?.map((a) => a.id)).toEqual([
+      'at-one',
+      'first',
+      'second',
+    ])
+  })
 
   it('names a stored file in the record at once, though another one fails', async () => {
     const picked = ['first', 'second'].map((id) => ({
@@ -1881,8 +1893,8 @@ describe('the new chat across a browser restart', () => {
 
   it('stores a file that is attached meanwhile, and only that one', async () => {
     const next = { id: 'next', name: 'next.txt', size: 1, type: 'text/plain' }
-    vi.mocked(uploadAttachments).mockResolvedValue({
-      uploaded: [{ attachmentId: 'a_next' }],
+    vi.mocked(uploadAttachments).mockResolvedValueOnce({
+      uploaded: [{ id: next.id, name: next.name, attachmentId: 'a_next' }],
       failures: [],
     } as never)
     const id = await writeWhileItStarts((id) =>
@@ -2044,7 +2056,13 @@ describe('the new chat across a browser restart', () => {
   it('keeps text, files and model when its project changes', async () => {
     await boot()
     const { id } = newChat()
-    const file = { id: 'a', name: 'a.txt' } as never
+    const file = {
+      id: 'a',
+      name: 'a.txt',
+      size: 1,
+      type: 'text/plain',
+      file: new File(['a'], 'a.txt'),
+    }
     await act(async () => {
       api.setDraftText(id, 'half a thought')
       api.setDraftAttachments(id, [file])

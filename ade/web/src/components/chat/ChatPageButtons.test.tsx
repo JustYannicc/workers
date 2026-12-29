@@ -118,6 +118,7 @@ describe('ChatPageButtons', () => {
         pageId: 'ide-terminal',
         conversationId: 'chat-a',
       }),
+      {},
     )
   })
 

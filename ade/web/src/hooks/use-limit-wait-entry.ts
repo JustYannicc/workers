@@ -40,6 +40,8 @@ export interface LimitWaitEntry extends LimitWaitWords {
 /** Null when the chat stands at no limit, or while an answer tries it. */
 export function useLimitWaitEntry(
   wait: LimitWait | null,
+  /** Awaited before the chat goes on at a press; what it throws is said. */
+  ready?: () => Promise<void>,
 ): LimitWaitEntry | null {
   const now = useWordsNow(wait)
   /** The record a button was pressed on; a new one turns the buttons on. */
@@ -53,6 +55,7 @@ export function useLimitWaitEntry(
     setPressed(wait)
     setFailed(undefined)
     try {
+      if (action !== 'dont-wait') await ready?.()
       if (action === 'dont-wait') await dontWait(wait)
       else if (action === 'carry-on') await carryOn(wait)
       else await retryTurn(wait.sessionId)

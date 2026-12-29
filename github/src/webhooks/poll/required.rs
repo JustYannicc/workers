@@ -7,10 +7,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::read::{Found, Look, nodes, string};
+use super::read::{Found, Look, left_for_later, nodes, string};
 use super::{Thing, take_in, watches_of};
 use crate::config::Config;
 use crate::reads::gh::{Problem, graphql};
+use crate::reads::{budget, limit};
 use crate::webhooks::listeners::hears;
 use crate::webhooks::notifications::{NotificationPolicy, effective};
 use crate::webhooks::types::{Category, Data, Watch};
@@ -46,7 +47,9 @@ pub(crate) fn names_in(base: &Value) -> Vec<String> {
 }
 
 /// How long an answer is kept: a missing check would cost a request at every look.
-const KEPT: Duration = Duration::from_secs(15 * 60);
+/// Less than passes between two whole looks of the clock, so that each sees a rule
+/// that changed.
+const KEPT: Duration = Duration::from_secs(10 * 60);
 
 /// What each pull request required when it was last asked. In memory.
 #[derive(Default, Clone)]
@@ -91,7 +94,7 @@ async fn names(cfg: &Config, repo: &str, number: u64) -> Option<Vec<String>> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let vars = json!({ "owner": owner, "name": name, "number": number });
     let read = graphql(cfg, None, &query(), vars).await;
-    let read = read.map_err(Failure::read);
+    let read = limit::noted(cfg, None, read).await.map_err(Failure::read);
     let data = match read.and_then(|answer| match answer.rules_failed {
         Some(problem) => Err(problem.into()),
         None => Ok(answer.data),
@@ -118,20 +121,25 @@ pub(super) fn asked_for(d: &Data, id: &str, w: &Watch, default: &NotificationPol
         })
 }
 
-/// Whether only the required checks decide if `look` lets this watch say that
-/// all have passed.
+/// Whether only the names of the required checks decide if `look` lets this watch
+/// say that all have passed, or that the required ones have.
 fn decides(d: &Data, id: &str, look: &Look, default: &NotificationPolicy) -> bool {
     let Some(w) = d.watches.get(id).filter(|w| asked_for(d, id, w, default)) else {
         return false;
     };
     let mut then = w.clone();
-    take_in(&mut then, look, true).is_ok() && standing::passed_untold(&then, &look.expected)
+    let base = string(&look.pr["base"]["ref"]);
+    let lacks = |w: &Watch| look.may_lack_checks() && standing::passed_untold(w, &look.expected);
+    take_in(&mut then, look, true).is_ok()
+        && (lacks(&then) || standing::some_passed_untold(&then, &base))
 }
 
-/// Asks for the required checks of the pull requests where they matter now:
-/// what reported has passed, and GitHub does not say that it can be merged.
+/// Asks for the required checks of the pull requests where they matter now: what
+/// reported has passed, and GitHub does not say that it can be merged, or some have
+/// passed and others not.
 /// `data`: the watches as they will be when `looks` come in. `asked`: as for
-/// `absorb`.
+/// `absorb`. One whose checks may not be asked for now is left for later as a
+/// whole.
 pub(super) async fn ask(
     cfg: &Config,
     data: &Data,
@@ -140,11 +148,11 @@ pub(super) async fn ask(
     kept: &mut Kept,
 ) {
     let default = &cfg.webhooks.notifications;
-    for (thing, look) in looks {
-        let Ok(Found::PullRequest(look)) = look else {
+    for (thing, found) in looks {
+        let Ok(Found::PullRequest(look)) = found else {
             continue;
         };
-        if !look.may_lack_checks() || look.unread_checks {
+        if look.unread_checks {
             continue;
         }
         let ids = watches_of(data, thing, asked);
@@ -154,12 +162,19 @@ pub(super) async fn ask(
         let (head, base) = (&look.pr["head"]["sha"], &look.pr["base"]["ref"]);
         let about = (string(head), string(base));
         look.required = kept.names(thing, &about, Instant::now());
-        if look.required.is_none()
-            && let Some(names) = names(cfg, &thing.1, thing.2).await
-        {
+        if look.required.is_some() {
+            continue;
+        }
+        if !budget::may_ask(cfg, None).await {
+            *found = Err(left_for_later());
+            continue;
+        }
+        if let Some(names) = names(cfg, &thing.1, thing.2).await {
             look.required = Some(names.clone());
             let at = Instant::now();
             kept.0.insert(thing.clone(), Answer { about, at, names });
+        } else {
+            look.asks_again = true;
         }
     }
 }

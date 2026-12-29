@@ -22,13 +22,52 @@ const LABELS: Record<ReachedAs, string> = {
   none: 'Not transcribed',
 }
 
-const AUDIO_EXTENSIONS = new Set(['wav', 'mp3', 'm4a', 'ogg'])
+/** For a file that comes without a type, as from an archive. */
+const AUDIO_EXTENSIONS = new Set([
+  'm4a',
+  'mp3',
+  'wav',
+  'ogg',
+  'oga',
+  'opus',
+  'flac',
+  'aac',
+  'amr',
+])
 
-export function isAudioAttachment(attachment: Attachment): boolean {
+/**
+ * The type a recording is kept under. One that came without gets it from its
+ * name.
+ */
+export function audioType(file: Pick<File, 'name' | 'type'>): string {
+  if (file.type.startsWith('audio/') || !isAudioAttachment(file)) {
+    return file.type
+  }
+  const extension = extensionOf(file.name)
+  const known: Record<string, string> = {
+    m4a: 'audio/mp4',
+    mp3: 'audio/mpeg',
+    oga: 'audio/ogg',
+    opus: 'audio/ogg',
+  }
+  return known[extension] ?? `audio/${extension}`
+}
+
+/** Whether an attachment is a recording. */
+export function isAudioAttachment(
+  attachment: Pick<Attachment, 'name' | 'type'>,
+): boolean {
+  if (attachment.type.toLowerCase().startsWith('audio/')) return true
+  // Some browsers and systems have one type for all of Ogg.
+  const saysLittle = [
+    '',
+    'application/octet-stream',
+    'application/ogg',
+    'video/ogg',
+  ]
   return (
-    attachment.type.toLowerCase().startsWith('audio/') ||
-    (['', 'application/octet-stream'].includes(attachment.type) &&
-      AUDIO_EXTENSIONS.has(extensionOf(attachment.name)))
+    saysLittle.includes(attachment.type) &&
+    AUDIO_EXTENSIONS.has(extensionOf(attachment.name))
   )
 }
 

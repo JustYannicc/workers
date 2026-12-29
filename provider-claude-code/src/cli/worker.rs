@@ -540,6 +540,8 @@ impl Worker {
                 // The background session keeps running, and `turns.rs` follows
                 // the turns the harness still runs again.
                 outlives_restart: true,
+                // `goes_to.rs`.
+                follows_folder: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()

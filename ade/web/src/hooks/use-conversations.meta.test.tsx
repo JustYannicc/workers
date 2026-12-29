@@ -3,8 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { upsertSavedFolder } from '@/lib/backend/folders'
-import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { assignProject } from '@/lib/backend/projects'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -130,9 +130,7 @@ describe('session metadata writes', () => {
     root = createRoot(host)
     vi.mocked(listSessions).mockResolvedValue([meta, other])
     await act(async () => root.render(<Probe />))
-    vi.mocked(getIiiClient).mockResolvedValue({
-      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
-    } as never)
+    vi.mocked(assignProject).mockRejectedValue(new Error('the engine is away'))
     // The engine moved the first one, then failed.
     vi.mocked(getSession).mockImplementation(async (asked) =>
       asked === id
@@ -152,19 +150,17 @@ describe('session metadata writes', () => {
 
   it('keeps what the engine told of a chat while its move failed', async () => {
     vi.mocked(getSession).mockRejectedValue(new Error('the engine is away'))
-    vi.mocked(getIiiClient).mockResolvedValue({
-      // The chat was written, a sub-agent of it was not.
-      call: vi.fn(async () => {
-        handlers.onMetaUpdated?.({
-          session_id: id,
-          title: 'Saved chat',
-          description: '',
-          metadata: { ...meta.metadata, project_id: 'prj_1' },
-          timestamp: 9,
-        })
-        throw new Error('the engine is away')
-      }),
-    } as never)
+    // The chat was written, a sub-agent of it was not.
+    vi.mocked(assignProject).mockImplementation(async () => {
+      handlers.onMetaUpdated?.({
+        session_id: id,
+        title: 'Saved chat',
+        description: '',
+        metadata: { ...meta.metadata, project_id: 'prj_1' },
+        timestamp: 9,
+      })
+      throw new Error('the engine is away')
+    })
     await act(async () => {
       await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow(
         'the engine is away',
@@ -174,9 +170,7 @@ describe('session metadata writes', () => {
   })
 
   it('reads one chat back too, unless the engine told something newer', async () => {
-    vi.mocked(getIiiClient).mockResolvedValue({
-      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
-    } as never)
+    vi.mocked(assignProject).mockRejectedValue(new Error('the engine is away'))
     const moved = {
       ...meta,
       metadata: { ...meta.metadata, project_id: 'prj_1' },
@@ -211,10 +205,28 @@ describe('session metadata writes', () => {
     expect(project()).toBe('prj_1')
   })
 
+  it('ignores a failed move’s read after a later move succeeded', async () => {
+    let answer = (_session: SessionMeta) => {}
+    vi.mocked(getSession).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    vi.mocked(assignProject)
+      .mockRejectedValueOnce(new Error('away'))
+      .mockResolvedValue({ updated: 1 })
+    await act(async () => {
+      await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow('away')
+      await api.moveToProject(id, 'prj_2')
+    })
+    await act(async () =>
+      answer({ ...meta, metadata: { project_id: 'prj_1' } }),
+    )
+    expect(api.conversations.find((c) => c.id === id)?.projectId).toBe('prj_2')
+  })
+
   it('puts a chat back when nothing of its move was written', async () => {
-    vi.mocked(getIiiClient).mockResolvedValue({
-      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
-    } as never)
+    vi.mocked(assignProject).mockRejectedValue(new Error('the engine is away'))
     await act(async () => {
       await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow()
     })

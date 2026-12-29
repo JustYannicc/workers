@@ -552,6 +552,7 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
         "mesh-e2e.yml", "writing-e2e.yml", "writing-prompts.yml",
         "mcp-server-e2e.yml", "cron-quiet-prompt.yml",
         "ade-look-eval.yml", "wrapped-e2e.yml", "acp-client-e2e.yml",
+        "harness-settle-prompt.yml",
     }
 
 

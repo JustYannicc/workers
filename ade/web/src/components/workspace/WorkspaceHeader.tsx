@@ -11,7 +11,7 @@ import {
 import { KeyHint } from '@/components/ui/KeyHint'
 import { Pressable } from '@/components/ui/Pressable'
 import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
-import { Wordmark } from '@/components/ui/Wordmark'
+import { BrandMark } from '@/components/workspace/BrandMark'
 import { BroadcastBadge } from '@/components/workspace/BroadcastBadge'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import { MachineTroubleNotice } from '@/components/workspace/MachineTroubleNotice'
@@ -20,10 +20,11 @@ import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useRunningVersions, useStageIcon } from '@/hooks/use-running-versions'
+import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { shortcutChord } from '@/lib/keybindings/chord'
-import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { preloadSettingsProps } from '@/lib/screen-code'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
@@ -135,9 +136,11 @@ export function WorkspaceHeader({
     if (settingsOpen) setMobileMenuOpen(false)
   }, [settingsOpen])
   const columns = tabColumns(workspace.activeTab)
-  const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
-  const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
+  const paletteBinding = useBindingsFor('palette.toggle')[0]
+  const paletteTitle = useHoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
+  const versions = useRunningVersions()
+  useStageIcon(versions)
 
   if (bare)
     return phone ? (
@@ -181,7 +184,7 @@ export function WorkspaceHeader({
           ) : (
             // One panel: the bar's middle carries the mark, as the desktop
             // bar does, so the header reads as the app's and not as a gap.
-            <Wordmark appearance="live" className="h-[1.2rem] w-auto" />
+            <BrandMark versions={versions} />
           )}
         </div>
 
@@ -226,12 +229,9 @@ export function WorkspaceHeader({
  hairline along its foot separates it from the page — an inset
  shadow, so the active tab paints over it and opens into the page.
  Dark: the bar is a step lighter than the canvas; no line. */}
-      <header className="learn-iii-menu-bar hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-sidebar px-3 font-inter text-foreground [--chrome-edge:var(--border)] dark:[--chrome-edge:color-mix(in_oklab,var(--foreground)_10%,var(--sidebar))] shadow-[inset_0_-1px_0_var(--chrome-edge)] sm:grid">
+      <header className="learn-iii-menu-bar @container relative isolate hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-sidebar px-3 font-inter text-foreground [--chrome-edge:var(--border)] dark:[--chrome-edge:color-mix(in_oklab,var(--foreground)_10%,var(--sidebar))] shadow-[inset_0_-1px_0_var(--chrome-edge)] sm:grid">
         <div className="flex h-full min-w-0 items-end gap-1">
-          <span className="flex size-8 shrink-0 items-center justify-center self-center">
-            {/* 20% under the 24px mark it replaced: 19.2px. */}
-            <Wordmark appearance="live" className="h-[1.2rem] w-auto" />
-          </span>
+          <BrandMark versions={versions} className="self-center" spread />
           <TabStrip
             tabs={workspace.tabs}
             activeTabId={workspace.activeTabId}
@@ -278,7 +278,7 @@ export function WorkspaceHeader({
             />
             <span className="min-w-0 flex-1 truncate text-left">Search</span>
             {/* Each key in its own hairline box, like the palette's caps. */}
-            <KeyHint binding={paletteBinding} />
+            {paletteBinding ? <KeyHint binding={paletteBinding} /> : null}
           </Button>
           <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
           {/* Light, System, Dark: one pill, the choice under a sliding disc. */}

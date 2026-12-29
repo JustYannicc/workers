@@ -44,6 +44,10 @@ vi.mock('./agent-options/use-agent-options', () => ({
 }))
 /** Whether a message is a command, while that is looked up; null: it is none. */
 const lookup = vi.hoisted(() => ({ pending: null as Promise<boolean> | null }))
+vi.mock('@/lib/chat-start', async (original) => ({
+  ...(await original<object>()),
+  startNewChat: async () => null,
+}))
 vi.mock('./use-chat-commands', () => ({
   useChatCommands: () => ({ commands: [], run: () => lookup.pending }),
 }))

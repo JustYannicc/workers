@@ -507,6 +507,9 @@ pub struct ModelOptionPick {
     pub id: String,
     /// Text or a boolean.
     pub value: Value,
+    /// A conversation goes on in the folder a turn names, also when that is
+    /// another one than it started in (`cli/goes_to.rs`).
+    pub follows_folder: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -550,6 +553,10 @@ pub struct TurnRequest {
     /// The conversation's folder.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Claude Code goes on in `cwd`, also when it started elsewhere. Without it
+    /// the conversation stays where it is (`cli/goes_to.rs`).
+    #[serde(default)]
+    pub follow_folder: bool,
     /// The Claude Code account the harness resolved for the turn.
     #[serde(default)]
     pub account: Option<SessAccount>,

@@ -110,9 +110,9 @@ interface LoadedScript {
   setup: SetupFn
   /** Set before any teardown, so callbacks cannot reacquire a screen lease. */
   screenDisposed: boolean
-  /** Runs before a page or a form of it takes the place of the one on screen;
-   *  throws when that must not happen now. */
-  beforeTaking?: (pageId?: string) => void
+  /** While it is set up again, what it registers waits here: it takes the
+   *  place of what is there all at once, when nobody writes in a page. */
+  waiting?: Array<() => void>
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
   cleanups: Array<() => void>
 }
@@ -281,6 +281,23 @@ function makeHost(
     cleanups.push(off)
     return off
   }
+  /** Register something, now or with the rest of its script. */
+  const show = (register: () => () => void, pageId?: string): (() => void) => {
+    const { waiting } = entry
+    if (!waiting) return track(register())
+    let isOff = false
+    let off: (() => void) | undefined
+    waiting.push(() => {
+      if (isOff) return
+      // What the page was opened with it has done already.
+      if (pageId !== undefined) forgetPanelContext(pageId)
+      off = register()
+    })
+    return track(() => {
+      isOff = true
+      off?.()
+    })
+  }
   const decisionChat = decisionChatCapabilities(api.iii)
   const trackDecisionChat = async <T extends DecisionChatHandle | null>(
     pending: Promise<T>,
@@ -314,31 +331,34 @@ function makeHost(
     },
     pages: {
       register(page) {
-        entry.beforeTaking?.(page.id)
         const Body = page.render
-        return track(
-          registerExtPage({
-            ...page,
-            scope,
-            path,
-            render: (renderProps) => (
-              <PaneConfigurationProvider configurationId={page.configurationId}>
-                <ScopedExtension
-                  scope={scope}
-                  path={path}
-                  resumable={page.resumable}
+        return show(
+          () =>
+            registerExtPage({
+              ...page,
+              scope,
+              path,
+              render: (renderProps) => (
+                <PaneConfigurationProvider
+                  configurationId={page.configurationId}
                 >
-                  <Body {...renderProps} />
-                </ScopedExtension>
-              </PaneConfigurationProvider>
-            ),
-          }),
+                  <ScopedExtension
+                    scope={scope}
+                    path={path}
+                    resumable={page.resumable}
+                  >
+                    <Body {...renderProps} />
+                  </ScopedExtension>
+                </PaneConfigurationProvider>
+              ),
+            }),
+          page.id,
         )
       },
     },
     commands: {
       register(pageId, commands) {
-        return track(
+        return show(() =>
           registerPageCommands({ pageId, source: 'worker', commands }),
         )
       },
@@ -363,7 +383,7 @@ function makeHost(
     },
     palette: {
       registerSource(source) {
-        return track(registerPaletteSource(scope, source))
+        return show(() => registerPaletteSource(scope, source))
       },
       open(options) {
         requestPaletteOpen(options)
@@ -371,12 +391,12 @@ function makeHost(
     },
     functionCalls: {
       register(renderer) {
-        return track(registerExtRenderer({ renderer, scope, path }))
+        return show(() => registerExtRenderer({ renderer, scope, path }))
       },
     },
     observerRenderers: {
       register(renderer) {
-        return track(
+        return show(() =>
           registerExtObserverActivityRenderer({ renderer, scope, path }),
         )
       },
@@ -438,7 +458,7 @@ function makeHost(
     overlays: {
       register(overlay) {
         const Overlay = overlay.render
-        return track(
+        return show(() =>
           registerExtOverlay({
             ...overlay,
             scope,
@@ -454,9 +474,8 @@ function makeHost(
     },
     configForms: {
       register(configurationId, component, options) {
-        entry.beforeTaking?.()
         const Form = component
-        return track(
+        return show(() =>
           registerExtConfigForm({
             configurationId,
             layout: options?.layout ?? 'contained',
@@ -473,9 +492,8 @@ function makeHost(
     },
     providerConfigForms: {
       register(providerId, component) {
-        entry.beforeTaking?.()
         const Form = component
-        return track(
+        return show(() =>
           registerExtProviderConfigForm({
             providerId,
             scope,
@@ -500,7 +518,7 @@ function makeHost(
             'mentions.registerRenderer: provider and Preview are required',
           )
         }
-        return track(
+        return show(() =>
           registerExtMentionRenderer({
             provider: renderer.provider,
             Preview: renderer.Preview,
@@ -524,7 +542,7 @@ function makeHost(
       },
       registerSessionChip(chip) {
         const Chip = chip.render
-        return track(
+        return show(() =>
           registerExtSessionChip({
             ...chip,
             scope,
@@ -539,7 +557,7 @@ function makeHost(
       },
       registerTurnSummary(summary) {
         const Summary = summary.render
-        return track(
+        return show(() =>
           registerExtSessionTurnSummary({
             ...summary,
             scope,
@@ -553,7 +571,7 @@ function makeHost(
         )
       },
       registerContextSection(section) {
-        return track(
+        return show(() =>
           registerExtContextSection({
             ...section,
             scope,
@@ -573,7 +591,7 @@ function makeHost(
           )
         }
         const Block = renderer.render
-        return track(
+        return show(() =>
           registerExtMessageBlockRenderer({
             tag: renderer.tag,
             scope,
@@ -587,7 +605,7 @@ function makeHost(
         )
       },
       registerSelectionAction(action) {
-        return track(
+        return show(() =>
           registerExtSelectionAction({
             ...action,
             // A script without types may leave it out; the chat sorts by it.
@@ -614,7 +632,7 @@ function makeHost(
       },
       registerComposerAction(action) {
         const Action = action.render
-        return track(
+        return show(() =>
           registerExtComposerAction({
             ...action,
             scope,
@@ -632,7 +650,7 @@ function makeHost(
       },
       registerReplyAction(action) {
         const Action = action.render
-        return track(
+        return show(() =>
           registerExtReplyAction({
             ...action,
             scope,
@@ -647,7 +665,7 @@ function makeHost(
       },
       registerComposerControl(control) {
         const Control = control.render
-        return track(
+        return show(() =>
           registerExtComposerControl({
             ...control,
             scope,
@@ -895,7 +913,7 @@ export function startUiLoader(
     hash: string,
     setup: SetupFn,
     options: LoadOptions = {},
-    beforeTaking?: (pageId?: string) => void,
+    isAgain = false,
   ): Promise<boolean> {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
@@ -906,18 +924,24 @@ export function startUiLoader(
       setup,
       cleanups,
       screenDisposed: false,
-      ...(beforeTaking ? { beforeTaking } : {}),
+      ...(isAgain ? { waiting: [] } : {}),
     }
     try {
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
       const teardown = await setup(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
-      if (options.wanted?.() === false) {
+      // The loader stopped while this was set up.
+      if (!active || options.wanted?.() === false) {
         disposeEntry(entry)
         return false
       }
-      // From now on it is a page like any other, and may register more.
-      entry.beforeTaking = undefined
+      const { waiting = [] } = entry
+      // The workspace is in use while the scripts are set up again one after
+      // another, and a setup may wait for its worker.
+      if (waiting.length > 0 && hasUnsavedWork())
+        throw new Error('unsaved work: set up again later')
+      entry.waiting = undefined
+      for (const put of waiting) put()
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
       return true
@@ -1133,20 +1157,6 @@ export function startUiLoader(
     })
   })
 
-  // The workspace is in use while the pages are set up anew one after another,
-  // and a setup may wait for its worker: somebody can be typing by then.
-  const keepWork = () => {
-    let hasTaken = false
-    return (pageId?: string) => {
-      // Half a script would be worse: once a part of it is on screen, the
-      // rest follows.
-      if (!hasTaken && hasUnsavedWork())
-        throw new Error('unsaved work: set up again later')
-      hasTaken = true
-      // What the page was opened with it has done already.
-      if (pageId !== undefined) forgetPanelContext(pageId)
-    }
-  }
   let againTimer: ReturnType<typeof setTimeout> | undefined
   // A setup may ask its worker, which can be slow right after a break. The
   // page from before it stays until then, so it has to be tried again.
@@ -1157,7 +1167,7 @@ export function startUiLoader(
       if (entry.kind !== 'script' || loaded.get(entry.path) !== entry) continue
       const isDone =
         !hasUnsavedWork() &&
-        (await setUp(entry.path, entry.hash, entry.setup, {}, keepWork()))
+        (await setUp(entry.path, entry.hash, entry.setup, {}, true))
       if (!isDone) failed.push(entry)
     }
     if (!active || failed.length === 0) return

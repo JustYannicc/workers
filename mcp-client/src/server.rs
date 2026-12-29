@@ -995,6 +995,7 @@ fn first_status(checked: &Checked) -> (State, Option<Stage>, Option<ServerError>
 }
 
 impl Server {
+    #[allow(clippy::too_many_arguments)]
     fn start(
         host: &Arc<dyn Host>,
         approvals: &Arc<Approvals>,

@@ -6,6 +6,7 @@ mod again;
 #[cfg(test)]
 mod again_tests;
 mod api_error;
+mod edits;
 pub mod ends;
 #[cfg(test)]
 mod ends_tests;
@@ -20,6 +21,9 @@ mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
 pub mod listeners;
+pub mod merged;
+#[cfg(all(test, unix))]
+mod merged_tests;
 pub mod normalize;
 pub mod notifications;
 pub(crate) mod poll;
@@ -311,7 +315,7 @@ impl Service {
             snapshot: w.snapshot.clone(),
             health: Health {
                 enabled: self.config.enabled, pending_jobs: d.jobs.len(),
-                last_error: w.error.clone().or_else(|| hook.and_then(|h| h.error.clone())).or(d.last_error),
+                last_error: self.trouble(w).or_else(|| hook.and_then(|h| h.error.clone())).or(d.last_error),
                 observed, held_events: w.held.len(),
                 hook_ready, tunnel_status: d.tunnel_status,
                 cleanup_attempts: hook.map_or(0, |h| h.cleanup_attempts),
@@ -523,6 +527,8 @@ impl Service {
                         ));
                     }
                     self.store()?.change(|data| {
+                        // What is held is older: before the news of this delivery.
+                        held::tell(data, &policy, Utc::now().timestamp_millis());
                         for (watch_id, snapshot) in updates {
                             let Some(w) = data.watches.get_mut(&watch_id) else {
                                 continue;
@@ -623,6 +629,7 @@ impl Service {
             .jobs
             .keys()
             .filter(|id| {
+                if edits::waits(id) { return false; }
                 if matches!(data.jobs.get(id), Some(Job::ReviewNotify { due_at, .. }) if *due_at > now_ms) { return false; }
                 data.publications
                     .get(id)

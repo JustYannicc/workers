@@ -280,7 +280,7 @@ describe('what is pasted into the list', () => {
     expect(spies.inserted).toHaveBeenCalledWith(
       expect.objectContaining({ text: 'a stack trace', submit: false }),
     )
-    expect(spies.attached).toHaveBeenCalledWith([shot])
+    expect(spies.attached).toHaveBeenCalledWith([shot], undefined)
   })
 
   it('goes with the project to the quick dialog', async () => {
@@ -367,26 +367,26 @@ describe('the caret', () => {
     expect(duringTheTap).toBe(1)
   })
 
-  it.each([false, true])(
-    'stays with what the person clicked right after (phone: %s)',
-    async (phone) => {
-      mocks.phone = phone
-      const opener = document.body.appendChild(document.createElement('button'))
-      const other = document.body.appendChild(document.createElement('button'))
-      opener.focus()
-      await mount([web, api])
-      await ask()
-      vi.useFakeTimers()
-      await press('Enter')
-      const before = spies.focused.mock.calls.length
-      other.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-      other.focus()
-      await act(async () => vi.runAllTimers())
-      vi.useRealTimers()
-      expect(spies.focused).toHaveBeenCalledTimes(before)
-      expect(document.activeElement).toBe(other)
-    },
-  )
+  it.each([
+    false,
+    true,
+  ])('stays with what the person clicked right after (phone: %s)', async (phone) => {
+    mocks.phone = phone
+    const opener = document.body.appendChild(document.createElement('button'))
+    const other = document.body.appendChild(document.createElement('button'))
+    opener.focus()
+    await mount([web, api])
+    await ask()
+    vi.useFakeTimers()
+    await press('Enter')
+    const before = spies.focused.mock.calls.length
+    other.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    other.focus()
+    await act(async () => vi.runAllTimers())
+    vi.useRealTimers()
+    expect(spies.focused).toHaveBeenCalledTimes(before)
+    expect(document.activeElement).toBe(other)
+  })
 
   it('is kept by the list while it is open', async () => {
     const composer = document.body.appendChild(document.createElement('div'))

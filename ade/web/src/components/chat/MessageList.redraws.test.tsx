@@ -248,7 +248,8 @@ describe('a row draws again when', () => {
     // An older reply by the same author takes the header over.
     await draw([user('u0'), reply('a0'), ...messages], { agentName: 'Grace' })
     expect(row('a0')?.textContent).toContain('Grace')
-    expect(row('a1')?.textContent).not.toContain('Grace')
+    expect(row('a1')?.querySelector('header')).toBeNull()
+    expect(row('a1')?.querySelector('h3.sr-only')?.textContent).toBe('Grace')
   })
 
   it("its turn's duration changes", async () => {
@@ -291,10 +292,10 @@ describe('a row draws again when', () => {
 
   it('older history merges into its group', async () => {
     const messages = [call('c2'), reply('a1')]
-    await settle(messages)
+    await settle(messages, { foldTurns: false })
     expect(group()?.getAttribute('data-function-call-count')).toBe('1')
 
-    await draw([call('c0'), call('c1'), ...messages])
+    await draw([call('c0'), call('c1'), ...messages], { foldTurns: false })
     expect(host.querySelectorAll('[data-function-call-group]')).toHaveLength(1)
     expect(group()?.getAttribute('data-function-call-count')).toBe('3')
   })
@@ -376,11 +377,16 @@ describe('a row draws again when', () => {
   })
 
   it('a question starts to wait for the person', async () => {
-    const messages = [call('ask'), call('c2'), reply('a1')]
-    await settle(messages)
+    const messages = [
+      call('ask', { functionId: 'harness::ask' }),
+      call('c2'),
+      reply('a1'),
+    ]
+    const live = { turnVisualPhase: 'answering' } as const
+    await settle(messages, live)
     expect(row('ask')).toBeNull()
 
-    await draw(messages, { awaitingQuestionIds: ['ask'] })
+    await draw(messages, { ...live, awaitingQuestionIds: ['ask'] })
     expect(row('ask')).not.toBeNull()
   })
 

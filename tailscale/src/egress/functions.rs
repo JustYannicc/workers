@@ -186,7 +186,8 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
             let egress = shared.clone();
             async move { use_exit_node(&egress, input).await.map_err(Error::Handler) }
         })
-        .description(USE_DESC),
+        .description(USE_DESC)
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let shared = egress.clone();
     iii.register_function(
@@ -213,7 +214,8 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
             let egress = shared.clone();
             async move { routes::set(&egress, input).await.map_err(Error::Handler) }
         })
-        .description(routes::SET_DESC),
+        .description(routes::SET_DESC)
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let shared = egress.clone();
     iii.register_function(
@@ -222,7 +224,8 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
             let egress = shared.clone();
             async move { routes::remove(&egress, input).await.map_err(Error::Handler) }
         })
-        .description(routes::REMOVE_DESC),
+        .description(routes::REMOVE_DESC)
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let shared = egress.clone();
     iii.register_function(

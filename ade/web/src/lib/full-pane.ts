@@ -47,8 +47,15 @@ export function showAllPanes(): void {
 
 /** The pane that fills `tab` right now, if one does. */
 export function fullPaneOf(tab: WorkspaceTab): string | null {
-  if (!full || !tabPaneIds(tab).includes(full.paneId)) return null
-  const { paneId, hidden } = full
+  return expandedPane(tab, full)
+}
+
+function expandedPane(
+  tab: WorkspaceTab,
+  current: FullPane | null,
+): string | null {
+  if (!current || !tabPaneIds(tab).includes(current.paneId)) return null
+  const { paneId, hidden } = current
   const others = behind(tab, paneId)
   return others.length > 0 && others.every((pane) => hidden.has(pane))
     ? paneId
@@ -56,7 +63,7 @@ export function fullPaneOf(tab: WorkspaceTab): string | null {
 }
 
 export function useFullPane(tab: WorkspaceTab): string | null {
-  useSyncExternalStore(
+  const current = useSyncExternalStore(
     (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -64,7 +71,7 @@ export function useFullPane(tab: WorkspaceTab): string | null {
     () => full,
     () => full,
   )
-  return fullPaneOf(tab)
+  return expandedPane(tab, current)
 }
 
 /** Whoever is sent to a pane that is out of sight gets all of them back. The

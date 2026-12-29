@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { requestEditorSettings } from '@/lib/editor-settings-request'
-import { setActiveEngine, upsertSavedEngine } from '@/lib/engines'
+import { sayYes, setActiveEngine, upsertSavedEngine } from '@/lib/engines'
 import { loadSshHost, saveSshHost } from '@/lib/ssh-host'
 
 const follow = vi.hoisted(() => vi.fn())
@@ -56,13 +56,15 @@ const press = (label: string) =>
   )
 
 const onAnotherHost = (url = 'ws://build-box:49134') => {
-  upsertSavedEngine({
+  const saved = {
     id: 'engine-1',
     name: 'One',
     url,
     addedAt: 1,
-  })
-  setActiveEngine('engine-1')
+  }
+  upsertSavedEngine(saved)
+  sayYes(saved)
+  setActiveEngine(saved.id)
 }
 
 const pick = (label: string) =>

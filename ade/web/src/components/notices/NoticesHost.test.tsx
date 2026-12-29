@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '@/components/ui/Toast'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { ChatWindows } from '@/lib/chat-windows'
-import { ringForCompletionEvent } from '@/lib/completion-bell'
+import {
+  __resetCompletionBellForTests,
+  ringForCompletionEvent,
+} from '@/lib/completion-bell'
 import type { Notice } from '@/lib/notices/harness'
 import { noticeDeviceId, updateNoticeSettings } from '@/lib/notices/settings'
 import { NoticesHost } from './NoticesHost'
@@ -138,6 +141,12 @@ beforeEach(() => {
   vi.useFakeTimers({
     toFake: ['setTimeout', 'clearTimeout', 'Date', 'setInterval'],
   })
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      state = 'running'
+    },
+  )
   localStorage.clear()
   sessionStorage.clear()
   vi.clearAllMocks()
@@ -159,6 +168,8 @@ afterEach(async () => {
   host.remove()
   setChatCapabilitiesForTests(null)
   updateNoticeSettings({ mode: 'sound', onlyNeedsYou: false, showNames: false })
+  __resetCompletionBellForTests()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   vi.restoreAllMocks()
 })

@@ -33,29 +33,30 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
-import { useLive } from '@/hooks/use-live-text'
-import { savedState, useSavedState } from '@/hooks/use-saved-state'
-import { useStableCallback } from '@/hooks/use-stable-callback'
 import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
+import { useHoverTitle } from '@/hooks/use-bindings-for'
 import type { ChatPinning } from '@/hooks/use-chat-pinning'
+import { useListedRows } from '@/hooks/use-listed-rows'
+import { useLive } from '@/hooks/use-live-text'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
-import { useListedRows } from '@/hooks/use-listed-rows'
-import { recentFolderPaths } from '@/lib/backend/folders'
+import { savedState, useSavedState } from '@/hooks/use-saved-state'
 import { useStableActions } from '@/hooks/use-stable-actions'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import { useWakeTime } from '@/hooks/use-wake-time'
 import { useWorkingChats } from '@/hooks/use-working-chats'
 import { isChildSession } from '@/lib/archive-calls'
 import { archiveHolds } from '@/lib/archive-hold'
+import { recentFolderPaths } from '@/lib/backend/folders'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { hideSideChats, sideChatOf } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { type ChatGroup, chatGroupKey } from '@/lib/chat-groups'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
 import { registerChatOrder } from '@/lib/chat-order'
-import { settledChats, settledRows, settleViews } from '@/lib/chat-settled'
 import { NO_SELECTION, selectTo, toggleSelected } from '@/lib/chat-selection'
+import { settledChats, settledRows, settleViews } from '@/lib/chat-settled'
 import { approvalHolds, asleepChats, asleepRows } from '@/lib/chat-snooze'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
@@ -89,22 +90,21 @@ import {
 } from '@/lib/conversation-view'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
-import { hoverTitle } from '@/lib/keybindings/registry'
 import { listSections, openRows, startsFolded } from '@/lib/list-sections'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { projectStartFolder } from '@/lib/new-chat-places'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
-import { shortAge } from '@/lib/short-age'
 import { hasResult } from '@/lib/read-marks'
+import { shortAge } from '@/lib/short-age'
 import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { canTurnIntoProject } from '@/lib/turn-into-project'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 import type { GroupActions } from '../chat/use-group-actions'
-import type { SettleActions } from '../chat/use-settle-actions'
 import type { ChatArchiving } from '../chat/use-leave-archived'
+import type { SettleActions } from '../chat/use-settle-actions'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { archiveSeveral, fromTheLastPin } from './archive-several'
@@ -112,7 +112,10 @@ import {
   ConversationFilterMenu,
   type ConversationListAction,
 } from './ConversationFilterMenu'
-import { ConversationGroupHeader, HeadingStatus } from './ConversationGroupHeader'
+import {
+  ConversationGroupHeader,
+  HeadingStatus,
+} from './ConversationGroupHeader'
 import {
   type ConversationBadges,
   type ConversationRowContext,
@@ -142,8 +145,8 @@ import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
 import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
 import { useListCommands } from './use-list-commands'
-import { useUndoableList } from './use-undoable-list'
 import { useHeldOrder, useIsPicking } from './use-steady-order'
+import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -401,6 +404,11 @@ export function ConversationSidebar({
   onDropFiles,
 }: ConversationSidebarProps) {
   const saved = savedAt !== undefined
+  const titles = {
+    create: useHoverTitle('New chat', 'chat.new'),
+    local: useHoverTitle('In this project: Shift+click', 'chat.newLocal'),
+    search: useHoverTitle('Search and commands', 'palette.toggle'),
+  }
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useSavedState(
@@ -482,8 +490,12 @@ export function ConversationSidebar({
   const filing = useChatListArrangement()
   const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
     filing
-  const undoable = useUndoableList(pins, filing, archive, settle, (id, refused) =>
-    onArchiving?.(id, refused, awakeOrder()),
+  const undoable = useUndoableList(
+    pins,
+    filing,
+    archive,
+    settle,
+    (id, refused) => onArchiving?.(id, refused, awakeOrder()),
   )
   /* The Archived section holds the engine's archive and what this browser
      filed by itself. */
@@ -725,11 +737,7 @@ export function ConversationSidebar({
  hiding a kind hides whole subtrees and search matches inside them alike. */
   const listed = useListedRows(conversations)
   const held = useMemo(
-    () => [
-      ...listed,
-      ...inArchive,
-      ...belowArchived,
-    ],
+    () => [...listed, ...inArchive, ...belowArchived],
     [listed, inArchive, belowArchived],
   )
   // Archived chats too: nothing else says that words wait in one.
@@ -832,10 +840,12 @@ export function ConversationSidebar({
     chats: readonly { id: string; title: string }[]
     waiting: readonly { id: string; title: string }[]
   } | null>(null)
-  const applyArchive = useStableCallback((id: string, refused?: (error: unknown) => void) => {
-    undoable.archive(id, refused)
-    if (!archivedIds.has(id)) onArchived?.(id)
-  })
+  const applyArchive = useStableCallback(
+    (id: string, refused?: (error: unknown) => void) => {
+      undoable.archive(id, refused)
+      if (!archivedIds.has(id)) onArchived?.(id)
+    },
+  )
   const howToArchive = {
     holds,
     pinned: savedPinned,
@@ -973,13 +983,17 @@ export function ConversationSidebar({
     ],
   )
   const { groupOrder, archivedGroups: filedGroups } = shownArrangement
+  // Moving a chat group changes its own order, not the projects' order.
+  const chatGroupOrder = JSON.stringify(
+    sortedGroups.filter((group) => group.chatGroup).map(groupKey),
+  )
   const groups = useHeldOrder(sortedGroups, {
     held: picking,
     // Not all of the arrangement: filing one chat away is no wish for another
     // order of the projects.
     by: useMemo(
-      () => [grouping, groupOrder, filedGroups],
-      [grouping, groupOrder, filedGroups],
+      () => [grouping, groupOrder, filedGroups, chatGroupOrder],
+      [grouping, groupOrder, filedGroups, chatGroupOrder],
     ),
     keyOf: groupKey,
     placed: always,
@@ -1656,7 +1670,12 @@ export function ConversationSidebar({
       group.roots.length > 1 &&
       (group.key === PINNED_GROUP_KEY || isProjectGroupKey(group.key))
     // Neither put aside nor below another chat.
-    const inPlay = !saved && depth === 0 && !group.archived && group.shelf !== 'snoozed' && group.shelf !== 'settled'
+    const inPlay =
+      !saved &&
+      depth === 0 &&
+      !group.archived &&
+      group.shelf !== 'snoozed' &&
+      group.shelf !== 'settled'
     return (
       <ListedConversationRow
         conversation={c}
@@ -2052,7 +2071,7 @@ export function ConversationSidebar({
         <Pressable
           onClick={() => requestPaletteOpen()}
           aria-label="Search and commands"
-          title={hoverTitle('Search and commands', 'palette.toggle')}
+          title={titles.search}
           className={cn(
             NAV_ROW,
             'min-w-0 flex-1',
@@ -2099,15 +2118,8 @@ export function ConversationSidebar({
                 false
               ) : (
                 <span className="flex flex-col">
-                  <span>{hoverTitle('New chat', 'chat.new')}</span>
-                  {onCreateBeside ? (
-                    <span>
-                      {hoverTitle(
-                        'In this project: Shift+click',
-                        'chat.newLocal',
-                      )}
-                    </span>
-                  ) : null}
+                  <span>{titles.create}</span>
+                  {onCreateBeside ? <span>{titles.local}</span> : null}
                 </span>
               )
             }

@@ -39,6 +39,10 @@
           "effort": {
             "type": "boolean"
           },
+          "follows_folder": {
+            "description": "A conversation goes on in the folder a turn names, also when that is another one than it started in (`cli/goes_to.rs`).",
+            "type": "boolean"
+          },
           "go_back": {
             "description": "The person can go back in the chat, by the same function: what was picked for it stays either way, and the next session hears what came before.",
             "type": "boolean"
@@ -94,6 +98,7 @@
           "compact",
           "delegation",
           "effort",
+          "follows_folder",
           "go_back",
           "instructions",
           "limits",

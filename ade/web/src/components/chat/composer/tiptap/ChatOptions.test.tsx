@@ -210,11 +210,10 @@ it('shows nothing else while everything is at its default', async () => {
     'attach files',
     'Chat options',
     expect.stringMatching(/^model:/),
-    // The model picker's own second button.
-    expect.stringMatching(/show details$/),
     'Judge',
     'approval mode',
     'Dictate',
+    'Lock sending',
     'send message',
   ])
   // A worker's control holds state: it is on the page once.
@@ -349,8 +348,8 @@ describe('each entry leads to its choice and back', () => {
     const names = () => rows().map((entry) => entry.textContent)
     const chat = { ...everything, agentOptions: planning }
     await render(chat)
-    expect(labels()).toContain('approval mode')
-    expect(labels()).toContain('Agent mode: Plan')
+    expect(labels()).not.toContain('approval mode')
+    expect(labels()).toContain('Agent mode: Plan, Shows requests')
     await openMenu()
     expect(names()).toEqual([
       'AgentDefault',
@@ -367,10 +366,9 @@ describe('each entry leads to its choice and back', () => {
     expect(names()).toEqual([
       'Attach files',
       expect.stringMatching(/^Model/),
-      'Permissionsmanual',
       'AgentDefault',
       'MemoryAuto',
-      'ModePlan',
+      'ModePlan · Shows requests',
       'Working directoryrepo',
     ])
   })

@@ -74,6 +74,12 @@ const CHOSEN: [&str; 7] = [
 /// A gist that the fake server answers for, as `tests/fixtures/every-server.py` names it.
 const GIST: &str = "aa5a315d61ae9438b18d";
 
+/// Whether a field names a repository. `report` is the number of something that
+/// is attached to a pull request, as a text.
+fn is_of_a_repo(name: &str) -> bool {
+    name.contains("repo") && name != "report"
+}
+
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
 
@@ -293,7 +299,7 @@ impl Worker {
         for (id, schema) in &self.of_all() {
             let mut names = Vec::new();
             properties(schema, &mut names);
-            names.retain(|name| name.contains("repo") || name == "places");
+            names.retain(|name| is_of_a_repo(name) || name == "places");
             if names.is_empty() {
                 continue;
             }
@@ -676,6 +682,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             let read_alone = match id {
                 "github::items::files" => Some(6),
                 "github::items::file" => Some(7),
+                "github::items::reports" => Some(8),
+                "github::items::report" => Some(9),
                 _ => None,
             };
             if let Some(number) = read_alone {
@@ -683,6 +691,12 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
                 own.insert("id".into(), json!(id));
                 // That server's commits change nothing.
                 own.remove("commit");
+            }
+            // By their numbers, as the list gives them.
+            for name in ["report", "version"] {
+                if own.contains_key(name) {
+                    own.insert(name.into(), json!("1"));
+                }
             }
             if own.contains_key("places") {
                 own.insert("places".into(), json!(["acme/shop"]));
@@ -732,6 +746,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             "github::linked-items::find" => {
                 full = json!({ "host": "github.com", "scope": "acme/shop", "branch": "feat/x" });
             }
+            // Only who watches it has one.
+            "github::pr::merge" => {
+                full.as_object_mut().unwrap().remove("watch_id");
+            }
             _ => {}
         }
         // A gist is named by its hex id; an edit names what to do to a file.
@@ -765,7 +783,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         for (name, of) in schema["properties"].as_object().into_iter().flatten() {
             for text in addresses(host) {
                 let chosen = CHOSEN.contains(&name.as_str()) || name == "places";
-                if !name.starts_with("repo")
+                if !is_of_a_repo(name)
                     && !(id.starts_with("github::items::") && chosen)
                     && let Some(value) = filled(of, &schema, &text)
                 {

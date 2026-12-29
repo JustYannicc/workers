@@ -9,7 +9,7 @@ pub(super) struct Fake {
     _dir: tempfile::TempDir,
 }
 
-fn pr(number: u64) -> Value {
+pub(super) fn pr(number: u64) -> Value {
     json!({
         "number": number, "title": "Add a cache", "url": format!("https://github.com/owner/repo/pull/{number}"),
         "state": "OPEN", "isDraft": false, "merged": false,
@@ -521,6 +521,46 @@ async fn two_jobs_of_one_name_are_told_apart() {
     assert_eq!(waiting(&fake), ["ci.failed", standing::ALL_PASSED]);
 }
 
+/// A check of an app, by the number of that app.
+pub(super) fn of_app(app: u64, mut check: Value) -> Value {
+    check["checkSuite"] = json!({ "app": { "databaseId": app } });
+    check
+}
+
+// Prevents: a failed check that a later one of another app hides.
+#[tokio::test]
+async fn two_apps_with_a_check_of_one_name_are_told_apart() {
+    let fake = asked_for_all_passed().await;
+    let failed = of_app(5, check(7, "build", Some("FAILURE")));
+    let mut passed = of_app(6, check(8, "build", Some("SUCCESS")));
+    passed["completedAt"] = json!("2026-01-01T00:06:00Z");
+    fake.pr(|pr| set_checks(pr, json!([failed, passed])));
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(waiting(&fake), ["ci.failed"]);
+    let again = of_app(5, check(9, "build", Some("SUCCESS")));
+    fake.pr(|pr| set_checks(pr, json!([again, passed])));
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(waiting(&fake), ["ci.failed", standing::ALL_PASSED]);
+}
+
+// Prevents: every check told again after an update, because now it says whose it is,
+// or when GitHub leaves that out once.
+#[tokio::test]
+async fn a_check_that_now_says_its_app_is_no_news() {
+    let fake = Fake::started().await;
+    let failed = check(7, "build", Some("FAILURE"));
+    fake.pr(|pr| set_checks(pr, json!([failed])));
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(fake.kinds(), ["check_run:completed"]);
+    for now in [of_app(5, failed.clone()), failed] {
+        fake.pr(|pr| set_checks(pr, json!([now])));
+        fake.s.poll(true).await.unwrap();
+        assert_eq!(fake.kinds(), [""; 0]);
+        let ci = &stored(&fake).snapshot.ci;
+        assert_eq!(ci["check_run:7"].source, Some(5));
+    }
+}
+
 #[tokio::test]
 async fn progress_nobody_is_told_of_is_not_kept() {
     let fake = Fake::started().await;
@@ -718,7 +758,9 @@ async fn a_rate_limit_keeps_the_watch_and_says_why() {
     assert!(fake.s.poll(true).await.is_err());
     let status = fake.s.status("w1").unwrap();
     assert_eq!(status.status, WatchState::Active);
-    assert!(status.health.last_error.unwrap().contains("rate_limited"));
+    let error = status.health.last_error.unwrap();
+    assert!(error.contains("rate_limited"), "{error}");
+    assert!(error.contains("No look at GitHub until"), "{error}");
     let asked = fake.calls().len();
     fake.s.clock.lock().await.looked.clear();
     fake.s.poll(false).await.unwrap();

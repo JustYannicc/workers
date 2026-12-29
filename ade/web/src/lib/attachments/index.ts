@@ -27,6 +27,7 @@ import { isTextFile } from './recognise'
 import { extensionOf, failureBlock, reportDropped } from './shared'
 import { expandTextAttachments, isTextAttachment } from './text'
 
+export { isAudioAttachment } from './audio'
 export { isDocumentAttachment } from './documents'
 export { isImageAttachment } from './images'
 export { isPdfAttachment } from './pdf'

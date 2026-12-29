@@ -274,6 +274,7 @@ export function seedChatProjectsForTests(
   revision = 1,
   toolSwitches: readonly ToolKind[] = [],
   iconKinds: readonly ProjectIconKind[] = [],
+  error: string | null = null,
 ): void {
   if (projects === null) {
     stop()
@@ -287,7 +288,7 @@ export function seedChatProjectsForTests(
     projects,
     toolSwitches,
     iconKinds,
-    error: null,
+    error,
   }
   emit()
 }

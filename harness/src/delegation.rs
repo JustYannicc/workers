@@ -478,6 +478,7 @@ pub(crate) async fn spawn(
         reasoning_effort: None,
         model_options: None,
         cwd: Some(cwd),
+        follow_folder: false,
         parent_session_id: Some(link.session_id.clone()),
         drop_if_refused: false,
         summary: false,

@@ -84,6 +84,7 @@ describe('iii://storage references in a reply', () => {
           objectKey: 'q4/summary.pdf',
         },
       }),
+      {},
     )
   })
 
@@ -115,6 +116,7 @@ describe('iii://storage references in a reply', () => {
           objectKey: 'runs/retries.log',
         },
       }),
+      {},
     )
   })
 
@@ -155,6 +157,7 @@ describe('iii://storage references in a reply', () => {
     )
     expect(container.querySelectorAll('button')).toHaveLength(0)
     const anchors = [...container.querySelectorAll('a')]
+    // Without an address it can open, a link is only its label.
     expect(anchors.map((a) => a.getAttribute('href'))).toEqual([
       'https://example.com/a',
     ])

@@ -128,6 +128,9 @@ const scrollTo = HTMLElement.prototype.scrollTo
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   HTMLElement.prototype.scrollTo = vi.fn()
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   resetChatsOnScreenForTest()
   dividers.length = 0
   server = {
@@ -156,6 +159,7 @@ afterEach(async () => {
   })
   document.body.replaceChildren()
   HTMLElement.prototype.scrollTo = scrollTo
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 

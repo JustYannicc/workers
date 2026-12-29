@@ -743,7 +743,7 @@ export async function switchEngine(
     } catch (error) {
       leaveNothing()
       if (!live()) return
-      const why = error instanceof Error ? error.message : String(error)
+      const why = errText(error)
       fail(`What you wrote is still here. ${why}`)
       return
     }

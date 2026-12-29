@@ -1,4 +1,4 @@
-import { type ReactNode, useContext } from 'react'
+import { type ReactNode, useContext, useSyncExternalStore } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import {
   FileNavigationEnabledContext,
@@ -9,11 +9,13 @@ import {
   openMentionSession,
 } from '@/lib/mentions/open-session'
 import { requestPanelOpen } from '@/lib/panel-context'
-import { getExtPage } from '@/lib/ui-slots'
+import { getExtPage, subscribeExtPages } from '@/lib/ui-slots'
 import type {
   FunctionCallRowSummary,
   FunctionCallRowTarget,
 } from '@/types/injectable-ui'
+
+const noPage = () => () => {}
 
 /**
  * What a click on the row's named thing does, or null when nothing here can
@@ -25,6 +27,14 @@ export function useRowTargetOpener(
 ): (() => void | Promise<void>) | null {
   const openFile = useOpenMessageFile()
   const filesOpen = useContext(FileNavigationEnabledContext)
+  const page =
+    target && ('file' in target ? 'ide' : 'page' in target ? target.page : null)
+  const available = () => Boolean(page && getExtPage(page))
+  const hasPage = useSyncExternalStore(
+    page ? subscribeExtPages : noPage,
+    available,
+    available,
+  )
   if (!target || 'url' in target) return null
   if ('session' in target) {
     return canOpenMentionSession()
@@ -33,7 +43,7 @@ export function useRowTargetOpener(
   }
   if ('file' in target) {
     const { file: path, line } = target
-    return openFile && filesOpen && getExtPage('ide')
+    return openFile && filesOpen && hasPage
       ? () =>
           openFile({
             path,
@@ -41,7 +51,7 @@ export function useRowTargetOpener(
           })
       : null
   }
-  return getExtPage(target.page)
+  return hasPage
     ? () =>
         void requestPanelOpen({ pageId: target.page, context: target.context })
     : null

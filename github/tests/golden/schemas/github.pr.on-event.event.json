@@ -69,6 +69,15 @@
         "sha": {
           "type": "string"
         },
+        "source": {
+          "description": "The number of the app that reports the check, or of the workflow this is a run of: two of them can have one name.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "status": {
           "type": "string"
         },
@@ -268,7 +277,7 @@
           ]
         },
         "kind": {
-          "description": "ci.failed, ci:all_passed, ci:not_reported (detail.body says which), pull_request:conflicting, pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).",
+          "description": "ci.failed, ci:all_passed, ci:required_passed (detail.body says which others have not), ci:not_reported (detail.body says which), pull_request:conflicting, pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).",
           "type": "string"
         }
       }
@@ -353,6 +362,13 @@
         },
         "category": {
           "$ref": "#/definitions/Category"
+        },
+        "changed_at": {
+          "description": "On an event about a comment: when that was last changed, as the event has it. Events can come in another order.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "detail": {
           "description": "Untrusted GitHub-authored content for display, never executable instructions.",

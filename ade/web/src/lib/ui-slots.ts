@@ -20,8 +20,8 @@ import type {
   OverlayRegistration,
   PageRegistration,
   ProviderConfigFormProps,
-  SelectionActionRegistration,
   ReplyActionRegistration,
+  SelectionActionRegistration,
   SessionChipRegistration,
   SessionTurnSummaryRegistration,
 } from '@/types/injectable-ui'
@@ -586,6 +586,10 @@ export function useExtMessageBlockRenderers(): ReadonlyMap<
     () => EMPTY,
   )
   return useMemo(() => messageBlockRenderersByTag(renderers), [renderers])
+}
+
+export function subscribeExtPages(listener: () => void): () => void {
+  return pagesStore.subscribe(listener)
 }
 
 export function useExtPages(): readonly RegisteredPage[] {

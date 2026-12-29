@@ -323,7 +323,8 @@ describe('a window has its own layout', () => {
     const a = new Window()
     const b = new Window()
     await Promise.all([a.look(), b.look()])
-    expect(screens(b.layout.initial() ?? {})).toEqual([HOME])
+    expect(screens(a.layout.initial() ?? {})).toEqual([['chat']])
+    expect(screens(b.layout.initial() ?? {})).toEqual([['chat']])
     expect(shared(a, b)).toEqual([])
   })
 })
@@ -376,26 +377,26 @@ describe('what a function opens or closes', () => {
     expect(screens(await a.look())).toEqual([HOME, ['ext:browser']])
   })
 
-  it.each(['before', 'during'])(
-    'is shown when nothing was stored and it came %s the first write',
-    async (when) => {
-      stored = {}
-      const window = new Window()
-      await window.look()
-      // The ADE worker starts from the default tab, as the window does.
-      const [home] = defaultTabs()
-      const opens = () => {
-        store({ tabs: [home], activeTabId: home.id })
-        agentEdits(home.id, ['chat', 'ext:ide'], 5)
-      }
-      if (when === 'during') between = opens
-      else opens()
-      await window.use()
+  it.each([
+    'before',
+    'during',
+  ])('is shown when nothing was stored and it came %s the first write', async (when) => {
+    stored = {}
+    const window = new Window()
+    await window.look()
+    // The ADE worker starts from the default tab, as the window does.
+    const [home] = defaultTabs()
+    const opens = () => {
+      store({ tabs: [home], activeTabId: home.id })
+      agentEdits(home.id, ['chat', 'ext:ide'], 5)
+    }
+    if (when === 'during') between = opens
+    else opens()
+    await window.use()
 
-      expect(screens(await window.look())).toEqual([['chat', 'ext:ide']])
-      expect(screens(stored ?? {})).toEqual([['chat', 'ext:ide']])
-    },
-  )
+    expect(screens(await window.look())).toEqual([['chat', 'ext:ide']])
+    expect(screens(stored ?? {})).toEqual([['chat', 'ext:ide']])
+  })
 
   it('goes on reaching the window in use when another one writes late', async () => {
     const a = new Window()

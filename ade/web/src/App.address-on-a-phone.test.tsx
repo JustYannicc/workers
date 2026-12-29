@@ -40,7 +40,10 @@ vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => ({ conversations: [] }),
   useConversationsCtxOptional: () => null,
 }))
-vi.mock('@/hooks/use-tab-limit', () => ({ useTabLimit: () => 5 }))
+vi.mock('@/hooks/use-tab-limit', () => ({
+  useTabLimit: () => 5,
+  usePanelsFollowChat: () => true,
+}))
 vi.mock('@/lib/telemetry', () => ({ trackScreens: vi.fn() }))
 vi.mock('@/lib/onboarding/api', () => ({
   fetchOnboardingState: async () => ({ status: 'completed' }),

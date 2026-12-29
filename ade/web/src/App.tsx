@@ -24,8 +24,8 @@ import {
   registerDecisionChatWorkspace,
   useDecisionChatBinding,
 } from '@/components/chat/decision/host'
-import { EditorSettingsDialog } from '@/components/EditorSettingsDialog'
 import { FileWindowHost } from '@/components/chat/FileWindow'
+import { EditorSettingsDialog } from '@/components/EditorSettingsDialog'
 import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
@@ -40,18 +40,18 @@ import { TitleNotice } from '@/components/TitleNotice'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
-import { PaneOwner } from '@/components/workspace/PaneOwner'
+import {
+  answerForPopups,
+  KeptWorkspace,
+  useKeptWorkspaces,
+} from '@/components/workspace/kept-workspaces'
 import {
   SettingsScreen,
   SetupWizard,
   TracesScreen,
   WorkersScreen,
 } from '@/components/workspace/late-screens'
-import {
-  answerForPopups,
-  KeptWorkspace,
-  useKeptWorkspaces,
-} from '@/components/workspace/kept-workspaces'
+import { PaneOwner } from '@/components/workspace/PaneOwner'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
@@ -92,19 +92,29 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { MAX_PANEL_MS, readAppearance } from '@/lib/appearance-prefs'
+import { isBroadcasting, setBroadcasting } from '@/lib/broadcast/store'
 import {
   forgetTurnsExcept,
   notePanelsBeside,
   setStandsAlone,
 } from '@/lib/changes-after-turn'
-import { isBroadcasting, setBroadcasting } from '@/lib/broadcast/store'
 import { chatOrder } from '@/lib/chat-order'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { columnForChat, isSharedScreen } from '@/lib/chat-panels'
-import { type ChatDialog, type ChatMove, requestChatDialog, requestChatMove } from '@/lib/chat-requests'
+import {
+  type ChatDialog,
+  type ChatMove,
+  requestChatDialog,
+  requestChatMove,
+} from '@/lib/chat-requests'
 import type { ChatWindowTarget } from '@/lib/chat-window-target'
 import { createChatWindows } from '@/lib/chat-windows-context'
-import { askingChatIn, chatOfPanel, chatsShownIn, notePaneUsed } from '@/lib/chats-on-screen'
+import {
+  askingChatIn,
+  chatOfPanel,
+  chatsShownIn,
+  notePaneUsed,
+} from '@/lib/chats-on-screen'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
@@ -144,10 +154,10 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { TracesAsksContext } from '@/lib/traces-ask-context'
 import { typeToCompose } from '@/lib/type-to-compose'
-import { shortcutUndo } from '@/lib/undo-offers'
 import { useExtPages } from '@/lib/ui-slots'
-import { TracesAsksContext } from '@/lib/traces-ask'
+import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
@@ -627,7 +637,8 @@ export function App({
           kind: 'screen',
           screen,
           search:
-            (screen === 'workers' && takePendingWorkerSearch()?.term) || undefined,
+            (screen === 'workers' && takePendingWorkerSearch()?.term) ||
+            undefined,
         })
     },
     [ownChat, windows, openWorkspaceScreen],
@@ -2046,262 +2057,248 @@ export function WorkspacePanes({
   )
 
   const panes = Array.from({ length: columns }, (_, column) => {
-  const screen = activeTab.screens[column] ?? null
-  const paneId = paneIds[column]
-  const selectedOnMobile = column === shownMobilePanel
-  const isAway = fullPane !== null && fullPane !== paneId
-  const isDragged = panelDrag?.paneId === paneId
-  const isDropTarget =
-    panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
-  const isExiting =
-    exitingPanel?.tabId === activeTab.id &&
-    exitingPanel.paneId === paneId
-  const isEntering =
-    !isExiting &&
-    enteringPanel?.tabId === activeTab.id &&
-    enteringPanel.paneId === paneId
-  const motionDirection = isExiting
-    ? exitingPanel.direction
-    : isEntering
-      ? enteringPanel.direction
-      : undefined
-  // 'right' only for the rightmost column of a multi-column tab —
-  // a full-width single column keeps the default 'left' orientation.
-  const panelSide: PanelSide =
-    columns > 1 && column === columns - 1 ? 'right' : 'left'
-  // The header ✕ on every screen: in a split the column goes; the
-  // last column detaches its screen instead (back to the attach
-  // affordance) — a tab never loses its final pane.
-  const closePane = () =>
-    onRequestClosePanes(activeTab.id, [paneId], () =>
-      columns > 1
-        ? requestPanelRemoval(column)
-        : workspace.detachScreen(activeTab.id, column),
-    )
-  const pane = (
-    <section
-      key="panel"
-      style={
-        { '--panel-grow': paneGrow(sizes[column]) } as CSSProperties
-      }
-      className={cn(
-        'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
-        // A phone shows one panel at a time, picked with the header
-        // dots; no sideways swiping.
-        !selectedOnMobile && 'max-sm:hidden',
-        'data-[pane-away]:hidden',
-        'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
-        'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
-        isDragged && 'opacity-60',
-        isDropTarget &&
-          'z-10 ring-3 outline-none ring-inset ring-ring/50',
-        isEntering &&
-          (motionDirection === 'left'
-            ? 'workspace-panel-enter-left'
-            : 'workspace-panel-enter-right'),
-        isExiting &&
-          (motionDirection === 'left'
-            ? 'workspace-panel-exit-left pointer-events-none'
-            : 'workspace-panel-exit-right pointer-events-none'),
-      )}
-      data-workspace-panel={column}
-      data-workspace-pane-id={paneId}
+    const screen = activeTab.screens[column] ?? null
+    const paneId = paneIds[column]
+    const selectedOnMobile = column === shownMobilePanel
+    const isAway = fullPane !== null && fullPane !== paneId
+    const isDragged = panelDrag?.paneId === paneId
+    const isDropTarget =
+      panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
+    const isExiting =
+      exitingPanel?.tabId === activeTab.id && exitingPanel.paneId === paneId
+    const isEntering =
+      !isExiting &&
+      enteringPanel?.tabId === activeTab.id &&
+      enteringPanel.paneId === paneId
+    const motionDirection = isExiting
+      ? exitingPanel.direction
+      : isEntering
+        ? enteringPanel.direction
+        : undefined
+    // 'right' only for the rightmost column of a multi-column tab —
+    // a full-width single column keeps the default 'left' orientation.
+    const panelSide: PanelSide =
+      columns > 1 && column === columns - 1 ? 'right' : 'left'
+    // The header ✕ on every screen: in a split the column goes; the
+    // last column detaches its screen instead (back to the attach
+    // affordance) — a tab never loses its final pane.
+    const closePane = () =>
+      onRequestClosePanes(activeTab.id, [paneId], () =>
+        columns > 1
+          ? requestPanelRemoval(column)
+          : workspace.detachScreen(activeTab.id, column),
+      )
+    const pane = (
+      <section
+        key="panel"
+        style={{ '--panel-grow': paneGrow(sizes[column]) } as CSSProperties}
+        className={cn(
+          'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
+          // A phone shows one panel at a time, picked with the header
+          // dots; no sideways swiping.
+          !selectedOnMobile && 'max-sm:hidden',
+          'data-[pane-away]:hidden',
+          'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
+          'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
+          isDragged && 'opacity-60',
+          isDropTarget && 'z-10 ring-3 outline-none ring-inset ring-ring/50',
+          isEntering &&
+            (motionDirection === 'left'
+              ? 'workspace-panel-enter-left'
+              : 'workspace-panel-enter-right'),
+          isExiting &&
+            (motionDirection === 'left'
+              ? 'workspace-panel-exit-left pointer-events-none'
+              : 'workspace-panel-exit-right pointer-events-none'),
+        )}
+        data-workspace-panel={column}
+        data-workspace-pane-id={paneId}
         data-workspace-id={activeTab.id}
         {...answerForPopups}
-      data-pane-away={isAway || undefined}
-      data-phone-hidden={!selectedOnMobile || undefined}
-      onPointerDownCapture={() => onPaneInteraction(paneId)}
-      onFocusCapture={() => onPaneInteraction(paneId)}
-      data-panel-drag-state={
-        isDragged ? 'dragging' : isDropTarget ? 'target' : undefined
-      }
-      data-motion-state={
-        isEntering ? 'entering' : isExiting ? 'exiting' : 'idle'
-      }
-      inert={isExiting || undefined}
-      aria-hidden={isExiting || undefined}
-      aria-label={`panel ${column + 1} of ${columns}`}
-      tabIndex={-1}
-      onDragOver={(event) => {
-        if (!panelDragRef.current) return
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'move'
-        targetPanelDrag(paneId)
-      }}
-      onDrop={(event) => {
-        if (!panelDragRef.current) return
-        event.preventDefault()
-        dropPanel(paneId)
-      }}
-      onAnimationEnd={(event) => {
-        const rootGeometryFinished =
-          event.target === event.currentTarget &&
-          (event.animationName === 'workspace-panel-expand' ||
-            event.animationName === 'workspace-panel-collapse')
-        const mobileSurfaceFinished =
-          !desktopPanelMotion &&
-          event.target !== event.currentTarget &&
-          event.animationName.startsWith('workspace-panel-surface-')
-        if (
-          isEntering &&
-          enteringPanel &&
-          (rootGeometryFinished || mobileSurfaceFinished)
-        ) {
-          clearPanelEntry(enteringPanel.token)
+        data-pane-away={isAway || undefined}
+        data-phone-hidden={!selectedOnMobile || undefined}
+        onPointerDownCapture={() => onPaneInteraction(paneId)}
+        onFocusCapture={() => onPaneInteraction(paneId)}
+        data-panel-drag-state={
+          isDragged ? 'dragging' : isDropTarget ? 'target' : undefined
         }
-        if (
-          isExiting &&
-          exitingPanel &&
-          (rootGeometryFinished || mobileSurfaceFinished)
-        ) {
-          finalizePanelExit(exitingPanel.token)
+        data-motion-state={
+          isEntering ? 'entering' : isExiting ? 'exiting' : 'idle'
         }
-      }}
-    >
-      {columns > 1 && fullPane === null ? (
-        <PanelDragHandle
-          index={column}
-          count={columns}
-          disabled={panelInteractionDisabled}
-          dragging={isDragged}
-          onDragStart={(event) => startPanelDrag(paneId, event)}
-          onDragEnd={clearPanelDrag}
-          onMove={(nextIndex) => {
-            const targetPaneId = paneIds[nextIndex]
-            if (targetPaneId) requestPanelReorder(paneId, targetPaneId)
-          }}
-        />
-      ) : null}
-      {/* On desktop the header's foot hairline is the pane's top
+        inert={isExiting || undefined}
+        aria-hidden={isExiting || undefined}
+        aria-label={`panel ${column + 1} of ${columns}`}
+        tabIndex={-1}
+        onDragOver={(event) => {
+          if (!panelDragRef.current) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+          targetPanelDrag(paneId)
+        }}
+        onDrop={(event) => {
+          if (!panelDragRef.current) return
+          event.preventDefault()
+          dropPanel(paneId)
+        }}
+        onAnimationEnd={(event) => {
+          const rootGeometryFinished =
+            event.target === event.currentTarget &&
+            (event.animationName === 'workspace-panel-expand' ||
+              event.animationName === 'workspace-panel-collapse')
+          const mobileSurfaceFinished =
+            !desktopPanelMotion &&
+            event.target !== event.currentTarget &&
+            event.animationName.startsWith('workspace-panel-surface-')
+          if (
+            isEntering &&
+            enteringPanel &&
+            (rootGeometryFinished || mobileSurfaceFinished)
+          ) {
+            clearPanelEntry(enteringPanel.token)
+          }
+          if (
+            isExiting &&
+            exitingPanel &&
+            (rootGeometryFinished || mobileSurfaceFinished)
+          ) {
+            finalizePanelExit(exitingPanel.token)
+          }
+        }}
+      >
+        {columns > 1 && fullPane === null ? (
+          <PanelDragHandle
+            index={column}
+            count={columns}
+            disabled={panelInteractionDisabled}
+            dragging={isDragged}
+            onDragStart={(event) => startPanelDrag(paneId, event)}
+            onDragEnd={clearPanelDrag}
+            onMove={(nextIndex) => {
+              const targetPaneId = paneIds[nextIndex]
+              if (targetPaneId) requestPanelReorder(paneId, targetPaneId)
+            }}
+          />
+        ) : null}
+        {/* On desktop the header's foot hairline is the pane's top
           edge: the active tab paints over it to open into the pane.
           A top border of the pane's own would run under that tab as
           a second line, so the surface draws its sides and foot.
           A phone draws none: the pane fills the screen and its own
           header's hairline is the only line under the app bar, but
           for the row that says whose panel it is. */}
-      <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
-        {layoutPending ? null : screen === null ? (
-          <EmptyPane
-            screenOptions={emptyPaneOptions(paneId)}
-            onAttach={(next) =>
-              workspace.attachScreen(activeTab.id, column, next)
-            }
-            onRemove={
-              columns > 1
-                ? () =>
-                    onRequestClosePanes(activeTab.id, [paneId], () =>
-                      requestPanelRemoval(column),
-                    )
-                : undefined
-            }
-          />
-        ) : (
-          <PaneActionsProvider
-            actions={
-              desktopPanelMotion
-                ? {
-                    split: (side, next) =>
-                      dispatchPanelCommand({
-                        type: 'add',
-                        tabId: activeTab.id,
-                        side,
-                        beside: {
-                          paneId,
-                          screen: next,
-                          forChat:
-                            chatOfPanel(activeTab, paneId)?.chatId ??
-                            askingChatIn(activeTab),
-                        },
-                      }),
-                    closeOthers:
-                      columns > 1 &&
-                      (!keepScreen || screen === keepScreen)
-                        ? () => requestOnlyPane(paneId)
-                        : undefined,
-                    toggleFull:
-                      columns > 1
-                        ? () =>
-                            fullPane === paneId
-                              ? showAllPanes()
-                              : expandPane(activeTab, paneId)
-                        : undefined,
-                    full: fullPane === paneId,
-                    openScreens: screensOpenFor(paneId),
-                    togglePage: (page) =>
-                      togglePageBeside(paneId, page),
-                    chat: paneChatAction(paneId, screen),
-                    busy: panelInteractionDisabled,
-                  }
-                : undefined
-            }
-          >
-            <PaneOwner tab={activeTab} paneId={paneId} />
-            <PaneScreens
-              tab={activeTab}
-              paneVisible={
-                !isExiting &&
-                !isAway &&
-                (!singleColumn || selectedOnMobile)
+        <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
+          {layoutPending ? null : screen === null ? (
+            <EmptyPane
+              screenOptions={emptyPaneOptions(paneId)}
+              onAttach={(next) =>
+                workspace.attachScreen(activeTab.id, column, next)
               }
-              paneId={paneId}
-              screen={screen}
-              panelSide={panelSide}
-              screenOptions={screenOptions}
-              extPageTitles={extPageTitles}
-              onClosePane={
-                keepScreen && screen === keepScreen
-                  ? undefined
-                  : closePane
-              }
-              onActivate={(paneTabId) =>
-                workspace.activatePaneTab(
-                  activeTab.id,
-                  paneId,
-                  paneTabId,
-                )
-              }
-              onCloseTab={(paneTabId) =>
-                onRequestClosePaneTab(activeTab.id, paneTabId, () =>
-                  closePaneTabOf(paneId, paneTabId),
-                )
-              }
-              onMove={(from, to) =>
-                workspace.movePaneTab(activeTab.id, paneId, from, to)
+              onRemove={
+                columns > 1
+                  ? () =>
+                      onRequestClosePanes(activeTab.id, [paneId], () =>
+                        requestPanelRemoval(column),
+                      )
+                  : undefined
               }
             />
-          </PaneActionsProvider>
-        )}
-      </div>
-    </section>
-  )
-  return (
-    <Fragment key={`${activeTab.id}:${paneId}`}>
-      {column > 0 && fullPane === null ? (
-        <ResizeHandle
-          key="divider"
-          value={sizes[column - 1] * 100}
-          disabled={panelInteractionDisabled || panelDrag !== null}
-          motionState={
-            column === exitingDivider
-              ? 'exiting'
-              : column === enteringDivider
-                ? 'entering'
-                : undefined
-          }
-          onResize={(delta) => resizePair(column - 1, delta)}
-          onCommit={commitResize}
-          onReset={resetSizes}
-          onResizeStart={startResize}
-          onResizeEnd={endResize}
-          containerWidth={() =>
-            containerRef.current?.getBoundingClientRect().width ?? 0
-          }
-        />
-      ) : null}
-      {pane}
-    </Fragment>
-  )
-})
+          ) : (
+            <PaneActionsProvider
+              actions={
+                desktopPanelMotion
+                  ? {
+                      split: (side, next) =>
+                        dispatchPanelCommand({
+                          type: 'add',
+                          tabId: activeTab.id,
+                          side,
+                          beside: {
+                            paneId,
+                            screen: next,
+                            forChat:
+                              chatOfPanel(activeTab, paneId)?.chatId ??
+                              askingChatIn(activeTab),
+                          },
+                        }),
+                      closeOthers:
+                        columns > 1 && (!keepScreen || screen === keepScreen)
+                          ? () => requestOnlyPane(paneId)
+                          : undefined,
+                      toggleFull:
+                        columns > 1
+                          ? () =>
+                              fullPane === paneId
+                                ? showAllPanes()
+                                : expandPane(activeTab, paneId)
+                          : undefined,
+                      full: fullPane === paneId,
+                      openScreens: screensOpenFor(paneId),
+                      togglePage: (page) => togglePageBeside(paneId, page),
+                      chat: paneChatAction(paneId, screen),
+                      busy: panelInteractionDisabled,
+                    }
+                  : undefined
+              }
+            >
+              <PaneOwner tab={activeTab} paneId={paneId} />
+              <PaneScreens
+                tab={activeTab}
+                paneVisible={
+                  !isExiting && !isAway && (!singleColumn || selectedOnMobile)
+                }
+                paneId={paneId}
+                screen={screen}
+                panelSide={panelSide}
+                screenOptions={screenOptions}
+                extPageTitles={extPageTitles}
+                onClosePane={
+                  keepScreen && screen === keepScreen ? undefined : closePane
+                }
+                onActivate={(paneTabId) =>
+                  workspace.activatePaneTab(activeTab.id, paneId, paneTabId)
+                }
+                onCloseTab={(paneTabId) =>
+                  onRequestClosePaneTab(activeTab.id, paneTabId, () =>
+                    closePaneTabOf(paneId, paneTabId),
+                  )
+                }
+                onMove={(from, to) =>
+                  workspace.movePaneTab(activeTab.id, paneId, from, to)
+                }
+              />
+            </PaneActionsProvider>
+          )}
+        </div>
+      </section>
+    )
+    return (
+      <Fragment key={`${activeTab.id}:${paneId}`}>
+        {column > 0 && fullPane === null ? (
+          <ResizeHandle
+            key="divider"
+            value={sizes[column - 1] * 100}
+            disabled={panelInteractionDisabled || panelDrag !== null}
+            motionState={
+              column === exitingDivider
+                ? 'exiting'
+                : column === enteringDivider
+                  ? 'entering'
+                  : undefined
+            }
+            onResize={(delta) => resizePair(column - 1, delta)}
+            onCommit={commitResize}
+            onReset={resetSizes}
+            onResizeStart={startResize}
+            onResizeEnd={endResize}
+            containerWidth={() =>
+              containerRef.current?.getBoundingClientRect().width ?? 0
+            }
+          />
+        ) : null}
+        {pane}
+      </Fragment>
+    )
+  })
 
   return (
     // The edge add zones are absolutely positioned siblings of the scroller,

@@ -446,6 +446,57 @@ describe('back after a lost connection', () => {
     expect(call.mock.calls[0][1].since).not.toBe(since)
   })
 
+  it('looks up again past a chat that shows only because one above it could not be read', async () => {
+    // Neither is in the list, and only the two below them have changed.
+    change('top', { created_at: 1, metadata: { archived_at: 5 } })
+    log.pop()
+    unreadable.add('top')
+    const under = (parent_session_id: string) => ({
+      updated_at: 200,
+      metadata: { spawned_by: 'agent', parent_session_id },
+    })
+    await away(() => {
+      change('middle', under('top'))
+      change('new', under('middle'))
+    })
+    const since = call.mock.calls[0][1].since
+    expect(shown()).toEqual(expect.arrayContaining(['middle', 'new']))
+    // The next return can't read it either.
+    await away()
+    expect(call.mock.calls[0][1].since).toBe(since)
+    unreadable.clear()
+    await away()
+    expect(call.mock.calls[0][1].since).toBe(since)
+    expect(shown()).not.toContain('middle')
+    expect(shown()).not.toContain('new')
+    await away()
+    expect(call.mock.calls[0][1].since).not.toBe(since)
+  })
+
+  it('does not take a chat that was opened by its id for proof of what is above it', async () => {
+    change('top', { created_at: 1, metadata: { archived_at: 5 } })
+    change('middle', {
+      created_at: 1,
+      metadata: { spawned_by: 'agent', parent_session_id: 'top' },
+    })
+    log.splice(-2)
+    unreadable.add('top')
+    await act(async () => void api.watchConversation('middle'))
+    expect(shown()).toContain('middle')
+    // Only the one under it changes: the opened one is not asked for again.
+    await away(() =>
+      change('new', {
+        updated_at: 200,
+        metadata: { spawned_by: 'agent', parent_session_id: 'middle' },
+      }),
+    )
+    const since = call.mock.calls[0][1].since
+    unreadable.clear()
+    await away()
+    expect(call.mock.calls[0][1].since).toBe(since)
+    expect(shown()).not.toContain('new')
+  })
+
   it('keeps the messages of a chat that is read while another is read again', async () => {
     await act(async () => void api.watchConversation('c1'))
     const answerAs = call.getMockImplementation()

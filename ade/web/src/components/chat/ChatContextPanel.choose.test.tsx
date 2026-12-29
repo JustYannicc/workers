@@ -188,7 +188,7 @@ describe('choosing what the Context panel shows', () => {
       expect(shown()).toBeNull()
       // The usual state again: nothing is kept of it.
       expect(window.localStorage.getItem('iii-context-shown')).toBe('[]')
-      expect(window.localStorage.getItem('iii-context-hidden')).toBeNull()
+      expect(window.localStorage.getItem('iii-context-hidden')).toBe('[]')
       // An older console, which showed it, kept that it was hidden.
       hide('system-machine')
       act(() => resetFoldedGroups())
@@ -219,7 +219,14 @@ describe('choosing what the Context panel shows', () => {
   it('leaves one line when everything is hidden, which opens the list', async () => {
     hide(
       ...['checklists', 'subagents', 'prs', 'links', 'attachments', 'images'],
-      ...['tracking', 'changes', 'tickets', 'observers'],
+      ...[
+        'tracking',
+        'changes',
+        'tickets',
+        'observers',
+        'servers',
+        'sidechats',
+      ],
       ...['project:folder', 'project:branch', 'project:changes'],
       'project:create-pr',
     )

@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '@/types/chat'
 import { onComposerAttach, registerComposer } from './composer-insert'
 import type { DownloadOptions } from './download-file'
-import { ChatFileNavigation, FileMessageContext } from './file-navigation'
+import {
+  ChatFileNavigation,
+  FileMessageContext,
+  resolveChatFile,
+} from './file-navigation'
 import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
@@ -31,6 +35,11 @@ const {
   downloadFile:
     vi.fn<(path: string, options?: DownloadOptions) => Promise<void>>(),
   copyTextToClipboard: vi.fn<(text: string) => Promise<boolean>>(),
+}))
+vi.mock('./find-chat-file', async (original) => ({
+  ...(await original<typeof import('./find-chat-file')>()),
+  findChatFile: async (path: string, folder: string) =>
+    resolveChatFile({ path }, folder),
 }))
 vi.mock('./last-change', () => ({ lastChangeOf }))
 vi.mock('./save-blob', () => ({ saveBlob }))
@@ -279,18 +288,18 @@ describe('the menu of a file link', () => {
     expect(rows()).toEqual([])
   })
 
-  it.each(['[all of them](out/shots.zip)', '`out/shots.zip`'])(
-    'opens at a click on an archive: %s',
-    async (link) => {
-      const button = await reply(`They are here: ${link}`)
-      expect(button.getAttribute('aria-haspopup')).toBe('menu')
-      await act(async () => button.click())
-      expect(opened).not.toHaveBeenCalled()
-      expect(labels()[0]).toBe('Show in IDE')
-      await choose('Download')
-      expect(downloadFile.mock.calls[0][0]).toBe('/work/out/shots.zip')
-    },
-  )
+  it.each([
+    '[all of them](out/shots.zip)',
+    '`out/shots.zip`',
+  ])('opens at a click on an archive: %s', async (link) => {
+    const button = await reply(`They are here: ${link}`)
+    expect(button.getAttribute('aria-haspopup')).toBe('menu')
+    await act(async () => button.click())
+    expect(opened).not.toHaveBeenCalled()
+    expect(labels()[0]).toBe('Show in IDE')
+    await choose('Download')
+    expect(downloadFile.mock.calls[0][0]).toBe('/work/out/shots.zip')
+  })
 
   it('is there for a picture the page can’t load itself', async () => {
     const button = await reply('![Senders](/home/me/out/senders.png)')
@@ -310,6 +319,7 @@ describe('the menu of a file link', () => {
         pageId: 'ide',
         context: { type: 'file', path: '/work/src/app.ts', turn },
       }),
+      {},
     )
   })
 

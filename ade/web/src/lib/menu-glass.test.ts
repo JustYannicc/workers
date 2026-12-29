@@ -34,10 +34,18 @@ it('keeps the two menus that take a key solid', () => {
     new RegExp(`<${name}\\b[\\s\\S]*?className=`).exec(read(path))?.[0]
   const judge = read('src/components/chat/JudgeSetupPill.tsx')
   expect(/<PopoverContent[^>]*>/.exec(judge)?.[0]).toMatch(/\bsolid\b/)
-  // The list of models lets the page through, a provider's page doesn't.
-  expect(
-    tag('src/components/chat/ModelPicker.tsx', 'DropdownMenuContent'),
-  ).toContain("solid={activePage !== 'models'}")
+  // The picker opens a separate dialog for provider settings.
+  const picker = tag(
+    'src/components/chat/model-picker/ProviderModelPicker.tsx',
+    'PopoverContent',
+  )
+  expect(picker).toBeDefined()
+  expect(picker).not.toMatch(/\bsolid\b/)
+  const library = read('src/components/chat/ModelLibraryDialog.tsx')
+  expect(library).toMatch(
+    /<DialogContent\b[\s\S]*<AddProviderPanel\b[\s\S]*<ProviderConfigurationPanel\b[\s\S]*<\/DialogContent>/,
+  )
+  expect(library).not.toMatch(/\bglass\b/)
 })
 
 it("beats a worker's own menu surface, whatever the theme", () => {

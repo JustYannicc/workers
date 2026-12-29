@@ -123,8 +123,9 @@
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
-  chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
-  leads to the setting that decides, the project's or the general one, or to the workers page.
+  chat on iii with no approval worker connected showed nothing; it now says "No prompts", and a side
+  chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
+  the project's or the general one, or to the workers page, and the tooltip says which.
 - **A text file of any kind can be attached.** `main.tf`, `schema.prisma`, `Makefile`: a file the
   console doesn't know by its name is recognised by its content. Before, the agent only got a
   sentence that the file couldn't be read.
@@ -568,6 +569,12 @@
 - **Settings › Harnesses knows an agent whose key iii keeps.** Before a sign-out it says that iii
   deletes the key, not that it signs out outside iii too. After it, the row says where the key stays
   valid, with the link. A key that its maker refused shows why, beside Sign in.
+- **Which build runs, at a glance.** A debug build of the ADE, a page from its development server,
+  or a pre-release of the ADE or its engine says so at the top left: "Dev", "Alpha", "Beta", "RC", or
+  "Preview" for any other kind, with the corner in that build's colours and the tab's icon to match.
+  Hovering it names the versions that are known. A stable release looks as before. `GET /runtime`
+  carries the ADE's `version`, with `+dev` behind it for a debug build; the
+  engine's comes from `engine::health::check`. The artwork is T3 Code's.
 - **What to know before the first message to an agent.** An agent can say something a person
   should know first, such as whose account pays for it. The model picker shows it under that
   agent's models, and a new chat above its composer. One that can't ask before a step runs on
@@ -811,9 +818,9 @@
   long that turn took. Needs a harness that sends the turn's times; without them the row says the
   state.
 - **A chat that will settle by itself says when.** After "settle this once the pull requests are merged"
-  a line above the message says so, with "7 of 10" while it waits for several things, and "Don’t" takes
-  it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
-  need one whose `harness::observers::list` has `rule` and `progress`.
+  a line above the message says so, with who set it up and "7 of 10" while it waits for several things,
+  and "Don’t" takes it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
+  need one whose `harness::observers::list` has `rule`, `progress` and `made_by`.
 - **A link to a chat shows the chat.** In a reply or a message, an address of this console for a
   chat or one of its messages is drawn like an `@session` mention: the chat's name, its state as
   the colour, a preview on hover, and one click goes there. A link with words of its own keeps
@@ -977,8 +984,8 @@
   A chat that waits for you is archived only after a question, one at work stays and is named. A
   plain click or Escape ends it.
 - **The empty composer suggests what you might write next.** After a reply it stands there in grey:
-  Tab, →, or the arrow on a phone takes it as text, Escape or typing is rid of it, and nothing is
-  sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
+  Tab or → takes it as text, on a phone a space or a tap on the hint, Escape or typing is rid of it,
+  and nothing is sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
   it off.
 - **The chat list is there at once after a reload.** The browser keeps the list from the last visit
   and the sidebar shows it, marked "saved 5m", until the engine has answered. A chat can be opened
@@ -1011,6 +1018,14 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Your own keyboard shortcuts.** The shortcuts sheet (⌘/ or Ctrl+/, also under Settings › General ›
+  Keyboard shortcuts) changes them: press a row's keys, then the new ones. It says so when they are
+  taken, belong to the browser or would only type a letter; backspace takes the keys away, the arrow
+  puts the default back. It also lists what the open pages offer, those without keys too. They are
+  kept in the ADE's configuration entry (`keybindings`), so every device with this engine has them
+  and the file can be edited by hand.
+- **A recording can be sent in a message.** A voice memo (M4A, MP3, OGG, WAV) stays with the
+  message and its chip plays it, also after a reload.
 - **A chat whose agent goes on beside its question reads as working.** A card with
   `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **`/usage-limits` shows how much of the plan is used.** A panel above the composer has, per

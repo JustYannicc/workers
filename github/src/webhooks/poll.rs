@@ -3,22 +3,35 @@
 //! It is what a watch uses while `webhooks.enabled` is false, and needs no
 //! tunnel, no public address and no admin rights. Every ten seconds the
 //! maintenance tick asks whether a look is due: a whole one every two minutes,
-//! one at the checks alone every 30 seconds while any are running. Only
+//! one at the checks alone every 30 seconds while any are running. Of many a
+//! [`glance`] says first which of them moved, and only those are looked at. Only
 //! watches that somebody observes are looked at; one nobody observes keeps
 //! where it was, and its next look brings what happened meanwhile.
+
+use std::collections::BTreeMap;
 
 use tokio::time::Instant;
 
 use super::again::Untold;
 use super::*;
+use crate::reads::budget;
 use crate::reads::gh::Problem;
 
 #[cfg(test)]
 mod again_tests;
+#[cfg(test)]
+mod budget_tests;
 mod clock;
+#[cfg(test)]
+mod edits_tests;
+pub(crate) mod glance;
+#[cfg(test)]
+mod glance_tests;
 mod issue;
 #[cfg(test)]
 mod issue_tests;
+#[cfg(test)]
+mod merged_tests;
 pub(crate) mod read;
 mod remarks;
 pub(crate) mod required;
@@ -27,10 +40,15 @@ mod required_tests;
 #[cfg(test)]
 mod tests;
 pub(super) use clock::Clock;
+use glance::Stamp;
 use read::{Found, Look};
 
 /// A pull request or an issue: its repository and number.
 type Thing = (Topic, String, u64);
+
+fn thing(w: &Watch) -> Thing {
+    (w.spec.topic, w.spec.repo.clone(), w.spec.number)
+}
 
 /// What a look brought: events with the source of each, and what the pull
 /// request as a whole came to.
@@ -80,6 +98,12 @@ fn take_in(w: &mut Watch, look: &Look, wanted: bool) -> Result<News> {
     // look that knows them tells it.
     let known = look.required.is_some() || !look.may_lack_checks();
     let mut standing = standing::news(w, !look.unread_checks && known && missing.is_empty());
+    // One that is only expected is required too, and has not passed.
+    let named = wanted && look.has_all_checks() && !required.is_empty();
+    let names = required.iter().chain(&look.expected).filter(|_| named);
+    let names: Vec<String> = names.cloned().collect();
+    let base = look.pr["base"]["ref"].as_str().unwrap_or_default();
+    standing.extend(standing::required_passed(w, base, &names));
     let sure = look.has_all_checks() && (known || missing.is_empty());
     let missing = (wanted && sure).then_some(missing.as_slice());
     standing.extend(standing::not_reported(w, missing, Utc::now()));
@@ -162,13 +186,36 @@ impl Service {
             Ok(())
         })?;
         self.maintain().await?;
-        if let Err(e) = self.poll(true).await {
+        let looked = if asked {
+            self.poll(true).await
+        } else {
+            self.look_by_itself(true).await
+        };
+        if let Err(e) = looked {
             if asked {
                 return Err(e);
             }
             tracing::warn!(error = %e, "the first look after the start failed; trying again later");
         }
         self.operation_response()
+    }
+
+    /// The same as `poll` where nobody called for it: it counts, and waits when
+    /// the looks have used what they may.
+    pub(super) async fn look_by_itself(&self, anyway: bool) -> Result<()> {
+        budget::by_itself(self.poll(anyway)).await
+    }
+
+    /// What is wrong with the looks at `w`: why there are none now and until when,
+    /// and what the last one came to.
+    pub(super) fn trouble(&self, w: &Watch) -> Option<String> {
+        let looked_at = w.live() && self.looks_at(w.spec.topic);
+        // It is locked only while another configuration comes in.
+        let cfg = self.cell.try_read().ok().filter(|_| looked_at);
+        let waits = cfg.and_then(|cfg| budget::waits(&cfg, None));
+        let all = [waits, w.error.clone()].into_iter().flatten();
+        let all: Vec<String> = all.collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
 
     /// Looks at what is due; `anyway` looks at everything observed at once.
@@ -179,10 +226,11 @@ impl Service {
         };
         self.adopt_observers()?;
         let data = self.store()?.read()?;
-        clock
-            .looked
-            .retain(|id, _| data.watches.get(id).is_some_and(Watch::live));
+        clock.keep(|id| data.watches.get(id).is_some_and(Watch::live));
         clock.required.forget_unwatched(&data);
+        for id in edits::watches(&data) {
+            clock.ask_whole(id);
+        }
         let observed: Vec<&Watch> = data
             .watches
             .iter()
@@ -198,19 +246,63 @@ impl Service {
             clock.due(&observed, now)
         };
         // Several watches of one pull request share its place in the request.
-        let mut things: Vec<Thing> = due
-            .iter()
-            .map(|w| (w.spec.topic, w.spec.repo.clone(), w.spec.number))
-            .collect();
+        let mut things: Vec<Thing> = due.iter().map(|w| thing(w)).collect();
         things.sort();
         things.dedup();
+        // The ones asked for longest ago come first: when the points do for some of
+        // them only, it is the turn of the others the next time.
+        let mut tried: BTreeMap<Thing, Option<Instant>> = BTreeMap::new();
+        for w in &due {
+            let last = clock.tried(&w.spec.watch_id);
+            let known = tried.entry(thing(w)).or_insert(last);
+            *known = last.min(*known);
+        }
+        things.sort_by_key(|thing| tried.get(thing).copied());
         let cfg = self.cell.read().await.clone();
+        let needs_whole = |thing_of: &Thing| {
+            let default = &cfg.webhooks.notifications;
+            let mut of_it = due.iter().filter(|w| thing(w) == *thing_of);
+            of_it.any(|w| {
+                let checks = required::asked_for(&data, &w.spec.watch_id, w, default);
+                clock.needs_whole(w, now, checks)
+            })
+        };
+        // A glance at the others says which of them moved.
+        let glanced: Vec<Thing> = match (anyway, whole) {
+            (true, _) => Vec::new(),
+            (_, true) => {
+                let others = things.iter().filter(|thing| !needs_whole(thing));
+                others.cloned().collect()
+            }
+            (_, false) => things.clone(),
+        };
+        let as_a_glance = if whole {
+            read::AS_A_GLANCE
+        } else {
+            read::AT_ONCE
+        };
+        let mut answered = false;
+        if glanced.len() > as_a_glance {
+            let unmoved = self.unmoved(&cfg, &mut clock, &due, &glanced, whole);
+            let unmoved = unmoved.await?;
+            answered = !unmoved.is_empty();
+            things.retain(|thing| !unmoved.contains(thing));
+        }
         let mut batches: Vec<Vec<Thing>> = things
             .chunks(read::AT_ONCE)
             .map(<[Thing]>::to_vec)
+            .rev()
             .collect();
-        let (mut failed, mut answered) = (None, false);
+        let mut failed = None;
         while let Some(mut things) = batches.pop() {
+            // They stay due, so the first look after the wait brings all of it.
+            if !budget::may_ask(&cfg, None).await {
+                break;
+            }
+            things.sort();
+            for w in due.iter().filter(|w| things.contains(&thing(w))) {
+                clock.tries(&w.spec.watch_id, now);
+            }
             let looks = match read::look(&cfg, &things, whole).await {
                 Ok(looks) => looks,
                 // One that GitHub cannot answer must not take the others along.
@@ -221,6 +313,10 @@ impl Service {
                 }
                 Err(e) => {
                     let failing = self.unread(&things, &e, whole).await?;
+                    if whole {
+                        let _guard = self.operations.lock().await;
+                        self.end_overdue(&failing).await?;
+                    }
                     if !e.may_be_one_of_them() {
                         clock.refused(now);
                         return Err(e);
@@ -229,6 +325,7 @@ impl Service {
                     // tick, it would bring a look at the others each time.
                     for id in failing {
                         clock.saw(&id, now, whole);
+                        clock.ask_whole(&id);
                     }
                     failed = Some(e);
                     continue;
@@ -239,9 +336,25 @@ impl Service {
             let mut looks: Vec<_> = things.into_iter().zip(looks.found).collect();
             let data = self.store()?.read()?;
             required::ask(&cfg, &data, &mut looks, None, &mut clock.required).await;
+            looks.retain(|(_, found)| !read::is_left(found));
             let _guard = self.operations.lock().await;
-            for id in self.absorb(&looks, whole, None).await? {
-                clock.saw(&id, now, whole);
+            let seen = self.absorb(&looks, whole, None).await?;
+            if whole {
+                self.end_overdue(&seen).await?;
+            }
+            let data = self.store()?.read()?;
+            let stamps: BTreeMap<&Thing, Option<&Stamp>> = looks
+                .iter()
+                .map(|(thing, found)| (thing, found.as_ref().ok().and_then(Found::stamp)))
+                .collect();
+            for w in seen.iter().filter_map(|id| data.watches.get(id)) {
+                match stamps.get(&thing(w)).copied().flatten() {
+                    Some(stamp) => clock.read(w, now, whole, stamp),
+                    None => {
+                        clock.saw(&w.spec.watch_id, now, whole);
+                        clock.ask_whole(&w.spec.watch_id);
+                    }
+                }
             }
             // It keeps the error in health, and maintenance publishes again.
             let _ = self.publish_pending().await;
@@ -329,11 +442,31 @@ impl Service {
         })?;
         // The look that is running took its list before this watch was there.
         if let Ok(mut clock) = self.clock.try_lock() {
-            clock.saw(id, Instant::now(), true);
+            let data = self.store()?.read()?;
+            let stamp = looks[0].1.as_ref().ok().and_then(Found::stamp);
+            match (data.watches.get(id), stamp) {
+                (Some(w), Some(stamp)) => clock.read(w, Instant::now(), true, stamp),
+                _ => clock.saw(id, Instant::now(), true),
+            }
             clock.required.learn(known);
         }
         let _ = self.publish_pending().await;
         Ok(untold)
+    }
+
+    /// Looks at a pull request that was just merged, also when nobody observes its
+    /// watch. Whether it is: one that only waits for its merge stays as it was.
+    pub(super) async fn look_at_a_merge(&self, spec: &WatchSpec) -> Result<bool> {
+        let thing = (spec.topic, spec.repo.clone(), spec.number);
+        let cfg = self.cell.read().await.clone();
+        let mut looks = read::look(&cfg, std::slice::from_ref(&thing), true).await?;
+        let look = looks.found.remove(0);
+        let merged = matches!(&look, Ok(Found::PullRequest(look)) if look.pr["merged"] == true);
+        if merged {
+            self.absorb(&[(thing, look)], true, Some(&spec.watch_id))
+                .await?;
+        }
+        Ok(merged)
     }
 
     /// Brings `looks` into the watches they are for and commits what they
@@ -365,6 +498,11 @@ impl Service {
                             Default::default()
                         }
                     };
+                    let comments = look.as_ref().ok().and_then(Found::comments);
+                    if let Some(comments) = comments {
+                        edits::drop_gone(d, &id, comments);
+                    }
+                    let mut brought = Vec::new();
                     for (event, source) in events {
                         let id = normalize::persist_event_with_policy(d, event, &source, &policy);
                         // Each carries the whole state: a repository with many
@@ -372,12 +510,50 @@ impl Service {
                         if !notifications::pending(d, &id) {
                             d.event_history.remove(&id);
                         }
+                        brought.push(id);
                     }
                     normalize::persist_standing(d, standing, &policy);
+                    if whole && look.is_ok() {
+                        // What an earlier look brought, and this one found unchanged.
+                        let now = Utc::now().timestamp_millis();
+                        edits::settle(d, &policy, now, |edit, _, came| {
+                            edit.watch_id == id
+                                && !brought.contains(&edit.event_id)
+                                && now - came >= edits::STILL
+                        });
+                    }
                     seen.push(id);
                 }
             }
             Ok(seen)
+        })
+    }
+
+    /// Ends those of these watches whose time was over while the looks waited: this
+    /// look was their last one.
+    async fn end_overdue(&self, ids: &[String]) -> Result<()> {
+        let data = self.store()?.read()?;
+        let overdue = |id: &&String| {
+            let w = data.watches.get(id);
+            w.is_some_and(|w| w.progress.overdue)
+        };
+        let ids: Vec<_> = ids.iter().filter(overdue).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let policy = self.cell.read().await.webhooks.notifications.clone();
+        self.store()?.change(|d| {
+            for id in ids {
+                let Some(w) = d.watches.get_mut(id) else {
+                    continue;
+                };
+                w.progress.overdue = false;
+                // Somebody can have asked for more time since.
+                if w.spec.expires_at <= Utc::now() {
+                    ends::end(d, id, ends::StoppedBecause::Expired, &policy);
+                }
+            }
+            Ok(())
         })
     }
 

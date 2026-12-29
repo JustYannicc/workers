@@ -31,8 +31,9 @@ const waiting = (patch: Partial<LimitWait> = {}): LimitWait => ({
 
 let entry: LimitWaitEntry | null
 let root: Root
+let ready: (() => Promise<void>) | undefined
 function Row({ wait }: { wait: LimitWait | null }) {
-  entry = useLimitWaitEntry(wait)
+  entry = useLimitWaitEntry(wait, ready)
   return null
 }
 const say = (wait: LimitWait | null) =>
@@ -54,6 +55,7 @@ const offered = () => entry?.actions.map(({ action }) => action)
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  ready = undefined
   root = createRoot(document.createElement('div'))
   await say(null)
 })
@@ -64,6 +66,29 @@ afterEach(async () => {
 })
 
 describe('useLimitWaitEntry', () => {
+  it('goes on only once the chat is ready, and says why it is not', async () => {
+    let refuse: (error: Error) => void = () => {}
+    ready = () =>
+      new Promise((_, reject) => {
+        refuse = reject
+      })
+    const wait = waiting()
+    await say(wait)
+    await press('try-now')
+    expect(retryTurn).not.toHaveBeenCalled()
+    await act(async () => refuse(new Error('no mode')))
+    expect(retryTurn).not.toHaveBeenCalled()
+    expect(entry?.error).toBe('no mode')
+    // Not to wait starts nothing.
+    await press('dont-wait')
+    expect(dontWait).toHaveBeenCalledWith(wait)
+
+    ready = async () => {}
+    await say(waiting())
+    await press('try-now')
+    expect(retryTurn).toHaveBeenCalledOnce()
+  })
+
   it('stays as it is after a press until the harness says something new', async () => {
     expect(entry).toBeNull()
     const wait = waiting()
@@ -101,20 +126,22 @@ describe('useLimitWaitEntry', () => {
     expect(entry?.error).toBeNull()
   })
 
-  it.each(['limit_changed', 'limit_is_back', 'busy', 'nothing_to_retry'])(
-    'says nothing of a press that came second (%s), and asks how it stands',
-    async (code) => {
-      const late = Object.assign(new Error('late'), { code })
-      vi.mocked(dontWait).mockRejectedValueOnce(late)
-      await say(waiting())
-      const read = readsWhen()
-      await press('dont-wait')
-      expect([entry?.error, entry?.busy]).toEqual([null, true])
-      // Not every refusal changes the record: the buttons are on again anyway.
-      await read()
-      expect([entry?.error, entry?.busy]).toEqual([null, false])
-    },
-  )
+  it.each([
+    'limit_changed',
+    'limit_is_back',
+    'busy',
+    'nothing_to_retry',
+  ])('says nothing of a press that came second (%s), and asks how it stands', async (code) => {
+    const late = Object.assign(new Error('late'), { code })
+    vi.mocked(dontWait).mockRejectedValueOnce(late)
+    await say(waiting())
+    const read = readsWhen()
+    await press('dont-wait')
+    expect([entry?.error, entry?.busy]).toEqual([null, true])
+    // Not every refusal changes the record: the buttons are on again anyway.
+    await read()
+    expect([entry?.error, entry?.busy]).toEqual([null, false])
+  })
 
   it('is gone while an answer runs, and offers nothing it could not keep', async () => {
     await say(waiting({ trying: true }))

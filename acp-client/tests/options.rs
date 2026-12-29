@@ -18,7 +18,7 @@ use acp_client::options::SCOPE;
 use serde_json::{Value, json};
 #[cfg(unix)]
 use support::fake_agent::as_program;
-use support::{FakeHost, Started, boot, boot_with, eventually, fast_run, options};
+use support::{FakeHost, Started, ask_open_echo, boot, boot_with, eventually, fast_run, options};
 
 const GET: &str = "acp-fake::harness::options::get";
 const SET: &str = "acp-fake::harness::options::set";
@@ -1831,6 +1831,56 @@ async fn a_change_of_the_chats_mode_reaches_the_agent_with_the_next_turn() {
         "workspace-write",
     ];
     assert_eq!(given(&s), modes);
+}
+
+/// The agent gets a mode only with a prompt. What it asks for meanwhile is judged by the
+/// mode the chat has then.
+#[tokio::test]
+async fn a_stricter_mode_during_a_turn_judges_its_requests_and_sets_the_next_turn() {
+    let ask = |title: &str| {
+        json!({"toolCall": {"toolCallId": title, "title": title}, "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ]})
+    };
+    let mut script = codex("agent-full-access");
+    script["prompts"] = json!([
+        {"permission": [ask("Run one"), ask("Run two")], "delay_ms": 1_000},
+        {"updates": [msg("ok")]},
+    ]);
+    let s = following(script, json!({}), "full").await;
+    ask_open_echo(&s.host);
+    let answered = |id: &str| s.log().into_iter().any(|frame| frame["id"] == id);
+    let cards = || {
+        let calls = s.host.calls().into_iter();
+        let opened = calls.filter(|(id, _)| id == "harness::ask::open");
+        opened.map(|(_, card)| card).collect::<Vec<Value>>()
+    };
+
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the first request is allowed", || async {
+        answered("perm-1")
+    })
+    .await;
+    assert!(cards().is_empty(), "on full nobody is asked");
+    on(&s, "manual");
+    eventually("the second request has a card", || async {
+        !cards().is_empty()
+    })
+    .await;
+    assert!(!answered("perm-2"));
+    assert!(given(&s).is_empty(), "the running turn keeps its mode");
+    let answer = json!({"session_id": "s1", "turn_id": "t1",
+        "question_id": cards()[0]["question_id"], "answer_text": "Permission: Allow",
+        "answers": [{"header": "Permission", "choice": "Allow"}], "dismissed": false,
+        "_caller_worker_id": "w"});
+    let told = s.host.invoke("acp-fake::harness::answer", answer).await;
+    assert_eq!(told.unwrap(), json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(cards().len(), 1);
+
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["workspace-write"]);
 }
 
 #[tokio::test]

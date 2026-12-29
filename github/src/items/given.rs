@@ -17,15 +17,17 @@ use super::format::MergeState;
 use super::on_change::{By, ItemsChanged, concerns};
 use super::read::ReadResponse;
 use super::shown::JUST;
+use crate::reads::artifacts;
 use crate::reads::kept::Order;
 use crate::reads::who::digest;
 
 /// Items remembered at once; the one given out longest ago goes first, and none
 /// that somebody observes.
 const MANY: usize = 500;
-/// Ids that are read at their own pace. An item takes a point every minute at
-/// most, so these take 1,200 an hour, a quarter of what a login has. With more
-/// of them open each waits longer, and together they take no more than that.
+/// Ids that are read at their own pace. An item takes two points every minute at
+/// most, so these take 2,400 an hour, half of what a login has. With more of them
+/// open each waits longer, and together they take no more than that. What all
+/// looks may use is less: see `reads::budget`.
 pub(super) const MOST: usize = 20;
 /// One that GitHub gave no answer for is asked for again after this. While the
 /// limit is why, that asks GitHub nothing.
@@ -242,9 +244,12 @@ pub(super) fn gave(id: &str, answer: &ReadResponse, asked: Order, to_page: bool)
     let stands = Duration::from_millis(answer.refresh_after_ms);
     let mut now = None;
     let mut moved = false;
+    let mut first = false;
     for id in &ids {
         let mut given = given();
         let before = given.items.get_mut(&id.to_ascii_lowercase());
+        // Nothing to compare it with, so nobody knows whether it moved.
+        first |= before.as_ref().is_none_or(|before| before.said.is_none());
         if let Some(same) = before.filter(|before| before.asked == Some(asked)) {
             // The answer that everybody has. It is due when it was, unless GitHub
             // said since that it still stands.
@@ -274,6 +279,10 @@ pub(super) fn gave(id: &str, answer: &ReadResponse, asked: Order, to_page: bool)
             ..Given::default()
         };
         moved |= keep(id, next, to_page);
+    }
+    if moved || first {
+        // It can be a new commit, and a page asks for the reports again then.
+        artifacts::forget_before(asked);
     }
     if moved {
         tell(News { ids });

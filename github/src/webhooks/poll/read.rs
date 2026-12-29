@@ -5,21 +5,28 @@
 //! [`normalize`](crate::webhooks::normalize) and the notification policies
 //! treat both alike.
 
+use std::collections::BTreeSet;
+
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::Thing;
+use super::glance::{COUNTS, Stamp};
 use super::issue::{ISSUE, IssueLook};
-use super::remarks::{Remark, remarks, remember};
+use super::remarks::{Remark, all_comments, remarks, remember};
 use crate::config::Config;
 use crate::items::format::Kind;
 use crate::items::seen;
 use crate::reads::gh::{Problem, Rate, graphql};
+use crate::reads::{budget, limit};
 use crate::webhooks::types::{Inbox, Snapshot, StopOn, Topic, Watch};
 use crate::webhooks::{Failure, Result, normalize};
 
 /// Pull requests in one request. GitHub gives a query ten seconds.
 pub(super) const AT_ONCE: usize = 20;
+/// As many whole ones cost no more than a glance at them, which is one point. Of
+/// the checks alone that is a full request.
+pub(super) const AS_A_GLANCE: usize = 5;
 /// Pages of 100 checks read for one commit, as for the webhooks' baseline.
 const CHECK_PAGES: usize = 5;
 /// What `health` says of a pull request with more of them.
@@ -32,9 +39,9 @@ const WATCHED: &str = "fragment Watched on PullRequest {
   autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
   author { ...By }
   commits(last: 1) { nodes { commit { oid
-    statusCheckRollup { contexts(first: 100) { ...Contexts } }
+    statusCheckRollup { state contexts(first: 100) { ...Counts ...Contexts } }
     checkSuites(last: 50) { nodes {
-      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { name } }
+      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { databaseId name } }
     } }
   } } }
 }
@@ -45,6 +52,7 @@ fragment Contexts on StatusCheckRollupContextConnection {
     ... on CheckRun {
       databaseId name status conclusion startedAt completedAt url detailsUrl
       pendingDeploymentRequest { waitTimer currentUserCanApprove }
+      checkSuite { app { databaseId } }
     }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
@@ -65,25 +73,52 @@ const REMARKS: &str = "fragment Remarks on PullRequest {
   } }
 }";
 
+/// The variables of a request for these things, and a field for each with these
+/// parts of a pull request or an issue.
+pub(super) fn fields(topics: &[Topic], pull_request: &str, issue: &str) -> (String, String) {
+    let (mut vars, mut fields) = (Vec::new(), String::new());
+    for (i, topic) in topics.iter().enumerate() {
+        vars.push(format!("$o{i}: String!, $n{i}: String!, $p{i}: Int!"));
+        let parts = match topic {
+            Topic::PullRequest => pull_request,
+            Topic::Issue => issue,
+        };
+        let field = field(*topic);
+        fields.push_str(&format!(
+            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ {field}(number: $p{i}) {{ {parts} }} }}\n"
+        ));
+    }
+    (vars.join(", "), fields)
+}
+
+pub(super) fn field(topic: Topic) -> &'static str {
+    match topic {
+        Topic::PullRequest => "pullRequest",
+        Topic::Issue => "issue",
+    }
+}
+
+/// What those variables are.
+pub(super) fn variables(things: &[Thing]) -> Value {
+    let mut vars = Map::new();
+    for (i, (_, repo, number)) in things.iter().enumerate() {
+        let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+        vars.insert(format!("o{i}"), json!(owner));
+        vars.insert(format!("n{i}"), json!(name));
+        vars.insert(format!("p{i}"), json!(number));
+    }
+    Value::Object(vars)
+}
+
 /// The request for these things; without `remarks`, only the state of the pull
 /// requests and their checks.
 pub(crate) fn query(topics: &[Topic], remarks: bool) -> String {
-    let (mut vars, mut fields) = (Vec::new(), String::new());
     let also = if remarks { " ...Remarks" } else { "" };
-    for (i, topic) in topics.iter().enumerate() {
-        vars.push(format!("$o{i}: String!, $n{i}: String!, $p{i}: Int!"));
-        let thing = match topic {
-            Topic::PullRequest => format!("pullRequest(number: $p{i}) {{ ...Watched{also} }}"),
-            Topic::Issue => format!("issue(number: $p{i}) {{ ...WatchedIssue }}"),
-        };
-        fields.push_str(&format!(
-            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ {thing} }}\n"
-        ));
-    }
+    let (vars, fields) = fields(topics, &format!("...Watched{also}"), "...WatchedIssue");
     // GitHub refuses a fragment that nothing uses.
     let mut parts = Vec::new();
     if topics.contains(&Topic::PullRequest) {
-        parts.push(WATCHED);
+        parts.extend([WATCHED, COUNTS]);
         if remarks {
             parts.push(REMARKS);
         }
@@ -95,8 +130,7 @@ pub(crate) fn query(topics: &[Topic], remarks: bool) -> String {
     }
     parts.push(BY);
     format!(
-        "query({}) {{\n  rateLimit {{ limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
-        vars.join(", "),
+        "query({vars}) {{\n  rateLimit {{ cost limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
         parts.join("\n")
     )
 }
@@ -136,8 +170,13 @@ pub(crate) struct Look {
     /// The checks its base branch requires. `None`: not asked for, or GitHub could
     /// not answer.
     pub required: Option<Vec<String>>,
+    /// GitHub failed to say which are required this time: the next look asks again.
+    pub asks_again: bool,
     /// `None`: not asked for.
     remarks: Option<Vec<Remark>>,
+    /// The ids of all its comments, when this look can say so.
+    comments: Option<BTreeSet<String>>,
+    stamp: Stamp,
 }
 
 pub(crate) enum Found {
@@ -146,6 +185,13 @@ pub(crate) enum Found {
 }
 
 impl Found {
+    /// The ids of all comments there are, when this look can say so.
+    pub fn comments(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::PullRequest(look) => look.comments.as_ref(),
+            Self::Issue(look) => look.comments.as_ref(),
+        }
+    }
     /// How the thing of the ended watch `w` is now, when it is done: then the
     /// watch does not start again. `stop_on`: what the call asks for.
     pub fn done(&self, w: &mut Watch, stop_on: StopOn) -> Result<Option<Snapshot>> {
@@ -159,6 +205,34 @@ impl Found {
     }
 }
 
+impl Found {
+    /// How it was, unless the next look has to read all of it again: as long as
+    /// checks are kept back, nobody knows how they stand.
+    pub(super) fn stamp(&self) -> Option<&Stamp> {
+        match self {
+            Self::PullRequest(look) => {
+                let all = !look.asks_again && !look.unread_checks;
+                all.then_some(&look.stamp)
+            }
+            Self::Issue(look) => Some(&look.stamp),
+        }
+    }
+}
+
+/// The code of one that is not read to its end, since the looks may ask for
+/// nothing more now. It is looked at again as if this look had not been.
+const LEFT: &str = "left_for_later";
+
+pub(super) fn left_for_later() -> Problem {
+    Problem {
+        code: LEFT.into(),
+        message: "The looks at GitHub wait".into(),
+    }
+}
+pub(super) fn is_left(found: &std::result::Result<Found, Problem>) -> bool {
+    matches!(found, Err(problem) if problem.code == LEFT)
+}
+
 /// The answer for each thing asked for, in order.
 pub(crate) struct Looks {
     pub found: Vec<std::result::Result<Found, Problem>>,
@@ -166,25 +240,16 @@ pub(crate) struct Looks {
 }
 
 pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Result<Looks> {
-    let mut vars = Map::new();
-    for (i, (_, repo, number)) in things.iter().enumerate() {
-        let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
-        vars.insert(format!("o{i}"), json!(owner));
-        vars.insert(format!("n{i}"), json!(name));
-        vars.insert(format!("p{i}"), json!(number));
-    }
     let topics: Vec<_> = things.iter().map(|(topic, ..)| *topic).collect();
     let asked_at = Utc::now();
-    let answer = graphql(cfg, None, &query(&topics, remarks), Value::Object(vars))
+    let answer = graphql(cfg, None, &query(&topics, remarks), variables(things)).await;
+    // Whoever used up the hour: until when is known afterwards.
+    let answer = limit::noted(cfg, None, answer)
         .await
         .map_err(Failure::read)?;
     let mut found = Vec::new();
     for (i, (topic, repo, number)) in things.iter().enumerate() {
-        let field = match topic {
-            Topic::PullRequest => "pullRequest",
-            Topic::Issue => "issue",
-        };
-        let node = &answer.data[format!("r{i}")][field];
+        let node = &answer.data[format!("r{i}")][field(*topic)];
         // One without a place can be about each of them.
         let about = |(at, _): &&(Option<usize>, Problem)| at.is_none_or(|at| at == i);
         let kept = answer.kept_back.iter().filter(about);
@@ -205,16 +270,17 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
             Topic::Issue => Kind::Issue,
         };
         seen::looked(repo, kind, *number, node, asked_at);
-        found.push(Ok(match topic {
-            Topic::PullRequest => {
-                let rest = later_checks(cfg, repo, node, &mut kept).await?;
-                Found::PullRequest(Look::read(node, rest, &kept))
-            }
+        found.push(match topic {
+            Topic::PullRequest => match later_checks(cfg, repo, node, &mut kept).await? {
+                Later::Left => Err(left_for_later()),
+                Later::TooMany => Ok(Found::PullRequest(Look::read(node, None, &kept))),
+                Later::All(rest) => Ok(Found::PullRequest(Look::read(node, Some(rest), &kept))),
+            },
             Topic::Issue => {
                 let me = &answer.data["viewer"]["login"];
-                Found::Issue(IssueLook::read(node, me, &kept))
+                Ok(Found::Issue(IssueLook::read(node, me, &kept)))
             }
-        }));
+        });
     }
     Ok(Looks {
         found,
@@ -222,14 +288,22 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
     })
 }
 
-/// The checks after the first hundred. `None` when there are more than we read.
+/// The checks after the first hundred.
+enum Later {
+    All(Vec<Value>),
+    /// There are more than we read.
+    TooMany,
+    /// The looks may not ask for them now.
+    Left,
+}
+
 /// What was kept back of them goes to `kept`.
 async fn later_checks(
     cfg: &Config,
     repo: &str,
     node: &Value,
     kept: &mut Vec<Problem>,
-) -> Result<Option<Vec<Value>>> {
+) -> Result<Later> {
     let commit = &node["commits"]["nodes"][0]["commit"];
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let mut page = commit["statusCheckRollup"]["contexts"]["pageInfo"].clone();
@@ -238,8 +312,12 @@ async fn later_checks(
         if page["hasNextPage"] != true {
             break;
         }
+        if !budget::may_ask(cfg, None).await {
+            return Ok(Later::Left);
+        }
         let vars = json!({ "owner": owner, "name": name, "oid": commit["oid"], "after": page["endCursor"] });
-        let answer = graphql(cfg, None, &more_checks_query(), vars)
+        let answer = graphql(cfg, None, &more_checks_query(), vars).await;
+        let answer = limit::noted(cfg, None, answer)
             .await
             .map_err(Failure::read)?;
         let contexts = &answer.data["repository"]["object"]["statusCheckRollup"]["contexts"];
@@ -247,7 +325,11 @@ async fn later_checks(
         page = contexts["pageInfo"].clone();
         kept.extend(answer.problems);
     }
-    Ok((page["hasNextPage"] != true).then_some(rest))
+    Ok(if page["hasNextPage"] == true {
+        Later::TooMany
+    } else {
+        Later::All(rest)
+    })
 }
 
 /// A part that GitHub kept back is silence otherwise: a token that may read
@@ -339,7 +421,10 @@ impl Look {
             kept_back: said(kept),
             expected,
             required: None,
+            asks_again: false,
             remarks: node.get("comments").map(|_| remarks(node)),
+            comments: all_comments(node),
+            stamp: Stamp::of(node),
         }
     }
 
@@ -475,6 +560,7 @@ fn check(context: &Value, head: &Value) -> Option<(String, &'static str, Value)>
         "id": id, "name": context["name"], "head_sha": head, "status": status,
         "conclusion": lower(&context["conclusion"]), "html_url": url,
         "started_at": context["startedAt"], "completed_at": context["completedAt"],
+        "app": { "id": context["checkSuite"]["app"]["databaseId"] },
     } });
     Some((format!("check_run:{id}"), "check_run", body))
 }
@@ -492,7 +578,8 @@ fn workflow_run(suite: &Value, head: &Value) -> Option<(String, &'static str, Va
         _ => ("requested", &suite["createdAt"]),
     };
     let body = json!({ "action": action, "workflow_run": {
-        "id": id, "name": run["workflow"]["name"], "head_sha": head, "status": status,
+        "id": id, "workflow_id": run["workflow"]["databaseId"], "name": run["workflow"]["name"],
+        "head_sha": head, "status": status,
         "conclusion": lower(&suite["conclusion"]), "run_attempt": run["runAttempt"],
         "html_url": run["url"], "updated_at": at, "event": run["event"],
     } });

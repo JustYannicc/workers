@@ -251,7 +251,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         SET_DESC,
         SetInput,
         set,
-        "Save the access policy"
+        "Save the access policy",
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -260,7 +261,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         ROLLBACK_DESC,
         RollbackInput,
         rollback,
-        "Restore the previous access policy"
+        "Restore the previous access policy",
+        needs_human: true
     );
 }
 

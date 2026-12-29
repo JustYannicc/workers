@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
+import { errText } from '@/lib/errors'
 import { heldRows, orderAfterRead } from './held-queue'
 
 /** The connection went before the answer came: what was asked for may have
@@ -152,7 +153,7 @@ export function useHeldQueue({
     if (!resumeQueued) return
     await releasing(
       () => resumeQueued(conversationId),
-      () => 'could not resume your queued messages',
+      (error) => `could not resume your queued messages: ${errText(error)}`,
     )
   }, [resumeQueued, releasing, conversationId])
 

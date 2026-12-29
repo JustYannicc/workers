@@ -12,6 +12,7 @@ import {
   CLAUDE_COMPACT_TITLE,
   type ClaudeAutoCompact,
 } from '@/lib/claude-auto-compact'
+import { errText } from '@/lib/errors'
 
 /**
  * Settings › Chat › Auto-compact, while the size for all chats is off: where
@@ -44,9 +45,7 @@ export function ClaudeAutoCompactRow({
             if (!picked) return
             setError(null)
             onChange(picked.value).catch((err: unknown) =>
-              setError(
-                `Not saved: ${err instanceof Error ? err.message : String(err)}`,
-              ),
+              setError(`Not saved: ${errText(err)}`),
             )
           }}
         >

@@ -7,6 +7,7 @@
 //! `github::on-called`'s feed.
 
 pub mod artifacts;
+pub(crate) mod budget;
 pub mod code;
 pub mod facts;
 pub mod failed_log;
@@ -281,6 +282,14 @@ pub fn documents() -> Vec<(&'static str, String)> {
         (
             "watched, issue",
             crate::webhooks::poll::read::query(&[Topic::Issue], true),
+        ),
+        (
+            "watched, a glance",
+            crate::webhooks::poll::glance::query(&[Topic::PullRequest; 2]),
+        ),
+        (
+            "watched, a glance with an issue",
+            crate::webhooks::poll::glance::query(&[Topic::PullRequest, Topic::Issue]),
         ),
         (
             "watched, more checks",

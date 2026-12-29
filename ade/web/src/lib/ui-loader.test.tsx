@@ -21,6 +21,7 @@ import {
 } from './composer-insert'
 import { engineReturned } from './engine-return'
 import type { IiiClient } from './iii-client'
+import { getPageCommands } from './page-commands'
 import {
   getPanelContext,
   requestPanelOpen,
@@ -1022,6 +1023,79 @@ describe('injectable UI script updates', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       expect(getExtPage('late')).not.toBe(second)
       harness.stop()
+    } finally {
+      window.removeEventListener('beforeunload', unsaved)
+      vi.useRealTimers()
+    }
+  })
+
+  it('puts the pages of one script on screen together, or none of them', async () => {
+    vi.useFakeTimers()
+    const unsaved = (event: Event) => event.preventDefault()
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let between = deferred<void>()
+      between.resolve()
+      const page = (id: string) => ({ id, title: id, render: () => null })
+      const ended = vi.fn()
+      const commands = () =>
+        getPageCommands().filter(({ pageId }) => pageId === 'one')
+      const harness = createHarness({
+        importModule: vi.fn(async () => ({
+          async default(host: Parameters<SetupFn>[0]) {
+            host.pages.register(page('one'))
+            host.commands.register('one', [
+              { id: 'open', title: 'Open one', run: () => {} },
+            ])
+            await between.promise
+            host.pages.register(page('two'))
+            const off = host.pages.register(page('never'))
+            off()
+            return ended
+          },
+        })),
+      })
+      harness.emit({
+        op: 'sync',
+        assets: [{ path: 'a/two.js', kind: 'script', hash: 'one' }],
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const shown = () => [getExtPage('one'), getExtPage('two')]
+      const [one, two] = shown()
+      expect(one && two).toBeTruthy()
+
+      between = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      // The first of them is not on screen before the second one.
+      expect(shown()).toEqual([one, two])
+      // Somebody writes in the second one while its worker is waited for.
+      window.addEventListener('beforeunload', unsaved)
+      between.resolve()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('one')).toBe(one)
+      expect(getExtPage('two')).toBe(two)
+      expect(commands()).toHaveLength(1)
+
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('one')).not.toBe(one)
+      expect(getExtPage('two')).not.toBe(two)
+      expect(getExtPage('never')).toBeUndefined()
+      expect(commands()).toHaveLength(1)
+
+      // The loader stops while it is set up once more.
+      between = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      ended.mockClear()
+      harness.stop()
+      between.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(shown()).toEqual([undefined, undefined])
+      expect(commands()).toEqual([])
+      // The one on screen, and the one that came too late.
+      expect(ended).toHaveBeenCalledTimes(2)
     } finally {
       window.removeEventListener('beforeunload', unsaved)
       vi.useRealTimers()

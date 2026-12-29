@@ -4041,7 +4041,9 @@ events; the owning worker runs the agent, writes what it says to the
 transcript and ends the turn with `harness::turn::report`. A send without
 `options` runs in the session's `metadata.fs_scope.root`; with no folder in
 either, in the chat's own folder (see "A chat without a project") or in
-`default_filesystem_root`, as an iii chat does. A session such a
+`default_filesystem_root`, as an iii chat does. In a session that
+is there, only a message the person wrote picks another folder; the turn says
+`follow_folder: true` where `cwd` is the session's own folder and not a default. A session such a
 send creates stores its folder there.
 
 A send while such a turn runs is queued for after it (`queued: true`, with
@@ -4454,8 +4456,11 @@ message before it holds it too, and so does a Stop. Refused when its turn comes,
 it is held with all behind it, and a notice in the chat says why. The answer to
 a card is for the session that asked, so it goes before the command.
 
+Only a person's own message clears a chat.
+
 Refused with `clear_refused { reason, session_id }`, with nothing written:
 
+- `not_a_person`: the message is not a person's own.
 - `turn_running`, `queued_messages`, `compacting`: something began just then.
 - `has_files`: the command came with a file.
 - `open_card`: a question or a permission waits for the person.
@@ -4901,6 +4906,13 @@ fires then does not settle later. The person's own `session::settle` asks none o
 that.
 An agent settles only the conversation it works in: `session::settle` and
 `session::reopen` stay with the person, and a script can't call any of the three.
+
+[`tests/settle_prompt/run.sh`](tests/settle_prompt/run.sh) checks whether
+`anthropic::claude-haiku-5-5` settles only when asked. Each of five requests
+must pass at least 9 of 10 times. It runs on Mondays or by hand in
+[Harness settle eval](../.github/workflows/harness-settle-prompt.yml).
+Locally it needs Cargo, pnpm, Node, the iii CLI and `ANTHROPIC_API_KEY`.
+Only the recorded answers run in ordinary tests.
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|

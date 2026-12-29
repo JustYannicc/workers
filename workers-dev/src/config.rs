@@ -815,6 +815,7 @@ mod tests {
                 "state",
                 "llm-router",
                 "provider-openai",
+                "writing",
                 "context-manager",
                 "iii-directory",
                 "cron",

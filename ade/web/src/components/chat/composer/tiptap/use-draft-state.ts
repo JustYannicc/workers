@@ -1,4 +1,3 @@
-import { beginChatSend } from '@/lib/chat-sends'
 import {
   type RefObject,
   useCallback,
@@ -18,8 +17,8 @@ import {
   foldersNotice,
   splitOversized,
 } from '@/lib/attachments/from-files'
-import { photoNotice } from '@/lib/attachments/photo-notice'
 import { withOwnNames } from '@/lib/attachments/names'
+import { photoNotice } from '@/lib/attachments/photo-notice'
 import { chipsInOrder } from '@/lib/attachments/placement'
 import {
   fileFor,
@@ -29,7 +28,9 @@ import {
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
+import { beginChatSend } from '@/lib/chat-sends'
 import {
+  claimHeldFiles,
   onComposerAttach,
   onComposerFocusRequest,
   onComposerInsert,
@@ -97,6 +98,7 @@ interface HeldSend {
   /** The folder it was sent in; none was known while the chat still loaded. */
   folder: string | null
   way?: SendWay
+  waitsForModel?: boolean
 }
 
 /**
@@ -107,6 +109,7 @@ interface HeldSend {
 export function useDraftState(
   host: ComposerHost,
   editorRef: RefObject<DraftEditorHandle | null>,
+  shellRef: RefObject<HTMLDivElement | null>,
   /** The send lock is closed: nothing written here goes out. */
   sendLocked: boolean,
   /** True keeps every send back, also one that goes later by itself. */
@@ -140,10 +143,10 @@ export function useDraftState(
   // answer with nowhere to go yet. Once it changes, it is the person's again.
   const waiting = useRef<HeldSend | null>(null)
   // The person's own send that waits, for the button to show it.
-  const [waits, setWaits] = useState(false)
+  const [pending, setPending] = useState<HeldSend | null>(null)
   const setWaiting = useCallback((next: HeldSend | null) => {
     waiting.current = next
-    setWaits(next?.own === true)
+    setPending(next)
   }, [])
 
   // The queued message in the editor; `null` = the person's own draft.
@@ -217,7 +220,7 @@ export function useDraftState(
     if (waitsForFiles.current === null) return
     waitsForFiles.current = null
     setNotice(null)
-  }, [sendLocked])
+  }, [sendLocked, setWaiting])
 
   /** `held`: the skills that were lit when it was sent. One that lit up since
    *  stays here, one that was taken back since too. */
@@ -285,6 +288,7 @@ export function useDraftState(
       beforeSend?: (payload: ComposerSubmitPayload) => void,
       held?: readonly string[],
       way?: SendWay,
+      modelTimedOut = false,
     ) => {
       if (sendLockedRef.current) return
       if (holdsSendRef.current()) {
@@ -305,8 +309,20 @@ export function useDraftState(
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
       if (way === 'new' && browsed !== null) return
-      if (!canSendRef.current) {
-        if (now.holdSubmit && (browsed !== null || !empty)) setWaiting(asked)
+      const { selected, loading } = hostRef.current.models
+      const waitsForModel =
+        !modelTimedOut &&
+        browsed === null &&
+        payload.text !== '' &&
+        selected === null &&
+        loading === true
+      if (!canSendRef.current || waitsForModel) {
+        if (
+          (now.holdSubmit || canSendRef.current) &&
+          (browsed !== null || !empty)
+        ) {
+          setWaiting({ ...asked, waitsForModel })
+        }
         return
       }
       if (arriving.current > 0) {
@@ -383,12 +399,43 @@ export function useDraftState(
     [setWaiting],
   )
 
+  // Learning the harness is fine. Picking another one changes the models.
+  const knownHarness = useRef(chat.harness)
+  useEffect(() => {
+    if (!chat.harness) return
+    const previous = knownHarness.current
+    knownHarness.current = chat.harness
+    if (
+      previous &&
+      previous !== chat.harness &&
+      waiting.current?.waitsForModel
+    ) {
+      setWaiting(null)
+    }
+  }, [chat.harness, setWaiting])
+
+  // The chat takes its model just after the list arrives. If neither comes,
+  // let the chat explain what is missing, as for a manual send.
+  const { loading } = host.models
+  useEffect(() => {
+    if (!canSend || ready || !pending?.waitsForModel) return
+    const timer = setTimeout(
+      () => {
+        if (waiting.current === pending) {
+          submit(undefined, pending.skills, pending.way, true)
+        }
+      },
+      loading ? 15_000 : 1_000,
+    )
+    return () => clearTimeout(timer)
+  }, [canSend, ready, pending, loading, submit])
+
   // Without a model the person's own goes too: the chat says what is missing,
   // as for any Enter then.
   useEffect(() => {
     if (!canSend || ready) return
     const own = waiting.current
-    if (own?.own) submit(undefined, own.skills, own.way)
+    if (own?.own && !own.waitsForModel) submit(undefined, own.skills, own.way)
   }, [canSend, ready, submit])
   // What waited goes once the composer can send and has a model, also when
   // the host only now says what waits.
@@ -740,7 +787,7 @@ export function useDraftState(
       setNotice(next ? filesLeftBehind(next.files) : null)
       return true
     },
-    [editorRef],
+    [editorRef, setWaiting],
   )
 
   const history = useCallback(
@@ -866,8 +913,10 @@ export function useDraftState(
       lines = []
       stay = true
     }
+    const hidden = () => Boolean(shellRef.current?.closest('[inert]'))
+    if (sessionId && !hidden()) void attachFiles(claimHeldFiles(sessionId))
     const off = [
-      registerComposer(composerId, sessionId),
+      registerComposer(composerId, sessionId, hidden),
       onComposerAttach((picked) => void attachFiles(picked), composerId),
       onComposerFocusRequest(
         ({ atEnd }) => editorRef.current?.focus(atEnd),
@@ -902,7 +951,10 @@ export function useDraftState(
         ) {
           now.heldSends.current.push({
             text,
-            settled: beginChatSend(hostRef.current.chat.sessionId, 'an answer waits beside your draft until this chat can take it. Try again once it is sent.'),
+            settled: beginChatSend(
+              hostRef.current.chat.sessionId,
+              'an answer waits beside your draft until this chat can take it. Try again once it is sent.',
+            ),
           })
         } else {
           editorRef.current?.load(text)
@@ -923,6 +975,7 @@ export function useDraftState(
     editorRef,
     externalInput,
     sessionId,
+    shellRef,
     setWaiting,
   ])
 
@@ -970,7 +1023,7 @@ export function useDraftState(
     clear()
     hostRef.current.draft.onTextChange('')
     reportFiles([], { reason: 'remove' })
-  }, [editorRef, clear, read, reportFiles])
+  }, [editorRef, clear, read, reportFiles, setWaiting])
 
   const unstash = useCallback(
     async ({ id, text, files: stashed }: StashedPrompt) => {
@@ -1026,7 +1079,7 @@ export function useDraftState(
     hasContent: hasText || files.length > 0,
     blocked,
     canSend,
-    waits,
+    waits: pending?.own === true,
     notice,
     dismissNotice: () => {
       attachCount.current += 1

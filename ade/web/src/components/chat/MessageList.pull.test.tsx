@@ -100,7 +100,11 @@ describe('a pull that puts the keyboard away', () => {
   it("leaves the list's own rule alone once the page has settled", async () => {
     await touch('touchend')
     now.mockReturnValue(10_800)
+    // A taller viewport alone never resumes following. A move down does.
     await scroll({ scrollTop: 500, clientHeight: 500 })
+    expect(state()).toBe('paused')
+    await scroll({ scrollTop: 470 })
+    await scroll({ scrollTop: 500 })
     expect(state()).toBe('following')
   })
 

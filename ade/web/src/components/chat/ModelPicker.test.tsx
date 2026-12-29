@@ -162,7 +162,8 @@ describe('the button', () => {
     // Nothing chosen: the model decides, so there is no level to draw.
     await render({ thinkingLevel: 'default' })
     expect(bars()).toHaveLength(0)
-    expect(trigger().textContent).toContain('Default')
+    expect(trigger().textContent).toBe('Luna')
+    expect(trigger().getAttribute('aria-label')).toContain('Default')
     // A model without effort levels.
     await render({ value: OPUS.id })
     expect(trigger().querySelector('.composer-model-effort')).toBeNull()
@@ -201,23 +202,23 @@ describe('a pick', () => {
     expect(onEffort).toHaveBeenCalledWith('low')
   })
 
-  it.each([true, false])(
-    'waits for a host that asks first (accepted: %s)',
-    async (accepted) => {
-      let settle: (accepted: boolean) => void = () => {}
-      onChange.mockReturnValue(
-        new Promise<boolean>((resolve) => {
-          settle = resolve
-        }),
-      )
-      const onClose = await panel({ thinkingLevel: 'high' })
-      await click(row(OPUS.id))
-      expect(onEffort).not.toHaveBeenCalled()
-      await act(async () => settle(accepted))
-      expect(onEffort).toHaveBeenCalledTimes(accepted ? 1 : 0)
-      expect(onClose).toHaveBeenCalledTimes(accepted ? 0 : 1)
-    },
-  )
+  it.each([
+    true,
+    false,
+  ])('waits for a host that asks first (accepted: %s)', async (accepted) => {
+    let settle: (accepted: boolean) => void = () => {}
+    onChange.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        settle = resolve
+      }),
+    )
+    const onClose = await panel({ thinkingLevel: 'high' })
+    await click(row(OPUS.id))
+    expect(onEffort).not.toHaveBeenCalled()
+    await act(async () => settle(accepted))
+    expect(onEffort).toHaveBeenCalledTimes(accepted ? 1 : 0)
+    expect(onClose).toHaveBeenCalledTimes(accepted ? 0 : 1)
+  })
 
   it('of the chat’s own model leaves its effort alone', async () => {
     savePinnedModels([{ id: LUNA.id, effort: 'low', harness: 'iii' }])
@@ -407,20 +408,20 @@ describe('opened by a request', () => {
     expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
   })
 
-  it.each([undefined, { choices: null, onChange: () => {} }])(
-    'marks the first match, not the chat’s model further down',
-    async (several) => {
-      const chat = { value: SOL.id, several }
-      await render({ ...chat, openRequest: 0 })
-      await render({ ...chat, openRequest: 1, openQuery: 'openai' })
-      const [first] = rows()
-      expect(first).not.toBe(SOL.id)
-      expect(rows()).toContain(SOL.id)
-      expect(get(row(first ?? '')).hasAttribute('data-highlighted')).toBe(true)
-      await enter()
-      expect(onChange).toHaveBeenCalledWith(first, 'default')
-    },
-  )
+  it.each([
+    undefined,
+    { choices: null, onChange: () => {} },
+  ])('marks the first match, not the chat’s model further down', async (several) => {
+    const chat = { value: SOL.id, several }
+    await render({ ...chat, openRequest: 0 })
+    await render({ ...chat, openRequest: 1, openQuery: 'openai' })
+    const [first] = rows()
+    expect(first).not.toBe(SOL.id)
+    expect(rows()).toContain(SOL.id)
+    expect(get(row(first ?? '')).hasAttribute('data-highlighted')).toBe(true)
+    await enter()
+    expect(onChange).toHaveBeenCalledWith(first, 'default')
+  })
 
   it('opens on the list without words, and says when nothing matches', async () => {
     await render({ openRequest: 0 })

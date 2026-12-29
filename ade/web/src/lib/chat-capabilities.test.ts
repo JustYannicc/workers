@@ -183,7 +183,7 @@ describe('chat capabilities (spec §0.2)', () => {
   })
 
   it('asks for every function it looks for, in a few questions', async () => {
-    expect(CAPABILITY_QUESTIONS).toHaveLength(10)
+    expect(CAPABILITY_QUESTIONS).toHaveLength(11)
     const ids = [
       ...Object.values(CAPABILITY_FUNCTIONS),
       'one::harness::adopt',

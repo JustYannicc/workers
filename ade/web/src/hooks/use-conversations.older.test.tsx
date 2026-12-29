@@ -379,9 +379,11 @@ describe('a chat that could not be read', () => {
     await act(async () =>
       events.handlers?.onMetaUpdated?.({
         session_id: 'c5',
+        title: 'c5',
+        description: '',
         timestamp: 200,
         metadata: { archived_at: 200 },
-      } as never),
+      }),
     )
     expect(unread()).toEqual([])
   })

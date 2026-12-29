@@ -27,7 +27,21 @@ import type { Conversation, Message } from '@/types/chat'
 const engine = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null))
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
+  /** A permission mode on its way to the gate. */
+  mode: null as Promise<void> | null,
 }))
+vi.mock('@/hooks/use-approval-settings', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('@/hooks/use-approval-settings')>()
+  const settled = () => mocks.mode
+  return {
+    ...real,
+    useApprovalSettings: (id: string, enabled?: boolean) => ({
+      ...real.useApprovalSettings(id, enabled),
+      settled,
+    }),
+  }
+})
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: engine }),
 }))
@@ -572,20 +586,20 @@ describe('between `/clear` and its message', () => {
   })
 
   // Prevents: a message lost by a reload while the harness still lets go.
-  it.each(['accepted', 'refused'])(
-    'it is kept to be found: %s',
-    async (how) => {
-      const clear = later<boolean>()
-      await open(quiet({ clearSession: () => clear.promise }))
-      await say('/clear')
-      await say('What now?')
-      expect(kept).toEqual(['What now?'])
-      expect(editor()).toBe('')
-      if (how === 'accepted') await clear.answer(false)
-      else await clear.refuse('busy')
-      expect(kept).toEqual([])
-    },
-  )
+  it.each([
+    'accepted',
+    'refused',
+  ])('it is kept to be found: %s', async (how) => {
+    const clear = later<boolean>()
+    await open(quiet({ clearSession: () => clear.promise }))
+    await say('/clear')
+    await say('What now?')
+    expect(kept).toEqual(['What now?'])
+    expect(editor()).toBe('')
+    if (how === 'accepted') await clear.answer(false)
+    else await clear.refuse('busy')
+    expect(kept).toEqual([])
+  })
 
   // Prevents: a second `/clear` forgotten, and its message in the session of
   // the first.
@@ -977,6 +991,28 @@ describe('/goal', () => {
     await say('/goal clear')
     expect(lastNotice()).toContain('the engine is gone')
     expect(queueMessage).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a goal set going again behind the Pause that came after its Resume.
+  it('gives way to a word typed while its Resume waits for the mode', async () => {
+    let arrived = () => {}
+    mocks.mode = new Promise<void>((resolve) => {
+      arrived = resolve
+    })
+    const paused = { goal: { ...goal, status: 'paused' } }
+    await open({}, { sessionMetadata: paused })
+    const sent = () =>
+      (engine.mock.calls as unknown as [string, { message?: string }][])
+        .filter(([id]) => id === 'harness::send')
+        .map(([, payload]) => payload.message)
+    engine.mockClear()
+    await say('/goal resume')
+    expect(sent()).toEqual([])
+    await say('/goal pause')
+    await act(async () => arrived())
+    await settle()
+    expect(sent()).toEqual(['/goal pause'])
+    mocks.mode = null
   })
 
   // Prevents: a waiting goal shown, and sent anew after an edit, as a message.

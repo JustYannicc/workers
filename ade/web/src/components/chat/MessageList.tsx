@@ -54,8 +54,8 @@ import { ImageViewer } from '@/components/ui/ImageViewer'
 import { JumpPill } from '@/components/ui/JumpPill'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useBringsAnApp, useKeptAppPictures } from '@/lib/app-pictures'
 import { usePullHidesKeyboard } from '@/hooks/use-pull-hides-keyboard'
+import { useBringsAnApp, useKeptAppPictures } from '@/lib/app-pictures'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import type { HeldCall, HeldCallDecision } from '@/lib/backend/types'
 import {
@@ -71,11 +71,11 @@ import {
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
 import { isShown } from '@/lib/is-shown'
-import { splitMessageBlocks } from '@/lib/message-blocks'
-import { briefFunctions, briefOutput } from '@/lib/sessions/brief-rows'
+import { KeptOpenContext, keptOpenIn, useKeptOpen } from '@/lib/kept-open'
 import { HeadingAbove } from '@/lib/markdown'
 import { copyMarkedMarkdown } from '@/lib/markdown-selection'
-import { KeptOpenContext, keptOpenIn, useKeptOpen } from '@/lib/kept-open'
+import { splitMessageBlocks } from '@/lib/message-blocks'
+import { briefFunctions, briefOutput } from '@/lib/sessions/brief-rows'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -86,9 +86,9 @@ import type { StartedByChat } from '@/lib/started-by'
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
-  turnDurationMs,
   formatTurnDuration,
   type TurnTimes,
+  turnDurationMs,
   turnTimes,
 } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
@@ -105,10 +105,10 @@ import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
-import type { FindMarks } from './find/use-chat-find'
-import { type ReturnFromFind, useFindMarks } from './find/use-find-marks'
 import { LetGoOfEndContext } from './FoldedText'
 import { FoldLine } from './FoldLine'
+import type { FindMarks } from './find/use-chat-find'
+import { type ReturnFromFind, useFindMarks } from './find/use-find-marks'
 import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { KeptRow, later, useKept } from './kept-row'
@@ -121,9 +121,6 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
-import { TimelineActivityTrail } from './TimelineActivityTrail'
-import { withSentInPlace } from './sent-messages'
-import { SavedChat, type SavedEnd } from './SavedChat'
 import {
   actsInField,
   isReturning,
@@ -131,13 +128,16 @@ import {
   scrollsList,
   useTailReturn,
 } from './reader-scroll'
-import { createRowHeights } from './row-heights'
-import { type StepToTurn, TranscriptMinimap } from './TranscriptMinimap'
 import {
   type ComposerSays,
   composerNames,
   ReplyHarnessContext,
 } from './reply-harness'
+import { createRowHeights } from './row-heights'
+import { SavedChat, type SavedEnd } from './SavedChat'
+import { withSentInPlace } from './sent-messages'
+import { TimelineActivityTrail } from './TimelineActivityTrail'
+import { type StepToTurn, TranscriptMinimap } from './TranscriptMinimap'
 import {
   isAtTail,
   nextTailScrollTop,
@@ -181,19 +181,19 @@ import {
 import { commandFailed, createTurnFolds, type Fold } from './turn-folds'
 import type { TurnVisualPhase } from './turn-visual-state'
 import { createUpdateFolds } from './update-folds'
+import { useCopyChat } from './use-copy-chat'
 import { useFolds } from './use-folds'
+import { type RowLanding, useJumpToRow } from './use-jump-to-row'
+import { type StepToMessage, useMessageSteps } from './use-message-steps'
 import { useOlderHold, useQuestionAbove } from './use-older-pages'
+import { usePrintChat } from './use-print-chat'
+import { useReadingPlace, useRememberedRow } from './use-reading-place'
 import {
   ARRIVE_MS,
   isOpening,
   revealInList,
   useToolList,
 } from './use-tool-list'
-import { useCopyChat } from './use-copy-chat'
-import { usePrintChat } from './use-print-chat'
-import { type RowLanding, useJumpToRow } from './use-jump-to-row'
-import { type StepToMessage, useMessageSteps } from './use-message-steps'
-import { useReadingPlace, useRememberedRow } from './use-reading-place'
 import './chat-motion.css'
 import './print.css'
 import './tool-group.css'
@@ -838,7 +838,8 @@ export function MessageList({
   // notices (the checklist strip above the composer shows the list itself),
   // and each sent message in the place of its call.
   const messages = useMemo(
-    () => withSentInPlace(withChecklistMarkers(withoutRepeatedStops(rawMessages))),
+    () =>
+      withSentInPlace(withChecklistMarkers(withoutRepeatedStops(rawMessages))),
     [rawMessages],
   )
   // Read from the raw transcript: a checklist notice is a system row, which
@@ -2051,6 +2052,15 @@ export function MessageList({
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
 
+  const toggleFold = useCallback(
+    (key: string, open: boolean) => {
+      // Opening a fold pauses following so the reader keeps their place.
+      if (!open) pauseTailFollow()
+      setFoldOpen(key, !open)
+    },
+    [pauseTailFollow, setFoldOpen],
+  )
+
   // A worker that shows something further up, as reading aloud does, asks for
   // it (`ade/skills/injectable-ui.md`). Claimed, so that it knows it was heard.
   // With the list itself: an empty chat has none yet.
@@ -2155,12 +2165,11 @@ export function MessageList({
       )
       // The keyboard's room brought the end here, not the reader. With all of
       // the chat in view there is no scroll left that could follow again.
-      if (
-        tailStateRef.current === 'paused' &&
-        pullsKeyboardAway() &&
-        tailScrollTarget(container) > TAIL_REARM_DISTANCE_PX
-      ) {
-        nextState = 'paused'
+      if (tailStateRef.current === 'paused' && pullsKeyboardAway()) {
+        nextState =
+          tailScrollTarget(container) > TAIL_REARM_DISTANCE_PX
+            ? 'paused'
+            : 'following'
       }
       if (!ours) glideTargetRef.current = null
       if (nextState === 'paused') cancelTailAnimation()
@@ -2632,11 +2641,7 @@ export function MessageList({
           <FoldLine
             label={flat.label}
             open={flat.open}
-            onToggle={() => {
-              // Opened to be read: the end of the chat must not pull it away.
-              if (!flat.open) pauseTailFollow()
-              setFoldOpen(flat.key, !flat.open)
-            }}
+            onToggle={later(toggleFold, flat.key, flat.open)}
           />
         </LiveTimelineRow>
       )
@@ -2771,8 +2776,14 @@ export function MessageList({
           showHeader={m.role === 'assistant' ? headerIds.has(m.id) : undefined}
           waitingOnPerson={awaitingQuestionSet.has(m.id)}
           sessionId={sessionId}
-          turnDurationMs={m.role === 'assistant' ? turnDurationMs(messages, m.id) : null}
-          changedFiles={m.role === 'assistant' ? changedFilesFromCalls(calls ?? []) : undefined}
+          turnDurationMs={
+            m.role === 'assistant' ? turnDurationMs(messages, m.id) : null
+          }
+          changedFiles={
+            m.role === 'assistant'
+              ? changedFilesFromCalls(calls ?? [])
+              : undefined
+          }
           messageFolds={expandedGroupsRef.current}
           onMessageFold={holdPlace}
           revealed={focusMessageId === m.id}
@@ -2928,18 +2939,18 @@ export function MessageList({
             />
           ) : null}
           <KeptOpenContext value={keptOpen}>
-          <LetGoOfEndContext value={pauseTailFollow}>
-            {virtualItems
-              ? rowsWithSpacers(
-                  virtualItems,
-                  virtualizer.getTotalSize(),
-                  (index) => renderFlatRow(flatRows[index], index),
-                  (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
-                  held,
-                )
-              : flatRows.map(renderFlatRow)}
-          </LetGoOfEndContext>
-            </KeptOpenContext>
+            <LetGoOfEndContext value={pauseTailFollow}>
+              {virtualItems
+                ? rowsWithSpacers(
+                    virtualItems,
+                    virtualizer.getTotalSize(),
+                    (index) => renderFlatRow(flatRows[index], index),
+                    (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
+                    held,
+                  )
+                : flatRows.map(renderFlatRow)}
+            </LetGoOfEndContext>
+          </KeptOpenContext>
           {setupCard}
           {waitingMounted ? (
             <div
@@ -3286,10 +3297,11 @@ function FunctionCallGroup({
       : null
   const failedCount = row.items.filter(
     (item) =>
-      item.kind === 'function-call' && callFailed(renderers, {
-          ...item.message,
-          output: item.message.output ?? briefOutput(item.message.brief),
-        }),
+      item.kind === 'function-call' &&
+      callFailed(renderers, {
+        ...item.message,
+        output: item.message.output ?? briefOutput(item.message.brief),
+      }),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.

@@ -36,12 +36,12 @@ import {
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { useMediaQuery } from '@/hooks/use-media-query'
-import { startChatDrag } from '@/lib/chat-drag'
 import { useClockValue } from '@/hooks/use-clock-value'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { isChildSession } from '@/lib/archive-calls'
 import type { ChatProject } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { startChatDrag } from '@/lib/chat-drag'
 import { chatLink } from '@/lib/chat-link'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
@@ -49,9 +49,9 @@ import { useChatWindowEntry } from '@/lib/chat-windows-context'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
-import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import { snoozedUntilText } from '@/lib/snooze-times'
+import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationMenuItems } from './ConversationMenuItems'
@@ -289,7 +289,8 @@ export function ConversationRow({
     onDragStart?.(event)
     reorder?.onDragStart(event)
     // After `reorder`, which allows only its move: a chat takes a copy.
-    event.dataTransfer.effectAllowed = reorder || onDragStart ? 'copyMove' : 'copy'
+    event.dataTransfer.effectAllowed =
+      reorder || onDragStart ? 'copyMove' : 'copy'
     startChatDrag(event.dataTransfer, conversation.id)
   }
 
@@ -417,7 +418,12 @@ export function ConversationRow({
               afterPin={
                 <>
                   <ChatWindowItem conversation={conversation} />
-                  <ConversationRowMenu onMarkUnread={onMarkUnread} snooze={snooze} settle={settle} group={group} />
+                  <ConversationRowMenu
+                    onMarkUnread={onMarkUnread}
+                    snooze={snooze}
+                    settle={settle}
+                    group={group}
+                  />
                   {depth === 0 ? (
                     <NotificationsMenu sessionId={conversation.id} />
                   ) : null}
@@ -611,8 +617,11 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: !renaming && (reorder !== undefined || onDragStart !== undefined || !touch),
-          onDragStart: handleDragStart,
+          draggable:
+            !saved &&
+            !renaming &&
+            (reorder !== undefined || onDragStart !== undefined || !touch),
+          onDragStart: saved ? undefined : handleDragStart,
           // Coming in counts as moving: after it a pointer can rest, and let go.
           onDragEnter: reorder?.onDragOver,
           onDragOver: reorder?.onDragOver,

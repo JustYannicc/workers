@@ -87,6 +87,7 @@ export const GENERAL_ANCHOR = {
   askProject: 'settings-general-ask-project',
   tabLimit: 'settings-general-tab-limit',
   savedCopy: 'settings-general-saved-copy',
+  shortcuts: 'settings-general-shortcuts',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
   modelProviders: 'settings-general-model-providers',
@@ -814,7 +815,7 @@ const PERMISSION_FIELDS: SettingsSearchField[] = [
     label: 'Default permission mode',
     trail: ['Permissions'],
     description:
-      "Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Full still asks about what you list under Always ask me, and about a worker's marks.",
+      "Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Both ask when a function's worker wants a person. Full still asks about what you list under Always ask me.",
     keywords: ['manual', 'auto', 'full', 'approval', 'approve'],
     anchor: A.defaultMode,
   },
@@ -887,6 +888,14 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     description: 'The most tabs you can have open.',
     keywords: ['tabs', 'maximum'],
     anchor: A.tabLimit,
+  },
+  {
+    key: 'shortcuts',
+    label: 'Keyboard shortcuts',
+    trail: ['Workspace'],
+    description: 'See every key of the ADE, and choose your own.',
+    keywords: ['keys', 'keybindings', 'hotkeys', 'chord', 'remap'],
+    anchor: A.shortcuts,
   },
   {
     key: 'providers',

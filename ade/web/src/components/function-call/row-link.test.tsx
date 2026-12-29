@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FileNavigationEnabledContext } from '@/lib/file-navigation'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import { subscribePanelOpen } from '@/lib/panel-context'
-import type { RegisteredRenderer } from '@/lib/ui-slots'
+import { type RegisteredRenderer, registerExtPage } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
 import type { FunctionCallRowSummary } from '@/types/injectable-ui'
 import { FunctionCallCard } from './FunctionCallCard'
@@ -14,19 +14,33 @@ import { normalizeRowSummary } from './row-summary'
 
 const slots = vi.hoisted(() => ({
   injected: [] as RegisteredRenderer[],
-  pages: new Set<string>(),
   openFile: undefined as ((ref: unknown) => Promise<void>) | undefined,
 }))
 
 vi.mock('@/lib/ui-slots', async (original) => ({
   ...(await original<typeof import('@/lib/ui-slots')>()),
   useExtRenderers: () => slots.injected,
-  getExtPage: (id: string) => (slots.pages.has(id) ? { id } : undefined),
 }))
 vi.mock('@/lib/file-navigation', async (original) => ({
   ...(await original<typeof import('@/lib/file-navigation')>()),
   useOpenMessageFile: () => slots.openFile,
 }))
+
+const cleanups: (() => void)[] = []
+function addPage(id: string) {
+  let remove = () => {}
+  act(() => {
+    remove = registerExtPage({
+      id,
+      title: id,
+      scope: id,
+      path: `${id}/page.js`,
+      render: () => null,
+    })
+  })
+  cleanups.push(remove)
+  return remove
+}
 
 let root: Root
 let host: HTMLElement
@@ -78,7 +92,6 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
   })) as unknown as typeof window.matchMedia
-  slots.pages.clear()
   slots.openFile = undefined
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -86,6 +99,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  for (const remove of cleanups.splice(0)) remove()
   vi.unstubAllGlobals()
 })
 
@@ -129,7 +143,7 @@ describe('the link on a row', () => {
   })
 
   it("opens a worker's page with its context", () => {
-    slots.pages.add('kanban')
+    addPage('kanban')
     const opened = vi.fn()
     const stop = subscribePanelOpen(opened)
     show({
@@ -139,12 +153,13 @@ describe('the link on a row', () => {
     act(() => link()?.click())
     expect(opened).toHaveBeenCalledWith(
       expect.objectContaining({ pageId: 'kanban', context: { card: 7 } }),
+      {},
     )
     stop()
   })
 
   it('keeps a failure to the thing that was clicked', async () => {
-    slots.pages.add('ide')
+    const remove = addPage('ide')
     const failing: ((cause: Error) => void)[] = []
     slots.openFile = vi.fn(
       () => new Promise<void>((_, reject) => failing.push(reject)),
@@ -184,8 +199,7 @@ describe('the link on a row', () => {
     expect(alert()).toBeUndefined()
     await act(async () => failing[5](new Error('No /a again.')))
     // The IDE left meanwhile: the name is plain text, and the reason stays.
-    slots.pages.delete('ide')
-    read('/a')
+    act(remove)
     expect(link()).toBeNull()
     expect(alert()).toBe('No /a again.')
     show(
@@ -197,7 +211,7 @@ describe('the link on a row', () => {
   })
 
   it("opens a file named by way of the IDE's page as a file", () => {
-    slots.pages.add('ide')
+    addPage('ide')
     slots.openFile = vi.fn(async () => {})
     const opened = vi.fn()
     const stop = subscribePanelOpen(opened)
@@ -224,7 +238,7 @@ describe('the link on a row', () => {
   })
 
   it('opens a file at its line, and says why when it cannot', async () => {
-    slots.pages.add('ide')
+    addPage('ide')
     slots.openFile = vi.fn(async () => {
       throw new Error('The IDE is not available.')
     })
@@ -245,7 +259,7 @@ describe('the link on a row', () => {
   })
 
   it("has the agent's description in the tooltip of the toggle", () => {
-    slots.pages.add('ide')
+    addPage('ide')
     slots.openFile = vi.fn(async () => {})
     const summary = {
       title: 'Read a.ts',
@@ -271,7 +285,7 @@ describe('the link on a row', () => {
     }
     show(summary)
     expect(link()).toBeNull()
-    slots.pages.add('ide')
+    addPage('ide')
     show(summary, {}, false)
     expect(link()).toBeNull()
     show(summary)
@@ -279,7 +293,7 @@ describe('the link on a row', () => {
   })
 
   it("does not open another machine's file here", () => {
-    slots.pages.add('ide')
+    addPage('ide')
     slots.openFile = vi.fn(async () => {})
     const to = { file: '/etc/hosts' }
     show(

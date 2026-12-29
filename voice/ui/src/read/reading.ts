@@ -6,6 +6,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { doctor, speak, speakFromReport } from '../lib/client'
+import { showOnLockScreen } from '../lib/lock-screen'
 import { BrowserPlayback } from '../lib/playback'
 import { choicesList, readsNow } from '../lib/choices'
 import { readBy, readingSettings, type ReadParts, readParts, type Reads, subscribeReading } from '../lib/reading-settings'
@@ -50,10 +51,12 @@ export class Reading {
       const { phase } = this.playback.getState()
       if (phase === 'idle' || phase === 'error') this.forgetWhoReads()
     })
+    const leaveLockScreen = showOnLockScreen(this.playback, () => this.stop())
     this.detach = () => {
       over()
       follow()
       settings()
+      leaveLockScreen()
     }
   }
 

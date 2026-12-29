@@ -269,7 +269,8 @@ it('goes from turn to turn by key, as with the arrows, and stays at the ends', (
 
 it('from the keyboard to a message that is not mounted', () => {
   open(turns(0, 60))
-  expect(topOf('u0')).toBeUndefined()
+  // The first message stays mounted for screen readers. The next does not.
+  expect(topOf('u1')).toBeUndefined()
   const rail = host.querySelector('[aria-label^="Jump to message"]')
   act(() => (rail as HTMLElement).focus())
   act(
@@ -278,8 +279,19 @@ it('from the keyboard to a message that is not mounted', () => {
         new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
       ),
   )
+  act(() => {
+    rail?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+    )
+  })
   press('Jump to message')
-  // Nothing is above the first message, so it stands at the very top.
+  expect(topOf('u1')).toBeCloseTo(24)
+  act(() => {
+    rail?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+    )
+  })
+  press('Jump to message')
   expect(topOf('u0')).toBeCloseTo(0)
 })
 

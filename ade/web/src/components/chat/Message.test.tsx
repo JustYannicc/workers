@@ -344,7 +344,7 @@ describe('Message in a chat with a side panel', () => {
       </SideChatMarksContext.Provider>,
     )
 
-  it('offers copy and the time under a reply, and nothing else', () => {
+  it('offers copy, more actions and the time under a reply', () => {
     const host = document.createElement('div')
     host.innerHTML = render([])
     const footer = host.querySelector('[data-reply-footer]')
@@ -352,7 +352,7 @@ describe('Message in a chat with a side panel', () => {
       [...(footer?.querySelectorAll('button') ?? [])].map((button) =>
         button.getAttribute('aria-label'),
       ),
-    ).toEqual(['Copy reply'])
+    ).toEqual(['Copy reply', 'More reply actions'])
     expect(footer?.querySelector('[data-reply-meta]')?.textContent).toMatch(
       /\d:\d\d [AP]M$/,
     )
@@ -604,45 +604,42 @@ describe('HarnessSwitchDivider', () => {
   it.each([
     ['codex', 'Codex'],
     ['some-agent', 'some-agent'],
-  ])(
-    'reads the switch from %s, which the catalogue lacks, as %s',
-    (from, name) => {
-      const html = renderToStaticMarkup(
-        <ReplyHarnessContext.Provider
-          value={{
-            modelOptions: [],
-            catalog: {
-              default: 'iii',
-              harnesses: [
-                {
-                  id: 'claude-code',
-                  name: 'Claude Code',
-                  description: '',
-                  worker: 'acp-client',
-                  state: 'ready',
-                  capabilities: ALL_HARNESS_CAPABILITIES,
-                },
-              ],
-            },
+  ])('reads the switch from %s, which the catalogue lacks, as %s', (from, name) => {
+    const html = renderToStaticMarkup(
+      <ReplyHarnessContext.Provider
+        value={{
+          modelOptions: [],
+          catalog: {
+            default: 'iii',
+            harnesses: [
+              {
+                id: 'claude-code',
+                name: 'Claude Code',
+                description: '',
+                worker: 'acp-client',
+                state: 'ready',
+                capabilities: ALL_HARNESS_CAPABILITIES,
+              },
+            ],
+          },
+        }}
+      >
+        <Message
+          message={{
+            id: 'e_sw_1',
+            role: 'system',
+            kind: 'harness-switch',
+            content: `Switched from ${from} to claude-code`,
+            harnessSwitch: { from, to: 'claude-code' },
+            createdAt: 0,
           }}
-        >
-          <Message
-            message={{
-              id: 'e_sw_1',
-              role: 'system',
-              kind: 'harness-switch',
-              content: `Switched from ${from} to claude-code`,
-              harnessSwitch: { from, to: 'claude-code' },
-              createdAt: 0,
-            }}
-          />
-        </ReplyHarnessContext.Provider>,
-      )
-      expect(html).toContain('data-harness-switch=""')
-      expect(html).toContain('role="separator"')
-      expect(html).toContain(`Switched from ${name} to Claude Code`)
-    },
-  )
+        />
+      </ReplyHarnessContext.Provider>,
+    )
+    expect(html).toContain('data-harness-switch=""')
+    expect(html).toContain('role="separator"')
+    expect(html).toContain(`Switched from ${name} to Claude Code`)
+  })
 })
 
 it('draws the line of a fresh session, with no summary to open', () => {
@@ -760,9 +757,12 @@ describe('the header of a reply whose agent or model changed', () => {
     expect(names(header(iii))).toEqual(['Agent', 'Opus 5.6', 'Anthropic'])
   })
 
-  it('names nobody on any other reply, above or below', () => {
+  it('names the speaker only for screen readers on the other replies', () => {
     const host = header(codex, true, false)
     expect(host.querySelector('header')).toBeNull()
+    const speaker = host.querySelector('h3.sr-only')
+    expect(speaker?.textContent).toBe('Codex')
+    speaker?.remove()
     expect(host.textContent).not.toMatch(/codex|astra/i)
   })
 })

@@ -104,8 +104,8 @@ it('learns the host’s clock from an event', () => {
   let deliver: (payload: unknown) => void = () => {}
   const client = {
     browserId: 'browser-1',
-    on: (_id: string, handler: (payload: unknown) => void) => {
-      deliver = handler
+    on: (id: string, handler: (payload: unknown) => void) => {
+      if (id.includes('session_on-message-updated')) deliver = handler
       return () => {}
     },
     observe: () => () => {},
@@ -116,7 +116,13 @@ it('learns the host’s clock from an event', () => {
     onMessageUpdated,
   })
   const now = Date.now()
-  deliver({ session_id: 'session-a', timestamp: now + 180_000 })
+  deliver({
+    session_id: 'session-a',
+    entry_id: 'entry-a',
+    revision: 1,
+    message: { role: 'assistant', content: [], timestamp: now },
+    timestamp: now + 180_000,
+  })
   expect(onMessageUpdated).toHaveBeenCalledOnce()
   expect(hostNow(now) - now).toBeGreaterThan(179_000)
   forgetHostTimeForTests()
@@ -124,40 +130,39 @@ it('learns the host’s clock from an event', () => {
 })
 
 describe('transcript setup rollback', () => {
-  it.each([1, 2, 3, 4])(
-    'releases partial registrations when observer %s fails',
-    (failedObserver) => {
-      const handlerCleanups: Array<ReturnType<typeof vi.fn>> = []
-      const offObserver = vi.fn()
-      let registrations = 0
-      const client = {
-        browserId: 'rollback-browser',
-        on: vi.fn(() => {
-          const off = vi.fn()
-          handlerCleanups.push(off)
-          return off
-        }),
-        observe: vi.fn(() => {
-          registrations += 1
-          if (registrations === failedObserver) {
-            throw new Error('observe failed')
-          }
-          return offObserver
-        }),
-      } as unknown as Parameters<typeof subscribeSessionTranscript>[0]
-      expect(() =>
-        subscribeSessionTranscript(
-          client,
-          'session-a',
-          { onMessageAdded: vi.fn(), onMessageUpdated: vi.fn() },
-          ['coder::read-file'],
-        ),
-      ).toThrow('observe failed')
-      expect(handlerCleanups).toHaveLength(failedObserver)
-      for (const off of handlerCleanups) expect(off).toHaveBeenCalledOnce()
-      expect(offObserver).toHaveBeenCalledTimes(failedObserver - 1)
-    },
-  )
+  it.each([
+    1, 2, 3, 4,
+  ])('releases partial registrations when observer %s fails', (failedObserver) => {
+    const handlerCleanups: Array<ReturnType<typeof vi.fn>> = []
+    const offObserver = vi.fn()
+    let registrations = 0
+    const client = {
+      browserId: 'rollback-browser',
+      on: vi.fn(() => {
+        const off = vi.fn()
+        handlerCleanups.push(off)
+        return off
+      }),
+      observe: vi.fn(() => {
+        registrations += 1
+        if (registrations === failedObserver) {
+          throw new Error('observe failed')
+        }
+        return offObserver
+      }),
+    } as unknown as Parameters<typeof subscribeSessionTranscript>[0]
+    expect(() =>
+      subscribeSessionTranscript(
+        client,
+        'session-a',
+        { onMessageAdded: vi.fn(), onMessageUpdated: vi.fn() },
+        ['coder::read-file'],
+      ),
+    ).toThrow('observe failed')
+    expect(handlerCleanups).toHaveLength(failedObserver)
+    for (const off of handlerCleanups) expect(off).toHaveBeenCalledOnce()
+    expect(offObserver).toHaveBeenCalledTimes(failedObserver - 1)
+  })
 })
 
 const CHAT = 'session-a'

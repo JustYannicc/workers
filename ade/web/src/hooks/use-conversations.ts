@@ -35,11 +35,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import type { ProviderOptionSelection } from '@/components/chat/model-picker/lib/types'
+import { forgetDraftsOf } from '@/components/chat/questions/answer-drafts'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
 } from '@/components/chat/stop-queued'
-import { forgetDraftsOf } from '@/components/chat/questions/answer-drafts'
 import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -60,8 +60,8 @@ import {
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
-  removedStoredAttachmentIds,
   releaseStoredAttachments,
+  removedStoredAttachmentIds,
 } from '@/lib/attachments/draft-attachments'
 import { createDraftUploads } from '@/lib/attachments/draft-uploads'
 import { uploadAttachments } from '@/lib/attachments/store'
@@ -73,12 +73,12 @@ import {
   NO_PROJECT,
   projectOf,
 } from '@/lib/backend/projects'
-import { chainByKey } from '@/lib/chain-by-key'
-import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_KEY } from '@/lib/chat-aside'
 import {
   dismissBackgroundNotice,
   noticeInterrupted,
 } from '@/lib/background-notices'
+import { chainByKey } from '@/lib/chain-by-key'
+import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_KEY } from '@/lib/chat-aside'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { dropSetup } from '@/lib/chat-folder-setup'
@@ -120,8 +120,8 @@ import {
   returnMessage,
 } from '@/lib/held-message'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
-import { chatLabel, chatMentionViews } from '@/lib/mentions/live-views'
 import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
+import { chatLabel, chatMentionViews } from '@/lib/mentions/live-views'
 import { findMentions } from '@/lib/mentions/token'
 import {
   getMentionViewState,
@@ -129,19 +129,19 @@ import {
   mentionRenamed,
   refreshMentionViews,
 } from '@/lib/mentions/views'
-import { forgetPanelStates } from '@/lib/panel-state'
-import { forgetSavedChats } from '@/lib/saved-copy/current'
 import {
   chatFields,
   type NewChatStart,
   namesSpeed,
   parseModelSelection,
 } from '@/lib/new-chats'
-import { forgetChat } from '@/lib/outbox'
-import { settleStashedIn } from '@/lib/prompt-stash'
-import { referencesAsNames } from '@/lib/pasted-keys/store'
 import { onlyMoved } from '@/lib/only-moved'
+import { forgetChat } from '@/lib/outbox'
+import { forgetPanelStates } from '@/lib/panel-state'
+import { referencesAsNames } from '@/lib/pasted-keys/store'
+import { settleStashedIn } from '@/lib/prompt-stash'
 import { readAtIn } from '@/lib/read-marks'
+import { forgetSavedChats } from '@/lib/saved-copy/current'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -195,9 +195,9 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
+import { withoutGoalCommand } from '@/lib/slash-commands'
 import { statusFailureOf } from '@/lib/status-failure'
 import { nextStatusSince, withoutStatusSince } from '@/lib/status-since'
-import { withoutGoalCommand } from '@/lib/slash-commands'
 import {
   loadActiveId,
   loadDraftPick,
@@ -245,8 +245,6 @@ import {
   type ThinkingLevel,
   type ThoughtMessage,
 } from '@/types/chat'
-import { useDraftAfterBreak } from './use-draft-after-break'
-import { useDraftCatchUp } from './use-draft-catch-up'
 import {
   type ArchivedConversations,
   useArchivedConversations,
@@ -260,6 +258,8 @@ import {
   useChatPlaces,
 } from './use-chat-placement'
 import { type ChatReading, useChatReading } from './use-chat-reading'
+import { useDraftAfterBreak } from './use-draft-after-break'
+import { useDraftCatchUp } from './use-draft-catch-up'
 import { type DraftGroups, useDraftGroups } from './use-draft-groups'
 import {
   type OlderConversations,
@@ -3098,7 +3098,10 @@ export function useConversations(
     if (legacy) {
       // One from before each chat kept its own place went by the last pick.
       const noProject = loadNewChatNoProject() || undefined
-      return [withPick({ ...blank, draftText: legacy, noProject }, NEW_CHAT), ...kept]
+      return [
+        withPick({ ...blank, draftText: legacy, noProject }, NEW_CHAT),
+        ...kept,
+      ]
     }
     const open = loadActiveId()
     return held.length > 0 || unsent.some((c) => c.id === open)
@@ -3212,6 +3215,9 @@ export function useConversations(
       the fetched snapshot so the older read can't clobber a newer entry. */
   const hydrationBuffersRef = useRef(new Map<string, HydrationUpsert[]>())
   const hydrationRunsRef = useRef(new Map<string, HydrationRun>())
+  /** Chats that show though one above them couldn't be read: that they are in
+      the list says nothing about what is above them. */
+  const unsureAncestryRef = useRef(new Set<string>())
   const hydrationRetryTimersRef = useRef(
     new Map<string, ReturnType<typeof setTimeout>>(),
   )
@@ -3306,6 +3312,7 @@ export function useConversations(
     () =>
       createDraftSync({
         shared: () => serverEnabledRef.current === true,
+        held: (id) => draftBreakRef.current?.holds(id) ?? false,
         conversation: (id) => conversationsRef.current.find((c) => c.id === id),
         patch: patchConversation,
         texts: draftTextsRef.current,
@@ -3606,7 +3613,7 @@ export function useConversations(
             }
             // A child whose parent is not listed may belong to a conversation
             // archived before this client knew it: read up its chain first.
-            let isAncestryKnown = true
+            let isAncestryKnown: boolean | undefined
             if (
               meta &&
               !inArchivedTree(archiveRef.current, sessionId, meta.metadata)
@@ -3619,7 +3626,10 @@ export function useConversations(
                     conversationsRef.current,
                     archiveRef.current,
                   )
-                    .filter((conversation) => !conversation.draft)
+                    .filter(
+                      ({ id, draft }) =>
+                        !draft && !unsureAncestryRef.current.has(id),
+                    )
                     .map((conversation) => conversation.id),
                 ),
                 options.readParent ?? getSession,
@@ -3638,6 +3648,9 @@ export function useConversations(
             ) {
               return
             }
+            if (isAncestryKnown) unsureAncestryRef.current.delete(sessionId)
+            else if (isAncestryKnown === false)
+              unsureAncestryRef.current.add(sessionId)
             setConversationLoadErrors((current) => {
               if (current[sessionId] !== 'Unable to load this conversation.')
                 return current
@@ -3723,7 +3736,7 @@ export function useConversations(
               )
             })
             // Else the next break asks from before this change again.
-            if (!isAncestryKnown) return
+            if (isAncestryKnown === false) return
             if (!tree) options.onSettled?.()
             else
               void tree.then((complete) => {
@@ -5516,7 +5529,9 @@ export function useConversations(
                 metadata: await metadataForReplace(
                   id,
                   () => {
-                    const now = conversationsRef.current.find((c) => c.id === id)
+                    const now = conversationsRef.current.find(
+                      (c) => c.id === id,
+                    )
                     return (
                       now && {
                         ...now,
@@ -5655,14 +5670,25 @@ export function useConversations(
       const find = () => conversationsRef.current.find((c) => c.id === id)
       const conv = find()
       if (!conv) return
-      const show = (project_id: string | undefined) => {
-        const edit = (c: Conversation): Conversation => ({
-          ...c,
-          projectId: project_id,
-          sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
-            project_id,
-          }),
-        })
+      const show = (
+        project_id: string | undefined,
+        expected?: Conversation,
+      ) => {
+        const edit = (c: Conversation): Conversation => {
+          if (
+            expected &&
+            (c.serverMetadataUpdatedAt !== expected.serverMetadataUpdatedAt ||
+              c.projectId !== expected.projectId)
+          )
+            return c
+          return {
+            ...c,
+            projectId: project_id,
+            sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+              project_id,
+            }),
+          }
+        }
         conversationsRef.current = conversationsRef.current.map((c) =>
           c.id === id ? edit(c) : c,
         )
@@ -5681,8 +5707,23 @@ export function useConversations(
         moves.settled = projectId
       } catch (err) {
         // Moved again since, it shows where that takes it.
-        if (moves.waiting === 1 && find()?.projectId === projectId)
-          show(moves.settled)
+        const current = find()
+        if (
+          moves.waiting === 1 &&
+          current?.projectId === projectId &&
+          current.serverMetadataUpdatedAt === conv.serverMetadataUpdatedAt
+        ) {
+          show(moves.settled, current)
+          // A sub-agent may have failed after the main chat moved.
+          const asked = find()
+          void getSession(id).then(
+            (session) => {
+              if (asked && session?.metadata?.project_id === projectId)
+                show(projectId, asked)
+            },
+            () => undefined,
+          )
+        }
         throw err
       } finally {
         moves.waiting -= 1
@@ -6106,7 +6147,8 @@ export function useConversations(
           // the chat goes by its folder again.
           const picked = { ...next, noProject: undefined }
           if (next.projectId !== NO_PROJECT) return picked
-          const { project_id: _, ...sessionMetadata } = next.sessionMetadata ?? {}
+          const { project_id: _, ...sessionMetadata } =
+            next.sessionMetadata ?? {}
           return { ...picked, projectId: undefined, sessionMetadata }
         }
         return next.sessionMetadata?.fs_scope === undefined
@@ -6122,7 +6164,12 @@ export function useConversations(
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       // The folder the harness made for this chat is no place for the next one.
-      if (dir && serverEnabled && opts?.remember !== false && dir !== ownFolder(stored))
+      if (
+        dir &&
+        serverEnabled &&
+        opts?.remember !== false &&
+        dir !== ownFolder(stored)
+      )
         void upsertSavedFolder(dir).catch(() => undefined)
       // Moving the working directory away from a console-claimed worktree
       // releases the claim (keepPath guards the pick-this-worktree flow,
@@ -6572,7 +6619,8 @@ export function useConversations(
   /** The stash lets go of a prompt only once all of it is saved here, and no
       other save is on its way that could take it away again. */
   const settleStashed = useCallback((id: string) => {
-    if (pendingDraftRef.current?.id === id || sentDraftsRef.current.has(id)) return
+    if (pendingDraftRef.current?.id === id || sentDraftsRef.current.has(id))
+      return
     const saved = lastSavedDraftRef.current.get(id)
     const files = draftAttachmentsRef.current.get(id) ?? []
     settleStashedIn(
@@ -6710,11 +6758,7 @@ export function useConversations(
   // biome-ignore lint/correctness/useExhaustiveDependencies: `picks` says when one changed
   useEffect(() => {
     for (const c of pickedDrafts)
-      keepPick(
-        c,
-        draftTextsRef.current.get(c.id) ?? c.draftText,
-        false,
-      )
+      keepPick(c, draftTextsRef.current.get(c.id) ?? c.draftText, false)
   }, [picks])
   queueDraftSaveRef.current = queueDraftSave
 
@@ -6737,8 +6781,15 @@ export function useConversations(
       publishLiveDraft(id, text)
       if (conv?.draft) {
         keepPick(conv, text, false)
-        if (!gettingSessionRef.current.has(id) && !draftAttachmentsRef.current.get(id)?.length)
-          settleStashedIn(id, () => loadUnsentChats().some((chat) => chat.id === id && chat.text === text))
+        if (
+          !gettingSessionRef.current.has(id) &&
+          !draftAttachmentsRef.current.get(id)?.length
+        )
+          settleStashedIn(id, () =>
+            loadUnsentChats().some(
+              (chat) => chat.id === id && chat.text === text,
+            ),
+          )
       }
       if (!serverEnabled) return
       if (!conv) return
@@ -6750,11 +6801,14 @@ export function useConversations(
     [serverEnabled, draftSync, noteReadDraft, queueDraftSave, keepUnsentText],
   )
 
-  const letGoOfDraft = useCallback((id: string) => {
-    draftTextsRef.current.set(id, '')
-    letUnsentGo(id)
-    saveDraftText(id, '', { keepEmpty: true })
-  }, [letUnsentGo])
+  const letGoOfDraft = useCallback(
+    (id: string) => {
+      draftTextsRef.current.set(id, '')
+      letUnsentGo(id)
+      saveDraftText(id, '', { keepEmpty: true })
+    },
+    [letUnsentGo],
+  )
   // Words that were still in a chat when it got its session (typed while its
   // first message went out, or left by a send whose answer was lost).
   handToSessionRef.current = async (id, text, files) => {
@@ -6894,7 +6948,13 @@ export function useConversations(
         })
       chain.set(id, tail)
     },
-    [patchConversation, queueDraftSave, draftUploads, keepUnsentChips, releaseReplacedCopies],
+    [
+      patchConversation,
+      queueDraftSave,
+      draftUploads,
+      keepUnsentChips,
+      releaseReplacedCopies,
+    ],
   )
 
   // Written or attached while the session was being made: it had nowhere to go
@@ -6918,12 +6978,15 @@ export function useConversations(
     const again = refused.filter(
       (a) => a.file && !storedAgainRef.current.has(a.id),
     )
-    for (const chip of refused)
+    for (const chip of refused) {
+      // A retry must upload the bytes again, not reuse the refused copy.
+      draftUploads.failed(chip.id)
       store.patch(id, chip.id, {
         attachmentId: undefined,
         lostAttachmentId: chip.attachmentId,
         notInDraft: again.includes(chip) ? undefined : FILE_REFUSED,
       })
+    }
     const live = store.get(id) ?? []
     patchConversation(id, (c) => ({ ...c, draftAttachments: live }))
     for (const chip of again) storedAgainRef.current.add(chip.id)
@@ -7120,7 +7183,8 @@ export function useConversations(
     draftTextsRef,
     draftAttachmentsRef,
     lastSavedDraftRef,
-    isSaving: savesDraft,
+    // Let the read after a break reconcile the draft before looking again.
+    isSaving: (id) => draftBreakRef.current?.holds(id) || savesDraft(id),
     setConversations,
     save: queueDraftSave,
   })
@@ -7205,10 +7269,11 @@ export function useConversations(
         (message) => message.id.replace(/:\d+$/, ''),
       ),
     confirmed: confirmedDraft,
-    attempts: (id) => (sentDraftsRef.current.get(id) ?? []).map((draft) => ({
-      text: draft.text,
-      files: draft.attachmentIds ?? confirmedDraft(id).files,
-    })),
+    attempts: (id) =>
+      (sentDraftsRef.current.get(id) ?? []).map((draft) => ({
+        text: draft.text,
+        files: draft.attachmentIds ?? confirmedDraft(id).files,
+      })),
     idle: async (id) => {
       await draftUploadChainRef.current.get(id)
       await draftSaveChainRef.current.get(id)
@@ -7223,6 +7288,7 @@ export function useConversations(
       draftSaveChainRef.current.delete(id)
       draftSaveRunRef.current.set(id, Symbol(id))
       sentDraftsRef.current.delete(id)
+      unsavedDraftsRef.current.delete(id)
       if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
       const texts = draftTextsRef.current
       const lists = draftAttachmentsRef.current
@@ -7249,7 +7315,10 @@ export function useConversations(
           draftAttachments:
             draft.attachments.length > 0 ? draft.attachments : undefined,
         }))
-        if (showsAnother) draftReplaced(id)
+        if (showsAnother) {
+          publishLiveDraft(id, hasText ? draft.text : undefined)
+          draftReplaced(id)
+        }
       })
     },
     save: async (id) => {

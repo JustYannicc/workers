@@ -35,7 +35,10 @@ import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
-import type { PermissionNote } from '@/lib/chat-permissions'
+import {
+  type PermissionNote,
+  permissionNoteLeadsTo,
+} from '@/lib/chat-permissions'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { requestModelLibrary } from '@/lib/model-library/open'
 import type { ProviderListEntry } from '@/lib/models-catalog'
@@ -465,7 +468,8 @@ export function ChatSettingsSheet({
                     {permissionNote.label}
                   </span>
                   <span className="block text-sm font-normal text-ink-faint">
-                    {permissionNote.description}
+                    {permissionNote.description}{' '}
+                    {permissionNoteLeadsTo(permissionNote)}
                   </span>
                 </span>
               }

@@ -59,6 +59,7 @@ import { noteSave } from '@/lib/save-notices'
 import { setSavedCopyOn, useSavedCopyOn } from '@/lib/saved-copy/setting'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import { setTimeZoneTold, useTimeZoneTold } from '@/lib/time-zone'
+import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import {
   saveSkillPhrasesOn,
   useSkillPhrasesOn,
@@ -652,7 +653,7 @@ export function ConsoleSettingsTab({
             <SettingsRow
               id={GENERAL_ANCHOR.defaultMode}
               label={gt`Default mode`}
-              description="Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Full still asks about what you list under Always ask me, and about a worker's marks."
+              description="Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Both ask when a function's worker wants a person. Full still asks about what you list under Always ask me."
               meta={
                 loaded ? null : loadError ? (
                   <span role="alert" className="text-destructive">
@@ -808,6 +809,16 @@ export function ConsoleSettingsTab({
                 render={<a href={TAB_LIMIT_CONFIG_HASH} />}
               >
                 <T>Edit limit</T>
+              </Button>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.shortcuts}
+            label="Keyboard shortcuts"
+            description="See every key of the ADE, and choose your own."
+            action={
+              <Button variant="outline" onClick={requestShortcutsDialog}>
+                Change keys
               </Button>
             }
           />

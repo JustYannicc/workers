@@ -63,6 +63,16 @@ function sentence(title: string, description: HTMLElement | null): string {
   return `${title} ${shown}`.replace(/\s+/g, ' ').trim()
 }
 
+/** What an agent is told before it presses the button: the dialog as it reads now. */
+function tellAgent(
+  control: HTMLElement | null,
+  told: { danger: boolean; title: string; description: HTMLElement | null },
+) {
+  if (told.danger)
+    control?.setAttribute(AGENT_CONFIRM, sentence(told.title, told.description))
+  else control?.removeAttribute(AGENT_CONFIRM)
+}
+
 /**
  * The console's one confirmation, in place of `window.confirm`: the shadcn
  * dialog as an alert dialog, with a title, a short description, at most a
@@ -90,7 +100,15 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const cancelRef = React.useRef<HTMLButtonElement>(null)
   const descriptionRef = React.useRef<HTMLParagraphElement>(null)
+  const confirmRef = React.useRef<HTMLButtonElement>(null)
   const confirmedRef = React.useRef(false)
+  const danger = tone === 'danger'
+  // Read off the dialog once it is drawn: a description can be any element. After every
+  // drawing, so it follows a choice; the button's own `ref` only sees it appear.
+  React.useLayoutEffect(() => {
+    const description = descriptionRef.current
+    tellAgent(confirmRef.current, { danger, title, description })
+  })
   const [busy, setBusy] = React.useState(false)
   const [ownError, setError] = React.useState<string | null>(null)
   const error = blocked ?? ownError ?? outsideError
@@ -196,16 +214,11 @@ export function ConfirmDialog({
           <Button
             type="button"
             size="lg"
-            variant={tone === 'danger' ? 'destructive' : 'default'}
-            // Read off the dialog once it is drawn: a description can be any
-            // element. Runs again on every render, so it follows a choice.
+            variant={danger ? 'destructive' : 'default'}
             ref={(control) => {
-              if (tone !== 'danger') control?.removeAttribute(AGENT_CONFIRM)
-              else
-                control?.setAttribute(
-                  AGENT_CONFIRM,
-                  sentence(title, descriptionRef.current),
-                )
+              confirmRef.current = control
+              const description = descriptionRef.current
+              tellAgent(control, { danger, title, description })
             }}
             disabled={busy || blocked !== null}
             onClick={confirm}

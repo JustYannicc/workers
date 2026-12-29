@@ -10,7 +10,11 @@ import {
   requestComposerFocus,
 } from '@/lib/composer-insert'
 import { saveFileLinkTarget } from '@/lib/file-link-target'
-import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
+import {
+  ChatFileNavigation,
+  openChatFile,
+  resolveChatFile,
+} from '@/lib/file-navigation'
 import { closeFileWindow } from '@/lib/file-window'
 import { Markdown } from '@/lib/markdown'
 import {
@@ -23,6 +27,12 @@ import { registerExtPage } from '@/lib/ui-slots'
 import { ExtPage } from '@/pages/Ext'
 import type { PageRenderProps } from '@/types/injectable-ui'
 import { FileWindowHost } from './FileWindow'
+
+vi.mock('@/lib/find-chat-file', async (original) => ({
+  ...(await original<typeof import('@/lib/find-chat-file')>()),
+  findChatFile: async (path: string, folder: string) =>
+    resolveChatFile({ path }, folder),
+}))
 
 /** The IDE page: says which file it was handed, and can hold an edit. */
 function IdePage({

@@ -30,3 +30,4 @@ pub mod turn_events;
 pub mod ui;
 pub mod ui_state;
 pub mod worktree;
+pub mod worktree_events;

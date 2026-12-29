@@ -91,6 +91,10 @@ it('leaves it out where a new chat cannot be opened', async () => {
   const items = await openFolderMenu()
   expect(items.map((i) => i.textContent)).toEqual([
     'Open in terminal',
+    expect.stringMatching(/^Open in VS Code/),
+    'Open in Cursor',
+    'Open in Zed',
+    'Editor settings…',
     'Copy path',
   ])
 })

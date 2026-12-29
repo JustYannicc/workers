@@ -43,6 +43,8 @@ async fn what_only_reads_is_marked_and_nothing_else() {
     let registered = registered().await;
     let marked: Vec<&String> = registered
         .iter()
+        // A describer is the gate's to call, no agent has it.
+        .filter(|(id, _)| !id.ends_with("::describe"))
         .filter(|(_, metadata)| metadata["read_only"] == true)
         .map(|(id, _)| id)
         .collect();

@@ -5,6 +5,7 @@ import {
   BACKGROUND_LABEL,
   type BackgroundSummary,
 } from '@/lib/background-summary'
+import { errText } from '@/lib/errors'
 
 /**
  * Settings › Chat › Auto-compact: the summary is written beside the turn and
@@ -35,9 +36,7 @@ export function BackgroundSummaryRow({
           onCheckedChange={(checked) => {
             setError(null)
             onChange(checked === true).catch((err: unknown) =>
-              setError(
-                `Not saved: ${err instanceof Error ? err.message : String(err)}`,
-              ),
+              setError(`Not saved: ${errText(err)}`),
             )
           }}
         />

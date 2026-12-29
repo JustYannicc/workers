@@ -177,6 +177,13 @@
               "limit"
             ],
             "type": "string"
+          },
+          {
+            "description": "Before the first message after a pause, whose sender asked for it (`options.compact_first`).",
+            "enum": [
+              "return"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -329,6 +336,13 @@
             "description": "A turn's assembly, at the model's own limit (as before autocompact).",
             "enum": [
               "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Before the first message after a pause, whose sender asked for it (`options.compact_first`).",
+            "enum": [
+              "return"
             ],
             "type": "string"
           }

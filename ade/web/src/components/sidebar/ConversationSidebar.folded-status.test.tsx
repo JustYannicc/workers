@@ -79,8 +79,8 @@ describe('a folded heading', () => {
     ]
     expect(said(chats)).toEqual([])
     fold('chat-project:acme')
-    expect(said(chats)).toEqual([['acmeApproval', 'Approval']])
-    expect(said(chats.slice(0, 2))).toEqual([['acmeFailed', 'Failed']])
+    expect(said(chats)).toEqual([['AEacmeApproval', 'Approval']])
+    expect(said(chats.slice(0, 2))).toEqual([['AEacmeFailed', 'Failed']])
     expect(said(chats.slice(0, 1))[0][1]).toContain('Working')
     expect(said(three)).toEqual([])
   })
@@ -188,7 +188,7 @@ describe('a folded heading', () => {
     expect(show(asks).text).toContain('1 waits for you')
     expect(show(asks).says).toEqual([])
     fold('open:archived')
-    expect(show(asks).says).toEqual([['acmeApproval', 'Approval']])
+    expect(show(asks).says).toEqual([['AEacmeApproval', 'Approval']])
     const works = [chat('a', { status: 'working' })]
     expect(show(works).says).toEqual([])
   })
@@ -227,12 +227,21 @@ describe('a folded heading', () => {
 describe('"N more"', () => {
   it('speaks for the chats it hides, not for those in sight', () => {
     const fourth = chat('four', { needsYou: 'approval' })
-    expect(said([...three, fourth])).toEqual([['1 moreApproval', 'Approval']])
+    const fifth = chat('five')
+    expect(said([...three, fourth])).toEqual([])
+    expect(said([...three, fourth, fifth])).toEqual([
+      ['2 moreApproval', 'Approval'],
+    ])
     const [first, ...others] = three
     expect(
-      said([{ ...first, needsYou: 'approval' }, ...others, chat('four')]),
+      said([
+        { ...first, needsYou: 'approval' },
+        ...others,
+        chat('four'),
+        fifth,
+      ]),
     ).toEqual([])
     // Opened, it stands in the list and speaks for itself.
-    expect(said([...three, fourth], { activeId: 'four' })).toEqual([])
+    expect(said([...three, fourth, fifth], { activeId: 'four' })).toEqual([])
   })
 })

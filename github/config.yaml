@@ -27,7 +27,8 @@ webhooks:
     profile: agent_actionable
     # Ignore the agent's own comments; its gh login is discovered automatically.
     ignore_self: true
-    # Bots that keep one comment and report by editing it.
+    # Bots that keep one comment and report by editing it: the last text, once it
+    # stands still.
     notify_bot_edits: true
     # Send after 15s without new events; never hold a digest longer than 2min.
     quiet_ms: 15000
@@ -74,6 +75,11 @@ allowed_hosts: []
 # repository_rules:
 #   ask: []
 #   refuse: []
+# The most of a login's GraphQL points an hour (GitHub gives it 5,000) that the
+# worker's own looks may use together: at what is watched without webhooks, and
+# at what a page has open. Then they wait until the hour is over. A call never
+# counts and never waits for this.
+max_look_points_per_hour: 1000
 
 # Timeout for a gh invocation when the caller omits timeout_ms, in ms.
 default_timeout_ms: 30000

@@ -16,7 +16,7 @@ use common::Bus;
 use iii_sdk::{CallRequest, InitOptions, register_worker};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use voice::cleanup::{Leave, polish};
+use voice::cleanup::{Leave, polish, polish_with};
 use voice::config::WorkerConfig;
 
 #[derive(Deserialize)]
@@ -173,6 +173,39 @@ async fn the_model_chosen_for_writing_tidies_while_voice_names_none() {
         }
         let own = tidied_by(&bus, &iii, "demo::own").await;
         assert_eq!(own.unwrap(), "demo::own", "{state}");
+    }
+}
+
+/// The model sees the person's names after the caller's hints, and may put one
+/// where a word was misheard, nowhere else.
+#[tokio::test]
+async fn a_name_of_the_person_is_shown_to_the_model_and_never_added_to_the_text() {
+    let (bus, url) = Bus::start(json!({})).await;
+    let iii = register_worker(&url, InitOptions::default());
+    let cfg = cfg("demo::scripted");
+    let (hints, names) = (["Mira".to_string()], ["Tadpole".to_string()]);
+    let said = "please look at the build of that pole before noon";
+    for (said, reply, good) in [
+        (
+            said,
+            "Please look at the build of Tadpole before noon.",
+            true,
+        ),
+        (
+            "please look at the login page today",
+            "Please look at the Tadpole login page today.",
+            false,
+        ),
+    ] {
+        bus.answer(
+            "router::complete",
+            json!({ "message": { "stop_reason": "end", "content": [{ "type": "text", "text": reply }] } }),
+        );
+        let text = polish_with(&iii, &cfg, said, &hints, &names, &Leave::default()).await;
+        assert_eq!(text.is_ok(), good, "{text:?}");
+        let asked = bus.asked("router::complete").pop().unwrap();
+        let system = asked["system_prompt"].as_str().unwrap();
+        assert!(system.contains("\n- Mira\n- Tadpole"), "{system}");
     }
 }
 

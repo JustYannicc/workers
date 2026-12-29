@@ -8,9 +8,14 @@ const mocks = vi.hoisted(() => ({
   readFolders: vi.fn<() => Promise<unknown>>(),
   validate: vi.fn(),
 }))
-vi.mock('@/hooks/use-media-query', () => ({
-  useMediaQuery: () => mocks.phone,
-}))
+vi.mock('@/hooks/use-media-query', async (original) => {
+  const media = await original<typeof import('@/hooks/use-media-query')>()
+  return {
+    ...media,
+    useMediaQuery: (query: string) =>
+      query === media.MOBILE_LAYOUT_QUERY && mocks.phone,
+  }
+})
 vi.mock('@/lib/backend/folders', () => ({
   cachedSavedFolders: () => mocks.folders,
   listSavedFolders: mocks.readFolders,
@@ -136,27 +141,24 @@ describe("a chat that goes on in another chat's folder", () => {
     expect(chatNow()).toBe(chat)
   })
 
-  it.each(['/w/web.chat-1', '/w/web'])(
-    'starts afresh in the same project from %s',
-    async (dir) => {
-      await mount([web, api], { chat: goesOn(dir) })
-      await ask()
-      // The first is where the chat is, the second a fresh start.
-      expect(rows()).toEqual(['web', 'api', 'web', 'notes', 'No project'])
-      await act(async () =>
-        document
-          .querySelectorAll<HTMLElement>('[role="option"]')
-          .item(2)
-          .click(),
-      )
-      expect(spies.onWorkingDir).toHaveBeenCalledWith('chat', '/w/web')
-      expect(chatNow()).toMatchObject({
-        workingDir: '/w/web',
-        projectId: 'web',
-      })
-      expect(chatNow()?.keepFolder).toBeUndefined()
-    },
-  )
+  it.each([
+    '/w/web.chat-1',
+    '/w/web',
+  ])('starts afresh in the same project from %s', async (dir) => {
+    await mount([web, api], { chat: goesOn(dir) })
+    await ask()
+    // The first is where the chat is, the second a fresh start.
+    expect(rows()).toEqual(['web', 'api', 'web', 'notes', 'No project'])
+    await act(async () =>
+      document.querySelectorAll<HTMLElement>('[role="option"]').item(2).click(),
+    )
+    expect(spies.onWorkingDir).toHaveBeenCalledWith('chat', '/w/web')
+    expect(chatNow()).toMatchObject({
+      workingDir: '/w/web',
+      projectId: 'web',
+    })
+    expect(chatNow()?.keepFolder).toBeUndefined()
+  })
 
   const lines = () =>
     [...document.querySelectorAll('[role="option"]')].map((option) => {
@@ -193,18 +195,19 @@ describe("a chat that goes on in another chat's folder", () => {
       expect(path.previousElementSibling?.className).toContain('shrink-0')
   })
 
-  it.each(['web', '/w/web', 'w web'])(
-    'finds both by "%s", the kept one first, so Enter stays',
-    async (query) => {
-      const chat = goesOn()
-      await mount([web, api], { chat })
-      await ask()
-      await type(query)
-      expect(lines().slice(0, 2)).toEqual(both)
-      await press('Enter')
-      expect(chatNow()).toBe(chat)
-    },
-  )
+  it.each([
+    'web',
+    '/w/web',
+    'w web',
+  ])('finds both by "%s", the kept one first, so Enter stays', async (query) => {
+    const chat = goesOn()
+    await mount([web, api], { chat })
+    await ask()
+    await type(query)
+    expect(lines().slice(0, 2)).toEqual(both)
+    await press('Enter')
+    expect(chatNow()).toBe(chat)
+  })
 
   it('finds the kept folder by its own name alone', async () => {
     await mount([web, api], { chat: goesOn() })

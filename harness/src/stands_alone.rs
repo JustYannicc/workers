@@ -30,6 +30,7 @@ use serde_json::Value;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::ForeignTarget;
+use crate::hooks::{ModelRef, ModelSwitch};
 use crate::state::{QueuedMessage, claim_queued, delete_queued, enqueue_message, list_queued};
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{FunctionPolicy, TurnOptions};
@@ -116,6 +117,52 @@ impl Picks {
             options.take_folder_of(&prior);
         }
         crate::functions::send::keep_place(options, &prior);
+    }
+
+    /// [`Picks::apply`] for the turn that `session_id` gets now. Its message was accepted
+    /// while another turn ran, when no hook is asked about its model: where one decides
+    /// about that, the conversation keeps the model it has. Returns the switch it makes,
+    /// for [`tell_switch`].
+    pub(crate) fn take(
+        &self,
+        deps: &Deps,
+        session_id: &str,
+        options: &mut TurnOptions,
+    ) -> Option<ModelSwitch> {
+        let prior = options.clone();
+        self.apply(options);
+        let check = deps.hooks.switch_check(session_id, None);
+        if !check.covers(&prior, options) {
+            crate::functions::send::keep_model(options, &prior);
+        }
+        ModelSwitch::between(&prior, options)
+    }
+}
+
+/// Tells the `post_model_switch` hook of the `switch` a waiting message made, once its turn
+/// is there: that turn no longer shows which model was before it. The one it follows,
+/// `ended`, has the new model already: while that is still the last one, nothing started.
+pub(crate) async fn tell_switch(
+    deps: &Deps,
+    session_id: &str,
+    ended: &str,
+    switch: Option<ModelSwitch>,
+) {
+    let point = crate::hooks::HookPoint::PostModelSwitch;
+    let Some(switch) = switch.filter(|_| deps.hooks.judges(point, session_id)) else {
+        return;
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    match crate::state::get_turn(&deps.iii, session_id, timeout).await {
+        Ok(Some(record))
+            if record.turn_id != ended && ModelRef::of(&record.options) == switch.to =>
+        {
+            deps.hooks.tell_post_model_switch(&record, &switch);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not tell that a waiting message took another model");
+        }
     }
 }
 

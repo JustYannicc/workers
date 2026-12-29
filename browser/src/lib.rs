@@ -23,6 +23,7 @@ pub mod obscura;
 pub mod own_group;
 pub mod pdf_render;
 pub mod profile;
+pub mod recorder;
 pub mod request_address;
 pub mod scrapling;
 pub mod session;

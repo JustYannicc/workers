@@ -103,9 +103,12 @@ impl Manager {
             }
             None => None,
         };
+        // The probe still needs it, and nobody could go on in what is listed.
         if let Some(missing) = missing_adapter(self.options.builtins, &entry) {
             return Ok(failed(missing));
         }
+        // As for a turn: cleared where this computer's Codex can't do it.
+        let mut direct = self.app_server_of(&entry);
         let deadline = Instant::now() + self.options.probe.list;
         // Lives to the end of the call, after the stop.
         let tmp;
@@ -140,16 +143,18 @@ impl Manager {
         let stop_grace = self.options.probe.stop_grace;
         let mut offer = wire::offer(entry.protocol, cache.v2_refused);
         let (mut agent, outcome) = loop {
-            let (agent, mut inbound) = match process::spawn(&spec) {
-                Ok(started) => started,
-                Err(SpawnError::NotFound(_)) => {
-                    return Ok(failed(format!(
-                        "`{}` was not found on the worker's PATH.",
-                        entry.command
-                    )));
-                }
-                Err(SpawnError::Failed(e)) => return Ok(failed(e)),
-            };
+            let (agent, mut inbound) =
+                match process::spawn_direct(&spec, direct, Default::default()) {
+                    Ok(started) => started,
+                    Err(_) if direct.take().is_some() => continue,
+                    Err(SpawnError::NotFound(_)) => {
+                        return Ok(failed(format!(
+                            "`{}` was not found on the worker's PATH.",
+                            entry.command
+                        )));
+                    }
+                    Err(SpawnError::Failed(e)) => return Ok(failed(e)),
+                };
             let outcome = talk(
                 &agent,
                 &mut inbound,
@@ -157,9 +162,17 @@ impl Manager {
                 asked.as_deref(),
                 deadline,
                 &mut cache,
-                offer,
+                direct.map_or(offer, |_| Wire::V2),
             )
             .await;
+            if direct.is_some() {
+                if outcome.is_err() && agent.rpc.wire() != Wire::V2 {
+                    agent.stop(stop_grace).await;
+                    direct = None;
+                    continue;
+                }
+                break (agent, outcome);
+            }
             if outcome.is_err() && agent.rpc.refused_v2() {
                 self.record_v2(key, &entry.fingerprint(), true).await;
                 agent.stop(stop_grace).await;

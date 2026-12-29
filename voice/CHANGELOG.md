@@ -50,6 +50,10 @@
   that is read, and at the bottom of the screen while that chat is out of sight.
   Speed and volume change what is heard at once, on every voice, without making
   the sound again, and are kept in your browser. Dictating pauses the reading.
+- **Pause and stop on the lock screen.** While a chat is read aloud, a phone's lock screen and a
+  computer's media panel can pause it, go on and stop it. They say "Reading aloud", never what is read.
+  The browser decides when it shows them: Chrome leaves out a clip of under about five seconds, so a
+  short reply has none.
 - **The word you hear lights up.** While a reply, a selection or a voice chat is
   read in the chat, its words light up one after another and the chat goes
   along; a click on a word reads on from there. A long reply is read in clips of
@@ -70,6 +74,9 @@
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.
+- **The Voice page transcribes a phone's recordings.** It takes M4A, MP3, OGG and
+  whatever else the browser can play, and turns it into WAV there. About five
+  minutes go from the browser, as before. `voice::transcribe` still reads WAV only.
 - **A talk in a conversation itself, not only in a side chat.** `voice::talk::options`
   and `start` take `conversation`: what to send with each request, what the voice knows
   as it begins and the names for the question. A request goes once the person has
@@ -104,6 +111,14 @@
   that was chosen. A model outside the engine gets it only with a yes in `agreed`.
 - **A microphone that hears nothing says so** while you speak: unplugged, muted,
   or stopped by the browser for a call.
+- **Voice can listen for your names.** With **Listen for my names** on
+  (`stt.listen_for_names`), the names of your projects, the words of the dictionary
+  and the phrases of your skills go with the sound to a service that listens for
+  words (ElevenLabs, Sarvam). With the text of a dictation the names and words go to
+  the model of the clean-up, which may put one where a word was misheard. Off by
+  default: they leave the machine, and ElevenLabs charges 20 % more for a recording
+  with them. Turn it off in the form before going back to an older version, which
+  refuses the key.
 - **The agent can know what somebody speaks on.** `voice::call::start` and
   `voice::talk::start` take `from` (`{ device: { name, form }, system, app }`) and send
   it with each message of the person, so that "open it here" means their device. It

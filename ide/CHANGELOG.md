@@ -124,6 +124,11 @@
   starts
   instead of polling `compose::operation` and `compose::status` every
   second.
+- **An event for every git worktree.** `shell::on-worktree-changed` (observe
+  with args `{ path }`, any folder in the repository) is called once for each
+  worktree that was made, moved or removed, whether by a terminal, an editor,
+  an agent or a worker, with its folder and branch. A new one is told once its
+  checkout is complete, so that a setup finds the files.
 - **Branch actions in the branch menu.** The IDE header's branch chip (the
   chat's keeps its plain list, each row with its Merge and Delete) opens with
   Update Project, Push…, New Branch… and Checkout Tag or Revision…, then
@@ -291,6 +296,9 @@
   agent's `shell::exec` says that a variable such as `NPM_TOKEN` isn't set, the
   result has `missing_secrets` with its name and the command that ran, so that a
   card for it can be opened. Only for an agent's own call in a chat with a folder.
+- **`repositories.hosts` names the only hosts a repository is cloned from.** It
+  is empty by default, which allows every host. It counts for the address that
+  was given and for wherever git's own settings or the server lead from there.
 - **Running servers, by chat.** `shell::servers::list` says which programs
   listen on a port, on which address, in which folder and from which chat they
   were started, also when the command that started them has ended;

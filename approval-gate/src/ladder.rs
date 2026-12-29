@@ -46,10 +46,11 @@
 //!      that all of this allows → hold, in every mode and past every grant:
 //!      it could list a marked function in `needs_no_human`
 //!  10. a call that is still allowed: a function its own worker marks
-//!      `metadata.needs_human` → hold, in every mode, and so does one whose
-//!      mark cannot be read. An approved_always grant lifts the mark, unless
-//!      it is `each_time`; `needs_no_human` lifts every mark: the person's
-//!      word over the worker's
+//!      `metadata.needs_human` → hold, and so does one whose mark cannot be
+//!      read. Not in mode full, where the mark is not read, unless
+//!      `ask_unmarked_in_full` is on. An approved_always grant lifts the mark,
+//!      unless it is `each_time`; `needs_no_human` lifts every mark: the
+//!      person's word over the worker's
 //!  11. with `ask_unmarked_in_full`, a call that only mode full (step 4)
 //!      allows, of a function without a mark → hold. An allow rule, an
 //!      approved_always grant and `needs_no_human` are the person's own word
@@ -57,10 +58,10 @@
 //!      it counts as no mark
 //!
 //! With `allow_listing_commands`, a shell command known to only list
-//! ([`shell_judge`]) runs where step 8 without a policy, or step 11, would ask
-//! about it for want of anybody's word. Every other question and every denial
-//! stands, and so does the question for a probe, whose arguments are not the
-//! call's.
+//! ([`shell_judge`]) runs at step 8 before the policy is asked, and where step
+//! 11 would ask for want of anybody's word. Every other question and every
+//! denial stands, and so does the question for a probe, whose arguments are not
+//! the call's.
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never`, `always_ask` and `always_judge` are the deployment's floor
@@ -219,17 +220,18 @@ pub async fn decide_since(
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
-    // A command that only lists needs no answer nobody gave. Apart from that
-    // only an allow changes from here on, so nothing below gets a call denied
-    // or makes the gate looser.
     let only_lists = only_lists(cfg, settings, call, asker);
-    let outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
-    let unanswered = outcome == Outcome::Hold(HoldCause::NoRule) && only_lists;
-    if outcome != Outcome::Allow && !unanswered {
+    let outcome = decide_by_settings(cfg, settings, call, only_lists, policy_client, asker).await;
+    // Only an allow changes from here on, so nothing below gets a call denied.
+    if outcome != Outcome::Allow {
         return outcome;
     }
     if writes_own_entry(call.function_id, call.arguments) {
         return Outcome::Hold(HoldCause::OwnEntry);
+    }
+    // Full is for people who don't want to be asked, unless they say otherwise.
+    if settings.mode == PermissionMode::Full && !cfg.ask_unmarked_in_full {
+        return Outcome::Allow;
     }
     let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let left = MARK_READ_BY_MS.saturating_sub(spent).max(1);
@@ -241,20 +243,25 @@ pub async fn decide_since(
 }
 
 /// Whether the deployment judges shell commands and this one is known to
-/// only list. Never where somebody else has a say: with a `policy`, a
-/// `rules` line that matches the call (mode full does not read them, so it
-/// would not have shown), or a list that is not valid as a whole, since a line
-/// in it may have been meant for this call.
+/// only list. Never where the operator's `rules` have a say: a line that
+/// matches the call (mode full does not read them, so it would not have shown),
+/// or a list that is not valid as a whole, since a line in it may have been
+/// meant for this call. A `policy` is not asked about such a command.
 fn only_lists(
     cfg: &WorkerConfig,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
     asker: Asker,
 ) -> bool {
-    if !cfg.allow_listing_commands || asker == Asker::Probe || cfg.policy.is_some() {
+    if !cfg.allow_listing_commands || asker == Asker::Probe {
         return false;
     }
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    // The command is judged by this chat's folder, which another machine or
+    // project doesn't have.
+    if ns.is_some() && ns != implicit {
+        return false;
+    }
     let unruled = cfg.rules_if_valid().is_some_and(|rules| {
         rules.check_call(ns, implicit, id, call.arguments, settings.mode) == Decision::NeedsApproval
     });
@@ -327,6 +334,7 @@ async fn decide_by_settings(
     cfg: &WorkerConfig,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
+    only_lists: bool,
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
@@ -378,6 +386,7 @@ async fn decide_by_settings(
             rule_id,
             matched_constraint,
         }),
+        Decision::NeedsApproval if only_lists => Outcome::Allow,
         Decision::NeedsApproval => match policy {
             None if rules_valid && call.limited && settings.limits_ask => Outcome::Allow,
             None => Outcome::Hold(HoldCause::NoRule),
@@ -745,19 +754,22 @@ async fn floor(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::json;
 
     use super::*;
     use crate::config::PolicyConfig;
     use crate::policy::{ContractCall, MarkCall, PolicyCall};
-    use crate::types::{AlwaysAllowEntry, GrantedBy, PermissionMode};
+    use crate::types::{AlwaysAllowEntry, GrantedBy};
 
     /// A policy that answers from a script and records what it was asked.
     pub(crate) struct FakePolicy {
         pub reply: Result<Value, String>,
         /// What the engine says about the called function's mark.
         pub marked: Result<Mark, String>,
+        /// How often the mark was looked up.
+        pub marks_read: AtomicUsize,
         pub asked: Mutex<Vec<(String, Value, u64)>>,
     }
 
@@ -766,6 +778,7 @@ pub(crate) mod tests {
             Self {
                 reply: Ok(reply),
                 marked: Ok(Mark::None),
+                marks_read: AtomicUsize::new(0),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -774,6 +787,7 @@ pub(crate) mod tests {
             Self {
                 reply: Err(error.to_string()),
                 marked: Ok(Mark::None),
+                marks_read: AtomicUsize::new(0),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -789,6 +803,7 @@ pub(crate) mod tests {
         }
 
         fn needs_human(&self, _: &str, _: Option<&str>, _: u64) -> MarkCall {
+            self.marks_read.fetch_add(1, Ordering::Relaxed);
             let marked = self.marked.clone();
             Box::pin(async move { marked })
         }
@@ -874,11 +889,27 @@ pub(crate) mod tests {
         }
     }
 
-    /// A marked function holds, whatever mode, trust entry, rule or policy
-    /// allows it.
+    /// Prevents: mode full asking a person because of a mark.
+    #[tokio::test]
+    async fn full_runs_a_marked_function_without_reading_the_mark() {
+        let s = settings(PermissionMode::Full, &[]);
+        for marked in [
+            Ok(Mark::NeedsHuman),
+            Ok(Mark::EachTime { description: None }),
+            Err("timed out".into()),
+        ] {
+            let p = allowing_marked(marked);
+            let outcome = run(&config(vec![], None), &s, "mail::send", &p).await;
+            assert_eq!(outcome, Outcome::Allow);
+            assert_eq!(p.marks_read.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    /// In manual and auto a marked function holds, whatever trust entry, rule
+    /// or policy allows it.
     #[tokio::test]
     async fn a_marked_function_holds_whatever_allows_it() {
-        for mode in MODES {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
             let mut s = settings(mode, &["mail::send"]);
             s.always_allow = std::mem::take(&mut s.approved_always);
             for cfg in [
@@ -983,7 +1014,7 @@ pub(crate) mod tests {
     }
 
     /// The setting only adds questions: whatever it is, the other modes decide
-    /// as before, and so do marks and lists in mode full.
+    /// as before, and so do the lists in mode full, which then heeds marks too.
     #[tokio::test]
     async fn asking_about_unmarked_functions_only_turns_an_allow_into_a_question() {
         for mode in MODES {
@@ -1000,9 +1031,10 @@ pub(crate) mod tests {
                     let before = run(&cfg, &s, "mail::send", &p).await;
                     let after = run(&asking_unmarked(cfg), &s, "mail::send", &p).await;
                     let expected = match (&before, mode) {
-                        (Outcome::Allow, PermissionMode::Full) => {
+                        (Outcome::Allow, PermissionMode::Full) if marked == Mark::None => {
                             Outcome::Hold(HoldCause::Unmarked)
                         }
+                        (Outcome::Allow, PermissionMode::Full) => Outcome::Hold(HoldCause::Marked),
                         _ => before.clone(),
                     };
                     assert_eq!(after, expected, "{mode:?} {marked:?}");
@@ -1090,6 +1122,39 @@ pub(crate) mod tests {
         }
     }
 
+    /// The chat's folder says nothing about a command that runs somewhere else.
+    #[tokio::test]
+    async fn a_command_for_another_namespace_asks_though_it_only_lists() {
+        let p = allowing_marked(Ok(Mark::None));
+        let cfg = letting_lists_run(asking_unmarked(config(vec![json!("mail::*")], None)));
+        let arguments = json!({ "command": "ls -la", "fs_scope": { "root": "/work" } });
+        for mode in MODES {
+            let s = settings(mode, &[]);
+            for (namespace, implicit_namespace, runs) in [
+                (None, None, true),
+                (None, Some("laptop"), true),
+                (Some("laptop"), Some("laptop"), true),
+                (Some("server"), Some("laptop"), false),
+                (Some("server"), None, false),
+            ] {
+                let call = CallView {
+                    session_id: "s_1",
+                    function_id: SHELL,
+                    namespace,
+                    implicit_namespace,
+                    arguments: &arguments,
+                    limited: false,
+                };
+                let outcome = decide(&cfg, &s, &call, &p, Asker::Gate).await;
+                assert_eq!(
+                    outcome == Outcome::Allow,
+                    runs,
+                    "{mode:?} {namespace:?} {implicit_namespace:?}: {outcome:?}"
+                );
+            }
+        }
+    }
+
     /// A session's own limits judge a call after the gate, so they change
     /// nothing in what the two settings ask, unless the person left the asking
     /// to them; and mode full asks about an unmarked function there too.
@@ -1148,43 +1213,73 @@ pub(crate) mod tests {
                 plain(),
                 holds(HoldCause::NoRule),
             ),
-            (
-                config(vec![], Some("p::check")),
-                FakePolicy::replying(json!({ "decision": "needs_approval" })),
-                holds(HoldCause::Policy { reason: None }),
-            ),
         ] {
             assert_eq!(
                 run_command(&letting_lists_run(cfg), &s, "ls", &p, Asker::Gate).await,
                 expected
             );
         }
-        for denying in [
-            (config(vec![json!("!shell::*")], None), plain()),
-            (
-                config(vec![], Some("p::check")),
-                FakePolicy::replying(json!({ "decision": "deny" })),
-            ),
-        ] {
-            let (cfg, p) = denying;
-            assert!(matches!(
-                run_command(&letting_lists_run(cfg), &s, "ls", &p, Asker::Gate).await,
-                Outcome::Deny(_)
-            ));
-        }
-        // Mode full reads neither rules nor the policy, but there they speak
-        // about the command all the same.
+        let denying = || config(vec![json!("!shell::*")], Some("p::check"));
+        let cfg = letting_lists_run(denying());
+        assert!(matches!(
+            run_command(&cfg, &s, "ls", &plain(), Asker::Gate).await,
+            Outcome::Deny(_)
+        ));
+        // Mode full reads no rules, but there they speak about the command all
+        // the same.
         let full = settings(PermissionMode::Full, &[]);
-        for cfg in [
-            config(vec![json!("!shell::*")], None),
-            config(vec![], Some("p::check")),
-        ] {
-            let cfg = letting_lists_run(asking_unmarked(cfg));
-            assert_eq!(
-                run_command(&cfg, &full, "ls", &plain(), Asker::Gate).await,
-                holds(HoldCause::Unmarked)
-            );
+        let cfg = letting_lists_run(asking_unmarked(denying()));
+        assert_eq!(
+            run_command(&cfg, &full, "ls", &plain(), Asker::Gate).await,
+            holds(HoldCause::Unmarked)
+        );
+    }
+
+    /// The policy hears of every command but one that only lists, whatever it
+    /// would have said about that.
+    #[tokio::test]
+    async fn a_command_that_only_lists_runs_before_the_policy_is_asked() {
+        let policy = || config(vec![json!("mail::*")], Some("p::check"));
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let s = settings(mode, &[]);
+            for reply in [
+                Ok(json!({ "decision": "deny" })),
+                Ok(json!({ "decision": "needs_approval" })),
+                Err("timed out".to_string()),
+            ] {
+                let answering = || FakePolicy {
+                    reply: reply.clone(),
+                    ..allowing_marked(Ok(Mark::None))
+                };
+                let p = answering();
+                let cfg = letting_lists_run(policy());
+                assert_eq!(
+                    run_command(&cfg, &s, "ls -la", &p, Asker::Gate).await,
+                    Outcome::Allow,
+                    "{mode:?}"
+                );
+                assert!(p.asked().is_empty(), "{mode:?}");
+                // Any other command, a probe, and without the setting: as before.
+                for (cfg, line, asker) in [
+                    (&cfg, "rm a", Asker::Gate),
+                    (&cfg, "cat a", Asker::Gate),
+                    (&cfg, "ls -la", Asker::Probe),
+                    (&policy(), "ls -la", Asker::Gate),
+                ] {
+                    let p = answering();
+                    let outcome = run_command(cfg, &s, line, &p, asker).await;
+                    assert_ne!(outcome, Outcome::Allow, "{mode:?} {line}");
+                    assert_eq!(p.asked().len(), 1, "{mode:?} {line}");
+                }
+            }
         }
+        // The worker's mark is read all the same.
+        let marked = allowing_marked(Ok(Mark::NeedsHuman));
+        let s = settings(PermissionMode::Manual, &[]);
+        assert_eq!(
+            run_command(&letting_lists_run(policy()), &s, "ls", &marked, Asker::Gate).await,
+            Outcome::Hold(HoldCause::Marked)
+        );
     }
 
     /// The person's word wins over the worker's mark: their earlier "always"
@@ -1195,7 +1290,7 @@ pub(crate) mod tests {
         let open = config(vec![json!("*")], None);
         let granted = settings(PermissionMode::Manual, &["mail::send"]);
         assert_eq!(run(&open, &granted, "mail::send", &p).await, Outcome::Allow);
-        let s = settings(PermissionMode::Full, &[]);
+        let s = settings(PermissionMode::Manual, &[]);
         let overruled = WorkerConfig {
             needs_no_human: vec!["mail::*".into()],
             ..open
@@ -1213,7 +1308,7 @@ pub(crate) mod tests {
     async fn an_earlier_always_does_not_cover_an_each_time_mark() {
         let granted = |mode| settings(mode, &["mail::send"]);
         let open = config(vec![json!("*")], None);
-        for mode in MODES {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
             for (marked, cause) in [
                 (
                     Ok(Mark::EachTime { description: None }),
@@ -1234,7 +1329,7 @@ pub(crate) mod tests {
             needs_no_human: vec!["mail::send".into()],
             ..open
         };
-        let s = settings(PermissionMode::Full, &[]);
+        let s = settings(PermissionMode::Manual, &[]);
         assert_eq!(run(&overruled, &s, "mail::send", &p).await, Outcome::Allow);
     }
 
@@ -1244,10 +1339,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn needs_no_human_covers_only_what_it_names() {
         let p = allowing_marked(Ok(Mark::NeedsHuman));
-        let s = settings(PermissionMode::Full, &[]);
+        let s = settings(PermissionMode::Manual, &[]);
         let ignoring = |pattern: &str| WorkerConfig {
             needs_no_human: vec![pattern.into()],
-            ..config(vec![], None)
+            ..config(vec![json!("*")], None)
         };
         let marked = Outcome::Hold(HoldCause::Marked);
         for (pattern, namespace, id, expected) in [

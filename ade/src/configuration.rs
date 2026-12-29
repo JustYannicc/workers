@@ -207,6 +207,11 @@ fn schema() -> Value {
                 },
                 "additionalProperties": true
             },
+            "keybindings": {
+                "type": "object",
+                "description": "Your own keyboard shortcuts, by action, such as \"workspace.create\": \"Alt+J\". A list gives several keys, an empty one none, and { \"mac\": …, \"other\": … } different ones on a Mac. The shortcuts sheet (Cmd+/ or Ctrl+/) writes them.",
+                "additionalProperties": true
+            },
             "injectableUi": {
                 "type": "object",
                 "description": "Worker pages and forms in the ADE.",
@@ -815,6 +820,14 @@ mod tests {
         assert_eq!(follow["type"], "boolean");
         assert_eq!(follow["default"], true);
         assert_eq!(default_value(3113, "data/ade")["tabs"]["follow_chat"], true);
+    }
+
+    #[test]
+    fn schema_takes_own_keys_for_any_action() {
+        let section = &schema()["properties"]["keybindings"];
+        assert_eq!(section["type"], "object");
+        assert_eq!(section["additionalProperties"], true);
+        assert!(section.get("default").is_none(), "no keys of one's own");
     }
 
     #[test]

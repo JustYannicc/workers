@@ -47,7 +47,10 @@ vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<typeof import('@/lib/iii-client')>()),
   getIiiClient: vi.fn(),
 }))
-vi.mock('@/hooks/use-tab-limit', () => ({ useTabLimit: () => 5 }))
+vi.mock('@/hooks/use-tab-limit', () => ({
+  useTabLimit: () => 5,
+  usePanelsFollowChat: () => true,
+}))
 vi.mock('@/lib/telemetry', () => ({ trackScreens: vi.fn() }))
 vi.mock('@/components/chat/ChatPanel', () => ({
   ChatPanel: ({

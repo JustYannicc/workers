@@ -1,10 +1,11 @@
-import { ErrorBoundary, Markdown } from '@iii-dev/console-ui'
+import { Markdown } from '@iii-dev/console-ui'
 import { FileWarning, Workflow } from '@iii-workers/icons'
 import type React from 'react'
 import { DelimitedPreview } from './DelimitedPreview'
 import { RtfPreview } from './document/RtfPreview'
 import { ImagePreview } from './image-preview'
 import { NotebookPreview } from './NotebookPreview'
+import { PreviewBoundary } from './PreviewBoundary'
 import { PreviewNotice } from './PreviewNotice'
 import type { PreviewFile } from './preview-state'
 import { asImage } from './saved-drawings'
@@ -140,8 +141,9 @@ const Body = (file: PreviewFile) => richPreviewNode(file)
     then costs only the preview: never the page around it. */
 export function RichPreview(file: PreviewFile) {
   return (
-    <ErrorBoundary
-      fallback={() => (
+    <PreviewBoundary
+      contents={file.contents}
+      fallback={
         <PreviewNotice
           Icon={FileWarning}
           tone="warn"
@@ -150,9 +152,9 @@ export function RichPreview(file: PreviewFile) {
           detail="Something in the file is more than its preview can show. The text itself is still there."
           onShowSource={file.onShowSource}
         />
-      )}
+      }
     >
       <Body {...file} />
-    </ErrorBoundary>
+    </PreviewBoundary>
   )
 }

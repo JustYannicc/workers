@@ -17,11 +17,13 @@
 //!   [`commands`] its slash commands.
 //! - [`bridge`] is the chat: ACP version 2 towards the rest of the worker,
 //!   the app server's protocol towards Codex.
+//! - [`stored`] has the threads Codex keeps, for the list and for their earlier
+//!   messages.
 //! - [`spent`] counts what the model's calls used, each once.
 //!
 //! Runs the turns of the built-in Codex while the setting `codex_app_server`
-//! is on. Its probe, sign-in, history and list of sessions still go through
-//! the adapter.
+//! is on, lists its sessions and reads their earlier messages. Its probe and
+//! its sign-in still go through the adapter.
 
 pub mod ask;
 pub mod bridge;
@@ -37,3 +39,4 @@ pub mod question;
 pub mod server;
 pub mod skill;
 pub mod spent;
+pub mod stored;

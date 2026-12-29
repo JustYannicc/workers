@@ -80,7 +80,7 @@ describe('the Picture tab', () => {
     // Onto the button in it: enters the one before it leaves the other.
     await send(inner, 'dragenter', {})
     await send(pane(), 'dragleave', {})
-    expect(pane().dataset.dragging).toBe('true')
+    expect(pane().dataset.dragging).toBe('files')
     expect(pane().textContent).toContain('Let go to use it')
     expect(await send(inner, 'dragover', {})).toEqual({
       taken: true,

@@ -737,6 +737,9 @@ rules:
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
   - '!slack::on-secret-change'
+  # The watches as the state worker keeps them are slack's own:
+  # slack::message::* speaks of them.
+  - '!slack::state::*'
   # github: internal hooks — the targets of its observers of
   # configuration::on-updated (reload) and secrets::on-changed (a rotated
   # token secret), never agent-callable.
@@ -1231,6 +1234,9 @@ rules:
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.
   - web::fetch
+  # web: the watches as the state worker keeps them are web's own:
+  # web::page::* speaks of them.
+  - '!web::state::*'
 
   # pdf: every function is a pure read of a document the agent could already
   # reach through the filesystem scope, and reaching it any other way returns

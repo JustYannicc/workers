@@ -164,7 +164,7 @@ Default: [\"*\"], every caller but those that never decide. [\"iii-cli:call\"] t
 
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions a person must approve every time, besides those whose own worker says so (`metadata.needs_human`): held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions a person must approve every time, besides those whose own worker says so (`metadata.needs_human`, which holds in manual and auto): held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -310,16 +310,17 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "needs_no_human_schema")]
     pub needs_no_human: Vec<String>,
-    /// In mode full, ask about a function whose worker does not say whether a
-    /// person must allow its calls (`metadata.needs_human`: missing or
-    /// `false`), unless `rules` allow it, `needs_no_human` lists it, or an
-    /// `approved_always` grant covers it. Default false: mode full runs it.
+    /// In mode full, heed `metadata.needs_human` as the other modes do, and
+    /// also ask about a function whose worker does not say whether a person
+    /// must allow its calls (missing or `false`), unless `rules` allow it,
+    /// `needs_no_human` lists it, or an `approved_always` grant covers it.
+    /// Default false: mode full runs all of them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_unmarked_in_full: bool,
     /// Judge `shell::exec` and `shell::exec_bg` by the command: one that only
     /// lists names, sizes, counts or dates (`ls`, `find`, `du`, `wc`, `stat`),
-    /// inside the chat's folder, runs without a question where no rule, list,
-    /// policy or mark speaks about it. One that shows what is in a file does
+    /// inside the chat's folder, runs without a question where no rule, list or
+    /// mark speaks about it, and the `policy` is not asked about it. One that shows what is in a file does
     /// not, nor one that cannot be taken apart for sure: those are decided as
     /// without this setting. Default false: the gate does not look at the
     /// command.

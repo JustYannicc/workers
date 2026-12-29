@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::problems::Asked;
+use super::problems::{Asked, invalid};
 use crate::config::Config;
 use crate::reads::facts::{host_of, some};
 use crate::reads::gh::{failure, graphql};
@@ -32,6 +32,19 @@ pub(super) struct Me {
     pub key: String,
     /// Answers from before may be to another name of theirs.
     pub since: Order,
+}
+
+impl Me {
+    /// Refuses when `account` names somebody else.
+    pub fn answers_for(&self, account: Option<&str>) -> Result<(), Error> {
+        match account.filter(|account| *account != self.login) {
+            Some(account) => Err(invalid(format!(
+                "The worker is signed in to {} as {}, not as {account}.",
+                self.host, self.login
+            ))),
+            None => Ok(()),
+        }
+    }
 }
 
 /// What is known of one account.
@@ -144,6 +157,11 @@ pub(super) async fn me(cfg: &Config, host: Option<&str>) -> Result<Arc<Me>, Erro
     let me = Arc::new(me);
     known.me = Some(me.clone());
     Ok(me)
+}
+
+/// What gh's own host is called.
+pub(crate) async fn own_host(cfg: &Config) -> Result<String, Error> {
+    Ok(me(cfg, None).await?.host.clone())
 }
 
 /// One of the hosts this worker reads: gh's own, or one a person listed.

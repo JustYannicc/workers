@@ -90,13 +90,20 @@ function target(saved: SavedEngine | undefined): string {
 export function engineStatus(
   choice: Pick<EngineChoice, 'id' | 'saved'>,
 ): EngineStatus | undefined {
-  const entry = entries.get(choice.id)
+  return statusIn(entries, choice)
+}
+
+function statusIn(
+  snapshot: ReadonlyMap<string, Entry>,
+  choice: Pick<EngineChoice, 'id' | 'saved'>,
+): EngineStatus | undefined {
+  const entry = snapshot.get(choice.id)
   return entry?.target === target(choice.saved) ? entry.status : undefined
 }
 
 /** `engineStatus`, live. */
 export function useEngineStatus(): typeof engineStatus {
-  useSyncExternalStore(
+  const snapshot = useSyncExternalStore(
     (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -104,7 +111,7 @@ export function useEngineStatus(): typeof engineStatus {
     () => entries,
     () => entries,
   )
-  return engineStatus
+  return (choice) => statusIn(snapshot, choice)
 }
 
 let open = 0

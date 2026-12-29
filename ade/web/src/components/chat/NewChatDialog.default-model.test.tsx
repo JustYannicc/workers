@@ -15,7 +15,6 @@ import {
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
-import { saveNewChatNoProject } from '@/lib/storage'
 import { NewChatDialog } from './NewChatDialog'
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), settings: vi.fn() }))
@@ -106,7 +105,7 @@ const click = async (selector: string) => {
   await act(async () => get(selector).click())
   await settle()
 }
-async function show(answer: object | Promise<object>) {
+async function show(answer: object | Promise<object>, noProject = false) {
   mocks.call.mockImplementation(async (fn: string) =>
     fn === 'harness::new-chat-model' ? answer : {},
   )
@@ -115,6 +114,11 @@ async function show(answer: object | Promise<object>) {
       <TooltipProvider>
         <NewChatDialog
           open
+          start={
+            noProject
+              ? { noProject, workingDir: null, text: '', files: [] }
+              : undefined
+          }
           onOpenChange={() => {}}
           modelOptions={OWN}
           catalogLoading={false}
@@ -289,8 +293,7 @@ it('does not run another model fast because the default was', async () => {
 })
 
 it('asks for a chat out of every project, not for the default folder’s', async () => {
-  saveNewChatNoProject(true)
-  await show({ selection: ASTRA, source: 'global' })
+  await show({ selection: ASTRA, source: 'global' }, true)
   expect(mocks.call).toHaveBeenCalledWith('harness::new-chat-model', {
     project_id: 'none',
   })

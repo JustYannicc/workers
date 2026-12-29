@@ -4,6 +4,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
 import { getIiiClient } from '@/lib/iii-client'
+import {
+  liveDraftText,
+  onDraftReplaced as onLiveDraftReplaced,
+} from '@/lib/live-drafts'
 import { reloadReady } from '@/lib/reload-hold'
 import {
   fetchTranscript,
@@ -176,20 +180,20 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it.each(['open', 'closed'])(
-  'drops a draft that another device sent in the break, %s',
-  async (chat) => {
-    await start()
-    await type('water the beds')
-    if (chat === 'closed') await act(async () => close())
-    await goes()
-    sendElsewhere('water the beds')
-    await comes()
-    expect(text()).toBe('')
-    expect(draft).toBe('')
-    expect(refilled).toHaveBeenCalled()
-  },
-)
+it.each([
+  'open',
+  'closed',
+])('drops a draft that another device sent in the break, %s', async (chat) => {
+  await start()
+  await type('water the beds')
+  if (chat === 'closed') await act(async () => close())
+  await goes()
+  sendElsewhere('water the beds')
+  await comes()
+  expect(text()).toBe('')
+  expect(draft).toBe('')
+  expect(refilled).toHaveBeenCalled()
+})
 
 it('drops one that was loaded and never touched', async () => {
   draft = 'water the beds'
@@ -241,9 +245,14 @@ it('drops what was sent, also where the next draft is there already', async () =
   losing = 'nothing'
   sendElsewhere('water the beds')
   draft = 'buy seeds'
+  const replaced = vi.fn()
+  const stop = onLiveDraftReplaced('s_1', replaced)
   await comes()
+  stop()
   expect(text()).toBe('buy seeds')
   expect(draft).toBe('buy seeds')
+  expect(liveDraftText('s_1')).toBe('buy seeds')
+  expect(replaced).toHaveBeenCalledOnce()
 })
 
 it('sees a draft that comes while it reads the messages', async () => {

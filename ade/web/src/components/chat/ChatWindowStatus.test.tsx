@@ -124,15 +124,16 @@ describe("in a chat's own window", () => {
   })
 
   it('leads to the main window when the chat never loads', async () => {
+    const windows = ownWindow()
     const nothing = { conversations: [], conversationRecords: [] }
     // Not in the list: an older one is still being looked up.
     store(nothing)
-    expect(await status()).toBeUndefined()
+    expect(await status(windows)).toBeUndefined()
     store({ ...nothing, conversationLoadErrors: { s_1: 'Unable to load.' } })
-    expect(await status()).toContain('This chat has not loaded.')
+    expect(await status(windows)).toContain('This chat has not loaded.')
     // No sessions on this engine: nobody will ever say the chat is missing.
     store({ ...nothing, sessionsAvailable: false })
-    expect(await status()).toContain('This chat has not loaded.')
+    expect(await status(windows)).toContain('This chat has not loaded.')
     vi.spyOn(window, 'close').mockImplementation(() => {})
     await act(async () => host.querySelector('button')?.click())
     expect(host.textContent).toContain('Use it as the main window')

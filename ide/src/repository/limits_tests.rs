@@ -187,7 +187,7 @@ async fn what_cannot_be_told_is_left_alone() {
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
     // Whoever may do everything can open it all the same.
     if fs::File::options().write(true).open(&lock).is_err() {
-        let next = Clones::new(w.data.clone(), Feed::new(None));
+        let next = Clones::new(w.data.clone(), Feed::new(None), nobody());
         let (left, busy) = next.read_back();
         assert!(left.is_empty() && !busy);
         let note = super::super::note::one(&w.notes, &id).unwrap();
@@ -199,6 +199,24 @@ async fn what_cannot_be_told_is_left_alone() {
     fs::create_dir(&made.place).unwrap();
     made.remove().unwrap();
     assert!(made.place.exists() && elsewhere.join("half.txt").exists());
+}
+
+// Prevents: a link deleted that only has the folder's name.
+#[test]
+fn a_link_in_its_place_stays() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link;
+    let dir = tempfile::tempdir().unwrap();
+    let mut made = Made::planned(&dir.path().join("app"));
+    made.make().unwrap();
+    fs::rename(&made.place, dir.path().join("ours")).unwrap();
+    let theirs = dir.path().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    link(&theirs, &made.place).unwrap();
+    assert!(made.remove().is_err());
+    assert!(made.place.symlink_metadata().is_ok() && theirs.exists());
 }
 
 #[tokio::test]

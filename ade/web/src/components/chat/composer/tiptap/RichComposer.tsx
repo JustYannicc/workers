@@ -34,7 +34,10 @@ import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
 import { AgentOptionsMenu } from '../../agent-options/AgentOptionsMenu'
 import { BankPicker } from '../../BankPicker'
-import { ChatSettingsSheet, type ChatSettingsStart } from '../../ChatSettingsSheet'
+import {
+  ChatSettingsSheet,
+  type ChatSettingsStart,
+} from '../../ChatSettingsSheet'
 import { CompactBeforeSendChip } from '../../CompactBeforeSendChip'
 import { ComposerModelPicker } from '../../ComposerModelPicker'
 import { composerCardClass } from '../../composer-chrome'
@@ -48,21 +51,21 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost, SendWay } from '../host'
-import { useSendLock } from '../send-lock/use-send-lock'
-import { StashBadge, StashList, StashStatus } from '../stash/StashList'
-import { useComposerStash } from '../stash/use-composer-stash'
 import {
   suggestionPlaceholder,
   UseSuggestion,
 } from '../next-prompt/NextPromptHint'
 import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
+import { useSendLock } from '../send-lock/use-send-lock'
+import { StashBadge, StashList, StashStatus } from '../stash/StashList'
+import { useComposerStash } from '../stash/use-composer-stash'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { usePromptWords } from './prompt-words'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
-import { tellAboutChat } from './skill-phrases'
 import { appendReference, insertReference } from './secret-reference'
+import { tellAboutChat } from './skill-phrases'
 import { useDraftState } from './use-draft-state'
 import { useSkillByMeaning } from './use-skill-by-meaning'
 import '../../conversation-design.css'
@@ -138,7 +141,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     append: (text) => appendReference(editorRef.current, text),
     insert: (text) => insertReference(editorRef.current, text),
   })
-  const state = useDraftState(host, editorRef, sendLocked, pastedKeys.holdsSend)
+  const state = useDraftState(
+    host,
+    editorRef,
+    shellRef,
+    sendLocked,
+    pastedKeys.holdsSend,
+  )
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
@@ -204,22 +213,26 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   /** Enter and the button: the person's own hand. */
   const submit = (way?: SendWay) =>
-    state.submit(({ text, attachments }) => {
-      if (answering) return
-      if (text) {
-        send.onSentByHand?.({
-          text,
-          typed: typedRef.current,
-          withFiles: attachments.length > 0,
-        })
-        typedRef.current = false
-      }
-      // The sent bubble forms out of where the words were.
-      const rect = shellRef.current
-        ?.querySelector('.composer-editor > :first-child')
-        ?.getBoundingClientRect()
-      stageComposerHandoff(rect && rect.width > 0 ? rect : null)
-    }, undefined, way)
+    state.submit(
+      ({ text, attachments }) => {
+        if (answering) return
+        if (text) {
+          send.onSentByHand?.({
+            text,
+            typed: typedRef.current,
+            withFiles: attachments.length > 0,
+          })
+          typedRef.current = false
+        }
+        // The sent bubble forms out of where the words were.
+        const rect = shellRef.current
+          ?.querySelector('.composer-editor > :first-child')
+          ?.getBoundingClientRect()
+        stageComposerHandoff(rect && rect.width > 0 ? rect : null)
+      },
+      undefined,
+      way,
+    )
   const background = send.submitInBackground
     ? { newChat: send.newChat === true, submit }
     : undefined
@@ -432,7 +445,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   // Where the row above or an open Context pane has the folder, a desktop
   // doesn't list it again.
-  const listsFolder = folder.shown && (phone || (folder.button === true && !tray))
+  const listsFolder =
+    folder.shown && (phone || (folder.button === true && !tray))
   // The same for the menu, once it was open on the folder: it can be the last
   // entry, and go when the pane opens.
   const hadControls = useRef(false)
@@ -505,9 +519,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         !phone || state.blocked
           ? undefined
           : {
-              label: state.hasContent
-                ? 'Stash the draft'
-                : 'Open the stash',
+              label: state.hasContent ? 'Stash the draft' : 'Open the stash',
               onPress: () => {
                 setSettingsOpen(false)
                 stash.press()
@@ -572,7 +584,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               : 'hidden'
           }
         >
-          <div className={tray ? "flex min-w-0 flex-1 items-center gap-0.5" : "hidden"}>
+          <div
+            className={
+              tray ? 'flex min-w-0 flex-1 items-center gap-0.5' : 'hidden'
+            }
+          >
             {tray && chat.runOn ? (
               <div className="flex min-w-0 items-center [&_button]:min-w-0">
                 {chat.runOn}
@@ -594,7 +610,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               noProject={folder.noProject}
               triggerAppearance="chip"
               popoverAlign="start"
-              className={stash.rows.length > 0 ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'}
+              className={
+                stash.rows.length > 0
+                  ? 'min-w-16'
+                  : 'min-w-0 max-w-[55%] shrink-0'
+              }
             />
             <div data-project-controls="" className="contents">
               {workers.projectControls}
@@ -692,7 +712,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             {oneRow ? (
               // Room for the send lock's shackle: the card cuts off what
               // stands out of it.
-              <span className="flex items-center gap-1 pt-1.5" onPointerDown={keepCaret}>
+              <span
+                className="flex items-center gap-1 pt-1.5"
+                onPointerDown={keepCaret}
+              >
                 {sendButton}
               </span>
             ) : (

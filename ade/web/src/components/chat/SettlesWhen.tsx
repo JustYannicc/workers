@@ -1,7 +1,7 @@
 /**
  * What will settle the open chat by itself: a line above the composer for each
- * observer whose target is `harness::settle`, with how far it is where the
- * harness says so, and a way to take it off.
+ * observer whose target is `harness::settle`, with who set it up and how far it
+ * is where the harness says so, and a way to take it off.
  */
 import { CircleDot } from '@iii-workers/icons'
 import { useId, useState } from 'react'
@@ -41,6 +41,13 @@ export function settlesWhenText(observer: SessionObserverInfo): string {
   return `Settles by itself ${when[0].toLowerCase()}${when.slice(1)}`
 }
 
+/** `client` is whoever called the harness from outside a turn of iii's agent:
+ *  another harness's agent, this chat's own too, or an app. */
+const SET_BY = {
+  agent: 'set by the agent',
+  client: 'set by an agent or an app',
+} as const
+
 function Line({
   observer,
   onRemove,
@@ -54,7 +61,7 @@ function Line({
   /** Whether the keyboard asked; `null`: nobody did. */
   const [asked, setAsked] = useState<boolean | null>(null)
   const text = settlesWhenText(observer)
-  const { progress } = observer
+  const { progress, madeBy } = observer
   return (
     <div
       data-settles-when={observer.id}
@@ -64,6 +71,13 @@ function Line({
       <span id={textId} className="line-clamp-2 min-w-0 wrap-anywhere">
         {text}
       </span>
+      {madeBy ? (
+        /* A narrow pane's line is the rule's; the question names the setter. */
+        <span className="hidden shrink-0 @2xl:inline">
+          <span aria-hidden>· </span>
+          {SET_BY[madeBy]}
+        </span>
+      ) : null}
       {progress ? (
         <span className="shrink-0 tabular-nums">
           <span aria-hidden>· </span>
@@ -90,6 +104,7 @@ function Line({
         description={
           <>
             {text}
+            {madeBy ? `, ${SET_BY[madeBy]}.` : null}
             <br />
             This won’t settle the chat any more.
           </>

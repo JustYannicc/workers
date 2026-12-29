@@ -47,6 +47,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => ({
     conversations: [],
+    hasConversation: () => true,
     connectionState: 'connected',
     harnessStatus: {
       present: true,
@@ -229,7 +230,12 @@ it('shows a sub-agent its own project and never moves it when the folder is gone
 })
 
 it('gives a new chat whose folder is gone the default one', async () => {
-  await open({ ...conversation(), draft: true, started: undefined })
+  await open({
+    ...conversation(),
+    draft: true,
+    started: undefined,
+    workingDirPrefilled: true,
+  })
   await act(async () => {
     await mocks.composerSubmit?.({ text: 'hello', attachments: [] })
   })
@@ -259,7 +265,12 @@ it('starts a new chat in the default folder, also when it has started meanwhile'
         )
       }),
   )
-  await open({ ...conversation(), draft: true, started: undefined })
+  await open({
+    ...conversation(),
+    draft: true,
+    started: undefined,
+    workingDirPrefilled: true,
+  })
   let sent: Promise<void> | undefined
   await act(async () => {
     sent = mocks.composerSubmit?.({ text: 'hello', attachments: [] })
@@ -285,7 +296,12 @@ it('asks for a new chat too when there is no default folder', async () => {
     status: 'recovered',
     path: null,
   })
-  await open({ ...conversation(), draft: true, started: undefined })
+  await open({
+    ...conversation(),
+    draft: true,
+    started: undefined,
+    workingDirPrefilled: true,
+  })
   await act(async () => {
     await mocks.composerSubmit?.({ text: 'hello', attachments: [] })
   })
@@ -301,7 +317,12 @@ it('sends no first message into a folder it knows is gone', async () => {
     new Promise((resolve) => {
       created = resolve
     })
-  await open({ ...conversation(), draft: true, started: undefined })
+  await open({
+    ...conversation(),
+    draft: true,
+    started: undefined,
+    workingDirPrefilled: true,
+  })
   let sent: Promise<void> | undefined
   await act(async () => {
     sent = mocks.composerSubmit?.({ text: 'hello', attachments: [] })
@@ -740,53 +761,47 @@ it.each([
     'its project was to bring is not there',
     { workingDirPrefilled: true, workingDirAwaits: 'web' },
   ],
-])(
-  'does not send a new chat elsewhere when the folder %s',
-  async (_what, extra) => {
-    await open({ ...conversation(), draft: true, started: false, ...extra })
-    await act(async () => {
-      await mocks.composerSubmit?.({ text: 'first', attachments: [] })
-    })
-    expect(mocks.stream).not.toHaveBeenCalled()
-    const notice = onAppendMessage.mock.calls.at(-1)?.[1] as { content: string }
-    expect(notice.content).toContain(WORKTREE)
-    expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'first')
-  },
-)
+])('does not send a new chat elsewhere when the folder %s', async (_what, extra) => {
+  await open({ ...conversation(), draft: true, started: false, ...extra })
+  await act(async () => {
+    await mocks.composerSubmit?.({ text: 'first', attachments: [] })
+  })
+  expect(mocks.stream).not.toHaveBeenCalled()
+  const notice = onAppendMessage.mock.calls.at(-1)?.[1] as { content: string }
+  expect(notice.content).toContain(WORKTREE)
+  expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'first')
+})
 
 it.each([
   ['another folder', '/work/api'],
   ['no folder', undefined],
-])(
-  'sends a new chat to %s picked while the first one is looked at',
-  async (_what, next) => {
-    let gone = (_: object) => {}
-    mocks.validateWorkspaceDir
-      .mockResolvedValue({ ok: true, path: '/work/api' })
-      .mockReturnValueOnce(new Promise((done) => (gone = done)))
-    mocks.activateWorkingDir.mockImplementation(async (path: string) => ({
-      status: 'valid',
-      path,
-    }))
-    const draft = { ...conversation(), draft: true, started: false }
-    await open(draft)
-    let sent: unknown
-    await act(async () => {
-      sent = mocks.composerSubmit?.({ text: 'first', attachments: [] })
-    })
-    await open({ ...draft, workingDir: next })
-    await act(async () => {
-      gone({ ok: false, error: 'not a directory', code: 'S211' })
-      await sent
-    })
-    expect(onAppendMessage).not.toHaveBeenCalledWith(
-      'root',
-      expect.objectContaining({ tone: 'warn' }),
-    )
-    expect(mocks.stream).toHaveBeenCalledTimes(1)
-    expect(mocks.stream.mock.calls[0]?.[2]?.workingDir ?? undefined).toBe(next)
-  },
-)
+])('sends a new chat to %s picked while the first one is looked at', async (_what, next) => {
+  let gone = (_: object) => {}
+  mocks.validateWorkspaceDir
+    .mockResolvedValue({ ok: true, path: '/work/api' })
+    .mockReturnValueOnce(new Promise((done) => (gone = done)))
+  mocks.activateWorkingDir.mockImplementation(async (path: string) => ({
+    status: 'valid',
+    path,
+  }))
+  const draft = { ...conversation(), draft: true, started: false }
+  await open(draft)
+  let sent: unknown
+  await act(async () => {
+    sent = mocks.composerSubmit?.({ text: 'first', attachments: [] })
+  })
+  await open({ ...draft, workingDir: next })
+  await act(async () => {
+    gone({ ok: false, error: 'not a directory', code: 'S211' })
+    await sent
+  })
+  expect(onAppendMessage).not.toHaveBeenCalledWith(
+    'root',
+    expect.objectContaining({ tone: 'warn' }),
+  )
+  expect(mocks.stream).toHaveBeenCalledTimes(1)
+  expect(mocks.stream.mock.calls[0]?.[2]?.workingDir ?? undefined).toBe(next)
+})
 
 it.each([
   ['was only filled in', { workingDirPrefilled: true }],

@@ -24,11 +24,17 @@
 - **`github::pr::review` takes `on` in a comment** in place of `path` and `line`.
   With neither, the comment is refused with `invalid_comment`, and an `on`
   without its `version` with `version_needed`.
+- **Two checks of one name no longer hide each other** in the lists and in what
+  is said of a pull request, when they are of two apps, or of two workflows of one
+  name. Until now only the later one counted, so one that failed could look green.
 
 ### Added
 
 - `was` in `github::pr::edit` and `github::issue::edit`: a new body is refused
   with `changed` when somebody else changed the old one meanwhile.
+- `watch_id` in `github::pr::merge`: your own watch of the pull request ends with
+  the merge and tells no event about it. What it had found and nobody was told is
+  in the answer.
 - Working on a pull request and on comments, reading files and commits, and
   lists for a page: see the README.
 - `job_id` in `github::run::failed-log` and `github::run::rerun`, in place of

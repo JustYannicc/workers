@@ -5,7 +5,7 @@ import {
 } from '@/lib/sessions/entry-mapper'
 import type { TranscriptItem } from '@/lib/sessions/types'
 import type { Attachment, Message } from '@/types/chat'
-import { isAudioAttachment, reachedLabel } from './audio'
+import { audioType, isAudioAttachment, reachedLabel } from './audio'
 import { classifyAttachment, expandAttachments } from './index'
 
 function attachment(name: string, type: string, attachmentId?: string) {
@@ -94,5 +94,41 @@ describe('a recording', () => {
         [undefined, undefined],
       ])
     }
+  })
+})
+
+function recording(name = 'memo.m4a', type = 'audio/x-m4a'): Attachment {
+  const file = new File(['sound'], name, { type })
+  return { id: name, name, size: 5, type, file, attachmentId: `a_${name}` }
+}
+
+describe('isAudioAttachment', () => {
+  it('goes by the type, and by the name only without one', () => {
+    expect(isAudioAttachment(recording())).toBe(true)
+    expect(isAudioAttachment({ name: 'note.OGG', type: '' })).toBe(true)
+    expect(isAudioAttachment({ name: 'note.ogg', type: 'video/ogg' })).toBe(
+      true,
+    )
+    expect(isAudioAttachment({ name: 'song.mp3', type: 'text/plain' })).toBe(
+      false,
+    )
+    expect(isAudioAttachment({ name: 'film.webm', type: 'video/webm' })).toBe(
+      false,
+    )
+    expect(classifyAttachment(recording())).toBe('audio')
+    expect(classifyAttachment(recording('levels.csv', 'text/csv'))).toBe(
+      'document',
+    )
+  })
+})
+
+describe('audioType', () => {
+  it('gives a recording without a type the one of its name', () => {
+    expect(audioType({ name: 'memo.M4A', type: '' })).toBe('audio/mp4')
+    expect(audioType({ name: 'note.ogg', type: 'video/ogg' })).toBe('audio/ogg')
+    expect(audioType({ name: 'memo.m4a', type: 'audio/x-m4a' })).toBe(
+      'audio/x-m4a',
+    )
+    expect(audioType({ name: 'notes', type: '' })).toBe('')
   })
 })

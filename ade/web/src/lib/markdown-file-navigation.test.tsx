@@ -150,6 +150,7 @@ function expectFile(path: string, line?: number, endLine?: number) {
       pageId: 'ide',
       context: { type: 'file', path, ...(line ? { line, endLine } : {}) },
     }),
+    {},
   )
 }
 
@@ -220,6 +221,17 @@ describe('chat file navigation', () => {
     expectFile('/repo/README.md', 12, 40)
     expect(container.querySelector('a')).toBeNull()
     expect(container.textContent).toContain('unsafe')
+  })
+
+  it('opens a file named in a link whose address is not supported', async () => {
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'[`src/a.ts`](vscode://file/repo/src/a.ts)'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    expect(container.querySelector('a')).toBeNull()
+    await click()
+    expectFile('/repo/src/a.ts')
   })
 
   it('keeps the directory of each chat and follows directory changes', async () => {
@@ -297,6 +309,7 @@ describe('chat file navigation', () => {
         pageId: 'ide',
         context: { type: 'folder', path },
       }),
+      {},
     )
     expect(container.querySelector('[role="alert"]')).toBeNull()
   })
@@ -340,25 +353,25 @@ describe('chat file navigation', () => {
     expect(opened).not.toHaveBeenCalled()
   })
 
-  it.each([false, true])(
-    'does not invent a workspace when unavailable (enabled=%s)',
-    async (enabled) => {
-      await render(
-        <ChatFileNavigation
-          workingDir={enabled ? null : '/repo'}
-          enabled={enabled}
-        >
-          <Markdown>{'[file](src/a.ts) #file(src/a.ts)'}</Markdown>
-        </ChatFileNavigation>,
-      )
-      expect(container.querySelector('a')).toBeNull()
-      await click()
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-        enabled ? 'original folder' : 'disabled',
-      )
-      expect(opened).not.toHaveBeenCalled()
-    },
-  )
+  it.each([
+    false,
+    true,
+  ])('does not invent a workspace when unavailable (enabled=%s)', async (enabled) => {
+    await render(
+      <ChatFileNavigation
+        workingDir={enabled ? null : '/repo'}
+        enabled={enabled}
+      >
+        <Markdown>{'[file](src/a.ts) #file(src/a.ts)'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    expect(container.querySelector('a')).toBeNull()
+    await click()
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      enabled ? 'original folder' : 'disabled',
+    )
+    expect(opened).not.toHaveBeenCalled()
+  })
 
   it('leaves shared Markdown previews outside a chat unchanged', async () => {
     await render(<Markdown>{'[file](src/a.ts) #file(src/a.ts)'}</Markdown>)
@@ -504,24 +517,24 @@ describe('chat file navigation', () => {
       }
     })
 
-    it.each(['mine', undefined])(
-      'tells projects apart by namespace where no file is known (own: %s)',
-      async (own) => {
-        mocks.namespace = own
-        mocks.call.mockResolvedValue({
-          projects: [
-            {
-              file: '/p.yaml',
-              namespace: 'other',
-              containers: [{ container: 'ide', state: 'stopped' }],
-            },
-          ],
-        })
-        await render(link)
-        await click()
-        expect(dialog()?.textContent).toContain('Add the IDE to open files?')
-      },
-    )
+    it.each([
+      'mine',
+      undefined,
+    ])('tells projects apart by namespace where no file is known (own: %s)', async (own) => {
+      mocks.namespace = own
+      mocks.call.mockResolvedValue({
+        projects: [
+          {
+            file: '/p.yaml',
+            namespace: 'other',
+            containers: [{ container: 'ide', state: 'stopped' }],
+          },
+        ],
+      })
+      await render(link)
+      await click()
+      expect(dialog()?.textContent).toContain('Add the IDE to open files?')
+    })
 
     it('says what it does while it looks', async () => {
       mocks.call.mockReturnValue(new Promise(() => {}))
@@ -736,39 +749,39 @@ describe('chat file navigation', () => {
     expect(document.querySelector('[role="alertdialog"]')).toBeNull()
   })
 
-  it.each([false, true])(
-    'keeps confirmation for compacted history (complete=%s)',
-    async (historyComplete) => {
-      const messages: Message[] = [
-        {
-          id: 'compact',
-          role: 'system',
-          kind: 'compaction',
-          content: 'summary',
-          createdAt: 0,
-        },
-        {
-          id: 'unknown',
-          role: 'assistant',
-          createdAt: 1,
-          content: '[file](a.ts)',
-        },
-      ]
-      await render(
-        <ChatFileNavigation
-          workingDir="/repo"
-          enabled
-          messages={messages}
-          historyComplete={historyComplete}
-        >
-          <MessageList messages={messages} />
-        </ChatFileNavigation>,
-      )
-      await click('button[title^="open a.ts"]')
-      expect(opened).not.toHaveBeenCalled()
-      expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
-    },
-  )
+  it.each([
+    false,
+    true,
+  ])('keeps confirmation for compacted history (complete=%s)', async (historyComplete) => {
+    const messages: Message[] = [
+      {
+        id: 'compact',
+        role: 'system',
+        kind: 'compaction',
+        content: 'summary',
+        createdAt: 0,
+      },
+      {
+        id: 'unknown',
+        role: 'assistant',
+        createdAt: 1,
+        content: '[file](a.ts)',
+      },
+    ]
+    await render(
+      <ChatFileNavigation
+        workingDir="/repo"
+        enabled
+        messages={messages}
+        historyComplete={historyComplete}
+      >
+        <MessageList messages={messages} />
+      </ChatFileNavigation>,
+    )
+    await click('button[title^="open a.ts"]')
+    expect(opened).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+  })
 
   it('asks before resolving legacy messages and allows cancelling', async () => {
     const messages: Message[] = [
@@ -861,10 +874,12 @@ describe('chat file navigation', () => {
       expect.objectContaining({
         context: context('/repo/~/.claude/CLAUDE.md'),
       }),
+      {},
     )
     openChatFile({ path: '~/.claude/CLAUDE.md' }, null)
     expect(opened).toHaveBeenLastCalledWith(
       expect.objectContaining({ context: context('~/.claude/CLAUDE.md') }),
+      {},
     )
   })
 
@@ -877,7 +892,6 @@ describe('chat file navigation', () => {
     await click()
     expectFile('/repo/~/a.md')
   })
-
 
   it('opens a whole path with a line from running text', async () => {
     const file = '/home/ada/work/greet.txt'
@@ -927,7 +941,12 @@ describe('chat file navigation', () => {
           <Markdown streaming={streaming}>{text}</Markdown>
         </ChatFileNavigation>,
       )
-      return Array.from(container.querySelectorAll('button'), (b) => b.title)
+      return Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'button:not([aria-label="Copy table"])',
+        ),
+        (b) => b.title,
+      )
     }
     for (const text of [
       'src/__tests__/unit/a.test.ts:12',
@@ -1075,29 +1094,26 @@ describe('chat file navigation', () => {
       ['in the message box', '<p contenteditable tabindex="0"></p>', false],
       ['in the IDE', '<div role="textbox" tabindex="0"></div>', false],
       ['in a page of its own', '<iframe tabindex="0"></iframe>', false],
-    ])(
-      'opens no menu under the hands of somebody %s',
-      async (_, html, back) => {
-        document.body.insertAdjacentHTML('beforeend', html)
-        const box = document.body.lastElementChild as HTMLElement
-        const link = () => container.querySelector('button')
-        findChatFile.mockImplementationOnce(async () => {
-          box.focus()
-          if (back) link()?.focus()
-          throw new SeveralFilesError(files, '/repo', false, 'x.ts')
-        })
-        await render(
-          <ChatFileNavigation workingDir="/repo" enabled>
-            <Markdown>{'See [the x](x.ts)'}</Markdown>
-          </ChatFileNavigation>,
-        )
-        link()?.focus()
-        await click()
-        expect(document.activeElement).toBe(back ? link() : box)
-        expect(rows()).toHaveLength(0)
-        box.remove()
-      },
-    )
+    ])('opens no menu under the hands of somebody %s', async (_, html, back) => {
+      document.body.insertAdjacentHTML('beforeend', html)
+      const box = document.body.lastElementChild as HTMLElement
+      const link = () => container.querySelector('button')
+      findChatFile.mockImplementationOnce(async () => {
+        box.focus()
+        if (back) link()?.focus()
+        throw new SeveralFilesError(files, '/repo', false, 'x.ts')
+      })
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      link()?.focus()
+      await click()
+      expect(document.activeElement).toBe(back ? link() : box)
+      expect(rows()).toHaveLength(0)
+      box.remove()
+    })
 
     it('shows the menu when the last one gives the focus back to its own link', async () => {
       const last = document.body.appendChild(document.createElement('button'))

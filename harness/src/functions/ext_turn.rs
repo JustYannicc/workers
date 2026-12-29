@@ -120,6 +120,11 @@ pub struct TurnOpts {
     /// The session's working folder (`options.metadata.fs_scope.root`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// `cwd` is the conversation's own folder: its agent goes on there, also
+    /// when it started in another one. Not said of a default, nor of a sub-agent's
+    /// folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_folder: bool,
     /// The iii session an agent started this conversation from
     /// (`harness::spawn { harness }`, chat-harnesses H32): the turn's end
     /// reports to it, and the worker runs the turn as a delegated one, never
@@ -290,6 +295,9 @@ pub struct ExtTurnRecord {
     pub model_options: Option<Vec<ModelOptionPick>>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// [`TurnOpts::follow_folder`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_folder: bool,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -462,6 +470,7 @@ impl ExtTurnRecord {
             reasoning_effort: self.reasoning_effort.clone(),
             model_options: self.model_options.clone(),
             cwd: self.cwd.clone(),
+            follow_folder: self.follow_folder,
             parent_session_id: self.parent_session_id.clone(),
             // Said of this turn's message, not of the next one's.
             drop_if_refused: false,
@@ -982,6 +991,11 @@ pub async fn send(
                 .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY)),
         )
     };
+    // Before a session is made, or anything is written in one.
+    let mut last = match req.session_id.as_deref() {
+        Some(id) => get_record(deps, id).await?,
+        None => None,
+    };
     let mut init = req.session.unwrap_or_default();
     let init_root = root(
         init.metadata
@@ -990,9 +1004,17 @@ pub async fn send(
     );
     // Membership on send (D8) takes the default folder only for a session
     // this send creates, as an iii send does.
-    let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
-    // The folder it was told to run in. Without one it can get its own below.
-    let named_root = sent_root.or(init_root).or_else(stored_root);
+    // A conversation that is there goes to another folder only with the person's
+    // own message: its agent would go on there with all that folder sets up.
+    let named = sent_root
+        .or(init_root)
+        .filter(|_| person || stored.is_none());
+    let own = named.or_else(stored_root);
+    let last_turns = last.as_ref().filter(|_| own.is_none());
+    let follow_folder =
+        own.is_some() || last_turns.is_some_and(|last| last.cwd.is_some() && last.follow_folder);
+    let named_root = own.or_else(|| last_turns.and_then(|last| last.cwd.clone()));
+    let folder_known = follow_folder;
     let picked = super::model_options::for_a_worker(&options, req.provider.as_deref());
     let chat = match &stored {
         Some(stored) => Some(&stored.metadata),
@@ -1020,6 +1042,7 @@ pub async fn send(
         model_options: picked.model_options,
         // Below, once nothing refuses the message any more.
         cwd: None,
+        follow_folder,
         parent_session_id: None,
         drop_if_refused: options.drop_if_refused,
         summary: side_chat.is_some() && crate::side_chat::is_summary(options.metadata.as_ref()),
@@ -1028,11 +1051,6 @@ pub async fn send(
         person,
         carry_on: options.carry_on.unwrap_or_default(),
         already_runs: from_own_worker(&target),
-    };
-    // Before a session is made, or anything is written in one.
-    let mut last = match req.session_id.as_deref() {
-        Some(id) => get_record(deps, id).await?,
-        None => None,
     };
     if !opts.already_runs {
         let kept = last.as_ref().and_then(|last| last.limits.as_ref());
@@ -1049,8 +1067,9 @@ pub async fn send(
     };
     // With no folder anywhere, the default an iii chat gets, so a new ADE
     // chat without a folder works on any harness.
-    let mut cwd = named_root
-        .or_else(|| own_folder.clone())
+    let mut cwd = own_folder
+        .clone()
+        .or(named_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
     let own_scope = cwd
         .as_deref()
@@ -1153,6 +1172,7 @@ pub async fn send(
         .as_deref()
         .filter(|root| Some(*root) != runs_in.as_deref())
         .map(|root| deps.arriving_folders.enter(root));
+    opts.follow_folder = follow_folder || own_folder.is_some();
     opts.cwd = cwd.clone();
     // Membership on send (D8), as for an iii turn: a conversation without
     // `project_id` whose working folder belongs to a project joins it before
@@ -2347,6 +2367,7 @@ async fn launch(
         reasoning_effort: opts.reasoning_effort.clone(),
         model_options: opts.model_options.clone(),
         cwd: opts.cwd.clone(),
+        follow_folder: opts.follow_folder,
         reason: None,
         result_error: None,
         accounts: target.accounts,

@@ -16,7 +16,9 @@ race. Never interval-poll PRs: the worker looks at GitHub itself, but only while
 somebody observes the watch.
 
 Inspect `status` and `health.last_error`: `preparing` is not active ingress;
-`cleanup_pending` is not successful cleanup. `unwatch` and manual `recover`
+`cleanup_pending` is not successful cleanup. "No look at GitHub until …" there
+means that the worker's own looks wait for the login's next hour: the watch goes
+on, and what happens meanwhile is told then. Do not poll in its place. `unwatch` and manual `recover`
 are mutations requiring approval. Internal `github::webhooks::*` functions
 must not be called by an agent. Observer targets must dedupe `event_id`; the
 observer's metadata reaches its target, and a target's error keeps the
@@ -220,11 +222,17 @@ needs an agent action, as one `kind: "digest"` payload per watch:
 - A conflict and a needed rebase, once per commit.
 - `merged` / closed lifecycle, delivered immediately with anything pending.
 
+When you merge it yourself, give `github::pr::merge` your `watch_id`: the watch ends
+with the merge, nobody who observes that `watch_id` gets an event about it, and
+`watch.untold` in the answer has what you were not told yet. Without `watch` in the
+answer the watch goes on and tells the merge: observe again.
+
 Observe again, with the same `watch_id`, at the end of each turn.
 
 Never delivered: CI success (unless your `notifications` ask for it with
-`notify_all_passed`, which without webhooks also tells `ci:not_reported`: checks that
-never came, named in `detail.body`) or progress, cancelled/skipped/neutral runs, pushes,
+`notify_all_passed`, which without webhooks also tells `ci:required_passed`: only
+optional checks have not passed, and `ci:not_reported`: checks that never came; both
+name them in `detail.body`) or progress, cancelled/skipped/neutral runs, pushes,
 labels, assignments. The agent checks current CI with `github::pr::checks` when it
 acts. Every item carries `event_id`; fetch the full event with
 `github::pr::event-detail`.
@@ -232,6 +240,10 @@ acts. Every item carries `event_id`; fetch the full event with
 Timing: a digest is sent after `quiet_ms` (15s) without new items, and never
 later than `max_wait_ms` (2min) after its first item. `max_items` (30) bounds the
 payload; extra items are counted in `omitted_items`, failed checks before the rest.
+A comment that a bot edits again and again comes once, with its last text, when it
+stands still; the result of a known review bot comes at once. With more than five
+pull requests watched and no webhooks, a changed comment can be seen up to 15
+minutes late, and later still while few of the login's points are left.
 
 ## Watch lifetime follows its listeners
 

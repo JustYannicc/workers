@@ -95,10 +95,8 @@ describe('the direction of a message', () => {
     const host = draw(
       '| שם | תיאור |\n| - | - |\n| אחד | הסבר קצר |\n| שניים | Runs again. |',
     )
-    expect(host.querySelector('table')?.closest('[dir]')).toBe(
-      host.firstElementChild?.firstElementChild,
-    )
-    expect(host.querySelector('table')?.closest('[dir=rtl]')).not.toBeNull()
+    expect(dirOf(host, 'table')).toBe('rtl')
+    expect(dirOf(host, '[data-slot="table-container"]')).toBe('rtl')
     const cells = [...host.querySelectorAll('td')]
     expect(cells.map((cell) => cell.getAttribute('dir'))).toEqual([
       null,

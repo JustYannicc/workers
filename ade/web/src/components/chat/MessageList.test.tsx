@@ -393,7 +393,11 @@ describe('MessageList paged history', () => {
     ]
     const shown = (phase: 'idle' | 'calling') =>
       renderToStaticMarkup(
-        <MessageList messages={messages} turnVisualPhase={phase} />,
+        <MessageList
+          messages={messages}
+          turnVisualPhase={phase}
+          foldTurns={false}
+        />,
       ).match(/data-turn-worked="">[^<]*/g)
     expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
     expect(shown('calling')).toBeNull()

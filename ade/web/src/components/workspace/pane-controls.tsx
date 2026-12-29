@@ -32,7 +32,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { Pressable } from '@/components/ui/Pressable'
-import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
+import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -81,7 +81,7 @@ export function ExpandedPaneBar({
   count: number
   onShowAll: () => void
 }) {
-  const key = bindingsFor('panel.full')[0]
+  const key = useBindingsFor('panel.full')[0]
   return (
     <div className="flex h-7 shrink-0 items-center gap-2 px-3 text-xs text-ink-faint">
       <span>1 of {count} panels</span>
@@ -450,7 +450,8 @@ export function SplitPreview({
 }: SplitPreviewProps) {
   const splitLabel = `Split ${side}`
   const action = side === 'left' ? 'panel.splitLeft' : 'panel.split'
-  const binding = bindingsFor(action)[0]
+  const binding = useBindingsFor(action)[0]
+  const title = useHoverTitle(splitLabel, action)
   const existing = Math.min(Math.max(Math.trunc(columns), 1), SCHEMATIC_MAX)
   const newColumn = side === 'left' ? 0 : existing
   const reduced = useReducedMotion() ?? false
@@ -463,7 +464,7 @@ export function SplitPreview({
       type="button"
       disabled={disabled}
       aria-label={splitLabel}
-      title={hoverTitle(splitLabel, action)}
+      title={title}
       onClick={onAdd}
       onKeyDown={onKeyDown}
       onBlur={onBlur}

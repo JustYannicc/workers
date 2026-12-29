@@ -68,12 +68,12 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
-import { setKeepsHistory, useKeepsHistory } from '@/hooks/use-keeps-history'
 import {
   type HeldBack,
   useGoingMessage,
   useHeldMessage,
 } from '@/hooks/use-held-message'
+import { setKeepsHistory, useKeepsHistory } from '@/hooks/use-keeps-history'
 import { useLimitWaitEntry } from '@/hooks/use-limit-wait-entry'
 import { useLimitWait } from '@/hooks/use-limit-waits'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
@@ -144,7 +144,12 @@ import {
   mergeFiredObservers,
   type SessionObserverInfo,
 } from '@/lib/backend/observers'
-import { assignProject, NO_PROJECT, projectOf, tildePath } from '@/lib/backend/projects'
+import {
+  assignProject,
+  NO_PROJECT,
+  projectOf,
+  tildePath,
+} from '@/lib/backend/projects'
 import {
   type SessionObserverLoader,
   startSessionObserverLoader,
@@ -154,13 +159,13 @@ import type {
   CompactResult,
   ContextUsageReport,
 } from '@/lib/backend/types'
-import { useChangesAfterTurn } from '@/lib/changes-after-turn'
-import { carryChat } from '@/lib/carry-draft'
-import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import {
   dismissBackgroundNotice,
   noticeBackgroundStart,
 } from '@/lib/background-notices'
+import { carryChat } from '@/lib/carry-draft'
+import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import { useChangesAfterTurn } from '@/lib/changes-after-turn'
 import {
   isWaitingOnAnswer,
   isWaitingOnObserver,
@@ -178,6 +183,7 @@ import {
   SideChatQuotesContext,
   SideChatRepliesContext,
   selectionQuote,
+  sideChatConsults,
   sideChatMessages,
   sideChatOf,
   sideChatQuote,
@@ -189,28 +195,25 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { chooseSetup } from '@/lib/chat-folder-setup'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import {
+  chatLink,
+  LinkedChatContext,
+  leaveMessageAddress,
+} from '@/lib/chat-link'
 import { chatBeside, chatOrder } from '@/lib/chat-order'
 import {
-  hasFindRequest,
-  onFindRequest,
-  takeFindRequest,
-} from '@/lib/chat-requests'
-import {
+  asItsChat,
   claudeCodePermissions,
   NO_APPROVAL_WORKER,
   projectDecides,
   settingSkips,
 } from '@/lib/chat-permissions'
 import {
-  chatLink,
-  LinkedChatContext,
-  leaveMessageAddress,
-} from '@/lib/chat-link'
+  hasFindRequest,
+  onFindRequest,
+  takeFindRequest,
+} from '@/lib/chat-requests'
 import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
-import {
-  ComposerMayFocus,
-  useChatWindowEntry,
-} from '@/lib/chat-windows-context'
 import {
   beginChatStart,
   type ChatStart,
@@ -219,6 +222,10 @@ import {
   startNewChat,
   stopChatStart,
 } from '@/lib/chat-start'
+import {
+  ComposerMayFocus,
+  useChatWindowEntry,
+} from '@/lib/chat-windows-context'
 import { useChatOnScreen } from '@/lib/chats-on-screen'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -228,12 +235,12 @@ import {
   draftSendIsMessage,
   requestComposerFocus,
 } from '@/lib/composer-insert'
-import { useHiddenSections } from '@/lib/context-groups'
 import {
   hasOpenComposer,
   onComposerRefill,
   refillComposers,
 } from '@/lib/composer-refill'
+import { useHiddenSections } from '@/lib/context-groups'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -307,7 +314,6 @@ import {
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
 import { tellListFailure } from '@/lib/list-failure'
-import { onDraftReplaced as onLiveDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { createModelTroubles } from '@/lib/model-trouble'
@@ -320,10 +326,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
-import { canAskForSecrets } from '@/lib/pasted-keys/card'
 import { useOpenChat } from '@/lib/open-chats'
-import { promptWordsOf } from '@/lib/prompt-words'
-import { projectOfChat } from '@/lib/project-clones'
 import {
   forgetEdit,
   type Kept,
@@ -331,28 +334,31 @@ import {
   keepMessage,
   nothingKept,
 } from '@/lib/outbox'
+import { canAskForSecrets } from '@/lib/pasted-keys/card'
+import { projectOfChat } from '@/lib/project-clones'
+import { promptWordsOf } from '@/lib/prompt-words'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
-import { holdReload } from '@/lib/reload-hold'
-import { appendTask } from '@/lib/pull-request-task'
 import { createPullRequestSearch } from '@/lib/pull-request-search'
+import { appendTask } from '@/lib/pull-request-task'
+import { holdReload } from '@/lib/reload-hold'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { useSendKey } from '@/lib/send-key'
 import { newAutoFixMessageId, newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
-import { CLAUDE_CODE_HARNESS_ID } from '@/lib/skip-permissions'
-import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
-import { hideAddedSharedIn } from '@/lib/shared-in'
 import {
   callKey,
   placeOfWaitingCall,
   rowsNoLongerHeld,
 } from '@/lib/sessions/held-calls'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import {
   askSeveral,
   setSeveralModels,
   useSeveralModels,
   withOwn,
 } from '@/lib/several-models'
+import { hideAddedSharedIn } from '@/lib/shared-in'
+import { CLAUDE_CODE_HARNESS_ID } from '@/lib/skip-permissions'
 import {
   CLEAR_COMMAND,
   COMPACT_COMMAND,
@@ -369,7 +375,8 @@ import {
   startInBackground,
 } from '@/lib/start-in-background'
 import { startedByChat, startedByLine } from '@/lib/started-by'
-import { loadLastModel,
+import {
+  loadLastModel,
   loadNewChatNoProject,
   saveNewChatNoProject,
 } from '@/lib/storage'
@@ -394,7 +401,6 @@ import {
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
 import { isNameOnly, withBytes } from '@/lib/unsent-files'
-import { leadingCommand } from '@/lib/worker-commands'
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -402,6 +408,7 @@ import {
   keptOverReload,
   takeWaitingText,
 } from '@/lib/waiting-text'
+import { leadingCommand } from '@/lib/worker-commands'
 import {
   activateWorkingDir,
   errMsg,
@@ -490,8 +497,8 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
-import { ChatPageButtons } from './ChatPageButtons'
 import type { ChatFolderChoice } from './ChatContextPanel'
+import { ChatPageButtons } from './ChatPageButtons'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -513,21 +520,23 @@ import type {
 import { sentPrompts } from './composer/tiptap/prompt-history'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
-import { ForkedFrom } from './fork/ForkRows'
-import { ForkContext } from './fork/fork-links'
-import { takeLeftFork } from './fork/fork-runs'
-import { useForkChat } from './fork/use-fork-chat'
+import { FolderSetupCard } from './FolderSetupCard'
+import { FollowLinkedChecks } from './FollowLinkedChecks'
+import { FreshSessionBanner } from './FreshSession'
 import { ChatFindBar } from './find/ChatFindBar'
 import { entriesInView } from './find/spots'
 import { useChatFind } from './find/use-chat-find'
 import type { ReturnFromFind } from './find/use-find-marks'
 import type { FolderRequest } from './folder-request'
-import { FollowLinkedChecks } from './FollowLinkedChecks'
-import { FolderSetupCard } from './FolderSetupCard'
-import { GoBackContext, useGoBack } from './go-back'
-import { FreshSessionBanner } from './FreshSession'
+import { ForkedFrom } from './fork/ForkRows'
+import { ForkContext } from './fork/fork-links'
+import { takeLeftFork } from './fork/fork-runs'
+import { useForkChat } from './fork/use-fork-chat'
 import { GoalLine } from './GoalLine'
+import { GoBackContext, useGoBack } from './go-back'
 import { HarnessMark } from './HarnessMark'
+import { ComposerHarnessNotice, isFirstMessageTo } from './HarnessNotice'
+import { ChatHeader } from './header/ChatHeader'
 import {
   canGoNow,
   editableRows,
@@ -535,8 +544,6 @@ import {
   queuedStripRows,
   sentNowNotice,
 } from './held-queue'
-import { ChatHeader } from './header/ChatHeader'
-import { ComposerHarnessNotice, isFirstMessageTo } from './HarnessNotice'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { bound, knownEqual } from './kept-row'
 import {
@@ -546,12 +553,12 @@ import {
   editWentToDraft,
 } from './kept-sends'
 import { LimitCard } from './LimitCard'
-import { LinkedItemsContext } from './linked-item-look'
+import { LimitContexts } from './LimitContexts'
 import {
   subagentTick,
   useRelatedChatCount,
 } from './lineage/use-related-chat-count'
-import { LimitContexts } from './LimitContexts'
+import { LinkedItemsContext } from './linked-item-look'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { MissingFolderNotice } from './MissingFolderNotice'
 import { optionDescriptorsOf } from './model-picker/lib/iii-models'
@@ -560,9 +567,9 @@ import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
-import { OpenInEditorControl, useOpenInEditorCommand } from './OpenInEditor'
-import { OpenFolderPicker } from './OpenFolderPicker'
 import { NewChatRows } from './NewChatRows'
+import { OpenFolderPicker } from './OpenFolderPicker'
+import { OpenInEditorControl, useOpenInEditorCommand } from './OpenInEditor'
 import { beginSend, openSends } from './open-sends'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
@@ -574,11 +581,11 @@ import { isPersonQueuedRow } from './queued-strip'
 import { ReadOnlyNote } from './ReadOnlyNote'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
-import { SettlesWhen } from './SettlesWhen'
 import type { SavedEnd } from './SavedChat'
+import { SettlesWhen } from './SettlesWhen'
 import { SharedInStrip } from './SharedInStrip'
-import { effectiveSpeed, speedOptionsFor } from './speed'
 import { withSentInPlace } from './sent-messages'
+import { effectiveSpeed, speedOptionsFor } from './speed'
 import { SteerMarksContext, useOncePerRun, useSteerMarks } from './steer-mark'
 import {
   beginStop,
@@ -606,26 +613,26 @@ import {
 } from './system-prompt-selection'
 import type { StepToTurn } from './TranscriptMinimap'
 import { deriveTurnVisualState } from './turn-visual-state'
-import { useAnnounceReply } from './use-announce-reply'
 import { UsageLimitsPanel } from './UsageLimitsPanel'
+import { useAnnounceReply } from './use-announce-reply'
 import { useArrivedModel } from './use-arrived-chat'
 import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
 import { useChatCommands } from './use-chat-commands'
-import { useDropJump } from './use-drop-jump'
 import { useDraftOnReturn } from './use-draft-on-return'
+import { useDropJump } from './use-drop-jump'
 import { type HarnessPick, useHarnessSwitch } from './use-harness-switch'
 import { useHeldCalls, withHeldCalls } from './use-held-calls'
-import { useLoadReadingPlace } from './use-load-reading-place'
-import type { StepToMessage } from './use-message-steps'
 import { useHeldQueue } from './use-held-queue'
 import {
   missingFromDraft,
   useKeptEdit,
   useKeptMessages,
 } from './use-kept-messages'
+import { useLoadReadingPlace } from './use-load-reading-place'
+import type { StepToMessage } from './use-message-steps'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -855,6 +862,8 @@ const NO_SEAT = () => {}
  * it waits, also when the person left the chat and came back meanwhile.
  */
 const stops = new Map<string, number>()
+/** Presses on a chat's goal in any of its views: the last one counts. */
+const goalPresses = new Map<string, number>()
 
 /**
  * Queued messages the person is removing, by entry id, until the harness has
@@ -1875,7 +1884,49 @@ export function ChatView({
     ],
   )
   const waitRecord = useLimitWait(conversation.id, realBackend)
-  const limitWait = useLimitWaitEntry(waitRecord)
+  // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
+  // standalone approval-gate worker. The gate owns `approval::*`; without it,
+  // enabling approval would call functions nobody hosts, so we treat approval
+  // as off and let calls run ungated.
+  const approvalEnabled =
+    backend.id === 'real' &&
+    (conversationsCtx
+      ? isHarnessAvailable(conversationsCtx.harnessStatus) &&
+        conversationsCtx.approvalGateAvailable
+      : false)
+  const approvalSettings = useApprovalSettings(conversation.id, approvalEnabled)
+  const { settled: modeSettled } = approvalSettings
+  /* What goes on without a send of its own waits for this chat's permission mode as a
+     send does: one just picked can still be on its way to the gate. */
+  const modeIsSet = useCallback(async () => {
+    try {
+      await modeSettled()
+    } catch (error) {
+      throw new Error(
+        `this chat's permission mode could not be read or set — ${errText(error)}`,
+      )
+    }
+  }, [modeSettled])
+  const { resumeQueued, resumeTurn } = backend
+  const resumeQueuedOnceSet = useMemo(
+    () =>
+      resumeQueued &&
+      (async (id: string) => {
+        await modeIsSet()
+        return resumeQueued(id)
+      }),
+    [resumeQueued, modeIsSet],
+  )
+  const resumeTurnOnceSet = useMemo<typeof resumeTurn>(
+    () =>
+      resumeTurn &&
+      (async (id, options) => {
+        await modeIsSet()
+        await resumeTurn(id, options)
+      }),
+    [resumeTurn, modeIsSet],
+  )
+  const limitWait = useLimitWaitEntry(waitRecord, modeIsSet)
   const [steered, onSteered, onSteeredLost] = useSteerMarks(conversation.id)
   const steerMarks = useOncePerRun(conversation.messages, steered)
 
@@ -2028,12 +2079,7 @@ export function ChatView({
       setComposerGeneration((generation) => generation + 1)
     }
     const off = [
-      onComposerRefill(
-        conversation.id,
-        refill,
-        () => composerWordsRef.current,
-      ),
-      onLiveDraftReplaced(conversation.id, refill),
+      onComposerRefill(conversation.id, refill, () => composerWordsRef.current),
       onDraftReplaced(conversation.id, refill),
     ]
     return () => {
@@ -2133,7 +2179,7 @@ export function ChatView({
     holding: stopGoingOut && stopHolds,
     pending: pendingQueueIds,
     readable: !!backend.listQueued && !conversation.draft && !readOnly,
-    resumeQueued: backend.resumeQueued,
+    resumeQueued: resumeQueuedOnceSet,
     removeQueued: backend.removeQueued,
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
@@ -2169,7 +2215,7 @@ export function ChatView({
     revision: conversation.updatedAt,
     resumeState: backend.resumeState,
     onResumeChanged: backend.onResumeChanged,
-    resumeTurn: backend.resumeTurn,
+    resumeTurn: resumeTurnOnceSet,
     picked: useMemo(
       () =>
         // A side chat is locked to its conversation's model.
@@ -2714,7 +2760,17 @@ export function ChatView({
       const conversationId = conversation.id
       setSendingNow((current) => new Set(current).add(id))
       let refused: string | null = null
-      const sent = await sendQueued(conversationId, id).catch((error) => {
+      const stopsBefore = stops.get(conversationId) ?? 0
+      const goes = async () => {
+        await modeIsSet().catch((error) => {
+          refused = errText(error)
+          throw error
+        })
+        // A Stop meanwhile is about this one too: it waits on in the queue.
+        if ((stops.get(conversationId) ?? 0) !== stopsBefore) return 'held'
+        return sendQueued(conversationId, id)
+      }
+      const sent = await goes().catch((error) => {
         // A chat whose limits the agent can't be held to: the harness says why.
         if (errorCode(error) === 'limits_not_held') refused = errText(error)
         return null
@@ -2737,7 +2793,7 @@ export function ChatView({
         onAppendMessage(conversationId, makeSystemNotice(notice, 'warn'))
       }
     },
-    [backend.sendQueued, conversation.id, onAppendMessage],
+    [backend.sendQueued, conversation.id, modeIsSet, onAppendMessage],
   )
   // The strip's Edit asks the composer to load one message (see Composer).
   const [editQueuedRequest, setEditQueuedRequest] = useState<
@@ -3086,7 +3142,22 @@ export function ChatView({
   )
   const changeThisGoal = useCallback(
     async (word: GoalWord) => {
+      const id = conversation.id
+      const press = (goalPresses.get(id) ?? 0) + 1
+      goalPresses.set(id, press)
+      const stopsBefore = stops.get(id) ?? 0
       try {
+        // The only word that sets the agent to work.
+        if (word === 'resume') {
+          await modeIsSet()
+          // The harness dates it when it arrives: after a Stop, a Pause or a Clear that
+          // came meanwhile it would set the goal going again.
+          if (
+            goalPresses.get(id) !== press ||
+            (stops.get(id) ?? 0) !== stopsBefore
+          )
+            return
+        }
         const now = await changeGoal(conversation.id, word)
         // The harness tells the chat of a change, and nothing when it is none.
         if (!now || now.status !== goal?.status) return
@@ -3096,7 +3167,7 @@ export function ChatView({
         onAppendMessage(conversation.id, makeSystemNotice(errText(err), 'warn'))
       }
     },
-    [conversation.id, goal, streamingIndicator, onAppendMessage],
+    [conversation.id, goal, modeIsSet, streamingIndicator, onAppendMessage],
   )
 
   // Switches of model or harness that did not happen. An Enter pressed while
@@ -3594,19 +3665,6 @@ export function ChatView({
     }
   }, [backend, refuseHeld])
 
-  // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
-  // standalone approval-gate worker. The gate owns `approval::*`; without it,
-  // enabling approval would call functions nobody hosts, so we treat approval
-  // as off and let calls run ungated.
-  const approvalEnabled =
-    backend.id === 'real' &&
-    (conversationsCtx
-      ? isHarnessAvailable(conversationsCtx.harnessStatus) &&
-        conversationsCtx.approvalGateAvailable
-      : false)
-  const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
-  const { settled: modeSettled } = approvalSettings
-
   useEffect(() => {
     for (const message of shownMessages) {
       if (message.role !== 'function-call' || !message.functionCallId) continue
@@ -3653,7 +3711,7 @@ export function ChatView({
     ? harnessId
     : (conversation.harness ?? DEFAULT_HARNESS_ID)
   const onClaudeCode = realBackend && runsOn === CLAUDE_CODE_HARNESS_ID
-  const claudeMode = useClaudePermissionMode(
+  const claude = useClaudePermissionMode(
     onClaudeCode && conversation.draft !== true ? conversation.id : null,
     `${streamingIndicator}:${conversation.messages.length}`,
     backend.onAskChanged,
@@ -3667,6 +3725,7 @@ export function ChatView({
   const ruledBy = (main ?? conversation).projectId
   const rulingProject =
     chatProjects.projects.find((project) => project.id === ruledBy) ?? null
+  const consultsAChat = sideChatConsults(conversation)
   const permissionNote = useMemo(() => {
     if (onClaudeCode) {
       const inProject = ruledBy && ruledBy !== NO_PROJECT
@@ -3674,27 +3733,38 @@ export function ChatView({
       const skips = conversation.parentId
         ? null
         : settingSkips(
-            inProject && !rulingProject && !chatProjects.loaded
+            // Not read yet, or not readable: its own setting may say "off".
+            inProject &&
+              !rulingProject &&
+              (!chatProjects.loaded || chatProjects.error !== null)
               ? undefined
               : rulingProject,
             chatSettings.claudeCode?.skipPermissions ?? null,
           )
       return claudeCodePermissions(
-        claudeMode,
+        claude.mode,
         skips,
         conversation.parentId ? null : projectDecides(rulingProject),
+        claude.limited,
       )
     }
-    return realBackend &&
-      runsOn === DEFAULT_HARNESS_ID &&
-      conversationsCtx?.approvalGateMissing === true
-      ? NO_APPROVAL_WORKER
-      : null
+    if (
+      !realBackend ||
+      runsOn !== DEFAULT_HARNESS_ID ||
+      conversationsCtx?.approvalGateMissing !== true
+    )
+      return null
+    return consultsAChat
+      ? asItsChat(projectDecides(rulingProject))
+      : NO_APPROVAL_WORKER
   }, [
     onClaudeCode,
-    claudeMode,
+    claude.mode,
+    claude.limited,
+    consultsAChat,
     rulingProject,
     chatProjects.loaded,
+    chatProjects.error,
     chatSettings.claudeCode,
     ruledBy,
     conversation.parentId,
@@ -3891,7 +3961,8 @@ export function ChatView({
       .then((dir) => {
         if (cancelled) return
         if (dir && arrived) startArrived(conversation.id, { workingDir: dir })
-        else if (dir) prefillWorkingDir(conversation.id, dir, projectCloningTo(dir)?.id)
+        else if (dir)
+          prefillWorkingDir(conversation.id, dir, projectCloningTo(dir)?.id)
         // Before the harness's functions are there nothing can be found: the
         // lookup runs again with them, and only then has it answered.
         if (dir || harnessFolders) setFolderLookedUpFor(conversation.id)
@@ -4119,7 +4190,13 @@ export function ChatView({
   // default project. A send still reconciles, like any chat.
   useEffect(() => {
     if (!workingDirEnabled || conversation.draft || streamingIndicator) return
-    if (keepMissingWorkingDir || awaitsClone || projectsPending) return
+    if (
+      conversation.parentId ||
+      conversation.keepFolder ||
+      awaitsClone ||
+      projectsPending
+    )
+      return
     const dir = conversation.workingDir
     if (!dir) return
     void reconcileWorkingDir(dir)
@@ -4128,7 +4205,8 @@ export function ChatView({
     awaitsClone,
     projectsPending,
     conversation.draft,
-    keepMissingWorkingDir,
+    conversation.parentId,
+    conversation.keepFolder,
     conversation.workingDir,
     streamingIndicator,
     reconcileWorkingDir,
@@ -6257,6 +6335,7 @@ export function ChatView({
     },
     [
       imported,
+      workingDirEnabled,
       conversationsCtx,
       putDraftBack,
       inSideChat,
@@ -6546,7 +6625,11 @@ export function ChatView({
   // the transcript the chat still looks new.
   const [sending, setSending] = useState(false)
   const handleSubmit = useStableCallback(
-      withScreenWakeLock(async (payload: ComposerSubmitPayload, requeued?: { clearBehind?: string }) => {
+    withScreenWakeLock(
+      async (
+        payload: ComposerSubmitPayload,
+        requeued?: { clearBehind?: string },
+      ) => {
         let open = true
         const handedOver = () => {
           if (!open) return
@@ -6564,7 +6647,8 @@ export function ChatView({
           handedOver()
           setSending(false)
         }
-      }),
+      },
+    ),
   )
   useResumedSetup(
     conversation.draft &&
@@ -6753,9 +6837,7 @@ export function ChatView({
       const stays =
         command ||
         (from.draft &&
-          (!chat.model ||
-            unread ||
-            payload.attachments.some(isNameOnly))) ||
+          (!chat.model || unread || payload.attachments.some(isNameOnly))) ||
         // Without its place in a list nobody can say which one is next.
         (to === 'next' && !order?.includes(from.id))
       if (!from.draft || stays || !conversationsCtx || !send) {
@@ -7266,7 +7348,10 @@ export function ChatView({
               chatFocus.entryId,
               chatFocus.text,
             )
-          : turnAnchorMessageId(withoutRepeatedStops(conversation.messages), chatFocus.turnId),
+          : turnAnchorMessageId(
+              withoutRepeatedStops(conversation.messages),
+              chatFocus.turnId,
+            ),
     [chatFocus, conversation.messages],
   )
   /* The transcript is paged: the turn may be above the loaded window. When
@@ -7728,8 +7813,9 @@ export function ChatView({
       throw new Error(
         "the turn did not start: this chat's folder isn't there any more",
       )
+    await modeIsSet()
     await retryTurn(conversation.id, goal !== null)
-  }, [conversation.id, conversation.workingDir, folderForSend, goal])
+  }, [conversation.id, conversation.workingDir, folderForSend, goal, modeIsSet])
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
   // and the next new chat that asks has it marked. A chat that has started
@@ -8708,23 +8794,24 @@ export function ChatView({
                   onFill={fill}
                 />
               ) : null,
-      header: freshSession || side?.quote ? (
-        <>
-          {freshSession ? (
-            <FreshSessionBanner
-              starting={freshSession === 'starting'}
-              onUndo={keepThisSession}
-            />
-          ) : null}
-          {side?.quote ? (
-            <QuoteChip
-              quote={side.quote}
-              onRemove={side.onRemoveQuote}
-              compact={side.compact}
-            />
-          ) : null}
-        </>
-      ) : undefined,
+      header:
+        freshSession || side?.quote ? (
+          <>
+            {freshSession ? (
+              <FreshSessionBanner
+                starting={freshSession === 'starting'}
+                onUndo={keepThisSession}
+              />
+            ) : null}
+            {side?.quote ? (
+              <QuoteChip
+                quote={side.quote}
+                onRemove={side.onRemoveQuote}
+                compact={side.compact}
+              />
+            ) : null}
+          </>
+        ) : undefined,
     },
     draft: {
       initialText: composerInitialText,
@@ -9040,10 +9127,14 @@ export function ChatView({
         isStopGoingOut(conversation.id) ||
         !effectiveModel ||
         messageWouldAnswer(conversation.id)
-      if (waits) heldSendsRef.current.push({
-        text,
-        settled: beginChatSend(conversation.id, 'an answer waits beside your draft until this chat can take it. Try again once it is sent.'),
-      })
+      if (waits)
+        heldSendsRef.current.push({
+          text,
+          settled: beginChatSend(
+            conversation.id,
+            'an answer waits beside your draft until this chat can take it. Try again once it is sent.',
+          ),
+        })
       else void handleSubmit({ text, attachments: [] })
     },
     notify: (text) =>
@@ -9413,150 +9504,155 @@ export function ChatView({
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <GoBackContext.Provider value={goBack.value}>
-                        <LinkedItemsContext.Provider value={linked}>
-                          <MessageList
-                            stepRef={stepRef}
-                            turnStepRef={turnStepRef}
-                            followEndRef={followEndRef}
-                            finding={find.open}
-                            findMarks={find.marks}
-                            returnFromFindRef={returnFromFindRef}
-                            messages={listedMessages}
-                            now={
-                              showsWaiting || limitWait ? (
-                                <WaitingRow
-                                  key={conversation.id}
-                                  conversationId={conversation.id}
-                                  waiting={waiting}
-                                  limit={limitWait}
-                                  running={streamingIndicator}
-                                  readOnly={readOnly}
-                                  onOpenSession={
-                                    conversationsCtx?.openConversationInPanel
-                                  }
-                                  approvalsHere={approvalsHere}
-                                  background={backgroundStore}
-                                />
-                              ) : undefined
-                            }
-                            nowSummary={waitingSummary(
-                              waiting,
-                              conversation.id,
-                              streamingIndicator,
-                            )}
-                            header={
-                              side && shownMessages.length === 0
-                                ? side.empty
-                                : continuedEmpty
-                                  ? continuedLine
-                                  : forkedFromAtTop
-                            }
-                            startedBy={
-                              startedByChat(conversation.sessionMetadata) ??
-                              startedByLine(conversation.sessionMetadata)
-                            }
-                            agentName={conversation.agentProfile?.name}
-                            composer={
-                              readOnly
-                                ? undefined
-                                : {
-                                    // The chat's own, also before the engine
-                                    // lists its harnesses and in a side chat.
-                                    agent: conversation.harness ?? harnessId,
-                                    model:
-                                      effectiveModel ??
-                                      side?.locked?.model ??
-                                      null,
-                                  }
-                            }
-                            sessionId={conversation.id}
-                            spawnContext={{
-                              title: conversation.title,
-                              model: effectiveModel,
-                              appearance: conversation.subagentAppearance && {
-                                ...conversation.subagentAppearance,
-                                name:
-                                  subagentName(conversation) ??
-                                  conversation.subagentAppearance.name,
-                              },
-                            }}
-                            transcriptHydrated={conversation.hydrated !== false && !loadingPlace}
-                            savedEnd={savedEnd}
-                            isThinking={
-                              (isThinking || showWaitingOnAnswer) && !folderSetup
-                            }
-                            setupCard={
-                              folderSetup ? (
-                                <FolderSetupCard
-                                  setup={folderSetup}
-                                  onCancel={handleStop}
-                                  onTryAgain={() =>
-                                    chooseSetup(conversation.id, 'again')
-                                  }
-                                  onWorkLocally={() =>
-                                    chooseSetup(conversation.id, 'local')
-                                  }
-                                />
-                              ) : undefined
-                            }
-                            waitingOnPerson={showWaitingOnAnswer}
-                            turnVisualPhase={turnVisualState.phase}
-                            stopping={
-                              stopRequested && (isStreaming || serverWorking)
-                            }
-                            turnKey={turnVisualState.turnKey}
-                            thinkingDetail={
-                              showWaitingOnAnswer
-                                ? WAITING_ON_ANSWER_LABEL
-                                : chatStarting && makingWorktree
-                                  ? 'preparing worktree'
-                                  : conversation.status === 'working' &&
-                                      conversation.statusReason
-                                    ? conversation.statusReason
-                                    : (phaseDetail ?? waitingFallback)
-                            }
-                            density={density}
-                            sideChat={side !== undefined}
-                            onResolveApproval={resolveApproval}
-                            onAlwaysAllow={handleAlwaysAllow}
-                            onAnswerHeldCall={answerHeldCall}
-                            onResolveFilesystemAccess={handleFilesystemResolve}
-                            onManageFilesystemAccess={
-                              handleManageFilesystemAccess
-                            }
-                            onConfigureProvider={handleConfigureProvider}
-                            ownModelList={ownModelList}
-                            workingDir={conversation.workingDir ?? null}
-                            onWorkingDirChange={
-                              workingDirEnabled
-                                ? handleWorkingDirChange
-                                : undefined
-                            }
-                            defaultWorkingDir={defaultWorkingDir}
-                            worktreePicker={worktreePicker}
-                            workingDirNoProject={workingDirNoProject}
-                            workingDirPending={draftFolderPending}
-                            welcome={
-                              !readOnly && freshChat && !transcriptLoadFailed
-                            }
-                            observersById={observersById}
-                            awaitingQuestionIds={awaitingQuestionIds}
-                            onQuestionsOffscreen={handleQuestionsOffscreen}
-                            focusMessageId={quoteFocusId ?? focusMessageId}
-                            onFocusMessageHandled={() => {
-                              setQuoteFocusId(null)
-                              handleFocusMessageHandled()
-                            }}
-                            history={side ? undefined : conversation.history}
-                            onLoadOlder={side ? undefined : handleLoadOlder}
-                            onLoadActivityEntries={handleLoadActivityEntries}
-                            onShowObservers={
-                              asideEnabled ? showObservers : undefined
-                            }
-                            queue={queue}
-                            queuedCount={queue ? visibleQueued.length : 0}
-                          />
-                        </LinkedItemsContext.Provider>
+                          <LinkedItemsContext.Provider value={linked}>
+                            <MessageList
+                              stepRef={stepRef}
+                              turnStepRef={turnStepRef}
+                              followEndRef={followEndRef}
+                              finding={find.open}
+                              findMarks={find.marks}
+                              returnFromFindRef={returnFromFindRef}
+                              messages={listedMessages}
+                              now={
+                                showsWaiting || limitWait ? (
+                                  <WaitingRow
+                                    key={conversation.id}
+                                    conversationId={conversation.id}
+                                    waiting={waiting}
+                                    limit={limitWait}
+                                    running={streamingIndicator}
+                                    readOnly={readOnly}
+                                    onOpenSession={
+                                      conversationsCtx?.openConversationInPanel
+                                    }
+                                    approvalsHere={approvalsHere}
+                                    background={backgroundStore}
+                                  />
+                                ) : undefined
+                              }
+                              nowSummary={waitingSummary(
+                                waiting,
+                                conversation.id,
+                                streamingIndicator,
+                              )}
+                              header={
+                                side && shownMessages.length === 0
+                                  ? side.empty
+                                  : continuedEmpty
+                                    ? continuedLine
+                                    : forkedFromAtTop
+                              }
+                              startedBy={
+                                startedByChat(conversation.sessionMetadata) ??
+                                startedByLine(conversation.sessionMetadata)
+                              }
+                              agentName={conversation.agentProfile?.name}
+                              composer={
+                                readOnly
+                                  ? undefined
+                                  : {
+                                      // The chat's own, also before the engine
+                                      // lists its harnesses and in a side chat.
+                                      agent: conversation.harness ?? harnessId,
+                                      model:
+                                        effectiveModel ??
+                                        side?.locked?.model ??
+                                        null,
+                                    }
+                              }
+                              sessionId={conversation.id}
+                              spawnContext={{
+                                title: conversation.title,
+                                model: effectiveModel,
+                                appearance: conversation.subagentAppearance && {
+                                  ...conversation.subagentAppearance,
+                                  name:
+                                    subagentName(conversation) ??
+                                    conversation.subagentAppearance.name,
+                                },
+                              }}
+                              transcriptHydrated={
+                                conversation.hydrated !== false && !loadingPlace
+                              }
+                              savedEnd={savedEnd}
+                              isThinking={
+                                (isThinking || showWaitingOnAnswer) &&
+                                !folderSetup
+                              }
+                              setupCard={
+                                folderSetup ? (
+                                  <FolderSetupCard
+                                    setup={folderSetup}
+                                    onCancel={handleStop}
+                                    onTryAgain={() =>
+                                      chooseSetup(conversation.id, 'again')
+                                    }
+                                    onWorkLocally={() =>
+                                      chooseSetup(conversation.id, 'local')
+                                    }
+                                  />
+                                ) : undefined
+                              }
+                              waitingOnPerson={showWaitingOnAnswer}
+                              turnVisualPhase={turnVisualState.phase}
+                              stopping={
+                                stopRequested && (isStreaming || serverWorking)
+                              }
+                              turnKey={turnVisualState.turnKey}
+                              thinkingDetail={
+                                showWaitingOnAnswer
+                                  ? WAITING_ON_ANSWER_LABEL
+                                  : chatStarting && makingWorktree
+                                    ? 'preparing worktree'
+                                    : conversation.status === 'working' &&
+                                        conversation.statusReason
+                                      ? conversation.statusReason
+                                      : (phaseDetail ?? waitingFallback)
+                              }
+                              density={density}
+                              sideChat={side !== undefined}
+                              onResolveApproval={resolveApproval}
+                              onAlwaysAllow={handleAlwaysAllow}
+                              onAnswerHeldCall={answerHeldCall}
+                              onResolveFilesystemAccess={
+                                handleFilesystemResolve
+                              }
+                              onManageFilesystemAccess={
+                                handleManageFilesystemAccess
+                              }
+                              onConfigureProvider={handleConfigureProvider}
+                              ownModelList={ownModelList}
+                              workingDir={conversation.workingDir ?? null}
+                              onWorkingDirChange={
+                                workingDirEnabled
+                                  ? handleWorkingDirChange
+                                  : undefined
+                              }
+                              defaultWorkingDir={defaultWorkingDir}
+                              worktreePicker={worktreePicker}
+                              workingDirNoProject={workingDirNoProject}
+                              workingDirPending={draftFolderPending}
+                              welcome={
+                                !readOnly && freshChat && !transcriptLoadFailed
+                              }
+                              observersById={observersById}
+                              awaitingQuestionIds={awaitingQuestionIds}
+                              onQuestionsOffscreen={handleQuestionsOffscreen}
+                              focusMessageId={quoteFocusId ?? focusMessageId}
+                              onFocusMessageHandled={() => {
+                                setQuoteFocusId(null)
+                                handleFocusMessageHandled()
+                              }}
+                              history={side ? undefined : conversation.history}
+                              onLoadOlder={side ? undefined : handleLoadOlder}
+                              onLoadActivityEntries={handleLoadActivityEntries}
+                              onShowObservers={
+                                asideEnabled ? showObservers : undefined
+                              }
+                              queue={queue}
+                              queuedCount={queue ? visibleQueued.length : 0}
+                            />
+                          </LinkedItemsContext.Provider>
                         </GoBackContext.Provider>
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
@@ -9672,9 +9768,7 @@ export function ChatView({
                   !transcriptLoadFailed &&
                   !isThinking
                 }
-                mode={
-                  approvalEnabled ? (approvalSettings.mode ?? null) : null
-                }
+                mode={approvalEnabled ? (approvalSettings.mode ?? null) : null}
                 disabled={streamingIndicator || harnessBlocked}
                 onFull={(byKey) => {
                   void approvalSettings.setMode('full')

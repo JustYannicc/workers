@@ -11,6 +11,7 @@ import {
   setChatCapabilitiesForTests,
 } from '@/lib/chat-capabilities'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { resetKnownChecksForTests } from '@/lib/known-checks'
 import { sureLabel } from '@/lib/merge-button'
 import type { Conversation } from '@/types/chat'
 ;(
@@ -51,14 +52,17 @@ vi.mock('@/lib/iii-client', () => ({
     call: async (fn: string, payload: { args?: string[] }) => {
       const args = payload.args ?? []
       if (fn === 'ade::context::list') return { items: [] }
+      if (fn === 'shell::scm::repository')
+        return {
+          host: 'github.com',
+          repository: github.repository ? 'o/r' : null,
+        }
       if (fn === 'shell::exec')
         return {
           exit_code: github.repository ? 0 : 128,
           stdout: args.includes('status')
             ? '## fix/till...origin/fix/till\n'
-            : args.includes('remote')
-              ? 'git@github.com:o/r.git\n'
-              : '',
+            : '',
         }
       github.calls.push(fn === 'github::exec' ? args.join(' ') : fn)
       if (fn === 'github::item') {
@@ -204,12 +208,16 @@ async function render({
 }
 /** The panel reads its pull requests again, as it does when the window does. */
 const reread = async () => {
+  // A new answer from GitHub, outside the interval shared with other readers.
+  resetKnownChecksForTests()
   await act(async () => void window.dispatchEvent(new Event('focus')))
   await settle()
 }
 
 const section = () =>
-  view.querySelector<HTMLElement>('section[aria-label="Pull requests"]')
+  view.querySelector<HTMLElement>(
+    'section[aria-label="Pull requests and issues"]',
+  )
 const button = (name: string) =>
   [...document.querySelectorAll('button')].find(
     (el) => (el.getAttribute('aria-label') ?? el.textContent)?.trim() === name,
@@ -256,6 +264,7 @@ const FAILED = [
 beforeEach(() => {
   window.localStorage.clear()
   resetFoldedGroups()
+  resetKnownChecksForTests()
   ask.mockReset()
   newChat.mockReset()
   restore.mockReset()
@@ -685,30 +694,29 @@ describe('a row that is old', () => {
     Fix: {},
     Resolve: { mergeable: 'CONFLICTING' },
   }
-  it.each(Object.keys(states) as (keyof typeof states)[])(
-    'has a grey "%s" that says why, until GitHub answers again',
-    async (word) => {
-      Object.assign(github.pr, states[word])
-      if (word === 'Fix') github.checks = FAILED
-      await render()
-      expect(next()).toEqual([`${word} #9`])
-      github.down = true
-      await reread()
-      const grey = button(`${word} #9`)
-      expect(grey?.getAttribute('aria-disabled')).toBe('true')
-      const reason = grey?.getAttribute('aria-describedby') ?? ''
-      expect(document.getElementById(reason)?.textContent).toBe(
-        'GitHub gave no answer.',
-      )
-      await press(`${word} #9`)
-      expect(question()).toBeNull()
-      expect(ask).not.toHaveBeenCalled()
-      expect(wrote()).toEqual([])
-      github.down = false
-      await reread()
-      expect(button(`${word} #9`)?.getAttribute('aria-disabled')).toBeNull()
-    },
-  )
+  it.each(
+    Object.keys(states) as (keyof typeof states)[],
+  )('has a grey "%s" that says why, until GitHub answers again', async (word) => {
+    Object.assign(github.pr, states[word])
+    if (word === 'Fix') github.checks = FAILED
+    await render()
+    expect(next()).toEqual([`${word} #9`])
+    github.down = true
+    await reread()
+    const grey = button(`${word} #9`)
+    expect(grey?.getAttribute('aria-disabled')).toBe('true')
+    const reason = grey?.getAttribute('aria-describedby') ?? ''
+    expect(document.getElementById(reason)?.textContent).toBe(
+      'GitHub gave no answer.',
+    )
+    await press(`${word} #9`)
+    expect(question()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+    expect(wrote()).toEqual([])
+    github.down = false
+    await reread()
+    expect(button(`${word} #9`)?.getAttribute('aria-disabled')).toBeNull()
+  })
 
   it('has nothing in its menu that goes by it either', async () => {
     for (const isDraft of [true, false]) {

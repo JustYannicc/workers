@@ -109,7 +109,7 @@ macro_rules! register_api_fn {
             $(.metadata(serde_json::json!({ "needs_human": $needs_human })))?,
         );
     }};
-    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path, $title:expr) => {{
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path, $title:expr $(, needs_human: $needs_human:expr)?) => {{
         let api = $api.clone();
         $iii.register_function(
             $id,
@@ -122,7 +122,7 @@ macro_rules! register_api_fn {
                 }
             })
             .description($desc)
-            .metadata(serde_json::json!({ "title": $title }))
+            .metadata(serde_json::json!({ "title": $title $(, "needs_human": $needs_human)? }))
             .observable(false),
         );
     }};

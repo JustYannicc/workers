@@ -20,6 +20,7 @@ import { repaintTheme } from '@/hooks/use-theme'
 import { startAppearance } from '@/lib/appearance-prefs'
 import { installBroadcastMode } from '@/lib/broadcast/install'
 import { bootShell, followAddresses } from '@/lib/app-shell'
+import { ConsoleOwnKeys } from '@/hooks/use-own-keys'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { startChatPicture } from '@/lib/chat-picture/chat-picture'
 import { followMessageLinks } from '@/lib/chat-link'
@@ -186,6 +187,7 @@ void opening.then(() =>
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <ConsoleDateTime />
+        <ConsoleOwnKeys />
         <TooltipProvider>
           <ToastProvider>
             <Root injectableUiRuntime={injectableUiRuntime} />

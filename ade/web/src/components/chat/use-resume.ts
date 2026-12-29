@@ -4,6 +4,7 @@ import type {
   ResumeOptions,
   ResumeState,
 } from '@/lib/backend/types'
+import { errText } from '@/lib/errors'
 
 /** The longest a timer can wait. */
 const LONGEST_MS = 2 ** 31 - 1
@@ -28,9 +29,6 @@ export interface ResumeInput {
     said: (error: unknown) => string,
   ) => Promise<void>
 }
-
-const reasonOf = (error: unknown) =>
-  error instanceof Error ? error.message : String(error)
 
 /**
  * The send button's Resume: whether the harness can go on with an idle chat,
@@ -109,7 +107,7 @@ export function useResume({
         // Until the chat shows it running, the same is not offered again.
         setKnown((now) => (is(now?.conversationId) ? null : now))
       },
-      (error) => `could not resume: ${reasonOf(error)}`,
+      (error) => `could not resume: ${errText(error)}`,
     )
     setReads((count) => count + 1)
     setAsking((now) => (is(now ?? undefined) ? null : now))

@@ -23,8 +23,8 @@ import {
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
-  type MouseEvent,
   lazy,
+  type MouseEvent,
   type ReactNode,
   Suspense,
   useCallback,
@@ -45,8 +45,8 @@ import { Pressable } from '@/components/ui/Pressable'
 import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
-import { copyOf, sameBytes } from '@/lib/attachments/copies'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
+import { copyOf, sameBytes } from '@/lib/attachments/copies'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -60,8 +60,8 @@ import {
   MAX_ATTACHMENT_BYTES,
   splitOversized,
 } from '@/lib/attachments/from-files'
-import { photoNotice } from '@/lib/attachments/photo-notice'
 import { withOwnNames } from '@/lib/attachments/names'
+import { photoNotice } from '@/lib/attachments/photo-notice'
 import { chipsInOrder, promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
@@ -75,9 +75,9 @@ import {
 import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
-import type { ChatSkills } from '@/lib/chat-skills'
 import type { PermissionNote } from '@/lib/chat-permissions'
 import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
+import type { ChatSkills } from '@/lib/chat-skills'
 import {
   claimHeldFiles,
   markComposerUsed,
@@ -120,6 +120,10 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { ResumeGlyph, SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import {
+  type CompactBeforeSend,
+  CompactBeforeSendChip,
+} from './CompactBeforeSendChip'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type {
   ComposerSendHost,
@@ -128,23 +132,19 @@ import type {
   SendWay,
   SeveralModels,
 } from './composer/host'
-import { type FolderRequest, focusProjectControl } from './folder-request'
-import {
-  SendLockLatch,
-  SendLockStrike,
-} from './composer/send-lock/SendLockLatch'
-import { useSendLock } from './composer/send-lock/use-send-lock'
-import {
-  type CompactBeforeSend,
-  CompactBeforeSendChip,
-} from './CompactBeforeSendChip'
-import { usePastedKeysInDraft } from './pasted-keys/use-pasted-keys'
-import { useSecretCommand } from './pasted-keys/use-secret-command'
 import {
   suggestionPlaceholder,
   UseSuggestion,
 } from './composer/next-prompt/NextPromptHint'
 import { useNextPromptKeys } from './composer/next-prompt/use-next-prompt-keys'
+import {
+  SendLockLatch,
+  SendLockStrike,
+} from './composer/send-lock/SendLockLatch'
+import { useSendLock } from './composer/send-lock/use-send-lock'
+import { type FolderRequest, focusProjectControl } from './folder-request'
+import { usePastedKeysInDraft } from './pasted-keys/use-pasted-keys'
+import { useSecretCommand } from './pasted-keys/use-secret-command'
 import { StarterPrompts } from './StarterPrompts'
 import { useStopLanded } from './use-stop-landed'
 import './conversation-design.css'
@@ -166,8 +166,8 @@ import {
   $chipOffsetsInSelection,
   $insertAttachmentNodes,
   $isAttachmentNode,
-  $replaceAttachmentNodes,
   $replaceAttachmentNode,
+  $replaceAttachmentNodes,
   AttachmentNode,
   type AttachmentPlacement,
   attachmentIdOf,
@@ -1353,97 +1353,102 @@ export function Composer({
     claimDraftSend?.()
   }, [sendLocked, claimDraftSend, setPending])
   const answering = answerActions !== undefined
-  const sendDraft = useCallback((way?: SendWay) => {
-    // An edit of a queued message goes back to its queue, never to a new chat.
-    if (way === 'new' && browseId !== null) return
-    const words = browseId === null && textRef.current.trim() !== ''
-    const wait = modelToCome && words && !giveUpOnModelRef.current
-    if (holdsSendRef.current()) return
-    if (sendLocked) return
-    if (submitDisabled || wait) {
-      // A block that ends by itself, like a chat still loading or the console
-      // its models: the send is held and goes the moment it can (the
-      // pending-send effect below), its text left in the editor until then.
-      if (
-        (holdSubmit || !submitDisabled) &&
-        (browseId !== null || textRef.current.trim() || attachments.length > 0)
-      ) {
-        // Not `textRef`: a restored draft can be spelled otherwise.
-        setPending({
-          text:
-            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-            textRef.current,
-          own: true,
-          folder: workingDir ?? null,
-          way,
-        })
-        if (wait) setWaitsForModel(pendingSubmitRef.current)
+  const sendDraft = useCallback(
+    (way?: SendWay) => {
+      // An edit of a queued message goes back to its queue, never to a new chat.
+      if (way === 'new' && browseId !== null) return
+      const words = browseId === null && textRef.current.trim() !== ''
+      const wait = modelToCome && words && !giveUpOnModelRef.current
+      if (holdsSendRef.current()) return
+      if (sendLocked) return
+      if (submitDisabled || wait) {
+        // A block that ends by itself, like a chat still loading or the console
+        // its models: the send is held and goes the moment it can (the
+        // pending-send effect below), its text left in the editor until then.
+        if (
+          (holdSubmit || !submitDisabled) &&
+          (browseId !== null ||
+            textRef.current.trim() ||
+            attachments.length > 0)
+        ) {
+          // Not `textRef`: a restored draft can be spelled otherwise.
+          setPending({
+            text:
+              lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+              textRef.current,
+            own: true,
+            folder: workingDir ?? null,
+            way,
+          })
+          if (wait) setWaitsForModel(pendingSubmitRef.current)
+        }
+        return
       }
-      return
-    }
-    setPending(null)
-    const text = textRef.current.trim()
-    const empty = !text && attachments.length === 0
-    // Each chip carries where it sits in the words, so the message keeps it.
-    const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
-    // Editing a queued message: send the edit (or remove the message when
-    // emptied) through the host, not as a fresh send. A blank live composer
-    // is a no-op.
-    if (browseId !== null) {
-      onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
-      returnToDraft()
-      return
-    }
-    if (empty) return
-    // Where the words are now: the sent bubble forms out of this spot
-    // (composer-handoff). The first block of the draft is the measure, so
-    // a long draft starts from its first line, not its whole box.
-    const block = shell.current?.querySelector<HTMLElement>(
-      '.composer-editor > :first-child',
-    )
-    const rect = block?.getBoundingClientRect()
-    stageComposerHandoff(
-      rect && rect.width > 0
-        ? {
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            height: rect.height,
-          }
-        : null,
-    )
-    // The box is emptied below, so it goes out one way or the other.
-    const payload = { text, attachments: placed }
-    if ((way === 'new' || way === 'next') && onSubmitInBackground) {
-      onSubmitInBackground(payload, way)
-    } else {
-      onSubmit(way === 'opposite' ? { ...payload, opposite: true } : payload)
-    }
-    holdText('')
-    // The submitted text is no longer a draft; report the clear even if the
-    // editor-clear update below is tag-filtered by the change plugin.
-    reportText('')
-    // Same for the chips — and say WHY they went, so the draft store does not
-    // mistake a send for the user throwing them away.
-    updateAttachments([], { reason: 'submit' })
-    setClearToken((t) => t + 1)
-  }, [
-    sendLocked,
-    submitDisabled,
-    modelToCome,
-    holdSubmit,
-    attachments,
-    onSubmit,
-    onSubmitInBackground,
-    browseId,
-    onEditQueued,
-    returnToDraft,
-    reportText,
-    holdText,
-    updateAttachments,
-    setPending,
-    workingDir,
-  ])
+      setPending(null)
+      const text = textRef.current.trim()
+      const empty = !text && attachments.length === 0
+      // Each chip carries where it sits in the words, so the message keeps it.
+      const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
+      // Editing a queued message: send the edit (or remove the message when
+      // emptied) through the host, not as a fresh send. A blank live composer
+      // is a no-op.
+      if (browseId !== null) {
+        onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
+        returnToDraft()
+        return
+      }
+      if (empty) return
+      // Where the words are now: the sent bubble forms out of this spot
+      // (composer-handoff). The first block of the draft is the measure, so
+      // a long draft starts from its first line, not its whole box.
+      const block = shell.current?.querySelector<HTMLElement>(
+        '.composer-editor > :first-child',
+      )
+      const rect = block?.getBoundingClientRect()
+      stageComposerHandoff(
+        rect && rect.width > 0
+          ? {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+            }
+          : null,
+      )
+      // The box is emptied below, so it goes out one way or the other.
+      const payload = { text, attachments: placed }
+      if ((way === 'new' || way === 'next') && onSubmitInBackground) {
+        onSubmitInBackground(payload, way)
+      } else {
+        onSubmit(way === 'opposite' ? { ...payload, opposite: true } : payload)
+      }
+      holdText('')
+      // The submitted text is no longer a draft; report the clear even if the
+      // editor-clear update below is tag-filtered by the change plugin.
+      reportText('')
+      // Same for the chips — and say WHY they went, so the draft store does not
+      // mistake a send for the user throwing them away.
+      updateAttachments([], { reason: 'submit' })
+      setClearToken((t) => t + 1)
+    },
+    [
+      sendLocked,
+      submitDisabled,
+      modelToCome,
+      holdSubmit,
+      attachments,
+      onSubmit,
+      onSubmitInBackground,
+      browseId,
+      onEditQueued,
+      returnToDraft,
+      reportText,
+      holdText,
+      updateAttachments,
+      setPending,
+      workingDir,
+    ],
+  )
   const handleSubmit = useCallback(() => sendDraft(), [sendDraft])
 
   const handleSend = useCallback((way?: SendWay) => {
@@ -1463,8 +1468,7 @@ export function Composer({
         // The editor takes the words in before this runs.
         setTimeout(() => {
           finishingRef.current = false
-          if (done && openSessionRef.current === session)
-            submitRef.current(way)
+          if (done && openSessionRef.current === session) submitRef.current(way)
         }, 0),
       )
   }, [])
@@ -1494,30 +1498,27 @@ export function Composer({
   }, [])
 
   /** Enter and the button: the person's own hand, unlike the sends below. */
-  const sendByHand = useCallback((way?: SendWay) => {
-    // An edit of a queued message goes back to its queue, never to a new chat.
-    if (way === 'new' && browseId !== null) return
-    const text = textRef.current.trim()
-    if (text && browseId === null && !submitDisabled) {
-      onSentByHand?.({
-        text,
-        typed: typedRef.current,
-        withFiles: attachments.length > 0,
-      })
-      typedRef.current = false
-    }
-    handleSend(way)
-  }, [browseId, submitDisabled, onSentByHand, handleSend, attachments.length])
-  const submitByHand = useCallback(() => sendByHand(), [sendByHand])
-  const submitOpposite = useCallback(
-    () => sendByHand('opposite'),
-    [sendByHand],
+  const sendByHand = useCallback(
+    (way?: SendWay) => {
+      // An edit of a queued message goes back to its queue, never to a new chat.
+      if (way === 'new' && browseId !== null) return
+      const text = textRef.current.trim()
+      if (text && browseId === null && !submitDisabled) {
+        onSentByHand?.({
+          text,
+          typed: typedRef.current,
+          withFiles: attachments.length > 0,
+        })
+        typedRef.current = false
+      }
+      handleSend(way)
+    },
+    [browseId, submitDisabled, onSentByHand, handleSend, attachments.length],
   )
+  const submitByHand = useCallback(() => sendByHand(), [sendByHand])
+  const submitOpposite = useCallback(() => sendByHand('opposite'), [sendByHand])
   const background = useMemo(
-    () =>
-      onSubmitInBackground
-        ? { newChat, submit: sendByHand }
-        : undefined,
+    () => (onSubmitInBackground ? { newChat, submit: sendByHand } : undefined),
     [onSubmitInBackground, newChat, sendByHand],
   )
 
@@ -1543,7 +1544,10 @@ export function Composer({
       if (fit.length === 0) return
       const held = attachmentsRef.current
       const replaced = new Set(fit.map((a) => copyOf(a.source, held)?.id))
-      const next = withOwnNames(fit, held.filter((a) => !replaced.has(a.id)))
+      const next = withOwnNames(
+        fit,
+        held.filter((a) => !replaced.has(a.id)),
+      )
       // A photo the browser can't convert stays attached (the agent can still
       // open the file), but the person hears before sending.
       void photoNotice(next).then((photos) => {
@@ -1569,10 +1573,9 @@ export function Composer({
         }
         updateAttachments(kept, { reason: 'remove' })
       }
-      updateAttachments(
-        [...held.map((a) => newer.get(a.id) ?? a), ...added],
-        { reason: 'attach' },
-      )
+      updateAttachments([...held.map((a) => newer.get(a.id) ?? a), ...added], {
+        reason: 'attach',
+      })
       // The chips go into the draft where the caret is (a tap on the
       // toolbar leaves it there), or at its end.
       // A file that arrives under a window over the chat leaves the caret there.
@@ -1598,23 +1601,26 @@ export function Composer({
     [addChips],
   )
 
-  const drawOn = useCallback((id: string) => {
-    // Loaded first: a part that can't be loaded would take the page down. The
-    // browser remembers the failure, so only a reload tries it again.
-    loadDrawDialog().then(
-      () => {
-        if (!attachmentsRef.current.some((a) => a.id === id)) return
-        // An Enter held for a chat that is still loading was for the picture
-        // as it was.
-        setPending(null)
-        setDrawnId(id)
-      },
-      () =>
-        setAttachNotice(
-          'The drawing tools could not be loaded. Reload the page.',
-        ),
-    )
-  }, [setPending])
+  const drawOn = useCallback(
+    (id: string) => {
+      // Loaded first: a part that can't be loaded would take the page down. The
+      // browser remembers the failure, so only a reload tries it again.
+      loadDrawDialog().then(
+        () => {
+          if (!attachmentsRef.current.some((a) => a.id === id)) return
+          // An Enter held for a chat that is still loading was for the picture
+          // as it was.
+          setPending(null)
+          setDrawnId(id)
+        },
+        () =>
+          setAttachNotice(
+            'The drawing tools could not be loaded. Reload the page.',
+          ),
+      )
+    },
+    [setPending],
+  )
   const finishDrawing = (next: Attachment | null, failure?: string) => {
     setDrawnId(null)
     setAttachNotice(failure ?? null)
@@ -2020,7 +2026,14 @@ export function Composer({
         folder: null,
       })
     }, composerId)
-  }, [externalInput, composerId, sessionId, heldSends, heldSendsRef, setPending])
+  }, [
+    externalInput,
+    composerId,
+    sessionId,
+    heldSends,
+    heldSendsRef,
+    setPending,
+  ])
   // No model came for the Enter that waits: it goes the usual way, which says
   // so. Not at once after the list has loaded, as the chat takes its model a
   // moment later; and a list that never loads is not waited for forever.
@@ -2227,9 +2240,9 @@ export function Composer({
                 variants={actionPressVariants}
                 transition={actionPressSpring}
                 onClick={() => {
-                stopClicked()
-                onStop?.()
-              }}
+                  stopClicked()
+                  onStop?.()
+                }}
                 disabled={stopping}
                 aria-label={stopping ? 'stopping' : 'stop generating'}
                 className={cn(actionButtonClass, actionReadyClass)}
@@ -2283,11 +2296,13 @@ export function Composer({
                 aria-label={
                   sendLocked
                     ? 'sending is locked'
-                    : waits ? 'waiting to send' : showResume
-                      ? 'resume'
-                      : isStreaming && followUp === 'steer'
-                        ? 'steer message'
-                        : sendLabel.toLowerCase()
+                    : waits
+                      ? 'waiting to send'
+                      : showResume
+                        ? 'resume'
+                        : isStreaming && followUp === 'steer'
+                          ? 'steer message'
+                          : sendLabel.toLowerCase()
                 }
                 className={cn(
                   actionButtonClass,
@@ -2311,9 +2326,11 @@ export function Composer({
             }
           />
           <TooltipContent side="top">
-            {waits ? WAITS_TO_SEND : showResume
-              ? 'Resume'
-              : `${sendLabel} · ${sendShortcutLabel(sendBinding(sendKey))}`}
+            {waits
+              ? WAITS_TO_SEND
+              : showResume
+                ? 'Resume'
+                : `${sendLabel} · ${sendShortcutLabel(sendBinding(sendKey))}`}
             {!waits && !showResume && followUp ? (
               <span className="block text-ink-faint">
                 {followUp === 'steer' ? 'Queue it' : 'Steer'} ·{' '}
@@ -2388,7 +2405,8 @@ export function Composer({
                 : 'Generating a response…'
               : idlePlaceholder
         }
-        {...(suggestion && suggestionPlaceholder(suggestion, fillFromSuggestion))}
+        {...(suggestion &&
+          suggestionPlaceholder(suggestion, fillFromSuggestion))}
         disabled={inputDisabled}
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
@@ -2593,10 +2611,7 @@ export function Composer({
               </div>
               {/* Room for the send lock's shackle: the card cuts off what
                   stands out of it. */}
-              <div
-                className="pt-1.5"
-                onMouseDown={keepCaret}
-              >
+              <div className="pt-1.5" onMouseDown={keepCaret}>
                 {renderActionButton()}
               </div>
             </div>
@@ -2615,12 +2630,7 @@ export function Composer({
               {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the caret in the text; its buttons are the controls */}
               <div
                 className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2 sm:hidden"
-                onPointerDown={(event) => {
-                  // Not for what a popup of these buttons sends up here: its
-                  // search could never be tapped.
-                  if (event.currentTarget.contains(event.target as Node))
-                    event.preventDefault()
-                }}
+                onMouseDown={keepCaret}
               >
                 {/* The desktop's outlined +, as big as send beside it. */}
                 <Button

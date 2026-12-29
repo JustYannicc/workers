@@ -9,6 +9,7 @@
 import { uid } from '@/hooks/use-conversations'
 import type { Attachment } from '@/types/chat'
 import { imageMimeOf, isImageAttachment } from './images'
+import { audioType } from './audio'
 
 /** Largest file read for a chip preview. Beyond this the chip shows an icon. */
 const MAX_PREVIEW_BYTES = 1_000_000
@@ -47,7 +48,7 @@ export async function attachmentsFromFiles(
       id: uid(),
       name: nameOf(file),
       size: file.size,
-      type: typeOf(file),
+      type: audioType(file) || typeOf(file),
       dataUrl: await readPreview(file),
       file,
     })),

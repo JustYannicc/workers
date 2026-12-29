@@ -61,7 +61,7 @@ function render(conversations: Conversation[]) {
   act(() =>
     root.render(
       <PaletteHost
-        open={false}
+        open
         onOpenChange={vi.fn()}
         openScreen={openScreen}
         workspace={{

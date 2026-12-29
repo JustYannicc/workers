@@ -189,6 +189,12 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "home::chat::",
             "home::state::",
             "usage::state::",
+            // The web worker's private functions.
+            "web::state::",
+            // The slack worker's private functions.
+            "slack::state::",
+            // The email worker's private functions.
+            "email::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
             "provider::openai-codex::login::",

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { scopedStorage } from './engine-storage'
 import {
+  sayYes,
   setActiveEngine,
   setHomeEngineAddress,
   upsertSavedEngine,
@@ -22,8 +23,10 @@ beforeEach(() => {
 })
 
 const engine = (url: string) => {
-  upsertSavedEngine({ id: 'engine-1', name: 'One', url, addedAt: 1 })
-  setActiveEngine('engine-1')
+  const saved = { id: 'engine-1', name: 'One', url, addedAt: 1 }
+  upsertSavedEngine(saved)
+  sayYes(saved)
+  setActiveEngine(saved.id)
 }
 
 describe('parseSshHost', () => {

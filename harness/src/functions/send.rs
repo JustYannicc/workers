@@ -1100,13 +1100,62 @@ async fn ask_command(
     let agent = req.options.as_ref().and_then(|o| o.agent.as_deref());
     let hooks = &deps.hooks;
     let asked = hooks.run_pre_command(session_id, prior.as_ref(), agent, &command);
-    asked.await.map_err(|reason| {
-        HarnessError::rejected(
-            "command_refused",
-            format!("A hook stopped /{}: {reason}", command.name),
-            json!({ "session_id": session_id, "command": command }),
-        )
-    })
+    asked
+        .await
+        .map_err(|reason| command_refused(session_id, &command, &reason))
+}
+
+fn command_refused(
+    session_id: Option<&str>,
+    command: &crate::hooks::SlashCommand,
+    reason: &str,
+) -> HarnessError {
+    HarnessError::rejected(
+        "command_refused",
+        format!("A hook stopped /{}: {reason}", command.name),
+        json!({ "session_id": session_id, "command": command }),
+    )
+}
+
+/// [`ask_command`] for a waiting message that `message` is about to replace.
+async fn ask_edited_command(
+    deps: &Deps,
+    session_id: &str,
+    message: &MessageInput,
+) -> Result<(), HarnessError> {
+    let point = crate::hooks::HookPoint::PreCommand;
+    if !deps.hooks.judges(point, session_id) {
+        return Ok(());
+    }
+    let text = match message {
+        MessageInput::Message(message) => {
+            crate::types::content::ContentBlock::join_text(message.content())
+        }
+        MessageInput::Text(text) => text.clone(),
+    };
+    // Before the chat's agent is looked for, which can be away: most edits are no command.
+    if crate::hooks::SlashCommand::of(&text, super::harnesses::III).is_none() {
+        return Ok(());
+    }
+    let (route, _) = super::harnesses::resolve_route(deps, None, Some(session_id)).await?;
+    let foreign = match &route {
+        super::harnesses::Route::Foreign(target) => Some(target.harness.as_str()),
+        super::harnesses::Route::Iii => None,
+    };
+    let harness = foreign.unwrap_or(super::harnesses::III);
+    let Some(command) = crate::hooks::SlashCommand::of(&text, harness) else {
+        return Ok(());
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let prior = match foreign {
+        None => crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?,
+        Some(_) => None,
+    };
+    let hooks = &deps.hooks;
+    let asked = hooks.run_pre_command(Some(session_id), prior.as_ref(), None, &command);
+    asked
+        .await
+        .map_err(|reason| command_refused(Some(session_id), &command, &reason))
 }
 
 /// The message's words are `/clear` and nothing else: whether it carries no
@@ -1205,11 +1254,19 @@ fn is_clear(req: &SendRequest) -> bool {
     !spoken(req) && clear_command(&req.message).is_some()
 }
 
+/// Why nobody but a person gets a chat cleared: the command is never passed on as words
+/// either.
+fn only_a_person_clears(session_id: &str) -> HarnessError {
+    let message = "Only a person's own message clears a chat: /clear, sent in the chat itself.";
+    crate::fresh::refused(session_id, "not_a_person", message)
+}
+
 /// `/clear` is a command, not a prompt: the next turn starts a fresh session
 /// ([`crate::fresh`]). `target`: the agent worker that runs the chat. While
 /// the chat works or messages wait it takes its place in the queue
 /// ([`crate::stands_alone`]). A box made in its own frame, as in [`crate::held_queue`]:
-/// a send runs deep in a turn's stack.
+/// a send runs deep in a turn's stack. `written_at`: only a person's message has one
+/// ([`handle_call`]).
 fn clear<'a>(
     deps: &'a Deps,
     req: SendRequest,
@@ -1223,6 +1280,9 @@ fn clear<'a>(
                 "nothing to clear: /clear needs an existing session (`session_id`)".into(),
             )
         })?;
+        if written_at.is_none() {
+            return Err(only_a_person_clears(&session_id));
+        }
         if clear_command(&req.message) == Some(false) {
             let message = "/clear takes no files. Remove them, or write what to do with them.";
             return Err(crate::fresh::refused(&session_id, "has_files", message));
@@ -2457,6 +2517,9 @@ pub async fn inject_from(
     origin: Option<&Value>,
     scheduled: bool,
 ) -> Result<StartOutcome, HarnessError> {
+    if clear_command(&MessageInput::Message(Box::new(message.clone()))).is_some() {
+        return Err(only_a_person_clears(session_id));
+    }
     let stored = deps.session().await.stored(session_id).await?;
     if let Some(stored) = &stored {
         ensure_writable(&stored.metadata, session_id)?;
@@ -2744,6 +2807,9 @@ pub async fn edit_queued(
         }
     }
     if clears.is_some() {
+        if is_automated(iii_sdk::current_invocation().as_ref()) {
+            return Err(only_a_person_clears(&req.session_id));
+        }
         crate::fresh::check_clearable(deps, &req.session_id).await?;
         let route = super::harnesses::resolve_route(deps, None, Some(&req.session_id)).await?;
         if let (super::harnesses::Route::Foreign(target), _) = route {
@@ -2760,6 +2826,8 @@ pub async fn edit_queued(
             _ => command = Some(crate::stands_alone::Alone::COMPACT),
         }
     }
+    // Before the message is taken: refused, it waits on as it was.
+    Box::pin(ask_edited_command(deps, &req.session_id, &req.message)).await?;
     let timeout = deps.cfg().await.session_timeout_ms;
     // Tried again when it only moved: `false` says that it left the queue.
     let Some((mut row, guard)) =
@@ -4533,6 +4601,13 @@ fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.asked_effort = prev.asked_effort.clone();
 }
 
+/// The next turn stays on the model of the one before it, with what was set for that model.
+pub(crate) fn keep_model(options: &mut TurnOptions, prev: &TurnOptions) {
+    options.model = prev.model.clone();
+    options.provider = prev.provider.clone();
+    inherit_prior_reasoning(options, prev);
+}
+
 /// Resolve `options.agent` for this send, or `None` when absent, clamping
 /// `functions` to the profile's `functions_policy`. Validation happens before
 /// any session/budget side effects.
@@ -4952,9 +5027,7 @@ fn rebase_seed_options(
     if let Some(previous) = previous
         && !d.model_switch.covers(&previous.options, options)
     {
-        options.model = previous.options.model.clone();
-        options.provider = previous.options.provider.clone();
-        inherit_prior_reasoning(options, &previous.options);
+        keep_model(options, &previous.options);
         kept = Some(crate::hooks::ModelRef::of(options));
     }
     if !d.skills_explicit {

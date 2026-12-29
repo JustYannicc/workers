@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { chatSendsSettled, chatsSending, heldMessage } from '@/lib/chat-sends'
+import { errText } from './errors'
 
 /** The longest the window waits. A large file can take more: then it stays. */
 export const LEAVING_WAIT_MS = 30_000
@@ -99,7 +100,7 @@ export function leaveWindow(go: () => void): Promise<boolean> {
       next?.()
       return true
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
+      const reason = errText(error)
       set({ waiting: false, stayed: `This window stays as it is: ${reason}` })
       return false
     } finally {

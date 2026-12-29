@@ -128,6 +128,7 @@ repositories:                # limits for shell::repository::clone (for clones t
   max_files: 1000000         # one with more is refused before any file is written; 0 = off
   stall_secs: 600            # stopped after so long without any sign of progress; 0 = off
   max_secs: 86400            # the longest a clone may take altogether; 0 = off
+  hosts: []                  # the only hosts a clone may go to: github.com (https), ssh://git.example.com (ssh), each with :port if it is not the usual one; empty = every host
 
 code:
   templates:                 # worker templates for coder::list-templates / coder::scaffold-worker
@@ -726,6 +727,8 @@ A clone's status is `{ id, url, login_removed, path, older_files_later, state, r
 
 **The repository is a stranger's.** Nothing of it runs: hooks, templates and filters are off for the clone, also those the person set up for all repositories. Submodules are not fetched, as the repository chooses their addresses, and Git LFS files stay placeholders. Git only follows `https` and `ssh`, after the person's own `insteadOf` rules too, and no redirect by itself: when the server leads to another address, that is looked at like one somebody typed, and asked only when it is on the same host and port, up to five times. Any other host the server names is in the `message`, for the person to clone from there. In names the repository or its server chose, control characters and those nobody sees are replaced in the answer. A repository that claims more files than `repositories.max_files` is refused before one of them is written. It never asks for a password or about an unknown ssh key, but fails. Git 2.31 or newer is needed, as an older one ignores these settings. It uses the login git has on this computer; one in `url` is taken out, not used and not stored (`login_removed`).
 
+**Which hosts.** `repositories.hosts` names the only hosts a clone may go to; empty, the default, allows every one. `github.com` stands for https on the usual port, `git.example.com:8443` for https on that one, and ssh is only open for an entry such as `ssh://git.example.com`. The address somebody gives is checked at once (`S210`). Before git goes anywhere, so is the one the person's own `insteadOf` rules make of it, and each one a server leads to (`address_refused`). For ssh the name counts as it is written: `~/.ssh/config` can still lead it to another machine. An entry that names no host opens nothing. The list counts for the clone: a later `git fetch` or `git pull` in that folder goes by the person's own git, and so do older files that git gets by itself after a clone with `older_files_later`.
+
 **The folder.** Git fills a folder `.iii-cloning-…` beside `path`, a new one for each attempt, and that gets its name at the very end, when `path` still is free. After a failure, a stop or a crash that folder is deleted, recognised by its number on the disk, not by its name. A git that outlived a killed worker is ended first, recognised by when it started. On Windows none outlives it: there git ends with the worker, and with all it started. What this worker knows of its clones is in `data/shell/clones`; one that ended is forgotten after 30 days. A clone whose note cannot be read after a restart is in no list; nothing of it is deleted, and the worker's log names the note.
 
 **Limits.** Before it starts and once a second while it runs, `worktrees.keep_free_mb` has to stay free. `repositories.max_size_mb`, `stall_secs` and `max_secs` end one that is too large or too slow. A counter or a size that moves counts as progress. That includes the server's own counters while it packs, which can take long; for a server that makes them up, `max_secs` is the limit.
@@ -936,12 +939,31 @@ want it.
 | `shell::on-changed` | A file or directory under the observed directory changes. | `{ path, include_ignored? }` | `{ path, kind, root, dir, ignored }` |
 | `shell::on-git-changed` | The repository `args.path` sits in changes state: HEAD, the index, refs, another worktree, or the repository itself appearing or going (a path in no repository is watched for a `.git`). One call per ~200 ms batch. `.git` is what `shell::on-changed` leaves out. | `{ path }` | `{ path, worktree?, git_dir?, common_dir?, changes: ["head" \| "index" \| "refs" \| "worktrees" \| "repository"] }` |
 | `shell::repository::on-changed` | A clone moves on (at most twice a second) or its state changes (at once). An observer with an `id` also gets how that clone stands right away. | `{ id? }` | the clone's status, see [Cloning](#cloning-a-repository-shellrepository) |
+| `shell::on-worktree-changed` | A linked git worktree of the repository `args.path` sits in was made (its checkout is complete), moved or removed, by whatever way: a terminal, an editor, an agent, a worker. One call per worktree. | `{ path }` | `{ event_id, path, change: "created" \| "moved" \| "removed", name, folder, previous_folder?, branch?, head?, repository }` |
 | `shell::turns::on-changed` | A session's change history (`shell::turns::list`) is stored again: a turn opened or closed, a change recorded. At most one call per session per ~200 ms. | none; filter on `input.session_id` | `{ session_id }` |
 
-An observer of `shell::on-changed` or `shell::on-git-changed` whose `path`
-the path policy refuses, or that is not a directory, is rejected with
-`INVALID_PATH`; one whose watcher does not start is rejected with
-`WATCH_FAILED`.
+An observer of `shell::on-changed`, `shell::on-git-changed` or
+`shell::on-worktree-changed` whose `path` the path policy refuses, or that is
+not a directory, is rejected with `INVALID_PATH`; one whose watcher does not
+start is rejected with `WATCH_FAILED`.
+
+`shell::on-worktree-changed` follows git's own list of worktrees:
+
+- Names, branches and folders come from the repository. Characters that show
+  nothing or turn the text around them are written out (`\u{202e}`).
+- A repository with more than 500 linked worktrees isn't followed.
+- `removed` comes when git drops the entry: at once with `git worktree remove`,
+  but for a folder deleted by hand only when `git worktree prune` runs (`git gc`
+  runs it too, for entries older than three months). In the same way, a folder
+  moved by hand counts as `moved` once git knows, for example after
+  `git worktree repair`.
+- Worktrees made before the watch opened are not told, and neither is what
+  happens while the worker is away. Observe first, then read
+  `git worktree list`.
+- Observe with the main checkout's folder. A watch on a worktree's own folder
+  may end with that folder, before git drops the entry.
+- `event_id` is the same for every observer of the repository. An observer that
+  must act once skips an id it has seen.
 
 One observer per consumer pattern:
 
@@ -959,6 +981,17 @@ iii.observe(
 iii.observe(
   { function_id: 'shell::on-changed', args: { path: '/some/dir' }, capture: ['output'] },
   'indexer::on-file-changed',
+)
+
+// set up every new worktree of a repository
+iii.observe(
+  {
+    function_id: 'shell::on-worktree-changed',
+    args: { path: '/some/repo' },
+    filters: { 'input.change': { $eq: 'created' } },
+    capture: ['output'],
+  },
+  'setup::on-worktree', // gets { output: { folder, branch, ... } }, e.g. to install packages in `folder`
 )
 
 // follow one session's change history

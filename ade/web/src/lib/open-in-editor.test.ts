@@ -6,7 +6,7 @@ vi.mock('./follow-link', () => ({ followLink: follow }))
 
 import { onEditorSettingsRequest } from './editor-settings-request'
 import { scopedStorage } from './engine-storage'
-import { setActiveEngine, upsertSavedEngine } from './engines'
+import { sayYes, setActiveEngine, upsertSavedEngine } from './engines'
 import { openInEditor } from './open-in-editor'
 import {
   DEFAULT_EDITOR,
@@ -70,13 +70,15 @@ describe('openInEditor', () => {
     const asked = vi.fn()
     beforeEach(() => {
       asked.mockClear()
-      upsertSavedEngine({
+      const saved = {
         id: 'engine-1',
         name: 'One',
         url: 'ws://build-box:49134',
         addedAt: 1,
-      })
-      setActiveEngine('engine-1')
+      }
+      upsertSavedEngine(saved)
+      sayYes(saved)
+      setActiveEngine(saved.id)
     })
 
     it('asks where the files are instead of guessing', () => {

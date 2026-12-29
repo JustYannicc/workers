@@ -6,6 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/shadcn/select'
+import { errText } from '@/lib/errors'
 import {
   IDLE_BEFORE_HINT,
   IDLE_HINT,
@@ -42,9 +43,7 @@ export function IdleCompactionRow({
             if (!picked) return
             setError(null)
             onChange(picked.value).catch((err: unknown) =>
-              setError(
-                `Not saved: ${err instanceof Error ? err.message : String(err)}`,
-              ),
+              setError(`Not saved: ${errText(err)}`),
             )
           }}
         >

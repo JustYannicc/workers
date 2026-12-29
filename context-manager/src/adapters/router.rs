@@ -441,8 +441,6 @@ fn continue_payload(req: ContinueChat, writer_ref: Value) -> Value {
     payload
 }
 
-/// A failed `router::chat` call (the bus refused or timed out) as a
-
 /// What `router::chat`'s answer says was spent: the final attempt, and the
 /// ones the router retried before it, which it sums. Without a usage (some
 /// providers send an empty one) only a refusal cost nothing, and only when no

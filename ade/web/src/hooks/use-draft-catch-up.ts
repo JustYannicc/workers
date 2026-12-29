@@ -76,7 +76,8 @@ export function useDraftCatchUp({
         draftAttachmentsRef.current.get(id) ?? chat.draftAttachments ?? []
       const chat = chatNow()
       // Words on their way there are newer than anything it holds.
-      if (!chat || chat.draft || written.current.has(id)) return
+      if (!chat || chat.draft || chat.announced || written.current.has(id))
+        return
       if (latest.current.isSaving(id)) return
       const first = filled.current.get(id)
       const saved = lastSavedDraftRef.current.get(id)

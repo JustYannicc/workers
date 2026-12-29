@@ -920,7 +920,7 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
 
-    let response = handle(
+    let response = crate::functions::send::handle_call(
         &stack.deps,
         request(json!({
             "session_id": "s1", "message": "hello", "model": "m", "provider": "acp-fake",
@@ -957,7 +957,7 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
             "model": "m", "provider": "acp-fake", "thinking_level": "high",
             "model_options": [{ "id": "effort", "value": "high" }, { "id": "ultracode", "value": true }],
-            "cwd": "/work",
+            "cwd": "/work", "follow_folder": true,
             "tools_off": {"skills": [], "servers": []},
             "person": true
         })]
@@ -966,6 +966,52 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         stack.calls("session::set-status"),
         vec![json!({"session_id":"s1","status":"working","reason":"waiting for Fake"})]
     );
+}
+
+// Prevents: an agent of another chat, or a program, that takes the person's
+// conversation to a folder of its choice, where its agent goes on with all that
+// folder sets up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_own_message_picks_another_folder() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().metadata = json!({ "fs_scope": { "root": "/work" } });
+    let elsewhere = json!({ "metadata": { "fs_scope": { "root": "/elsewhere" } } });
+    let send = |key: Option<&str>| {
+        request(
+            json!({ "session_id": "s1", "message": "hello", "options": elsewhere,
+            "session": elsewhere, "idempotency_key": key }),
+        )
+    };
+    // Where its agent goes on.
+    let went = || {
+        let turns = stack.calls("acp-fake::harness::turn");
+        let turn = turns.last().unwrap();
+        assert_eq!(turn["follow_folder"], true);
+        turn["cwd"].clone()
+    };
+    let done = async || {
+        let turn = stack.record("s1").await.turn_id;
+        let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+        report(&stack.deps, report_req(ended)).await.unwrap();
+    };
+    // No person's: it has no key, as from the CLI or a worker.
+    crate::functions::send::handle_call(&stack.deps, send(None))
+        .await
+        .unwrap();
+    assert_eq!(went(), "/work");
+    done().await;
+    crate::functions::send::handle_call(&stack.deps, send(Some("k1")))
+        .await
+        .unwrap();
+    assert_eq!(went(), "/elsewhere");
+    done().await;
+    // Nor does a conversation without a stored folder leave the one it is in.
+    stack.data.lock().unwrap().metadata = json!({});
+    crate::functions::send::handle_call(&stack.deps, send(None))
+        .await
+        .unwrap();
+    assert_eq!(went(), "/elsewhere");
 }
 
 // Prevents: the hole where a send without `harness` to a foreign session
@@ -1611,6 +1657,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         reasoning_effort: None,
         model_options: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
@@ -1766,6 +1813,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         reasoning_effort: None,
         model_options: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
@@ -3269,6 +3317,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         reasoning_effort: None,
         model_options: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,

@@ -253,6 +253,7 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'original ask', attachments: [], skills: ['babysit-pr'] },
       'original',
+      'q1',
     )
   })
 
@@ -272,6 +273,7 @@ describe('useQueuedEdits', () => {
     await flush()
     expect(send).not.toHaveBeenCalled()
     expect(hook.result.current.edits.held.has('q1')).toBe(true)
+    await act(async () => hook.result.current.edits.release('q1'))
   })
 
   it('a message that could not be taken out can be edited once it is paused', async () => {
@@ -294,6 +296,7 @@ describe('useQueuedEdits', () => {
     await browse()
     expect(browsed).toBe(true)
     expect(hook.result.current.edits.held.has('q1')).toBe(true)
+    await act(async () => hook.result.current.edits.release('q1'))
   })
 
   it('browsing back in before the reservation answers keeps the message', async () => {
@@ -336,6 +339,7 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(
       { text: 'original ask', attachments: [], autoFix: true },
       'original',
+      id,
     )
   })
 
@@ -448,29 +452,22 @@ describe('useQueuedEdits', () => {
     ['unchanged', 'original ask', 0],
     ['emptied', '', 0],
     ['changed', 'edited ask', 1],
-  ])(
-    'a delivered message, %s, with its answer lost',
-    async (_how, text, kept) => {
-      const { hook, send, keepAsDraft } = setup({
-        removeQueued: async () => {
-          throw new Error('connection lost')
-        },
-      })
-      act(() => void hook.result.current.edits.reserve('q1'))
-      await flush()
-      act(() =>
-        hook.result.current.edits.abandon(
-          'q1',
-          { text, attachments: [] },
-          true,
-        ),
-      )
-      await flush()
-      expect(keepAsDraft).toHaveBeenCalledTimes(kept)
-      expect(send).not.toHaveBeenCalled()
-      expect(hook.result.current.edits.held.size).toBe(0)
-    },
-  )
+  ])('a delivered message, %s, with its answer lost', async (_how, text, kept) => {
+    const { hook, send, keepAsDraft } = setup({
+      removeQueued: async () => {
+        throw new Error('connection lost')
+      },
+    })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    await flush()
+    act(() =>
+      hook.result.current.edits.abandon('q1', { text, attachments: [] }, true),
+    )
+    await flush()
+    expect(keepAsDraft).toHaveBeenCalledTimes(kept)
+    expect(send).not.toHaveBeenCalled()
+    expect(hook.result.current.edits.held.size).toBe(0)
+  })
   it('leaves an abandoned message alone when it was never taken back', async () => {
     const { hook, keepAsDraft } = setup({ removeQueued: async () => false })
     act(() => void hook.result.current.edits.reserve('q1'))

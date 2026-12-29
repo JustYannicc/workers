@@ -1100,9 +1100,8 @@ async fn answer(
         hold_again(deps, released.clone()).await;
         return Ok(taken);
     };
-    if let Some(picks) = rows.first().and_then(|row| row.picks.as_ref()) {
-        picks.apply(&mut promise.options);
-    }
+    let picks = rows.first().and_then(|row| row.picks.as_ref());
+    let switch = picks.and_then(|picks| picks.take(deps, session_id, &mut promise.options));
     // One that could not be written still waits: the turn's first step reads
     // the queue.
     let opening = Opening {
@@ -1121,6 +1120,7 @@ async fn answer(
         &lineage,
     )
     .await?;
+    crate::stands_alone::tell_switch(deps, session_id, &promise.turn_id, switch).await;
     Ok(released.len())
 }
 

@@ -103,6 +103,8 @@ export interface DraftSync {
 export interface DraftBooks {
   /** Drafts live on a server; without one there is nothing to read. */
   shared: () => boolean
+  /** A reconnect is already checking what another device sent. */
+  held: (id: string) => boolean
   conversation: (id: string) => Conversation | undefined
   patch: (id: string, patch: (c: Conversation) => Conversation) => void
   texts: Map<string, string>
@@ -194,7 +196,7 @@ export function createDraftSync(books: DraftBooks) {
    * looks first: another device may have gone on from it.
    */
   const goOn = (id: string) => {
-    if (!books.shared()) return
+    if (!books.shared() || books.held(id)) return
     if (unread.has(id) || (doubt.has(id) && isUnsaved(id)))
       void readDraft(id).catch(() => {})
     else if (isUnsaved(id)) books.save(id)

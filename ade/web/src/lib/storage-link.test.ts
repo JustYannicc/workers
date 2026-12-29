@@ -142,6 +142,7 @@ describe('openStorageLink', () => {
           objectKey: 'q4/summary.pdf',
         },
       }),
+      {},
     )
   })
 
@@ -159,6 +160,7 @@ describe('openStorageLink', () => {
       expect.objectContaining({
         context: { bucket: 'acme-reports', prefix: 'q4/' },
       }),
+      {},
     )
   })
 

@@ -116,14 +116,16 @@ it('says what settles the chat and how far it is, and takes it off', async () =>
     'Settles by itself: “Settle this once all ten are merged”',
   )
   expect(line()?.textContent).toContain('7 of 10')
-  rows = [rule({ progress: { have: 8, of: 10 } })]
+  // An older harness doesn't say who set it up, and nobody guesses.
+  expect(line()?.textContent).not.toContain('set by')
+  rows = [rule({ progress: { have: 8, of: 10 }, madeBy: 'agent' })]
   await act(async () => changed())
-  expect(line()?.textContent).toContain('8 of 10')
+  expect(line()?.textContent).toContain('· set by the agent· 8 of 10')
   // It asks first, with all of the words.
   await press('Don’t')
   expect(disposeObserver).not.toHaveBeenCalled()
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
-    'Settle this once all ten are merged',
+    'Settle this once all ten are merged”, set by the agent.',
   )
   rows = []
   await press('Don’t settle')
@@ -144,6 +146,13 @@ it('stays when the harness can’t take it off, and says why', async () => {
     'the harness is away',
   )
   expect(requestComposerFocus).not.toHaveBeenCalled()
+})
+
+// Prevents: "another agent" about the chat's own, in Claude Code or Codex.
+it('names whoever called from outside a turn of iii’s agent as what it knows', async () => {
+  rows = [rule({ madeBy: 'client' })]
+  await open()
+  expect(line()?.textContent).toContain('· set by an agent or an app')
 })
 
 // Prevents: "0 of 10" from a harness that never says how far it is.

@@ -82,12 +82,14 @@ pub(super) fn go_on<'a>(
                 record.continues = true;
                 record.owes_completion = false;
                 record.exchange_finished = false;
-                if let Some(picks) = &row.picks {
-                    picks.apply(&mut record.options);
-                }
+                let (session_id, ended) = (record.session_id.clone(), record.turn_id.clone());
+                let switch = (row.picks.as_ref())
+                    .and_then(|picks| picks.take(deps, &session_id, &mut record.options));
                 crate::state::put_turn(&deps.iii, record, timeout).await?;
                 if drain_queued_best_effort(deps, &session, record, None).await {
-                    return reseed_after_finalize_drain(deps, record).await;
+                    let gone_on = reseed_after_finalize_drain(deps, record).await;
+                    crate::stands_alone::tell_switch(deps, &session_id, &ended, switch).await;
+                    return gone_on;
                 }
             }
             tried = Some(row);

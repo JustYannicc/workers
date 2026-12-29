@@ -35,6 +35,12 @@ fn config_defaults_are_the_documented_ones() {
     assert_eq!(c.default_timeout_ms, 30_000);
     assert_eq!(c.max_timeout_ms, 120_000);
     assert_eq!(c.max_output_bytes, 1_048_576);
+    assert_eq!(c.max_look_points_per_hour, 1_000);
+    // With fewer the looks would wait most of the time.
+    let of = |most: u64| Config::from_json(&json!({ "max_look_points_per_hour": most }));
+    assert_eq!(of(100).unwrap().max_look_points_per_hour, 100);
+    let why = of(99).unwrap_err().to_string();
+    assert!(why.contains("max_look_points_per_hour"), "{why}");
 }
 
 #[test]
@@ -98,11 +104,11 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 42 curated functions + exec + api + info + 8 watching operations + 6 writes and 10 reads of the native UI + a branch and a commit + 6 to work on one pull request + 5 for comments + 1 for templates + 2 for the code + 6 for the pages of items + 2 of linked items. The exact ids and order are pinned in
+/// 42 curated functions + exec + api + info + 8 watching operations + 6 writes and 10 reads of the native UI + a branch and a commit + 6 to work on one pull request + 5 for comments + 1 for templates + 2 for the code + 8 for the pages of items + 2 of linked items. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 94);
+    assert_eq!(catalog().len(), 96);
 }
 
 /// Every deny goes into the policy of each chat too, and one that denies an

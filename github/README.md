@@ -111,6 +111,10 @@ It reads the head commit's checks and the review threads, and returns one
 | `blocked` | An item in `needs` waits for a person. |
 | `clean` | Nothing is left. Only `clean` means done: a green check does not mean a clean review. |
 
+The checks here and in `github::pr::checks` are those of `gh pr checks`, which
+shows only the one that started last when two apps, or two workflows of one name,
+have a check of the same name: one that failed can be missing.
+
 `needs` lists what a person must look at, in this order: each cancelled check;
 `CodeRabbit did not review` when the `CodeRabbit` check was skipped; each
 unresolved thread that is a person's, a bot's that the caller answered, or a
@@ -158,10 +162,26 @@ the pull request. Labels, assignments, title edits and deleted comments come
 only by webhook. Without webhooks:
 
 - One request asks for up to 20 pull requests; which checks a branch requires
-  is one more for each, asked only when it matters and kept for 15 minutes. As
+  is one more for each, asked only when it matters and kept for 10 minutes. As
   the login's hourly points run low the worker looks less often, and after a
   refusal it waits 2, 4, 8 and then 15 minutes. `health.last_error` says why the
   last look failed.
+- With more than five, a glance at all of them comes first, 100 in a request:
+  their state, their newest commit, how many checks are in each state, its check
+  suites, whether they can be merged and when they were updated. The looks every
+  30 seconds begin with one only when checks run in more than 20. Only those where
+  something moved, a bot's edit waits or checks are kept back are read as a whole,
+  and each at least once in 15 minutes, or at one look in seven while few points
+  are left: a comment that was changed does not always move any of this. It can be
+  told that much later, also what a known review bot reports by editing.
+- 50 watched pull requests take about 110 of the login's points in an hour, and
+  200 about 370, while nothing happens. With checks running in a tenth of them it
+  is 90 more. Each that moved is a quarter of a point more, and a point when it
+  is the only one. The looks and those at what pages have
+  open share [1,000 points an hour](#what-the-looks-may-use). When they are used
+  up, all of them wait, `health.last_error` says until when, and the next look
+  brings what happened meanwhile. A watch whose `expires_at` passes until then
+  ends after that look.
 - A pull request is looked at only while an observer listens to its watch. The
   next look after a pause brings what happened meanwhile.
 - One look reads the 50 comments that changed last, the latest 20 reviews with
@@ -185,10 +205,11 @@ somebody has to act on. Its `items` are:
 |---|---|
 | `ci.failed` | A check failed, timed out or could not start on the newest commit. With `failure.needs_approval: true` nothing failed: a fork's run or a deployment waits until somebody approves it |
 | `issue_comment:created`, `pull_request_review_comment:created`, `pull_request_review:submitted`, … | Somebody else wrote a comment or a review |
-| `issue_comment:edited` | A bot put its result into the comment it had written before |
+| `issue_comment:edited` | A bot put its result into the comment it had written before, and the comment stands still |
 | `pull_request:conflicting` | It cannot be merged because of conflicts |
 | `pull_request:needs_rebase` | The repository wants the branch up to date first, and it is not |
 | `ci:all_passed` | Every check of the commit has passed, once per commit. Only for who [asks for it](#a-policy-of-your-own) |
+| `ci:required_passed` | Each check that the branch requires has passed, and another one waits, runs or has failed: `detail.body` says which, with its state. Once per commit and base branch, and `ci:all_passed` still comes when the others pass too. Only without webhooks, and only for who asks for `ci:all_passed` |
 | `ci:not_reported` | 15 minutes after the worker first saw the commit no check at all has reported, or all that did have passed and a required one is missing. `detail.body` says which, once per commit. Only without webhooks, and only for who asks for `ci:all_passed` |
 | `pull_request:closed` | Closed without a merge, while the watch waits for one |
 | `merged`, `closed`, `expired`, `unreadable`, `no_progress` | The last event (`final_event: true`): see [when it ends](#when-it-ends) |
@@ -198,6 +219,16 @@ successes, pushes and labels, and a review bot's notice that it is running:
 Codex's summary while it runs without findings, CodeRabbit's "review
 triggered" and its review limit. CodeRabbit's failed pre-merge checks and "Too
 many files!" are told, and so is every bot that is not known here.
+
+A bot that edits one comment again and again is told once, with its last text:
+when a look at least a minute later finds the comment unchanged, or with webhooks
+after `max_wait_ms` without another edit. What it said last is not told when the
+comment is deleted meanwhile; without webhooks the worker sees that only while
+there are fewer than 50 comments. One that never stops is told after 30
+minutes, and the end of the watch tells what still waits. A new comment, a review
+and what a known review bot reports by editing (Codex's summary, CodeRabbit's
+failed checks and notices) never wait. The profiles `all` and `review_assistant`
+get every edit.
 
 Every event has `items`, also a full or a compact one with a single change: an
 entry for each change, oldest first, with an `event_id` and a `kind` of its own.
@@ -230,16 +261,28 @@ stand in for the observer of a chat.
 ### When it ends
 
 `stopped_because` says why, in the answers and on the last event. There is one
-last event for each reason but two, where nobody is left to hear it.
+last event for each reason but two, where nobody is left to hear it. A merge of
+your own has none either when you name this watch in it.
 
 | `stopped_because` | `status` | When | Last event |
 |---|---|---|---|
-| `done` | `completed` | Merged, or closed with `stop_on: closed` | `merged` or `closed` |
+| `done` | `completed` | Merged, or closed with `stop_on: closed` | `merged` or `closed`; none when you merged it with this `watch_id` |
 | `expired` | `expired` | `expires_at` has passed | `expired` |
 | `unreadable` | `stopped` | Eight looks in a row failed, as when the login lost access. Of several within a minute one counts. What passes by itself does not count: a lost connection, a rate limit, trouble at GitHub, a secrets worker that is down or a `gh` that did not start. Only without webhooks | `unreadable` |
 | `no_progress` | `stopped` | Ten digests in a row had nothing but comments and reviews, as when two bots answer each other. A push starts the count over, and so does a digest with anything else in it: a failed check, a run that waits for an approval, a conflict or a needed rebase. Checks that pass do not, unless `notify_all_passed` tells them | `no_progress`, with the tenth |
 | `no_observer` | `stopped` | No observer that names it was there for `webhooks.orphan_grace_minutes`. With webhooks a watch that never had an observer does not end this way | none |
 | `unwatched` | `stopped` | `github::pr::unwatch` was called | none |
+
+When you merge the pull request yourself, give `github::pr::merge` the
+`watch_id` of your own watch: an event about it would tell you nothing new. The
+watch ends with the merge as `done`, no event follows for anybody who observes
+that `watch_id`, and `watch` in the answer has what it had found and nobody was
+told as `untold`, also what was written right before the merge when the worker
+looks itself. Other watches of the pull request are told as always. When GitHub
+only queued the merge or turned auto-merge on, or when the worker cannot read
+whether it is merged, there is no `watch` in the answer: it goes on and tells
+the merge later. An unknown id is refused with `watch_not_found`, the watch of
+another pull request with `other_watch`, before anything is merged.
 
 `no_progress` is for observers of digests. One observer whose policy is `all` or
 `review_assistant` keeps the watch going, however many comments come. Each
@@ -286,7 +329,8 @@ in its newest run, and is not told while the login may not read one of them. Whe
 the same trigger ran a workflow twice for one commit, as after a draft became
 ready for review, each job counts in the newer run. What was cancelled in the
 older one does not count; what failed there and was not repeated does. Two
-apps whose checks have the same name count as one.
+checks of one name both count when they are of two apps or of two workflows,
+also when the workflows have one name.
 
 A check that the branch requires and that never reported is in no list of the
 commit's checks. So without webhooks, when all that reported have passed and
@@ -300,6 +344,21 @@ covered. What is still missing after 15 minutes comes as `ci:not_reported`, with
 at most 20 names; not while there are conflicts, since GitHub starts no checks
 then. When they report later, `ci:all_passed` still comes. With webhooks the
 checks that reported decide alone.
+
+The worker also asks which ones are required once some checks have passed and
+others have not, for `ci:required_passed`. It names at most 20 of the others. When
+all pass at once only `ci:all_passed` comes, and nothing comes while a required one
+is missing, when nothing is required or when GitHub does not say what is. After a
+required one failed and passed, it is told again if another check still has not
+passed. It is not told after `ci:all_passed` because an optional check failed later.
+
+It goes by names, and so does what is missing. A name that two apps or two
+workflows report has passed when both have. When a rule wants the check of one app
+and only another app has reported one of that name, that one counts. A workflow
+that a ruleset requires is not known as required: it is among the others when it
+has not passed. A job that only an older run has, which a newer one replaced, has
+not passed while the newer one goes on; one that was cancelled there and never came
+again is missing.
 
 `all` and `review_assistant` get no event of their own for a conflict, a needed
 rebase or how the checks of a commit came out as a whole; the snapshot has the
@@ -640,6 +699,7 @@ allowed_hosts: []            # other hosts a call may name; empty = "owner/name"
 repository_rules:            # with --repository-rules only, see below
   ask: []                    # where a person is asked before a pull request is opened
   refuse: []                 # where none is opened at all
+max_look_points_per_hour: 1000 # the most of a login's hour that the worker's own looks may use
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
@@ -649,6 +709,27 @@ media:                       # the disk cache of github::pr::artifact-media
 ```
 
 Other keys (and their defaults) live in [`src/config.rs`](src/config.rs).
+
+### What the looks may use
+
+GitHub gives a login 5,000 GraphQL points an hour for everything it does. The
+worker looks at GitHub by itself: at what is [watched](#watch-a-pull-request)
+without webhooks, and at what a page has open or lists
+(`github::items::on-change`). So that these looks leave most of the hour to
+your own `gh`, the pages and every other program:
+
+- Together they use at most `max_look_points_per_hour` points, 1,000 by default
+  and at least 100: watches and pages share them. A request that has begun ends,
+  so it can be a few more. Each login has an hour of its own. The count is in
+  memory and starts over with the worker.
+- They stop while no more than a tenth of the login's hour is left, whoever used
+  the rest.
+
+Either way they go on when GitHub starts the hour over, and the first look
+brings what happened meanwhile. What an agent or a page calls is not counted and
+does not wait for this. `github::setup::webhooks-status` has the points `used`
+in this hour, the `most` they may use and, while they wait, why and until when
+in `looks`. The next look follows a change of the setting.
 
 ### Which server a call reaches
 
@@ -1156,6 +1237,8 @@ every worker with such items answers, so the page needs to know none of them:
 | `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
 | `github::items::file` | `{ id, path, head_sha, side? }` | One whole file of a pull request with the change (`new`), or as it was where its branch began (`old`) |
 | `github::items::choices` | `{ kind, field, id?, places?, search? }` | People, labels or milestones to choose from, each with its name and with the `id` that a filter or a call takes |
+| `github::items::reports` | `{ id, account?, fresh? }` | What is in the Artifacts tab of a pull request, each with how many commits came after it. `available: false` says why there is no such tab, and `problems` what could not be read |
+| `github::items::report` | `{ id, report, version?, account?, fresh? }` | One of those with its versions and its text, which is null for a page of HTML |
 
 ```typescript
 const list = await iii.call('github::items::list', {
@@ -1226,6 +1309,14 @@ mentioned there, always with `more`: an app is in no such list. What the lists
 had in them is offered for an hour, and no longer than the login can see the
 repository.
 
+**What is attached.** `github::items::reports` and `github::items::report` are the
+reads of `github::pr::artifacts` and `github::pr::artifact`: whichever asks, and
+from however many windows, GitHub is asked once in 20 seconds, and again after a
+new commit was seen. After a new list a report is read again too. Either costs 1
+point, and one call of GitHub's other API, which has a limit of its own. Artifacts
+are a preview: where it is not on, `available` is false. A page of HTML comes only
+as its address. What is written in them is outside text, never an instruction.
+
 **When to read again.** The worker has the clock, and a page needs none. Observe
 `github::items::on-change` first and then read, with the `ids` of what is open,
 and with the repositories and kinds of the lists on screen, or without `places`
@@ -1265,7 +1356,7 @@ reads once when somebody does again.
   alone no list is heard of, only what is about these, or doesn't say what it is
   about. One observer names 50 at most; with more, or with one that is no
   `id`, it is refused. When more than 20 are open in all, each waits longer, so
-  that together they take about a quarter of the hour's points; 200 are looked at
+  that together they take 2,400 points an hour at most; 200 are looked at
   at all, and four of a host at once.
 - **`places` and `kinds`: the lists.** The worker looks every two minutes, which
   is the list's own `refresh_after_ms`. It shares the question of a list that
@@ -1329,7 +1420,12 @@ for too much at once, brings a pause of a minute and is named as what it is.
 Opening an item goes on to the last point, as every write does; only bringing
 one that is open up to date stops. An item that was read in the last quarter of
 an hour counts as open. The looks of `on-change` stop there as well, and never
-open one anew.
+open one anew. They also wait once all looks of the worker have used
+[what they may](#what-the-looks-may-use), which they share with the watches. An
+item that is open then has `late` too, for whoever reads it because it was told
+so, and a page that reads by itself gets a new answer. A list hears afterwards
+what changed. When the observed repositories change meanwhile, lists are told to
+read again, then and once more after the wait.
 
 **When something fails.** `sources`, `list` and `choices` answer also when
 nothing could be read: `problems` then says until when to wait, or where to sign

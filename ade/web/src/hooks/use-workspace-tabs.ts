@@ -26,7 +26,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   useCallback,
   useEffect,
-  useMemo, useRef,
+  useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
@@ -36,8 +37,8 @@ import {
   windowLayout,
   workspaceLayoutWriter,
 } from '@/hooks/lib/workspace-layout-writer'
-import { useAppearance, writeAppearance } from '@/lib/appearance-prefs'
 import { usePageOwners } from '@/hooks/use-page-owners'
+import { useAppearance, writeAppearance } from '@/lib/appearance-prefs'
 import {
   publishChatDraftSeeds,
   registerChatDraftRetirer,
@@ -54,13 +55,13 @@ import {
   withPanelOpened,
 } from '@/lib/chat-panels'
 import { inChatView, panelShareOf, projectTab } from '@/lib/chat-panels-view'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { readChatWindowLayout } from '@/lib/chat-window-layout'
 import {
   askingChatIn,
   chatsShown,
   useChatsOnScreenVersion,
 } from '@/lib/chats-on-screen'
-import { chatWindowSession } from '@/lib/chat-window-identity'
-import { readChatWindowLayout } from '@/lib/chat-window-layout'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   findPaneTab,
@@ -77,7 +78,7 @@ import {
   type TracesAsks,
   tracesAsksOf,
   withoutTracesAsk,
-} from '@/lib/traces-ask'
+} from '@/lib/traces-ask-context'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
   adjacentTabId,

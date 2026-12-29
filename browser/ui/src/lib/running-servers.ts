@@ -13,7 +13,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { useEffect, useSyncExternalStore } from 'react'
-import { z } from 'zod'
+import * as z from 'zod'
 
 export const SERVERS_LIST_FUNCTION_ID = 'shell::servers::list'
 export const SERVERS_ON_CHANGED_FUNCTION_ID = 'shell::servers::on-changed'

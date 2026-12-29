@@ -65,13 +65,13 @@ vi.mock('@/lib/attachments/store', async (original) => ({
     } catch {
       return { blocks: [], uploaded: [], failures: [] }
     }
-    const uploaded = files.map(({ id }) => {
+    const uploaded = files.map(({ id, name }) => {
       let attachmentId = `s-${id}`
       if (server.files.has(attachmentId) || server.copies > 0) {
         attachmentId += `-${server.copies}`
       }
       server.files.add(attachmentId)
-      return { id, attachmentId }
+      return { id, name, attachmentId }
     })
     return { blocks: [], uploaded, failures: [] }
   },
@@ -696,8 +696,14 @@ describe('a save that fails, with the chat open in two windows', () => {
     [
       'the connection is back',
       async (main: Page) => {
+        const reads = server.reads
         for (const state of ['reconnecting', 'connected'])
           await main.connection(state)
+        // The read starts at once. A send elsewhere can take two seconds to appear.
+        await settle(100)
+        expect(server.reads).toBeGreaterThan(reads)
+        expect(session(SIDE).words).toBe('')
+        await settle(1_900)
       },
     ],
     [
@@ -1154,28 +1160,30 @@ describe('without a connection', () => {
   it.each([
     ['a call that was under way', 0],
     ['words written since', 1_000],
-  ])(
-    'for longer than a call may take, and back: %s is saved without a key',
-    async (_what, before) => {
-      const main = await page()
-      const here = main.composer(SIDE)
-      if (before === 0) {
-        server.save = () => new Promise(() => {})
-        here.type('written offline')
-        await saved()
-        server.save = async () => {}
-      }
-      server.offline = true
-      await main.connection('reconnecting')
+  ])('for longer than a call may take, and back: %s is saved without a key', async (_what, before) => {
+    const main = await page()
+    const here = main.composer(SIDE)
+    if (before === 0) {
+      server.save = () => new Promise(() => {})
       here.type('written offline')
-      await settle(40_000)
+      await saved()
+      server.save = async () => {}
+    }
+    server.offline = true
+    await main.connection('reconnecting')
+    here.type('written offline')
+    await settle(40_000)
+    expect(session(SIDE).words).toBe('')
+    server.offline = false
+    await main.connection('connected')
+    await settle(100)
+    if (before === 0) {
+      // Check whether the unconfirmed save was sent on another device.
       expect(session(SIDE).words).toBe('')
-      server.offline = false
-      await main.connection('connected')
-      await settle(100)
-      expect(session(SIDE).words).toBe('written offline')
-    },
-  )
+      await settle(2_000)
+    }
+    expect(session(SIDE).words).toBe('written offline')
+  })
 
   it('or without a session-manager words and files are saved once it is back', async () => {
     const main = await page()

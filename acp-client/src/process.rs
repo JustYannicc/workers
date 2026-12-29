@@ -21,7 +21,7 @@ use tokio::time::timeout;
 
 use crate::builtin::names_package;
 use crate::checked::Checked;
-use crate::codex::bridge;
+use crate::codex::{bridge, server};
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent
@@ -386,13 +386,30 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     })
 }
 
-/// `spawn` for Codex's own app server: it doesn't speak ACP, so a bridge in
-/// this worker does.
-pub(crate) fn spawn_app_server(
+/// `spawn`, or in place of the agent of `spec` Codex's own app server where
+/// `direct` names its program. That doesn't speak ACP, so a bridge in this
+/// worker does.
+pub(crate) fn spawn_direct(
     spec: &SpawnSpec,
+    direct: Option<&str>,
     options: bridge::Options,
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-    start(spec, |stdout, stdin| {
+    let Some(command) = direct else {
+        return spawn(spec);
+    };
+    let args = server::ARGS.map(str::to_string);
+    let spec = SpawnSpec {
+        command,
+        args: &args,
+        // It is the adapter's; the app server gets it per thread.
+        iii_env: &[],
+        ..*spec
+    };
+    let options = bridge::Options {
+        iii_url: spec.engine_url.map(str::to_string),
+        ..options
+    };
+    start(&spec, |stdout, stdin| {
         bridge::connect(stdout, stdin, options)
     })
 }

@@ -485,6 +485,14 @@ fn for_one(mut payload: Value, only: &Option<String>) -> Value {
     payload
 }
 
+/// Without words to listen for the request is the one of before: a service may
+/// charge more for a recording with them.
+fn put_terms(payload: &mut Value, terms: &[String]) {
+    if !terms.is_empty() {
+        payload["terms"] = json!(terms);
+    }
+}
+
 fn non_empty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
@@ -516,6 +524,7 @@ pub fn dictation_model(cfg: &WorkerConfig) -> Option<&str> {
 /// `router::transcribe_live`, one call a sentence.
 pub struct LiveSpeech {
     iii: Arc<IIIClient>,
+    cfg: Arc<WorkerConfig>,
     model: String,
     only: Option<String>,
     language: Option<String>,
@@ -528,13 +537,14 @@ struct WirePartial {
 }
 
 impl LiveSpeech {
-    pub fn new(iii: Arc<IIIClient>, cfg: &WorkerConfig, language: Option<String>) -> Self {
+    pub fn new(iii: Arc<IIIClient>, cfg: Arc<WorkerConfig>, language: Option<String>) -> Self {
         Self {
             iii,
             model: cfg.stt.router.model.trim().to_string(),
             only: cfg.stt.router.only.clone(),
             language: language
                 .or_else(|| crate::language_choice::normalized(Some(&cfg.stt.router.language))),
+            cfg,
         }
     }
 }
@@ -548,7 +558,7 @@ impl live::Writer for LiveSpeech {
         const FUNCTION: &str = "router::transcribe_live";
         const CREATE: &str = "engine::channels::create";
         let (iii, model, language) = (self.iii.clone(), self.model.clone(), self.language.clone());
-        let only = self.only.clone();
+        let (only, cfg) = (self.only.clone(), self.cfg.clone());
         Box::pin(async move {
             let pipe = json!({ "buffer_size": null });
             let pipe = call(&iii, CREATE, pipe, LOOK_TIMEOUT_MS).await?;
@@ -557,13 +567,15 @@ impl live::Writer for LiveSpeech {
             let mut partials = InputStream::from_ref(read, &iii)
                 .map_err(|e| e.to_string())?
                 .messages::<WirePartial>();
-            let payload = json!({
+            let terms = crate::names::for_live_words(&cfg, language.as_deref()).await;
+            let mut payload = json!({
                 "model": model,
                 "audio": InputStream::from_stream(sound),
                 "sample_rate": TARGET_SAMPLE_RATE,
                 "partials": pipe["writer"],
                 "language": language,
             });
+            put_terms(&mut payload, &terms);
             let payload = for_one(payload, &only);
             let writing = invoke(&iii, FUNCTION, payload, LIVE_TIMEOUT_MS);
             tokio::pin!(writing);
@@ -609,10 +621,11 @@ pub async fn transcribe_within(
 ) -> Result<(Transcript, String), String> {
     let wav = audio::encode_wav(samples, TARGET_SAMPLE_RATE)?;
     let (model, language) = transcribe_target(cfg, language);
-    // The dictionary's words, as hints for providers that take a prompt.
-    let prompt = crate::dictionary::for_request(cfg.dictionary.as_ref())
-        .await
-        .hints(language.as_deref());
+    // The dictionary's words, as hints for providers that take a prompt, and
+    // with the person's names for those that listen for words.
+    let dictionary = crate::dictionary::for_request(cfg.dictionary.as_ref()).await;
+    let prompt = dictionary.hints(language.as_deref());
+    let terms = crate::names::for_request(cfg, &dictionary, language.as_deref()).await;
     let router = &cfg.stt.router;
     let mut payload = json!({
         "model": model,
@@ -623,6 +636,7 @@ pub async fn transcribe_within(
     if let Some(prompt) = prompt {
         payload["prompt"] = json!(prompt);
     }
+    put_terms(&mut payload, &terms);
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let reply = invoke(
         iii,
@@ -1237,6 +1251,15 @@ mod tests {
             message: format!("handler error: {message}"),
             stacktrace: None,
         }
+    }
+
+    #[test]
+    fn a_request_without_words_to_listen_for_is_the_one_of_before() {
+        let mut payload = json!({ "language": "en" });
+        put_terms(&mut payload, &[]);
+        assert_eq!(payload, json!({ "language": "en" }));
+        put_terms(&mut payload, &["Acme Web".to_owned()]);
+        assert_eq!(payload["terms"], json!(["Acme Web"]));
     }
 
     #[test]

@@ -857,6 +857,8 @@ pub struct Written {
     /// What a person can do about it, about a service that failed while the
     /// live words stood in, or about sound without a word in it.
     pub problem: Option<Problem>,
+    /// The language it was started with.
+    pub language: Option<String>,
     /// Who may tidy it.
     pub leave: Leave,
 }
@@ -1049,7 +1051,7 @@ impl Sessions {
         };
         let by_service = by_service.then(|| {
             let (iii, cfg) = (self.iii.clone(), cfg.clone());
-            let mut live = Live::new(Arc::new(crate::router::LiveSpeech::new(iii, &cfg, hint)));
+            let mut live = Live::new(Arc::new(crate::router::LiveSpeech::new(iii, cfg, hint)));
             if let Some(Some(before)) = &before {
                 live.goes_on_from(before);
             }
@@ -1221,12 +1223,13 @@ impl Sessions {
             handle.lock().await.taken_back.say();
         }
         let transcript = self.close(&handle, discard, reason).await;
-        let (final_models, failure, stood_in, leave, heard) = {
+        let (final_models, failure, stood_in, language, leave, heard) = {
             let session = handle.lock().await;
             (
                 session.final_models.clone(),
                 session.failure.clone(),
                 session.stood_in.clone(),
+                session.language.clone(),
                 Leave {
                     agreed: session.agreed.clone(),
                     by_a_step: session.by_a_step.iter().cloned().collect(),
@@ -1262,6 +1265,7 @@ impl Sessions {
             final_models,
             error,
             problem,
+            language,
             leave,
         })
     }

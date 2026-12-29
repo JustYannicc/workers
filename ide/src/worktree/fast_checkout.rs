@@ -542,36 +542,46 @@ async fn run_for(
         command.env("GIT_INDEX_FILE", index);
     }
     let mut child = command.spawn().ok()?;
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let pid = child.id();
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
+    let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
     // Nobody waits for its end: an ssh that git started for a partial clone can
     // stay for the next connection, and holds it open.
     let said = Pipe::read(child.stderr.take(), PART);
-    // Both at once: git answers while it still reads.
     let feed = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
             let _ = stdin.write_all(input).await;
         }
     };
-    let read = async move {
-        let mut answer = Vec::new();
-        if let Some(mut stdout) = stdout {
-            stdout.read_to_end(&mut answer).await?;
-        }
-        io::Result::Ok(answer)
+    let answer = async {
+        let mut said = Vec::new();
+        // Both at once: git answers while it still reads.
+        let (_, read) = tokio::join!(feed, stdout.read_to_end(&mut said));
+        read.ok()?;
+        // Only now: the number of a git that was waited for can be another's.
+        Some((child.wait().await.ok()?.code()?, said))
     };
-    let ended = async { tokio::join!(feed, read, child.wait()) };
-    let Ok((_, answer, status)) = tokio::time::timeout(limit, ended).await else {
-        kill_process_group(child.id());
-        let args: Vec<&OsStr> = command.as_std().get_args().collect();
-        tracing::warn!("fast checkout: git {} took too long", step(&args));
-        return None;
-    };
-    let code = status.ok()?.code()?;
-    let said = match code {
-        0 => String::new(),
-        _ => said.text().await,
-    };
-    Some((code, answer.ok()?, said))
+    if let Ok(answer) = tokio::time::timeout(limit, answer).await {
+        let (code, answer) = answer?;
+        let said = match code {
+            0 => String::new(),
+            _ => said.text().await,
+        };
+        return Some((code, answer, said));
+    }
+    // With what git started, such as a file watcher.
+    kill_process_group(pid);
+    #[cfg(windows)]
+    if let Some(tree) = tree {
+        tree.end();
+    }
+    // Where there are no groups, at least git itself.
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    let args: Vec<&OsStr> = command.as_std().get_args().collect();
+    tracing::warn!("fast checkout: git {} took too long", step(&args));
+    None
 }
 
 #[cfg(test)]
@@ -591,11 +601,15 @@ mod tests {
         let mut git = command(at).unwrap();
         git.args([
             "-c",
-            "alias.w=!sh -c 'sleep 2; echo late > late' & wait",
+            "alias.w=!echo $PPID > git; sh -c 'sleep 2; echo late > late' & wait",
             "w",
         ]);
         let limit = Duration::from_millis(500);
         assert!(run_for(limit, git, None, None).await.is_none());
+        let git = std::fs::read_to_string(dir.path().join("git")).unwrap();
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = unsafe { libc::kill(git.trim().parse().unwrap(), 0) } == 0;
+        assert!(!there, "git was not waited for");
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!dir.path().join("late").exists());
     }

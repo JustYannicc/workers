@@ -57,6 +57,7 @@ const catalog = vi.hoisted(() => ({
   functionEntries: [{ id: 'context::compact', description: '' }],
 }))
 vi.mock('@/hooks/use-functions-catalog', () => ({
+  loadFunctionsCatalog: vi.fn(async () => {}),
   useFunctionsCatalog: () => catalog,
 }))
 vi.mock('@/lib/backend/approval-gate-lists', async (original) => ({
@@ -385,7 +386,7 @@ describe('Settings › Permissions', () => {
       'a chat with settings of its own keeps those. The other lists count in every chat.',
     )
     expect(section?.textContent).toContain(
-      "Full still asks about what you list under Always ask me, and about a worker's marks.",
+      "Both ask when a function's worker wants a person. Full still asks about what you list under Always ask me.",
     )
   })
 

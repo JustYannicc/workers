@@ -252,11 +252,10 @@ export function EditEngineDialog({
   onSwitch?: () => void
   onClose: () => void
 }) {
-  const inputs = {
-    address: useRef<HTMLInputElement>(null),
-    token: useRef<HTMLInputElement>(null),
-  }
+  const address = useRef<HTMLInputElement>(null)
+  const token = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
+  const inputs = { address, token }
   return (
     <Dialog
       open={editing !== null}

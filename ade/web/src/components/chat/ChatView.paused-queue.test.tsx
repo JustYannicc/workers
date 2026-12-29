@@ -15,7 +15,64 @@ import type { Conversation, Message } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   draft: '',
   saved: [] as string[],
+  /** A permission mode on its way to the gate. */
+  mode: null as Promise<void> | null,
+  /** The chat stands at its limit: the card with Retry. */
+  limit: false,
+  retry: null as (() => Promise<void>) | null,
 }))
+vi.mock('@/lib/limit-card', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/limit-card')>()
+  return {
+    ...real,
+    limitCardModel: (...given: Parameters<typeof real.limitCardModel>) =>
+      mocks.limit
+        ? {
+            kind: 'failed',
+            account: 'work',
+            window: null,
+            resetsAtMs: null,
+            reset: false,
+            told: false,
+            key: 'k-1',
+          }
+        : real.limitCardModel(...given),
+  }
+})
+vi.mock('@/lib/goal', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  changeGoal: vi.fn(async () => null),
+}))
+vi.mock('./LimitCard', () => ({
+  LimitCard: ({ onRetry }: { onRetry: () => Promise<void> }) => {
+    mocks.retry = onRetry
+    return null
+  },
+}))
+vi.mock('@/lib/backend/claude-accounts', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('@/lib/backend/claude-accounts')>()
+  return {
+    ...real,
+    retryTurn: vi.fn(async () => ({ turnId: null })),
+    useClaudeAccounts: (enabled?: boolean) => {
+      const accounts = real.useClaudeAccounts(enabled)
+      return mocks.limit ? { ...accounts, gate: 'full' as const } : accounts
+    },
+  }
+})
+vi.mock('@/hooks/use-approval-settings', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('@/hooks/use-approval-settings')>()
+  const settled = () => mocks.mode
+  return {
+    ...real,
+    useApprovalSettings: (id: string, enabled?: boolean) => ({
+      ...real.useApprovalSettings(id, enabled),
+      settled,
+    }),
+  }
+})
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
 }))
@@ -48,8 +105,10 @@ vi.mock('./MessageList', async (importOriginal) => ({
   MessageList: ({ queue }: { queue?: ReactNode }) => queue ?? null,
 }))
 
+import { retryTurn } from '@/lib/backend/claude-accounts'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { saveFollowUp } from '@/lib/follow-up'
+import { changeGoal } from '@/lib/goal'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
 import { testClock } from './test-clock'
@@ -94,6 +153,11 @@ beforeEach(() => {
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   mocks.draft = ''
+  mocks.mode = null
+  mocks.limit = false
+  mocks.retry = null
+  vi.mocked(retryTurn).mockClear()
+  vi.mocked(changeGoal).mockClear()
   said = []
   queue = []
   ring = noop
@@ -291,6 +355,164 @@ it('Resume asks the harness once', async () => {
   await pass()
   expect(strip()).toBeNull()
   expect(said).toEqual([])
+})
+
+describe('a permission mode still on its way to the gate', () => {
+  const sendNow = () =>
+    [...(strip()?.querySelectorAll('button') ?? [])].find((button) =>
+      button.textContent?.startsWith('Send now'),
+    )
+  const sendResumes = () =>
+    host.querySelector<HTMLButtonElement>('button[aria-label="resume"]')
+  /** The mode arrives, or doesn't, when the test says so. */
+  function onItsWay() {
+    let arrived = noop
+    let failed: (error: Error) => void = noop
+    mocks.mode = new Promise<void>((resolve, reject) => {
+      arrived = resolve
+      failed = reject
+    })
+    return {
+      arrives: () => act(async () => arrived()).then(() => pass()),
+      fails: () =>
+        act(async () => failed(new Error('timed out'))).then(() => pass()),
+    }
+  }
+  const ways = [
+    ['Resume', {}, resume, resumeQueued],
+    ['the send button', { resume: true }, sendResumes, resumeTurn],
+    ['Send now', { sendQueued: true }, sendNow, sendQueued],
+  ] as const
+
+  it.each(ways)('is there before %s goes on', async (_, can, button, goes) => {
+    setChatCapabilitiesForTests(can)
+    queue = [plums({ held: true })]
+    await show('idle')
+    const mode = onItsWay()
+    await click(button())
+    expect(goes).not.toHaveBeenCalled()
+    await mode.arrives()
+    expect(goes).toHaveBeenCalledOnce()
+  })
+
+  it.each(
+    ways,
+  )('that fails lets %s do nothing', async (_, can, button, goes) => {
+    setChatCapabilitiesForTests(can)
+    queue = [plums({ held: true })]
+    await show('idle')
+    const mode = onItsWay()
+    await click(button())
+    await mode.fails()
+    expect(goes).not.toHaveBeenCalled()
+    expect(words('system')).toEqual([expect.stringContaining('timed out')])
+    expect(rows()).toEqual(['And the plums'])
+  })
+})
+
+it('a Stop while Send now waits for the mode leaves the message in the queue', async () => {
+  setChatCapabilitiesForTests({ sendQueued: true })
+  queue = [plums({ afterTurn: true })]
+  await show('working')
+  let arrived = noop
+  mocks.mode = new Promise<void>((resolve) => {
+    arrived = resolve
+  })
+  await click(
+    [...(strip()?.querySelectorAll('button') ?? [])].find((button) =>
+      button.textContent?.startsWith('Send now'),
+    ),
+  )
+  await click(host.querySelector<HTMLElement>('[aria-label="stop generating"]'))
+  await act(async () => arrived())
+  await pass()
+  expect(sendQueued).not.toHaveBeenCalled()
+})
+
+describe("a goal's Resume", () => {
+  const word = (label: string) =>
+    [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === label,
+    )
+  const goal = (status: 'active' | 'paused') => ({
+    sessionMetadata: {
+      goal: { session_id: 's-1', objective: 'All tests pass', status },
+    },
+  })
+
+  it('waits for a permission mode on its way', async () => {
+    await show('idle', goal('paused'))
+    let arrived = noop
+    mocks.mode = new Promise<void>((resolve) => {
+      arrived = resolve
+    })
+    await click(word('Resume'))
+    expect(changeGoal).not.toHaveBeenCalled()
+    await act(async () => arrived())
+    await pass()
+    expect(changeGoal).toHaveBeenCalledExactlyOnceWith('s-1', 'resume')
+  })
+
+  it('sends nothing after a Stop that came while it waited', async () => {
+    await show('working', goal('paused'))
+    let arrived = noop
+    mocks.mode = new Promise<void>((resolve) => {
+      arrived = resolve
+    })
+    await click(word('Resume'))
+    await click(
+      host.querySelector<HTMLElement>('[aria-label="stop generating"]'),
+    )
+    await act(async () => arrived())
+    await pass()
+    expect(changeGoal).not.toHaveBeenCalled()
+  })
+
+  it('is refused with the mode, and pausing waits for none', async () => {
+    await show('idle', goal('paused'))
+    mocks.mode = Promise.reject(new Error('timed out'))
+    await click(word('Resume'))
+    expect(changeGoal).not.toHaveBeenCalled()
+    expect(words('system')).toEqual([expect.stringContaining('timed out')])
+
+    await show('idle', goal('active'))
+    mocks.mode = new Promise<void>(() => {})
+    await click(word('Pause'))
+    expect(changeGoal).toHaveBeenCalledExactlyOnceWith('s-1', 'pause')
+  })
+})
+
+describe("a limit card's Retry", () => {
+  const atItsLimit = async () => {
+    mocks.limit = true
+    await show('idle', { model: 'claude-code/opus', harness: 'claude-code' })
+    if (!mocks.retry) throw new Error('the card is not there')
+    return mocks.retry
+  }
+
+  it('waits for a permission mode on its way, and goes once', async () => {
+    const retry = await atItsLimit()
+    let arrived = noop
+    mocks.mode = new Promise<void>((resolve) => {
+      arrived = resolve
+    })
+    const done = retry()
+    await pass()
+    expect(retryTurn).not.toHaveBeenCalled()
+    arrived()
+    await act(async () => done)
+    expect(retryTurn).toHaveBeenCalledOnce()
+  })
+
+  it('starts nothing when the mode cannot be set, and says why', async () => {
+    const retry = await atItsLimit()
+    mocks.mode = Promise.reject(new Error('timed out'))
+    // The card shows what it throws.
+    await expect(retry()).rejects.toThrow(
+      "this chat's permission mode could not be read or set — timed out",
+    )
+    expect(retryTurn).not.toHaveBeenCalled()
+  })
 })
 
 it('a Resume whose answer was lost claims no failure and reads the queue again', async () => {
@@ -541,38 +763,35 @@ it('a paused message can be edited away while the chat is idle', async () => {
 it.each([
   ['Remove', false],
   ['an edit that empties it', true],
-])(
-  'a read from before %s does not bring a paused message back',
-  async (_how, edits) => {
-    const row = await queueDraft('And the plums')
-    queue = [{ ...row, held: true }]
-    await show('idle')
-    if (edits) {
-      await click(strip()?.querySelector<HTMLElement>('[aria-label="Edit"]'))
-      await write('')
-    }
-    // Asked before the message is out, answered after it.
-    let answer: (rows: Row[]) => void = noop
-    const before = queue
-    listQueued.mockReturnValueOnce(
-      new Promise<Row[]>((resolve) => {
-        answer = resolve
-      }),
+])('a read from before %s does not bring a paused message back', async (_how, edits) => {
+  const row = await queueDraft('And the plums')
+  queue = [{ ...row, held: true }]
+  await show('idle')
+  if (edits) {
+    await click(strip()?.querySelector<HTMLElement>('[aria-label="Edit"]'))
+    await write('')
+  }
+  // Asked before the message is out, answered after it.
+  let answer: (rows: Row[]) => void = noop
+  const before = queue
+  listQueued.mockReturnValueOnce(
+    new Promise<Row[]>((resolve) => {
+      answer = resolve
+    }),
+  )
+  await act(async () => ring())
+  queue = []
+  if (edits) await enter()
+  else {
+    await click(
+      strip()?.querySelector<HTMLElement>('[aria-label="Remove from queue"]'),
     )
-    await act(async () => ring())
-    queue = []
-    if (edits) await enter()
-    else {
-      await click(
-        strip()?.querySelector<HTMLElement>('[aria-label="Remove from queue"]'),
-      )
-    }
-    await act(async () => answer(before))
-    await pass()
-    expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', row.id)
-    expect(strip()).toBeNull()
-  },
-)
+  }
+  await act(async () => answer(before))
+  await pass()
+  expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', row.id)
+  expect(strip()).toBeNull()
+})
 
 it('a read-only chat has no Resume', async () => {
   queue = [plums({ held: true })]

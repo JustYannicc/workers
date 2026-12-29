@@ -123,6 +123,20 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+async function dragKind(title: string) {
+  const transfer = { effectAllowed: '', setData: vi.fn() }
+  const event = new Event('dragstart', { bubbles: true, cancelable: true })
+  Object.assign(event, { dataTransfer: transfer })
+  await act(async () => {
+    row(title)?.dispatchEvent(event)
+    await new Promise(requestAnimationFrame)
+  })
+  act(() => {
+    row(title)?.dispatchEvent(new Event('dragend', { bubbles: true }))
+  })
+  return transfer.effectAllowed
+}
+
 describe('groups in the list', () => {
   const chats = [
     chat('plain'),
@@ -132,24 +146,26 @@ describe('groups in the list', () => {
     chat('r2', { chatGroup: red, workingDir: '/work/y' }),
   ]
 
-  it.each(['none', 'recent', 'project', 'harness'])(
-    'lead every grouping, each chat once: %s',
-    (grouping) => {
-      localStorage.setItem('iii-chat-grouping-chosen', '1')
-      localStorage.setItem('iii-chat-list-view', JSON.stringify({ grouping }))
-      render(chats)
-      expect(outline().slice(0, 6)).toEqual([
-        '[Red2]',
-        'r1',
-        'sub',
-        'r2',
-        '[Blue1]',
-        'b1',
-      ])
-      expect(ids().filter((id) => id === 'plain')).toHaveLength(1)
-      expect(ids()).toHaveLength(5)
-    },
-  )
+  it.each([
+    'none',
+    'recent',
+    'project',
+    'harness',
+  ])('lead every grouping, each chat once: %s', (grouping) => {
+    localStorage.setItem('iii-chat-grouping-chosen', '1')
+    localStorage.setItem('iii-chat-list-view', JSON.stringify({ grouping }))
+    render(chats)
+    expect(outline().slice(0, 6)).toEqual([
+      '[Red2]',
+      'r1',
+      'sub',
+      'r2',
+      '[Blue1]',
+      'b1',
+    ])
+    expect(ids().filter((id) => id === 'plain')).toHaveLength(1)
+    expect(ids()).toHaveLength(5)
+  })
 
   it('hold still while their chats work and finish', () => {
     render(chats)
@@ -229,7 +245,7 @@ describe('groups in the list', () => {
     render([chat('a')], { available: false })
     await menuOf(row('a'))
     expect(line('Add to group')).toBeUndefined()
-    expect(row('a')?.getAttribute('draggable')).toBeNull()
+    expect(await dragKind('a')).toBe('copy')
   })
 })
 
@@ -380,12 +396,12 @@ describe('into a group and out of it', () => {
     expect(engine.calls.at(-1)).toBe('assign r1 -')
   })
 
-  it('by drag only where there is a group, and never by finger', async () => {
-    const drags = (title: string) => row(title)?.getAttribute('draggable')
+  it('a drag can move a chat only where there is a group, and never by finger', async () => {
     render([chat('a')])
-    expect(drags('a')).toBeNull()
+    // A chat can still be copied into a message.
+    expect(await dragKind('a')).toBe('copy')
     act(() => engine.show([chat('a'), chat('r', { chatGroup: red })]))
-    expect(drags('a')).toBe('true')
+    expect(await dragKind('a')).toBe('copyMove')
     act(() => root.unmount())
     root = createRoot(host)
     finger = true
@@ -394,7 +410,7 @@ describe('into a group and out of it', () => {
       chat('r', { chatGroup: red }),
       chat('b', { chatGroup: blue }),
     ])
-    expect(drags('a')).toBeNull()
+    expect(row('a')?.getAttribute('draggable')).toBe('false')
     expect(heading('Red')?.getAttribute('draggable')).toBeNull()
   })
 

@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::standing::is_standing;
+use super::standing::{is_standing, whose};
 use super::types::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -20,8 +20,8 @@ pub enum NotificationProfile {
     /// comments/reviews from others and terminal lifecycle, coalesced into one
     /// digest per watch. Also a check that waits for an approval, a merge
     /// conflict and a needed rebase. CI success, progress and pushes are never
-    /// delivered, except all checks passed, or never reported, when
-    /// `notify_all_passed` asks for it.
+    /// delivered, except all checks passed, or all required ones, or never
+    /// reported, when `notify_all_passed` asks for it.
     AgentActionable,
 }
 
@@ -54,11 +54,15 @@ pub struct NotificationPolicy {
     /// agent_actionable: items per digest; extra items are counted, not sent.
     pub max_items: usize,
     /// agent_actionable: also say once per commit that every check has passed, and
-    /// without webhooks that none has reported for 15 minutes, or a required one
-    /// has not. Refused with another profile, which has no such event.
+    /// without webhooks that the required ones have while another has not, that none
+    /// has reported for 15 minutes, or a required one has not. Refused with another
+    /// profile, which has no such event.
     pub notify_all_passed: bool,
     /// agent_actionable: also tell what a bot changed in a comment it wrote
-    /// before. Review bots known to put their result there are always told.
+    /// before, once it stands still: only the last text, when a later look finds it
+    /// unchanged or, with webhooks, after `max_wait_ms` without another edit, and
+    /// after 30 minutes at the latest. Review bots known to put their result there
+    /// are always told, at once.
     pub notify_bot_edits: bool,
     /// Runtime-only login used by ignore_self. Never configured or persisted.
     #[serde(skip)]
@@ -183,7 +187,7 @@ pub struct DigestItem {
     /// github::pr::event-detail has the original normalized event.
     pub event_id: String,
     pub category: Category,
-    /// ci.failed, ci:all_passed, ci:not_reported (detail.body says which),
+    /// ci.failed, ci:all_passed, ci:required_passed (detail.body says which others have not), ci:not_reported (detail.body says which),
     /// pull_request:conflicting, pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).
     pub kind: String,
     pub head_sha: Option<String>,
@@ -269,27 +273,39 @@ fn selector(key: &str, ci: &CiEntity) -> String {
     )
 }
 /// Explicit membership prevents a single early green check from completing discovery.
+/// Of one name each app's and each workflow's newest check counts. One that is not
+/// known to be of any goes with another of its name.
 pub fn selected_passed(snapshot: &Snapshot, policy: &NotificationPolicy) -> bool {
     if policy.success_checks.is_empty() {
         return false;
     }
-    let mut latest = BTreeMap::<String, (&str, &CiEntity)>::new();
+    let mut selected = Vec::new();
+    let mut known = BTreeMap::new();
     for (key, ci) in &snapshot.ci {
         if snapshot.head_sha.as_deref() != Some(ci.sha.as_str()) {
             continue;
         }
-        let name = selector(key, ci);
-        if !policy.success_checks.contains(&name) {
+        let Some(name) = policy.success_checks.get(&selector(key, ci)) else {
             continue;
+        };
+        let whose = whose(snapshot, key, ci);
+        if let Some(whose) = whose {
+            known.insert(name, whose);
         }
-        let replace = latest.get(&name).is_none_or(|(old_key, old)| {
-            (&ci.updated_at, ci.attempt, key.as_str()) > (&old.updated_at, old.attempt, *old_key)
+        selected.push((name, whose, key.as_str(), ci));
+    }
+    let mut latest = BTreeMap::<_, (&str, &CiEntity)>::new();
+    for (name, whose, key, ci) in selected {
+        let one = (name, whose.or_else(|| known.get(name).copied()));
+        let replace = latest.get(&one).is_none_or(|(old_key, old)| {
+            (&ci.updated_at, ci.attempt, key) > (&old.updated_at, old.attempt, *old_key)
         });
         if replace {
-            latest.insert(name, (key, ci));
+            latest.insert(one, (key, ci));
         }
     }
-    latest.len() == policy.success_checks.len()
+    let names: BTreeSet<&String> = latest.keys().map(|(name, _)| *name).collect();
+    names.len() == policy.success_checks.len()
         && latest.values().all(|(_, ci)| outcome(ci) == "success")
 }
 fn truncate(value: &mut Option<String>, limit: usize) -> bool {

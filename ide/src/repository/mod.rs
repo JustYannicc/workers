@@ -16,6 +16,7 @@ mod event;
 mod failure;
 mod follow;
 mod guard;
+mod hosts;
 mod lines;
 mod name;
 mod note;

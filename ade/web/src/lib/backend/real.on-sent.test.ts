@@ -6,10 +6,21 @@ vi.mock('@/lib/iii-client', () => ({
     call,
     browserId: 'b',
     on: () => () => {},
-    observe: () => () => {},
+    observe: (
+      _source: unknown,
+      _target: string,
+      _options: unknown,
+      onState?: (state: string) => void,
+    ) => {
+      onState?.('active')
+      return () => {}
+    },
     registerFunction: () => ({ unregister: () => {} }),
     registerTrigger: () => ({ unregister: () => {} }),
-    addConnectionStateListener: () => () => {},
+    addConnectionStateListener: (listener: (state: string) => void) => {
+      listener('connected')
+      return () => {}
+    },
   }),
 }))
 

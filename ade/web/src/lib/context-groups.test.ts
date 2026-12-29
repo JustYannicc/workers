@@ -112,7 +112,7 @@ describe('Agents and Sidechats, now one section', () => {
     act(() => root.unmount())
     full.mockRestore()
     vi.unstubAllGlobals()
-    expect([...shown]).toEqual(['links'])
+    expect([...shown]).toEqual(['links', 'limits', 'context'])
   })
 
   it('stays hidden once somebody hides the new section', () => {

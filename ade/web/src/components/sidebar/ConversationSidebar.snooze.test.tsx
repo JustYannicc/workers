@@ -579,8 +579,10 @@ it('an engine without snooze has none of it', async () => {
   await rowMenu('a')
   expect(lines().map((l) => l.textContent)).toEqual([
     'Conversation details',
+    'Copy link',
     'Pin',
     'Archive',
+    'Export',
     'Delete',
   ])
 })
