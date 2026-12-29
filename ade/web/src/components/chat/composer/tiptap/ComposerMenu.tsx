@@ -55,6 +55,7 @@ import { insertDraftText } from './paste'
 import { RowInFull, type RowText } from './RowInFull'
 import type { ComposerTrigger } from './trigger'
 import { useComposerTrigger } from './use-composer-trigger'
+import { useEditorView } from './use-editor-state'
 import { useHashItems } from './use-hash-items'
 import { type SecretChoices, useSkillItems } from './use-skill-items'
 import { useSkillText } from './use-skill-text'
@@ -108,7 +109,7 @@ export function ComposerMenu({
   const replace = (text: string) => {
     // A skill's text can come while the person is in another window.
     const typed = trigger ?? now()
-    if (!editor || !typed) return
+    if (!editor || editor.isDestroyed || !typed) return
     editor.view.dispatch(editor.state.tr.delete(typed.from, typed.to))
     // Behind `，` a sign can open a menu, but a skill's token needs a space.
     const before = editor.state.selection.$from.nodeBefore?.text ?? ' '
@@ -207,24 +208,25 @@ export function ComposerMenu({
     },
   }))
 
+  const view = useEditorView(editor)
   const listed = open && items.length > 0
   const activeId = listed && active >= 0 ? `${listId}-${active}` : null
   useLayoutEffect(() => {
     // React can restore the workspace before TipTap mounts its new view.
-    if (!listed || !editor || editor.isDestroyed) return
-    const dom = editor.view.dom
+    if (!listed || !view || view.isDestroyed) return
+    const { dom } = view
     dom.setAttribute('aria-controls', listId)
     return () => dom.removeAttribute('aria-controls')
-  }, [editor, listed, listId])
+  }, [view, listed, listId])
   useLayoutEffect(() => {
-    if (!activeId || !editor || editor.isDestroyed) return
-    const dom = editor.view.dom
+    if (!activeId || !view || view.isDestroyed) return
+    const { dom } = view
     dom.setAttribute('aria-activedescendant', activeId)
     dom.ownerDocument
       .getElementById(activeId)
       ?.scrollIntoView?.({ block: 'nearest' })
     return () => dom.removeAttribute('aria-activedescendant')
-  }, [editor, activeId])
+  }, [view, activeId])
 
   if (!open) return null
   return (

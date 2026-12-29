@@ -67,6 +67,7 @@ import { SkillPhraseCard } from './SkillPhraseCard'
 import { appendReference, insertReference } from './secret-reference'
 import { tellAboutChat } from './skill-phrases'
 import { useDraftState } from './use-draft-state'
+import { useEditorView } from './use-editor-state'
 import { useSkillByMeaning } from './use-skill-by-meaning'
 import '../../conversation-design.css'
 import '../prompt-words.css'
@@ -151,15 +152,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
+  const view = useEditorView(editor)
   useLayoutEffect(() => {
-    if (editor && !editor.isDestroyed && slotRef.current) {
-      return animateComposerHeight(slotRef.current, editor.view.dom)
+    if (view && !view.isDestroyed && slotRef.current) {
+      return animateComposerHeight(slotRef.current, view.dom)
     }
-  }, [editor])
+  }, [view])
   useSkillByMeaning(editor, chat.judge)
   const { harness } = chat
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return
+    if (!editor) return
     const read = () => readCommandsOf(harness)
     // The chat can move to another harness under the caret.
     if (editor.isFocused) read()
@@ -175,12 +177,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     page: host.commands.slash,
   })
   useLayoutEffect(() => {
-    if (editor && !editor.isDestroyed) {
+    if (view && !view.isDestroyed) {
       const isOff = (skill: SkillEntry) =>
         Boolean(chatSkills?.off(skillName(skill)))
-      tellAboutChat(editor.view, { goesToAgent, isOff })
+      tellAboutChat(view, { goesToAgent, isOff })
     }
-  }, [editor, goesToAgent, chatSkills])
+  }, [view, goesToAgent, chatSkills])
   const prompt = usePromptWords(editor, models.promptWords)
 
   // Whether the person wrote in this box, or the page alone put words there.

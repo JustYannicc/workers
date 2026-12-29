@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '@/App'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { WORKSPACE_LAYOUT_QUERY_KEY } from '@/hooks/lib/workspace-layout-writer'
 import {
   chatWindowSession,
   setChatWindowSessionForTests,
@@ -16,6 +17,8 @@ import { getIiiClient } from '@/lib/iii-client'
 import { usePaneActions } from '@/lib/pane-actions'
 import { requestScreenOpen } from '@/lib/panel-context'
 import type { ConversationAdapter } from '@/lib/ui-loader'
+import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
+import { parseWorkspaceTabs } from '@/lib/workspace-tabs'
 
 const mocks = vi.hoisted(() => ({
   /** What the palette was given last. */
@@ -127,6 +130,7 @@ const call = vi.fn()
 const runtime = Promise.resolve({ client: {}, api: {} } as never)
 let host: HTMLElement
 let root: Root
+let queries: QueryClient
 
 /** The page's own clock, a moment on; for what must not have happened. */
 const moment = () => act(async () => vi.advanceTimersByTimeAsync(1_000))
@@ -146,9 +150,10 @@ const until = async (check: () => void) => {
 async function boot(hash: string) {
   window.history.replaceState(null, '', `/${hash}`)
   setChatWindowSessionForTests(undefined)
+  queries = new QueryClient()
   await act(async () =>
     root.render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={queries}>
         <TooltipProvider>
           <App injectableUiRuntime={runtime} />
         </TooltipProvider>
@@ -391,7 +396,25 @@ describe("the app in a chat's own window", () => {
 it('a main window has its header and the shared layout, as before', async () => {
   await boot('')
   expect(chats()).toEqual(['list'])
-  await until(() => expect(host.querySelector('[data-traces]')).not.toBeNull())
+  // Distinguish a missing layout read from a pane that never mounted.
+  await until(() => {
+    const state = queries.getQueryState<WorkspaceLayoutValue | null>(
+      WORKSPACE_LAYOUT_QUERY_KEY,
+    )
+    const layout = {
+      reads: layoutCalls().filter(([fn]) => fn === 'ade::workspace::get')
+        .length,
+      status: state?.status,
+      stored: parseWorkspaceTabs(state?.data ?? {}).map((tab) => tab.screens),
+      open: host.querySelector<HTMLElement>('[data-chat] [data-open]')?.dataset
+        .open,
+      tracesDrawn: mocks.traces,
+    }
+    expect(
+      host.querySelector('[data-traces]'),
+      JSON.stringify(layout),
+    ).not.toBeNull()
+  })
   expect(host.querySelector('header')).not.toBeNull()
   expect(host.querySelector('[data-onboarding]')).not.toBeNull()
   expect(layoutCalls().map(([fn]) => fn)).toContain('ade::workspace::get')

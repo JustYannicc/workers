@@ -17,9 +17,14 @@ const textOf = (content) =>
   typeof content === 'string' ? content : (content ?? []).map((part) => part.text ?? '').join(' ')
 
 function answerFor(body) {
-  const asked = (body.messages ?? []).filter((m) => m.role === 'user').map((m) => textOf(m.content))
-  const last = asked.at(-1) ?? ''
-  return ANSWERS.find(([words]) => words.test(last))?.[1] ?? DEFAULT
+  // Since the last answer: iii can add a note of its own behind the person's message.
+  const messages = body.messages ?? []
+  const asked = messages
+    .slice(messages.findLastIndex((m) => m.role === 'assistant') + 1)
+    .filter((m) => m.role === 'user')
+    .map((m) => textOf(m.content))
+  const answers = asked.map((text) => ANSWERS.find(([words]) => words.test(text))?.[1])
+  return answers.findLast(Boolean) ?? DEFAULT
 }
 
 async function read(request) {

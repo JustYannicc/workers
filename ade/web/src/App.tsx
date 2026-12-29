@@ -283,12 +283,11 @@ export function usePaneCommandsApi(
           paneId,
           commands,
         })
-        function remove() {
-          removersRef.current.delete(remove)
+        removersRef.current.add(off)
+        return () => {
+          removersRef.current.delete(off)
           off()
         }
-        removersRef.current.add(remove)
-        return remove
       },
     }),
     [pageId, pageTitle, paneId],
@@ -296,7 +295,10 @@ export function usePaneCommandsApi(
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new api means a new pane identity; what the old one registered goes with it.
   useEffect(
     () => () => {
-      for (const remove of [...removersRef.current]) remove()
+      for (const off of [...removersRef.current]) {
+        removersRef.current.delete(off)
+        off()
+      }
     },
     [api],
   )

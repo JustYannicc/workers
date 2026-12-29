@@ -13,7 +13,7 @@ import {
   skillsTakenBack,
   takeBack,
 } from './skill-phrases'
-import { useEditorState } from './use-editor-state'
+import { useEditorState, useEditorView } from './use-editor-state'
 
 /** A pointer on its way across the words opens nothing. */
 const OPEN_MS = 250
@@ -94,6 +94,7 @@ export function SkillPhraseCard({
   /** Absent where the page can't open files. */
   openFile?: (ref: FileMentionRef) => void
 }) {
+  const view = useEditorView(editor)
   const lit = useEditorState(editor, litPhrases, NONE)
   const takenBack = useEditorState(editor, skillsTakenBack, NO_SKILLS)
   const { skills } = useSkillPhrases()
@@ -106,8 +107,8 @@ export function SkillPhraseCard({
   }, [])
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return
-    const { dom } = editor.view
+    if (!view || view.isDestroyed) return
+    const { dom } = view
     const phraseAt = ({ target }: Event) => {
       const words = (target as Element | null)?.closest?.('[data-skill-phrase]')
       return words ? Number(words.getAttribute('data-skill-phrase')) : null
@@ -130,7 +131,7 @@ export function SkillPhraseCard({
       dom.removeEventListener('mouseleave', leave)
       dom.removeEventListener('click', tap)
     }
-  }, [editor, later])
+  }, [view, later])
 
   // Said once for each phrase, however often its words move.
   const said = useRef<string>('')
@@ -166,13 +167,13 @@ export function SkillPhraseCard({
     if (gone) setAt(null)
   }, [gone])
   const words =
-    phrase && editor && !editor.isDestroyed
-      ? editor.view.dom.querySelector(`[data-skill-phrase="${phrase.from}"]`)
+    phrase && view && !view.isDestroyed
+      ? view.dom.querySelector(`[data-skill-phrase="${phrase.from}"]`)
       : null
   const close = () => {
     clearTimeout(timer.current)
     setAt(null)
-    editor?.view.focus()
+    if (view && !view.isDestroyed) view.focus()
   }
   return (
     <>
@@ -185,7 +186,7 @@ export function SkillPhraseCard({
           if (!open) setAt(null)
         }}
       >
-        {phrase && editor && words ? (
+        {phrase && view && words ? (
           <PopoverContent
             side="top"
             align="start"
@@ -224,7 +225,7 @@ export function SkillPhraseCard({
                           onClick={() => {
                             void file.open(id)
                             // The caret belongs in the words.
-                            editor.view.focus()
+                            if (!view.isDestroyed) view.focus()
                           }}
                         >
                           View instructions
@@ -243,7 +244,7 @@ export function SkillPhraseCard({
                       size="sm"
                       className="self-start"
                       onClick={() => {
-                        pickSkill(editor.view, phrase, id)
+                        if (!view.isDestroyed) pickSkill(view, phrase, id)
                         close()
                       }}
                     >
@@ -258,7 +259,7 @@ export function SkillPhraseCard({
               size="sm"
               className="self-start"
               onClick={() => {
-                takeBack(editor.view, phrase)
+                if (!view.isDestroyed) takeBack(view, phrase)
                 close()
               }}
             >

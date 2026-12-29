@@ -14,6 +14,7 @@ import {
   useSkillPhrasesOn,
 } from '@/lib/skill-phrase-source'
 import { offerSkill, skillsHere, unlitSentences } from './skill-phrases'
+import { useEditorView } from './use-editor-state'
 
 const REST_MS = 1_000
 
@@ -27,11 +28,12 @@ export function useSkillByMeaning(
   /** The judge this chat picked. */
   judge: string | undefined,
 ): void {
+  const view = useEditorView(editor)
   const on = useSkillMeaningOn()
   const phrasesOn = useSkillPhrasesOn()
   const asks = on && phrasesOn && judge !== JUDGE_OFF
   useEffect(() => {
-    if (!asks || !editor || editor.isDestroyed) return
+    if (!asks || !editor || !view || view.isDestroyed) return
     let closed = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const rest = () => {
@@ -44,31 +46,31 @@ export function useSkillByMeaning(
       const skills = skillsHere(editor.state)
       for (const sentence of sentences) {
         const skill = knownMeaning(sentence, skills, judge)
-        if (skill) offerSkill(editor.view, sentence, skill)
+        if (skill) offerSkill(view, sentence, skill)
       }
       return sentences.find(
         (one) => knownMeaning(one, skills, judge) === undefined,
       )
     }
     const look = () => {
-      if (editor.isDestroyed) return
+      if (view.isDestroyed) return
       // A change on the page would end what an input method is writing.
-      if (editor.view.composing) return rest()
+      if (view.composing) return rest()
       const skills = skillsHere(editor.state)
       if (skills.size === 0) return
       const next = offer()
       if (next === undefined) return
       const isWanted = () =>
         !closed &&
-        !editor.isDestroyed &&
+        !view.isDestroyed &&
         loadSkillMeaningOn() &&
         loadSkillPhrasesOn() &&
         unlitSentences(editor.state).includes(next)
       const asked = askMeaning(next, skills, judge, isWanted)
       if (!asked) return rest()
       void asked.then(() => {
-        if (closed || editor.isDestroyed) return
-        if (editor.view.composing) rest()
+        if (closed || view.isDestroyed) return
+        if (view.composing) rest()
         else offer()
       })
     }
@@ -83,5 +85,5 @@ export function useSkillByMeaning(
       clearTimeout(timer)
       editor.off('transaction', changed)
     }
-  }, [editor, asks, judge])
+  }, [editor, view, asks, judge])
 }

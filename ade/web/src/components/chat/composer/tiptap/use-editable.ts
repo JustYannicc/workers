@@ -3,16 +3,18 @@
 
 import type { Editor } from '@tiptap/core'
 import { useEffect, useRef } from 'react'
+import { useEditorView } from './use-editor-state'
 
 /** Locks and unlocks the editor. A caret that was in it comes back. */
 export function useEditable(editor: Editor | null, disabled: boolean): void {
+  const view = useEditorView(editor)
   const resume = useRef(false)
   useEffect(() => {
     // One that TipTap took away; the next one comes with this state.
-    if (!editor || editor.isDestroyed) return
-    const { dom } = editor.view
+    if (!editor || !view || view.isDestroyed) return
+    const { dom } = view
     const page = dom.ownerDocument
-    if (disabled && editor.isEditable) resume.current = editor.view.hasFocus()
+    if (disabled && editor.isEditable) resume.current = view.hasFocus()
     editor.setEditable(!disabled, false)
     if (!resume.current) return
     if (disabled) {
@@ -25,7 +27,7 @@ export function useEditable(editor: Editor | null, disabled: boolean): void {
     }
     resume.current = false
     if (page.activeElement === page.body || page.activeElement === dom) {
-      editor.view.focus()
+      view.focus()
     }
-  }, [editor, disabled])
+  }, [editor, view, disabled])
 }

@@ -98,6 +98,7 @@ afterEach(async () => {
   await act(() => root.unmount())
   HTMLElement.prototype.scrollTo = scrollTo
   window.location.hash = ''
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -125,17 +126,23 @@ it('shows the page an address names, when iii starts with it', async () => {
 it('shows a page opened by its address while iii is open', async () => {
   await boot()
   expect(shown()).toBe(0)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const finishOpening = () =>
+    act(async () => {
+      // jsdom fires no animationend. Let the panel's fallback release the next command.
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
   await go('#/workers')
   expect(shown()).toBe(1)
   expect(layout.screens[shown()]).toBe('workers')
-  // The next one waits for the panel's opening motion, 400 ms at most.
-  await act(() => new Promise((done) => setTimeout(done, 450)))
   await go('#/traces-v2')
+  await finishOpening()
   // The new pane opens immediately beside chat and moves Workers right.
   expect(layout.screens).toEqual(['chat', 'traces', 'workers'])
   expect(layout.screens[shown()]).toBe('traces')
   // An old address of the chat leads to the chat.
   await go('#/chat')
+  await finishOpening()
   expect(shown()).toBe(0)
 })
 

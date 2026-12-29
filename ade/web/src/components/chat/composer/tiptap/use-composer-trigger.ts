@@ -112,13 +112,34 @@ export function useComposerTrigger(
     }
     // ProseMirror's own listener comes first and has queued its last read of
     // the page by then; it says nothing when the word was there before.
-    const afterWord = () => queueMicrotask(() => follow())
-    const { dom } = editor.view
-    dom.addEventListener('compositionend', afterWord)
+    let dom: HTMLElement | undefined
+    const afterWord = () => {
+      const from = dom
+      queueMicrotask(() => {
+        if (from && dom === from) follow()
+      })
+    }
+    const detach = () => {
+      dom?.removeEventListener('compositionend', afterWord)
+      dom = undefined
+      began = null
+      composed = false
+    }
+    const attach = () => {
+      detach()
+      if (editor.isDestroyed) return
+      dom = editor.view.dom
+      dom.addEventListener('compositionend', afterWord)
+    }
+    editor.on('mount', attach)
+    editor.on('unmount', detach)
+    attach()
     editor.on('transaction', follow)
     editor.on('blur', follow)
     return () => {
-      dom.removeEventListener('compositionend', afterWord)
+      editor.off('mount', attach)
+      editor.off('unmount', detach)
+      detach()
       editor.off('transaction', follow)
       editor.off('blur', follow)
     }

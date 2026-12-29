@@ -57,6 +57,7 @@ import {
   takeBackAtCaret,
 } from './skill-phrases'
 import { useEditable } from './use-editable'
+import { useEditorView } from './use-editor-state'
 import { wrapSelection } from './wrap-selection'
 import './draft-editor.css'
 
@@ -345,20 +346,21 @@ export function DraftEditor(props: DraftEditorProps) {
     return true
   }
 
+  const view = useEditorView(editor)
   // Before paint, so the draft never shows an empty composer first.
   useLayoutEffect(() => {
-    editorRef.current = onPage(editor)
+    editorRef.current = view && !view.isDestroyed ? onPage(editor) : null
     latest.current.onEditor?.(editorRef.current)
-    if (!editor || !editorRef.current) return
+    if (!editor || !editorRef.current || !view) return
     const { tr, doc } = editor.state
-    editor.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
+    view.dispatch(tr.setSelection(Selection.atEnd(doc)))
     showEnd(editor)
     const { chatId } = latest.current
-    recallDraft(chatId, editor.view)
+    recallDraft(chatId, view)
     return () => {
-      if (onPage(editor)) rememberDraft(chatId, editor.state)
+      if (!view.isDestroyed) rememberDraft(chatId, view.state)
     }
-  }, [editor])
+  }, [editor, view])
 
   useEffect(() => {
     if (!editor) return
@@ -371,12 +373,12 @@ export function DraftEditor(props: DraftEditorProps) {
   useEditable(editor, disabled)
   // Also when it is asked for later: a chat that was not ready when it opened.
   useEffect(() => {
-    if (autoFocus) onPage(editor)?.view.focus()
-  }, [editor, autoFocus])
+    if (autoFocus && view && !view.isDestroyed) view.focus()
+  }, [view, autoFocus])
 
   useLayoutEffect(() => {
-    onPage(editor)?.view.setProps({ attributes })
-  }, [editor, attributes])
+    if (view && !view.isDestroyed) view.setProps({ attributes })
+  }, [view, attributes])
 
   useImperativeHandle(
     ref,

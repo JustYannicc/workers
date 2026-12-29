@@ -95,7 +95,7 @@ const CHATS = [
 ]
 for (const [title, hoursAgo, lines] of CHATS.reverse()) {
   const start = Date.now() - hoursAgo * 60 * MIN
-  const made = await call('session::create', { title, kind: 'user', metadata: { cwd: PROJECT, model: 'made-up-model', provider: 'llamacpp' } })
+  const made = await call('session::create', { title, kind: 'user', metadata: { cwd: PROJECT, fs_scope: { root: PROJECT }, model: 'made-up-model', provider: 'llamacpp' } })
   const id = made.session_id ?? made.meta?.session_id
   await call('session::append-many', { session_id: id, messages: lines.map((line, i) => (i % 2 ? answers : says)(line, start + i * MIN)) })
 }

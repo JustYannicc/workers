@@ -4,6 +4,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { KeptWorkspace } from '@/components/workspace/kept-workspaces'
 import { chatSkills as chatSkillsOf } from '@/lib/chat-skills'
 import type { FileHit } from '@/lib/file-search'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
@@ -121,25 +122,28 @@ const render = (
   harness?: string,
   page?: SlashCommand[],
   over?: Partial<Props>,
+  shown = true,
 ) =>
   act(async () =>
     root.render(
-      <TooltipProvider>
-        <RichComposerFromProps
-          model="made-up::model"
-          modelOptions={[]}
-          permissionMode="manual"
-          thinkingLevel="default"
-          onModelChange={vi.fn()}
-          onThinkingLevelChange={vi.fn()}
-          onPermissionModeChange={vi.fn()}
-          onSubmit={onSubmit}
-          harness={harness}
-          harnessControls={{ ...ALL_HARNESS_CAPABILITIES, compact: !harness }}
-          slashCommands={page}
-          {...over}
-        />
-      </TooltipProvider>,
+      <KeptWorkspace shown={shown}>
+        <TooltipProvider>
+          <RichComposerFromProps
+            model="made-up::model"
+            modelOptions={[]}
+            permissionMode="manual"
+            thinkingLevel="default"
+            onModelChange={vi.fn()}
+            onThinkingLevelChange={vi.fn()}
+            onPermissionModeChange={vi.fn()}
+            onSubmit={onSubmit}
+            harness={harness}
+            harnessControls={{ ...ALL_HARNESS_CAPABILITIES, compact: !harness }}
+            slashCommands={page}
+            {...over}
+          />
+        </TooltipProvider>
+      </KeptWorkspace>,
     ),
   )
 const type = async (text: string) => {
@@ -589,19 +593,16 @@ it('puts the text of a skill behind : where its name was', async () => {
 it.each([
   ['wrote on', () => type(' x'), ':rev x'],
   ['closed the menu', () => press('Escape'), ':rev'],
-])(
-  'leaves the draft alone when the person %s meanwhile',
-  async (_, meanwhile, left) => {
-    const { answer, land } = late({ id: 'review', body: 'Read the diff.' })
-    answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
-    await open(':rev')
-    await press('Enter')
-    await meanwhile()
-    await land()
-    await settle()
-    expect(words()).toBe(left)
-  },
-)
+])('leaves the draft alone when the person %s meanwhile', async (_, meanwhile, left) => {
+  const { answer, land } = late({ id: 'review', body: 'Read the diff.' })
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open(':rev')
+  await press('Enter')
+  await meanwhile()
+  await land()
+  await settle()
+  expect(words()).toBe(left)
+})
 
 it.each([
   ['fails', () => Promise.reject(new Error('gone'))],
@@ -653,6 +654,48 @@ describe('names with spaces behind @', () => {
   })
   afterEach(() => setMentionRuntime(own))
 
+  it('follows @ and / again after leaving the chat and coming back', async () => {
+    const page = [
+      { command: '/model', description: 'Choose a model' },
+      { command: '/clear', description: 'Start fresh' },
+    ]
+    const show = (shown: boolean) => render(undefined, page, undefined, shown)
+    const linked = () => {
+      const list = document.getElementById(
+        field().getAttribute('aria-controls') ?? '',
+      )
+      expect(list?.getAttribute('role')).toBe('listbox')
+      expect(list?.contains(options()[0])).toBe(true)
+    }
+    await show(true)
+    await show(false)
+    await settle()
+    await show(true)
+    await settle()
+
+    await keys('@fi')
+    await wait()
+    expect(listed()).toBe(true)
+    linked()
+    await keys('x')
+    await wait()
+    expect(search.mock.lastCall?.[1].query).toBe('fix')
+    expect(listed()).toBe(true)
+    await act(async () => editor().commands.clearContent())
+    await settle()
+    expect(field().hasAttribute('aria-controls')).toBe(false)
+
+    await keys('/')
+    expect(rows()).toEqual(expect.arrayContaining(['model', 'clear']))
+    linked()
+    await keys('model')
+    expect(rows()).toEqual(['model'])
+    await press('ArrowDown')
+    const active = field().getAttribute('aria-activedescendant') ?? ''
+    expect(document.getElementById(active)).toBe(options()[0])
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('finds one by its whole name and replaces all of it', async () => {
     const onTextChange = vi.fn()
     await render(undefined, undefined, { onTextChange })
@@ -664,19 +707,19 @@ describe('names with spaces behind @', () => {
     expect(onTextChange.mock.lastCall?.[0]).toBe(`see ${chip} `)
   })
 
-  it.each(['@fix the tests', 'ask @anna about it'])(
-    'sends the sentence %j as it is',
-    async (text) => {
-      if (text.includes('anna')) search.mockImplementation(async () => [])
-      await keys(text)
-      await wait()
-      expect(options()).toHaveLength(0)
-      await press('Enter')
-      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ text }),
-      )
-    },
-  )
+  it.each([
+    '@fix the tests',
+    'ask @anna about it',
+  ])('sends the sentence %j as it is', async (text) => {
+    if (text.includes('anna')) search.mockImplementation(async () => [])
+    await keys(text)
+    await wait()
+    expect(options()).toHaveLength(0)
+    await press('Enter')
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text }),
+    )
+  })
 
   it.each([
     [' login', true],
@@ -1026,35 +1069,38 @@ it('sends a number with a full stop behind it', async () => {
 })
 
 // Prevents: a menu that counts as open after the person has typed past it.
-it.each(['/rev why', '$rev why', ':rev why', '@sh why', '#12 why'])(
-  'sends %j when it went on before the menu was drawn',
-  async (text) => {
-    answers = { [SKILLS]: () => skills('review') }
-    const search = pulls(pull(12, 'Fix the login'))
-    await render(undefined, undefined, {
-      searchPullRequests: search,
-      searchFiles: async () => [file('sh.ts')],
-      functionEntries: [{ id: 'shell::exec', description: '' }],
-    } as Partial<Props>)
-    // One act: React draws nothing in between, not even before Enter.
-    await act(async () => {
-      editor().view.focus()
-      for (const char of text) {
-        editor().view.dispatch(editor().state.tr.insertText(char))
-      }
-      field().dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          bubbles: true,
-          cancelable: true,
-        }),
-      )
-    })
-    await settle()
-    expect(onSubmit.mock.lastCall?.[0].text).toBe(text)
-    // And the next message goes with Enter too.
-    await type('plain words')
-    await press('Enter')
-    expect(onSubmit.mock.lastCall?.[0].text).toBe('plain words')
-  },
-)
+it.each([
+  '/rev why',
+  '$rev why',
+  ':rev why',
+  '@sh why',
+  '#12 why',
+])('sends %j when it went on before the menu was drawn', async (text) => {
+  answers = { [SKILLS]: () => skills('review') }
+  const search = pulls(pull(12, 'Fix the login'))
+  await render(undefined, undefined, {
+    searchPullRequests: search,
+    searchFiles: async () => [file('sh.ts')],
+    functionEntries: [{ id: 'shell::exec', description: '' }],
+  } as Partial<Props>)
+  // One act: React draws nothing in between, not even before Enter.
+  await act(async () => {
+    editor().view.focus()
+    for (const char of text) {
+      editor().view.dispatch(editor().state.tr.insertText(char))
+    }
+    field().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
+  await settle()
+  expect(onSubmit.mock.lastCall?.[0].text).toBe(text)
+  // And the next message goes with Enter too.
+  await type('plain words')
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('plain words')
+})

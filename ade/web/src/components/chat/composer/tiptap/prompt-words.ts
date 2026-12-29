@@ -15,7 +15,7 @@ import {
 } from '@/lib/prompt-words'
 import { ATOM, codeIn, type Line, linesOf } from './draft-lines'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
-import { useEditorState } from './use-editor-state'
+import { useEditorState, useEditorView } from './use-editor-state'
 
 /**
  * Lights up the words that set the model's effort (`lib/prompt-words`). A
@@ -140,13 +140,12 @@ export function usePromptWords(
   editor: Editor | null,
   words: readonly string[] | undefined,
 ): DraftPrompt {
+  const view = useEditorView(editor)
   useLayoutEffect(() => {
-    if (!editor || editor.isDestroyed) return
-    const { tr } = editor.state
-    editor.view.dispatch(
-      tr.setMeta(Key, words ?? []).setMeta('addToHistory', false),
-    )
-  }, [editor, words])
+    if (!view || view.isDestroyed) return
+    const { tr } = view.state
+    view.dispatch(tr.setMeta(Key, words ?? []).setMeta('addToHistory', false))
+  }, [view, words])
   const prompt = useEditorState(editor, promptOf, NOTHING)
   return useMemo(
     () => ({

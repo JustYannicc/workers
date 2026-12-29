@@ -40,6 +40,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
 
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
+import { testClock } from './test-clock'
 
 const MODEL = 'openai::gpt-6-astra'
 const chat: Conversation = {
@@ -58,7 +59,10 @@ let root: Root
 let host: HTMLDivElement
 let draft: { text?: string; attachments?: Attachment[] }
 
+const clock = testClock()
 beforeEach(() => {
+  // A Stop that refilled the composer in another test is long past.
+  clock.later(60_000)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   draft = {}
   mocks.ctx = {
