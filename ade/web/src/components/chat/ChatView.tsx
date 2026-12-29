@@ -96,6 +96,7 @@ import { contextItemCount, useContextItems } from '@/lib/backend/context-items'
 import {
   getTurnStatus,
   type HarnessImageBlock,
+  isTurnActive,
   predictedUserEntryId,
 } from '@/lib/backend/harness-send'
 import {
@@ -225,6 +226,15 @@ import {
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
+import {
+  noteWaitingEdit,
+  removeWaitingSend,
+  type SendOutcome,
+  sendWaitingAnyway,
+  type WaitingContent,
+  waitForConnection,
+  waitingSends,
+} from '@/lib/waiting-sends'
 import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
@@ -389,6 +399,7 @@ import {
 } from './use-queued-edits'
 import { useResume } from './use-resume'
 import { stopPutsTextBack } from './use-stop-landed'
+import { useWaitingRows } from './use-waiting-rows'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
@@ -414,6 +425,25 @@ function isAbortError(err: unknown): boolean {
 
 const STOP_NOT_SENT =
   'Stop could not go out without a connection. Press it again once it is back.'
+
+/** An entry with several rows numbers them behind its own id. */
+const entryIdOf = (messageId: string) => messageId.replace(/:\d+$/, '')
+
+/** The last thing of the chat that the session has, not only this page. */
+function lastEntryId(messages: readonly Message[]): string | null {
+  const last = [...messages].reverse().find(({ id }) => id.startsWith('e_'))
+  return last ? entryIdOf(last.id) : null
+}
+
+/** `undefined` when nobody answers. */
+async function isAgentWorking(sessionId: string): Promise<boolean | undefined> {
+  try {
+    const report = await getTurnStatus(await getIiiClient(), sessionId)
+    return !!report && isTurnActive(report.status)
+  } catch {
+    return undefined
+  }
+}
 
 function makeSystemNotice(
   content: string,
@@ -1566,6 +1596,10 @@ export function ChatView({
     (id: string, edit: QueuedEditPayload) => {
       window.clearTimeout(keepingEditRef.current?.timer)
       const timer = window.setTimeout(() => {
+        if (waitingSends(conversation.id).some((row) => row.id === id)) {
+          noteWaitingEdit(conversation.id, id, edit)
+          return
+        }
         const row = queuedDraftsRef.current.find((d) => d.id === id)
         const original = row
           ? { text: row.content, files: row.attachments ?? [] }
@@ -1672,6 +1706,8 @@ export function ChatView({
     ),
   })
   const heldQueued = queuedEdits.held
+  // What was sent without a connection stands behind the harness's queue.
+  const waiting = useWaitingRows(conversation.id, queuedEdits)
   // Rows taken out by the strip's Remove, hidden while the harness answers.
   const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -2188,8 +2224,11 @@ export function ChatView({
         queuedDrafts,
         backend.editQueued ? serverQueued : [],
         !isStreaming && !serverWorking,
-      ).filter((row) => !pendingQueueIds.has(row.id)),
+      )
+        .filter((row) => !pendingQueueIds.has(row.id))
+        .concat(waiting.forEdit),
     [
+      waiting.forEdit,
       isStreaming,
       serverWorking,
       queuedStrip,
@@ -2404,6 +2443,27 @@ export function ChatView({
     modelSwitch.pending ||
     harnessSwitch.pending ||
     stopGoingOut
+
+  // Whether a message that can't go out for want of a connection waits here for it. Not
+  // where the send asks the engine first what it may do, or a new chat has no folder yet.
+  const mayWait =
+    backend.id === 'real' &&
+    !readOnly &&
+    !harnessBlocked &&
+    !sessionHydrating &&
+    !workingDirResolving &&
+    !imported &&
+    !side?.quote &&
+    !modelSwitch.pending &&
+    !harnessSwitch.pending &&
+    !stopGoingOut &&
+    !(
+      conversation.draft &&
+      workingDirEnabled &&
+      conversation.workingDir == null
+    )
+  const mayWaitRef = useRef(mayWait)
+  mayWaitRef.current = mayWait
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -3167,13 +3227,20 @@ export function ChatView({
       messageId: string,
       kept: Kept,
       isBack: () => void,
+      /** It never left this page for want of a connection, and waits for it. */
+      waitsAgain: (() => void) | undefined,
+      /** It has waited: what is so by now, whether this chat is still on screen or not. */
+      now?: { working: boolean; follows: boolean },
     ) => {
       const restoreDraft = (back: ComposerSubmitPayload) => {
         const copy = putDraftBack(back)
         isBack()
         return copy
       }
-      if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
+      if (
+        (!now && submitBlockedRef.current) ||
+        isStopGoingOut(conversation.id)
+      ) {
         await composerCleared()
         restoreDraft(payload)
         onAppendMessage(
@@ -3233,7 +3300,8 @@ export function ChatView({
       // must carry the prompt again. Function-call rows count as well as
       // assistant text: a turn ran, and a first turn that ends on
       // harness::ask produces only calls (see turnEstablishedFrom).
-      let turnEstablished = turnEstablishedFrom(messagesRef.current)
+      let turnEstablished =
+        now?.follows || turnEstablishedFrom(messagesRef.current)
       if (imported) {
         const preparing = !isStreaming && !serverWorking
         if (preparing && importStatusPendingRef.current) {
@@ -3286,11 +3354,15 @@ export function ChatView({
 
       // Materialise draft conversations in session-manager before the first
       // write (no-op for existing sessions and mock backends).
-      if (backend.id === 'real' && ensureSession) {
+      if (backend.id === 'real' && ensureSession && !now?.follows) {
         try {
           await ensureSession(conversationId, payload.text)
           kept.hasSession()
         } catch (err) {
+          if (waitsAgain && isNotConnected(err)) {
+            waitsAgain()
+            return
+          }
           // Nothing was sent: the text goes back into the composer (and into
           // the new chat's saved draft) rather than being lost with the error.
           restoreDraft(payload)
@@ -3353,17 +3425,25 @@ export function ChatView({
       // into the chat when its drained row arrives via session events.
       // `/compact` waits with them, and what is sent after it waits for it.
       const willQueue =
-        (isStreaming || serverWorking) && Boolean(backend.queueMessage)
+        (now ? now.working : isStreaming || serverWorking) &&
+        Boolean(backend.queueMessage)
 
       // The send failed. Puts the message back in the composer and says why
       // (`notice`), unless the harness has it after all (`false`): offered
       // again, it would go out twice. One a Stop took back meanwhile is
       // there already.
-      const notSent = async (notice: string) => {
+      const notSent = async (notice: string, neverLeft = false) => {
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
         if (arrived) return false
         if (backInComposer.has(userMsg.id)) {
           isBack()
+          return true
+        }
+        if (neverLeft && waitsAgain) {
+          conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
+            keepRow: false,
+          })
+          waitsAgain()
           return true
         }
         const unsure = Boolean(backend.hasMessage) && arrived === undefined
@@ -3443,7 +3523,12 @@ export function ChatView({
           kept.done()
           markQuoteSent()
         } catch (err) {
-          if (await notSent(`could not queue the message — ${errText(err)}`)) {
+          if (
+            await notSent(
+              `could not queue the message — ${errText(err)}`,
+              isNotConnected(err),
+            )
+          ) {
             setQueuedDrafts((drafts) =>
               drafts.filter((d) => d.id !== userMsg.id),
             )
@@ -3505,7 +3590,10 @@ export function ChatView({
               )
             }
           } catch (err) {
-            await notSent(`compact failed: ${errText(err)}`)
+            await notSent(
+              `compact failed: ${errText(err)}`,
+              isNotConnected(err),
+            )
           }
           return
         }
@@ -4068,6 +4156,7 @@ export function ChatView({
               if (event.message?.startsWith(KICKOFF_FAILED_PREFIX)) {
                 const unsent = await notSent(
                   `could not send the message${event.message.slice(KICKOFF_FAILED_PREFIX.length)}`,
+                  isNotConnected(event),
                 )
                 // It arrived, and only the answer to the send was lost: the
                 // turn runs, and nothing has failed.
@@ -4136,7 +4225,10 @@ export function ChatView({
           const answered = assistantId || thoughtId || fcallId
           if (
             !answered &&
-            (await notSent(`could not send the message — ${detail}`))
+            (await notSent(
+              `could not send the message — ${detail}`,
+              isNotConnected(err),
+            ))
           )
             return
           const noticeContent = `send failed — ${detail}`
@@ -4220,13 +4312,16 @@ export function ChatView({
       const id = predictedUserEntryId(messageId)
       const quote = sendingQuoteRef.current?.prefix
       const lead = quote && payload.text.startsWith(quote) ? quote.length : 0
-      const kept = keepMessage({
-        id,
-        conversationId,
-        text: payload.text.slice(lead),
-        attachments: shiftOffsets(payload.attachments, -lead),
-        newChat: isNewChat,
-      })
+      const kept = keepMessage(
+        {
+          id,
+          conversationId,
+          text: payload.text.slice(lead),
+          attachments: shiftOffsets(payload.attachments, -lead),
+          newChat: isNewChat,
+        },
+        isConnectionGone(),
+      )
       let back = false
       const isBack = () => {
         if (back || !kept.open) return
@@ -4235,16 +4330,82 @@ export function ChatView({
           saveDraftWhole(conversationId, onWords),
         )
       }
-      try {
-        await sendKept(payload, messageId, kept, isBack)
-      } finally {
-        if (!back && kept.open) {
-          void askWhetherArrived(
-            kept,
-            async () => await backend.hasMessage?.(conversationId, id),
+      /** Sends it. `clear` hears as soon as it is known what became of it. */
+      const attempt = async (
+        content: WaitingContent,
+        clear: (outcome: SendOutcome) => void,
+        now?: { working: boolean; follows: boolean },
+      ) => {
+        let waitsAgain = false
+        const copy: Kept = {
+          ...kept,
+          get open() {
+            return kept.open
+          },
+          done: () => {
+            kept.done()
+            clear('sent')
+          },
+        }
+        const wait = () => {
+          waitsAgain = true
+          kept.waits()
+          clear('notConnected')
+        }
+        try {
+          await sendKept(
+            { ...payload, ...content },
+            messageId,
+            copy,
+            isBack,
+            now || mayWaitRef.current ? wait : undefined,
+            now,
           )
+        } finally {
+          if (!waitsAgain) clear('back')
+          if (!waitsAgain && !back && kept.open) {
+            void askWhetherArrived(
+              kept,
+              async () => await backend.hasMessage?.(conversationId, id),
+            )
+          }
         }
       }
+      const attemptLater = withScreenWakeLock(attempt)
+      const wait = () =>
+        waitForConnection({
+          id,
+          conversationId,
+          text: payload.text,
+          attachments: payload.attachments,
+          seen: lastEntryId(messagesRef.current),
+          known: [
+            ...messagesRef.current.map((message) => entryIdOf(message.id)),
+            ...serverQueuedRef.current.map((row) => row.id),
+            ...queuedDraftsRef.current.map((draft) => draft.id),
+          ],
+          newChat: isNewChat,
+          onChange: kept.waits,
+          onRemove: kept.done,
+          send: async (content, follows) => {
+            const working =
+              (!isNewChat || follows) && (await isAgentWorking(conversationId))
+            // Nobody answers: it has not left this page.
+            if (working === undefined) return 'notConnected'
+            return new Promise((clear) => {
+              attemptLater(content, clear, { working, follows }).catch(
+                (error) => console.warn('[chat] a send that waited', error),
+              )
+            })
+          },
+        })
+      if (isConnectionGone() && mayWaitRef.current) {
+        wait()
+        return
+      }
+      await attempt(payload, (outcome) => {
+        if (outcome === 'notConnected') wait()
+      })
     },
     [sendKept, conversation.id, isNewChat, backend, saveDraftWhole],
   )
@@ -5421,6 +5582,7 @@ export function ChatView({
     freshChat &&
     !transcriptLoadFailed &&
     shownMessages.length === 0 &&
+    waiting.rows.length === 0 &&
     !isThinking &&
     !streamingIndicator &&
     conversation.hydrated !== false &&
@@ -5562,6 +5724,11 @@ export function ChatView({
       </>
     ) : undefined
 
+  // An edit of a message that the harness has can't be saved now.
+  const waitsHere =
+    connectionGone &&
+    mayWait &&
+    (browsedQueuedId === null || waiting.has(browsedQueuedId))
   const canEditQueued = (id: string) =>
     !!backend.removeQueued && queuedForEdit.some((m) => m.id === id)
   const editQueued = (id: string) =>
@@ -5584,16 +5751,30 @@ export function ChatView({
   const joinsTurn = (id: string) =>
     harnessId === DEFAULT_HARNESS_ID &&
     serverQueued.some((row) => row.id === id && row.joins)
+  // One that goes out right now can stand in the chat or in the queue already.
+  const waitingRows = waiting.rows.filter(
+    (row) =>
+      !conversation.messages.some((message) => message.id === row.id) &&
+      !visibleQueued.some((other) => other.id === row.id),
+  )
+  const queuedCount = visibleQueued.length + waitingRows.length
   const queue =
-    !readOnly && visibleQueued.length > 0 ? (
+    !readOnly && queuedCount > 0 ? (
       <QueuedStrip
-        rows={visibleQueued.map((row) => ({
-          ...row,
-          attachments: queuedDrafts.find((draft) => draft.id === row.id)
-            ?.attachments,
-          editing: row.id === browsedQueuedId,
-          joins: joinsTurn(row.id),
-        }))}
+        rows={[
+          ...visibleQueued.map((row) => ({
+            ...row,
+            attachments: queuedDrafts.find((draft) => draft.id === row.id)
+              ?.attachments,
+            editing: row.id === browsedQueuedId,
+            joins: joinsTurn(row.id),
+          })),
+          ...waitingRows.map((row) => ({
+            ...row,
+            editing: row.id === browsedQueuedId,
+          })),
+        ]}
+        onSendWaiting={(id) => sendWaitingAnyway(conversation.id, id)}
         onCancelEdit={() => setCancelEditRequest((count) => count + 1)}
         // No edits while they are being delivered: the person would lose.
         draining={drainingQueue}
@@ -5610,13 +5791,26 @@ export function ChatView({
           stopGoingOut
         }
         canEdit={canEditQueued}
-        canRemove={(id) => !!backend.removeQueued && !pendingQueueIds.has(id)}
+        canRemove={(id) =>
+          waiting.has(id)
+            ? waiting.forEdit.some((row) => row.id === id)
+            : !!backend.removeQueued && !pendingQueueIds.has(id)
+        }
         onEdit={editQueued}
-        onRemove={(id) => void removeQueuedRow(id)}
+        onRemove={(id) => {
+          if (waiting.has(id)) removeWaitingSend(conversation.id, id)
+          else void removeQueuedRow(id)
+        }}
         canMove={(id) => !!backend.moveQueued && !pendingQueueIds.has(id)}
         canSendNow={canSendQueuedNow}
         onSendNow={(id) => void sendQueuedNow(id)}
-        onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
+        onMove={(id, beforeId) =>
+          void moveQueuedRow(
+            id,
+            // Those that wait for the connection stand behind all others.
+            beforeId !== null && waiting.has(beforeId) ? null : beforeId,
+          )
+        }
       />
     ) : undefined
   // The queue's two keys, for the chat that has the focus and before its message
@@ -5651,6 +5845,7 @@ export function ChatView({
       }
       event.preventDefault()
       event.stopPropagation()
+      if (visibleQueued.length === 0) return
       const { id, held, unconfirmed } = visibleQueued[0]
       const delivering = drainingQueue && !held
       if (
@@ -5672,8 +5867,9 @@ export function ChatView({
       isCaretAtStart(target) &&
       browsedQueuedId === null
     ) {
-      const { id } = visibleQueued[visibleQueued.length - 1]
-      if (drainingQueue || !canEditQueued(id)) return
+      const last = waiting.forEdit.at(-1)
+      const id = last?.id ?? visibleQueued.at(-1)?.id
+      if (!id || (drainingQueue && !last) || !canEditQueued(id)) return
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) editQueued(id)
@@ -6063,7 +6259,7 @@ export function ChatView({
                             asideEnabled ? showObservers : undefined
                           }
                           queue={queue}
-                          queuedCount={queue ? visibleQueued.length : 0}
+                          queuedCount={queue ? queuedCount : 0}
                         />
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
@@ -6307,17 +6503,15 @@ export function ChatView({
                 resuming={resume.resuming}
                 stopping={stopping || stopGoingOut}
                 queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
-                onEditQueued={
-                  backend.removeQueued ? queuedEdits.edit : undefined
-                }
+                onEditQueued={backend.removeQueued ? waiting.edit : undefined}
                 onReserveQueued={
-                  backend.removeQueued ? queuedEdits.reserve : undefined
+                  backend.removeQueued ? waiting.reserve : undefined
                 }
                 onReleaseQueued={
-                  backend.removeQueued ? queuedEdits.release : undefined
+                  backend.removeQueued ? waiting.release : undefined
                 }
                 onAbandonQueued={
-                  backend.removeQueued ? queuedEdits.abandon : undefined
+                  backend.removeQueued ? waiting.abandon : undefined
                 }
                 onQueuedEditChange={keepQueuedEdit}
                 onBrowseChange={setBrowsedQueuedId}
@@ -6333,11 +6527,13 @@ export function ChatView({
                 }
                 blocked={harnessBlocked}
                 submitBlocked={
-                  submitBlocked ||
-                  modelSwitch.pending ||
-                  harnessSwitch.pending ||
-                  stopGoingOut
+                  !waitsHere &&
+                  (submitBlocked ||
+                    modelSwitch.pending ||
+                    harnessSwitch.pending ||
+                    stopGoingOut)
                 }
+                waitsForConnection={waitsHere}
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
                 // Not over a lost connection: the chat may go on elsewhere.

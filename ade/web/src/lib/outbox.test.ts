@@ -234,3 +234,24 @@ it('keeps the words written at once until the database knows how far it came', a
   expect(rows.get('e_1')?.state).toBe('out')
   expect(quick.size).toBe(0)
 })
+
+it('one that waits for the connection was never out, also after a try', async () => {
+  const kept = keepMessage(plums, true)
+  await settled()
+  expect(rows.get('e_1')?.state).toBe('preparing')
+  await kept.out()
+  expect(rows.get('e_1')?.state).toBe('out')
+  // It did not leave the page after all, and was changed since.
+  kept.waits({ text: 'And two plums', attachments: [] })
+  await settled()
+  expect(rows.get('e_1')).toMatchObject({
+    state: 'preparing',
+    text: 'And two plums',
+  })
+  expect(quick.size).toBe(0)
+  await kept.out()
+  expect(rows.get('e_1')?.state).toBe('out')
+  kept.done()
+  await settled()
+  expect(rows.size).toBe(0)
+})

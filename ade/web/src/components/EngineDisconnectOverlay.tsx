@@ -375,7 +375,7 @@ export function EngineDisconnectOverlay({
             {offline ? 'You are offline' : 'Connection lost. Reconnecting…'}
           </p>
           <p className="sr-only text-ink-faint @xl:not-sr-only">
-            {`Nothing reaches ${name} right now. You can go on reading, and what you write stays in the message box.`}
+            {`Nothing reaches ${name} right now. You can go on reading and writing. What you send goes out once the connection is back.`}
           </p>
         </div>
         <Button type="button" variant="secondary" onClick={engineUi.openList}>

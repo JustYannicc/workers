@@ -383,6 +383,8 @@ interface ComposerProps {
   blocked?: boolean
   /** Prevent sending without locking the editor (e.g. transcript hydration). */
   submitBlocked?: boolean
+  /** What is sent without a connection waits for it, so Send works. */
+  waitsForConnection?: boolean
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
    * it goes as soon as the composer can send, unless the draft was changed
@@ -686,6 +688,7 @@ export function Composer({
   followUp,
   blocked,
   submitBlocked,
+  waitsForConnection = false,
   holdSubmit,
   heldSends,
   claimDraftSend,
@@ -1040,7 +1043,8 @@ export function Composer({
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const connectionGone = useConnectionGone()
-  const submitDisabled = inputDisabled || submitBlocked || connectionGone
+  const submitDisabled =
+    inputDisabled || submitBlocked || (connectionGone && !waitsForConnection)
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
   // Without a connection a pick would be undone on return.

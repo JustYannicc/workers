@@ -63,6 +63,7 @@ const isSameDocument = (page: Page) =>
 const overlay = (page: Page) => page.locator('[data-engine-overlay]')
 const composer = (page: Page) =>
   page.getByRole('textbox', { name: 'message composer' })
+const waiting = (page: Page) => page.getByLabel('queued messages')
 
 test('a break in the connection keeps the page and brings what was missed', async ({
   page,
@@ -77,11 +78,13 @@ test('a break in the connection keeps the page and brings what was missed', asyn
 
     wire.cut()
     await expect(overlay(page)).toHaveAttribute('data-engine-overlay', 'lost')
-    // The chat can be read and written in, but nothing goes out.
+    // The chat can be read and written in. What is sent waits.
     await composer(page).click()
     await page.keyboard.type(', and the rest')
     await page.keyboard.press('Enter')
-    await expect(composer(page)).toContainText('Half a thought, and the rest')
+    await expect(composer(page)).not.toContainText('Half a thought')
+    await expect(waiting(page)).toContainText('Half a thought, and the rest')
+    await expect(waiting(page)).toContainText('once the connection is back')
     // Answered and ended while nobody could tell the page.
     const completed = stack.waitForTurnCompleted()
     await stack.send()
@@ -94,10 +97,13 @@ test('a break in the connection keeps the page and brings what was missed', asyn
         hasText: 'fixture complete',
       }),
     ).toHaveCount(1)
-    await expect(composer(page)).toContainText('Half a thought, and the rest')
+    // Somebody else wrote in the chat meanwhile, so it leaves that to the person.
+    await expect(waiting(page)).toContainText('Somebody wrote here since')
     await expect(
       page.locator('[data-message-role="user"]', { hasText: 'Half a thought' }),
     ).toHaveCount(0)
+    await waiting(page).getByRole('button', { name: 'Remove' }).click()
+    await expect(waiting(page)).toHaveCount(0)
     expect(await isSameDocument(page)).toBe(true)
   } finally {
     wire.close()
@@ -170,6 +176,52 @@ test('a draft follows what another device did in a break', async ({
   } finally {
     wire.close()
   }
+})
+
+test.describe('a message sent without a connection', () => {
+  test.use({ scenario: 'console-streamed-text' })
+
+  test('goes out once, by itself, when the connection is back', async ({
+    page,
+    stack,
+  }) => {
+    const wire = await startWire(stack.consoleUrl)
+    const { message } = stack.ready
+    try {
+      await openSession(page, { ...stack, consoleUrl: wire.url })
+      await mark(page)
+      wire.cut()
+      await expect(overlay(page)).toHaveAttribute('data-engine-overlay', 'lost')
+      await composer(page).click()
+      await page.keyboard.type(message.slice(0, -1))
+      await page.keyboard.press('Enter')
+      await expect(waiting(page)).toContainText('once the connection is back')
+      // Still theirs to change.
+      await waiting(page).getByRole('button', { name: 'Edit' }).click()
+      await expect(composer(page)).toHaveText(message.slice(0, -1))
+      await page.keyboard.press('End')
+      await page.keyboard.type(message.slice(-1))
+      await page.keyboard.press('Enter')
+      await expect(waiting(page)).toContainText(message)
+
+      const completed = stack.waitForTurnCompleted()
+      wire.restore()
+      expect(await completed).toMatchObject({ status: 'completed' })
+      await expect(waiting(page)).toHaveCount(0)
+      await expect(
+        page.locator('[data-message-role="user"]', { hasText: message }),
+      ).toHaveCount(1)
+      await expect(
+        page.locator('[data-message-role="assistant"]', {
+          hasText: 'console fixture complete',
+        }),
+      ).toHaveCount(1)
+      expect(await isSameDocument(page)).toBe(true)
+    } finally {
+      wire.close()
+    }
+    expectPassingResult(await stack.finish())
+  })
 })
 
 test.describe('an engine started anew', () => {

@@ -34,6 +34,8 @@ export interface QueuedStripRow {
   editing?: boolean
   /** The running turn reads it, between two steps. */
   joins?: boolean
+  /** It waits in this page for the connection, or for the person since that is back. */
+  waits?: { note: string; canSend: boolean }
 }
 
 export interface QueuedStripProps {
@@ -49,6 +51,8 @@ export interface QueuedStripProps {
   /** Whether a row can be sent at once. */
   canSendNow?: (id: string) => boolean
   onSendNow?: (id: string) => void
+  /** Send one that `waits`. */
+  onSendWaiting?: (id: string) => void
   onEdit: (id: string) => void
   /** Give up the edit of the row that is `editing`. */
   onCancelEdit?: () => void
@@ -80,6 +84,7 @@ export function QueuedStrip({
   canMove,
   canSendNow,
   onSendNow,
+  onSendWaiting,
   onEdit,
   onCancelEdit,
   onRemove,
@@ -158,9 +163,13 @@ export function QueuedStrip({
       >
         {visible.map((row, position) => {
           const index = rows.indexOf(row)
-          const delivering = draining && !row.held
+          const delivering = draining && !row.held && !row.waits
           const movable =
-            rows.length > 1 && !delivering && !row.editing && canMove(row.id)
+            rows.length > 1 &&
+            !delivering &&
+            !row.editing &&
+            !row.waits &&
+            canMove(row.id)
           const files = row.attachments ?? []
           const first = index === 0
           const last = index === rows.length - 1
@@ -267,6 +276,9 @@ export function QueuedStrip({
                     {row.unconfirmed ? 'The agent may have it' : 'Paused'}
                   </span>
                 ) : null}
+                {row.waits && !row.editing ? (
+                  <span className="px-1">{row.waits.note}</span>
+                ) : null}
                 {row.editing ? (
                   <>
                     <span className="px-1 text-ink">
@@ -280,7 +292,17 @@ export function QueuedStrip({
                   <span className="px-1">Delivering</span>
                 ) : (
                   <>
-                    {canSendNow?.(row.id) ? (
+                    {row.waits?.canSend ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onPointerDown={keepCaret}
+                        onClick={() => onSendWaiting?.(row.id)}
+                      >
+                        <ArrowUp aria-hidden className="size-4" />
+                        Send
+                      </Button>
+                    ) : !row.waits && canSendNow?.(row.id) ? (
                       <Button
                         variant="ghost"
                         size="sm"

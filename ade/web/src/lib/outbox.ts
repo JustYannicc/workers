@@ -246,6 +246,8 @@ export interface Kept {
   readonly open: boolean
   /** The session of a new chat is there. */
   hasSession(): void
+  /** It did not go out: it waits for the connection, maybe with other words. */
+  waits(content?: Pick<KeptMessage, 'text' | 'attachments'>): void
   /** The harness is asked next. What it answers is to be waited for: a page that goes
    *  away right after the call must find that written. `null` when it stands there
    *  already, and the send goes out at once. */
@@ -259,6 +261,7 @@ export interface Kept {
 const nothingKept: Kept = {
   open: false,
   hasSession() {},
+  waits() {},
   out: () => null,
   inDraft() {},
   done() {},
@@ -266,19 +269,22 @@ const nothingKept: Kept = {
 
 /**
  * Keeps the message from now on. Each step is written after the one before it. Without
- * files nothing holds the send up, so it counts as `out` from the start.
+ * files nothing holds the send up, so it counts as `out` from the start, unless it `waits`
+ * for the connection.
  */
 export function keepMessage(
   message: Pick<
     KeptMessage,
     'id' | 'conversationId' | 'text' | 'attachments' | 'newChat'
   >,
+  waits = false,
 ): Kept {
   const at = store()
   if (!at) return nothingKept
   const { id } = message
-  const state = message.attachments.length > 0 ? 'preparing' : 'out'
-  const copy: KeptMessage = { ...message, state, tab, at: Date.now() }
+  let state: KeptMessage['state'] =
+    waits || message.attachments.length > 0 ? 'preparing' : 'out'
+  let copy: KeptMessage = { ...message, state, tab, at: Date.now() }
   firstWords.write(copy)
   let written = false
   let steps = saysItLives()
@@ -311,11 +317,21 @@ export function keepMessage(
       return !over
     },
     hasSession: () => {
+      copy = { ...copy, newChat: false }
       firstWords.patch(id, { newChat: false })
       then(() => at.patch(id, { newChat: false }))
     },
+    waits: (content) => {
+      if (over) return
+      state = 'preparing'
+      copy = { ...copy, ...content, state }
+      const next = copy
+      firstWords.write(next)
+      then(() => at.put(next))
+    },
     out: () => {
       if (state === 'out') return null
+      state = 'out'
       firstWords.patch(id, { state: 'out' })
       then(() => at.patch(id, { state: 'out' }))
       // A browser whose storage hangs does not keep the message from going out.
