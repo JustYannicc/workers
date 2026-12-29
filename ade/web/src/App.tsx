@@ -90,7 +90,12 @@ import {
   useConversationsCtx,
 } from '@/lib/conversations-context'
 import { registerPageCommands } from '@/lib/page-commands'
-import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import {
+  onPaletteOpenRequest,
+  type PalettePage,
+  palettePageAfter,
+  requestPaletteOpen,
+} from '@/lib/palette/open-request'
 import { type PaneActions, PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
@@ -283,10 +288,12 @@ export function App({
   // search affordance is the other, so the state has to sit above both.
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteQuery, setPaletteQuery] = useState('')
+  const [palettePage, setPalettePage] = useState<PalettePage | null>(null)
   useEffect(
     () =>
       onPaletteOpenRequest((request) => {
         setPaletteQuery(request.query ?? '')
+        setPalettePage((shown) => palettePageAfter(shown, request))
         setPaletteOpen(true)
       }),
     [],
@@ -647,11 +654,12 @@ export function App({
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')
+      setPalettePage(null)
       setPaletteOpen((current) => !current)
     },
     'app.settings': toggleSettings,
     'app.shortcuts': () => setShortcutsOpen((current) => !current),
-    // Both open the chat pane first: the dialogs live in it.
+    // It opens the chat pane first: the dialog lives in it.
     'chat.new': () => {
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('new-chat')
@@ -660,10 +668,7 @@ export function App({
     get 'chat.undo'() {
       return shortcutUndo(document.activeElement)
     },
-    'project.add': () => {
-      openWorkspaceScreen(CHAT_SCREEN)
-      requestChatDialog('add-project')
-    },
+    'project.add': () => requestPaletteOpen({ page: 'add-project' }),
     'page.chat': () => openWorkspaceScreen(CHAT_SCREEN),
     'page.workers': () => openWorkspaceScreen('workers'),
     'page.traces': () => openWorkspaceScreen('traces'),
@@ -702,10 +707,7 @@ export function App({
           onCloseTab={requestCloseTab}
           settingsOpen={view === 'configuration'}
           onToggleSettings={toggleSettings}
-          onOpenPalette={() => {
-            setPaletteQuery('')
-            setPaletteOpen(true)
-          }}
+          onOpenPalette={() => requestPaletteOpen()}
           theme={themePreference}
           onThemeChange={setThemePreference}
         />
@@ -759,6 +761,8 @@ export function App({
           theme={theme}
           onThemeChange={setThemePreference}
           initialQuery={paletteQuery}
+          page={palettePage}
+          onPageChange={setPalettePage}
         />
       </Sheet>
     </ConversationsProvider>
@@ -1767,9 +1771,7 @@ export function WorkspacePanes({
     const pane = (
       <section
         key="panel"
-        style={
-          { '--panel-grow': paneGrow(sizes[column]) } as CSSProperties
-        }
+        style={{ '--panel-grow': paneGrow(sizes[column]) } as CSSProperties}
         className={cn(
           'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
           // A phone shows one panel at a time, picked with the header

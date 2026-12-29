@@ -62,7 +62,7 @@ describe('the top of the chat list', () => {
     const onCreate = vi.fn()
     const opened = vi.fn()
     const off = onPaletteOpenRequest(opened)
-    await draw({ onCreate, onNewProject: vi.fn(), onImport: vi.fn() })
+    await draw({ onCreate, onAddProject: vi.fn(), onImport: vi.fn() })
     expect(names()).toEqual([
       'Search and commands',
       'Chat view options',
@@ -105,31 +105,17 @@ describe('the top of the chat list', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  it('has New project and Import chats at the end of the view options', async () => {
-    const onNewProject = vi.fn()
+  it('has Add project and Import chats at the end of the view options', async () => {
+    const onAddProject = vi.fn()
     const onImport = vi.fn()
     await draw({
       chatProjects: [],
-      onNewProject,
-      onAddProject: vi.fn(),
+      onAddProject,
       onImport,
     })
-    await choose('New project')
-    expect(onNewProject).toHaveBeenCalledOnce()
+    await choose('Add project')
+    expect(onAddProject).toHaveBeenCalledOnce()
     await choose('Import chats')
     expect(onImport).toHaveBeenCalledOnce()
-  })
-
-  it('has Add folder there on an engine without projects', async () => {
-    const onAddProject = vi.fn()
-    await draw({
-      chatProjects: undefined,
-      onNewProject: vi.fn(),
-      onAddProject,
-    })
-    expect(await menuRow('New project')).toBeUndefined()
-    await click('Chat view options')
-    await choose('Add folder')
-    expect(onAddProject).toHaveBeenCalledOnce()
   })
 })

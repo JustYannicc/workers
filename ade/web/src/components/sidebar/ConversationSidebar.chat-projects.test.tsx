@@ -73,7 +73,7 @@ function render(
         onRename={vi.fn()}
         onRemove={vi.fn()}
         chatProjects={[acme, mobile]}
-        onNewProject={vi.fn()}
+        onAddProject={vi.fn()}
         {...props}
       />
     </TooltipProvider>,

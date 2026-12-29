@@ -210,7 +210,7 @@ async function resolveLiveDefaultWorkingDir(): Promise<DefaultWorkingDirResoluti
   }
 }
 
-function isInvalidWorkspace(
+export function isInvalidWorkspace(
   result: Extract<WorkspaceValidation, { ok: false }>,
 ): boolean {
   if (

@@ -166,7 +166,7 @@ interface ConversationSidebarProps {
    * of the row on top.
    */
   onClose?: () => void
-  /** Browse for a folder to remember in the folder catalogue: Add folder, in the list's menu. */
+  /** Opens "Add project", in the list's menu. */
   onAddProject?: () => void
   /** Import conversations from a file, in the list's menu. */
   onImport?: () => void
@@ -194,8 +194,6 @@ interface ConversationSidebarProps {
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
   /** Show the details' "Let the agent keep it up to date" switch. */
   agentSwitch?: boolean
-  /** "New project", in the list's menu. */
-  onNewProject?: () => void
   /** "Edit project" from a project's menu. */
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
@@ -351,7 +349,6 @@ export function ConversationSidebar({
   onSaveDetails,
   onMoveToProject,
   agentSwitch = false,
-  onNewProject,
   onEditProject,
   finishedUnseen,
   seenFailures,
@@ -1713,18 +1710,10 @@ export function ConversationSidebar({
     </div>
   )
 
-  /* New project picks its folder, so with it here Add folder would be a second
-     way to the same place; it stays only without projects. */
   const listActions: ConversationListAction[] = []
-  if (onNewProject && projectsMode) {
+  if (onAddProject) {
     listActions.push({
-      label: 'New project',
-      icon: FolderPlus,
-      onSelect: onNewProject,
-    })
-  } else if (onAddProject) {
-    listActions.push({
-      label: 'Add folder',
+      label: 'Add project',
       icon: FolderPlus,
       shortcut: 'project.add',
       onSelect: onAddProject,
