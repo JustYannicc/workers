@@ -201,7 +201,10 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
   // `answer`: undefined until one came, null once a refusal cleared it.
   const [settled, setSettled] = useState(NOT_SETTLED)
   const current = settled.memory === memory && settled.key === key ? settled : NOT_SETTLED
-  const shown = current.answer === undefined ? earlier : current.answer
+  /** This browser's copy from before a reload. */
+  const [copied, setCopied] = useState(NOT_SETTLED)
+  const copy = copied.memory === memory && copied.key === key ? copied.answer : null
+  const shown = current.answer === undefined ? (earlier ?? copy ?? null) : current.answer
   const [reading, setReading] = useState(true)
   const [live, setLive] = useState(false)
   const [token, setToken] = useState(0)
@@ -218,7 +221,17 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
   // asks nothing. Events change `shown` before the next render does.
   const askedRef = useRef(null)
   useLayoutEffect(() => {
-    askedRef.current = { memory, key, earlier, shown, own: current.answer !== undefined, fetch, onEvent }
+    askedRef.current = {
+      memory,
+      key,
+      earlier,
+      shown,
+      copy,
+      own: current.answer !== undefined,
+      fetch,
+      onEvent,
+      keep,
+    }
   })
 
   // Going back to a key, or showing a page again that React hid (`<Activity>`
@@ -237,27 +250,27 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
 
   useEffect(() => memory?.hold(), [memory])
 
-  const keepRef = useRef(keep)
-  keepRef.current = keep
   // After a reload the tab's memory is empty: this browser's copy stands in
-  // until a read answers. It counts as older than every read.
-  const isKept = Boolean(keep)
+  // until a read has come to something.
   useEffect(() => {
-    const copy = keepRef.current
-    if (!isKept || !copy || !memory || memory.recall(key)) return
+    if (!keep || !memory || memory.recall(key)) return
     let closed = false
-    copy.read(key).then(
-      (saved) => {
-        if (closed || !saved || memory.recall(key)) return
-        memory.settle(key, 0, { data: saved.value, order: 0, at: saved.savedAt })
-        setShows((n) => n + 1)
-      },
+    const show = (answer) => {
+      if (!closed) setCopied({ memory, key, answer })
+    }
+    const offGone = keep.onGone(() => {
+      show(null)
+      closed = true
+    })
+    keep.read(key).then(
+      (saved) => saved && show({ data: saved.value, at: saved.savedAt }),
       () => {},
     )
     return () => {
       closed = true
+      offGone()
     }
-  }, [isKept, memory, key])
+  }, [keep, memory, key])
 
   const readsRef = useRef(null)
   /** Events put into the data while a read was on its way: its answer may be
@@ -269,7 +282,8 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
     const asked = askedRef.current
     const reads = readsRef.current
     const base = asked?.shown
-    if (asked?.onEvent && base) {
+    // A copy is only looked at: what changed is in the read that is on its way.
+    if (asked?.onEvent && base && base !== asked.copy) {
       const data = putIn(asked.onEvent, base.data, event)
       if (data !== undefined) {
         const oldest = reads?.oldest()
@@ -278,7 +292,8 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
         // Still the answer of the read it is based on: as fresh as that one,
         // and overruled by whatever a later one comes to.
         const answer = { ...base, data }
-        asked.memory?.settle(asked.key, base.order, answer)
+        if (asked.memory?.settle(asked.key, base.order, answer))
+          asked.keep?.write(asked.key, data, base.began)
         asked.shown = answer
         if (asked.own) {
           setSettled((was) =>
@@ -340,6 +355,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
     let onScreen = 0
     const start = (n) => {
       const order = memory?.begin()
+      const began = Date.now()
       const overtaken = () => closed || n < onScreen
       return (
         Promise.resolve()
@@ -354,7 +370,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
             (data) => {
               const asked = askedRef.current
               const same = asked.memory === memory && asked.key === key
-              const answer = { data, order, at: Date.now() }
+              const answer = { data, order, began, at: Date.now() }
               if (same && asked.onEvent) {
                 for (const { event, after } of putInRef.current) {
                   if (after < n) continue
@@ -363,10 +379,9 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
                   else if (!overtaken()) reads.event()
                 }
               }
-              memory?.settle(key, order, answer)
+              if (memory?.settle(key, order, answer)) keep?.write(key, answer.data, began)
               if (!overtaken()) {
                 onScreen = n
-                if (memory) keepRef.current?.write(key, answer.data, answer.at)
                 if (same) {
                   asked.shown = answer
                   asked.own = true
@@ -378,10 +393,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, 
             },
             (err) => {
               const refused = memory !== null && !isUnanswered(err)
-              if (refused) {
-                memory.settle(key, order, null)
-                keepRef.current?.forget(key)
-              }
+              if (refused && memory.settle(key, order, null)) keep?.forget(key, began)
               const answered = isUnanswered(err) ? false : null
               if (n < onScreen) return answered
               // A refusal counts also when a newer read has begun: that one

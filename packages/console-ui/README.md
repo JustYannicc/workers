@@ -368,7 +368,9 @@ output, logs or full web addresses. Secrets with a known shape or in a field
 named after one are masked, but don't rely on it.
 
 An answer stays a week at most and up to 64 kB; the newest 40 of all pages are
-kept. It goes when a read is refused and when the person turns the copy off. A
+kept. Only plain data is (no `Map`, no `Date`), and only for this version of the
+script: after an update the page starts empty once. It goes when a read is
+refused and when the person turns the copy off. A
 console without `host.copy`, or one opened over plain http from another
 machine, keeps nothing: pass it on as it is.
 

@@ -326,7 +326,7 @@ describe('what a page showed', () => {
     const { factory } = memoryIndexedDb()
     const copy = openSavedCopy('garden', factory)
     await copy.writePage('a', 1, NOW)
-    await copy.deletePage('a')
+    await copy.deletePage('a', NOW)
     expect(await copy.readPage('a')).toBeNull()
 
     await copy.writePage('b', 1, NOW - chatAgeMs - 1)
@@ -343,6 +343,19 @@ describe('what a page showed', () => {
     await copy.writePage('a', 'new', NOW)
     await copy.writePage('a', 'old', NOW - 1)
     expect((await copy.readPage('a'))?.value).toBe('new')
+  })
+
+  it('remembers what was refused, the newest ones only', async () => {
+    const { factory, dump } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    for (let n = 0; n <= pages; n++) {
+      await copy.writePage(`page-${n}`, n, NOW - 500 + n)
+      await copy.deletePage(`page-${n}`, NOW - 500 + n)
+      expect(await copy.readPage(`page-${n}`)).toBeNull()
+    }
+    expect(JSON.stringify(dump()).split('refused:')).toHaveLength(pages + 1)
+    await copy.writePage(`page-${pages}`, 'late', NOW - 501)
+    expect(await copy.readPage(`page-${pages}`)).toBeNull()
   })
 
   it('keeps the newest ones, and leaves the chats alone', async () => {

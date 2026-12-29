@@ -232,7 +232,7 @@ function makeHost(
     importModule<T>(modulePath: string) {
       return importModule(modulePath) as Promise<T>
     },
-    copy: pageCopyOf(path),
+    copy: pageCopyOf(`${path}@${entry.hash}`),
     pages: {
       register(page) {
         const Body = page.render

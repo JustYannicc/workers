@@ -66,9 +66,12 @@ export interface SavedCopy {
   deleteChats(sessionIds: readonly string[], at: number): Promise<void>
   /** What a worker's page showed under `name`. */
   readPage(name: string): Promise<Saved<unknown> | null>
-  /** One that is too long is not kept, nor is the one before it. */
+  /** `savedAt` is when its read began: neither an older answer nor one from
+   *  before a deletion is kept. One that is too long is not kept, nor is the
+   *  one before it. */
   writePage(name: string, value: unknown, savedAt: number): Promise<boolean>
-  deletePage(name: string): Promise<boolean>
+  /** Refused by a read that began `at`. */
+  deletePage(name: string, at: number): Promise<boolean>
 }
 
 export interface SavedRow {
@@ -82,6 +85,9 @@ const CHAT = 'chat:'
 const chatKey = (sessionId: string) => `${CHAT}${sessionId}`
 const PAGE = 'page:'
 const pageKey = (name: string) => `${PAGE}${name}`
+/** A page's answer that was refused: another tab may still hold it. */
+const REFUSED = 'refused:'
+const refusedKey = (name: string) => `${REFUSED}${name}`
 
 function openDatabase(
   factory: IDBFactory,
@@ -291,37 +297,47 @@ export function openSavedCopy(
     writePage: (name, value, savedAt) =>
       run('readwrite', false, async (stores) => {
         await claim(stores)
-        const key = pageKey(name)
-        const pages = (
-          await answer<IndexRecord[]>(stores.index.getAll())
-        ).filter((record) => record.key.startsWith(PAGE))
-        const before = pages.find((record) => record.key === key)
-        if (before && current(before) && before.savedAt > savedAt) return true
-        const others = pages
-          .filter((record) => record.key !== key)
-          .sort((a, b) => b.savedAt - a.savedAt)
+        const records: IndexRecord[] = await answer(stores.index.getAll())
+        const keys = [pageKey(name), refusedKey(name)]
+        const isOld = records.some(
+          (record) =>
+            keys.includes(record.key) &&
+            current(record) &&
+            (record.savedAt > savedAt ||
+              (record.savedAt === savedAt && record.key === refusedKey(name))),
+        )
+        if (isOld) return true
         const isKept =
           (JSON.stringify(value) ?? '').length <= SAVED_COPY_LIMITS.pageLength
-        if (isKept) {
-          stores.values.put(value, key)
-          stores.index.put({ key, savedAt } satisfies IndexRecord)
-        }
-        const gone = others
-          .filter(
-            (record, n) => !current(record) || n >= SAVED_COPY_LIMITS.pages - 1,
-          )
-          .map((record) => record.key)
-        for (const old of isKept ? gone : [...gone, key]) {
-          stores.values.delete(old)
-          stores.index.delete(old)
+        stores.index.delete(refusedKey(name))
+        if (isKept) stores.values.put(value, pageKey(name))
+        keepNewest(
+          stores,
+          records.filter(
+            (record) =>
+              record.key.startsWith(PAGE) && record.key !== pageKey(name),
+          ),
+          isKept ? { key: pageKey(name), savedAt } : undefined,
+        )
+        if (!isKept) {
+          stores.values.delete(pageKey(name))
+          stores.index.delete(pageKey(name))
         }
         return true
       }),
-    deletePage: (name) =>
+    deletePage: (name, at) =>
       run('readwrite', false, async (stores) => {
         if (!(await own(stores))) return true
+        const records: IndexRecord[] = await answer(stores.index.getAll())
+        const before = records.find((record) => record.key === pageKey(name))
+        if (before && current(before) && before.savedAt > at) return true
         stores.values.delete(pageKey(name))
         stores.index.delete(pageKey(name))
+        const marks = records.filter(
+          (record) =>
+            record.key.startsWith(REFUSED) && record.key !== refusedKey(name),
+        )
+        keepNewest(stores, marks, { key: refusedKey(name), savedAt: at })
         return true
       }),
   }
@@ -333,6 +349,22 @@ function current({ key, savedAt }: IndexRecord): boolean {
   const { ageMs, chatAgeMs } = SAVED_COPY_LIMITS
   const isShort = key.startsWith(CHAT) || key.startsWith(PAGE)
   return age >= 0 && age <= (isShort ? chatAgeMs : ageMs)
+}
+
+/** Add `added` to `records` of one kind, and drop the oldest over the limit. */
+function keepNewest(
+  stores: Stores,
+  records: readonly IndexRecord[],
+  added: IndexRecord | undefined,
+): void {
+  if (added) stores.index.put(added)
+  const most = SAVED_COPY_LIMITS.pages - (added ? 1 : 0)
+  const others = [...records].sort((a, b) => b.savedAt - a.savedAt)
+  for (const [n, record] of others.entries()) {
+    if (current(record) && n < most) continue
+    stores.index.delete(record.key)
+    stores.values.delete(record.key)
+  }
 }
 
 /** The marks of deleted chats that stay: the newest, up to the limit. */

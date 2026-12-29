@@ -56,13 +56,16 @@ function createMemory() {
       if (open === 0 && Date.now() - closedAt >= KEPT_FOR_MS) settled.clear()
       return settled.get(key)?.answer ?? null
     },
-    /** Files what read number `order` came to: its answer, or null when it was refused. */
+    /** Files what read number `order` came to: its answer, or null when it was
+     *  refused. False when a newer read was filed before. */
     settle(key, order, answer) {
       const expired = open === 0 && expiry === null
-      if (expired || settled.get(key)?.order > order) return
+      if (expired) return true
+      if (settled.get(key)?.order > order) return false
       settled.delete(key)
       settled.set(key, { order, answer })
       if (settled.size > MOST_ANSWERS) settled.delete(settled.keys().next().value)
+      return true
     },
   }
 }

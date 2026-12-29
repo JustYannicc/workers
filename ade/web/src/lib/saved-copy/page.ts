@@ -7,8 +7,14 @@
  * is kept by itself. Secrets with a known shape are masked in every text.
  */
 import type { PageCopy } from '@/types/injectable-ui'
-import { savedCopyToShow, writeSavedCopy } from './current'
+import {
+  isSavedCopyInDoubt,
+  onSavedCopyInDoubt,
+  savedCopyToShow,
+  writeSavedCopy,
+} from './current'
 import { MASK, maskedOrNothing } from './mask'
+import { isSavedCopyOn, onSavedCopyOff } from './setting'
 import { SAVED_COPY_LIMITS, type SavedCopy } from './store'
 
 /** Several lists of one page ask at the same moment. */
@@ -61,6 +67,9 @@ function maskedValue(value: unknown, name = ''): unknown {
     return items.includes(NOTHING) ? NOTHING : items
   }
   if (value && typeof value === 'object') {
+    // A `Map` or a `Date` would come back as something else.
+    const kind = Object.getPrototypeOf(value)
+    if (kind !== null && kind !== Object.prototype) return NOTHING
     const fields: [string, unknown][] = []
     for (const [key, item] of Object.entries(value)) {
       const kept =
@@ -70,7 +79,7 @@ function maskedValue(value: unknown, name = ''): unknown {
     }
     return Object.fromEntries(fields)
   }
-  return value
+  return value == null || typeof value === 'boolean' ? value : NOTHING
 }
 
 /** What may be kept of `value`. A long one is not even searched. */
@@ -84,60 +93,70 @@ function keepable(value: unknown): unknown {
 }
 
 /** The name an answer is stored under. What it depends on can be something
- *  that was typed, a search word for example, so only its hash is stored. */
-async function nameOf(path: string, key: string): Promise<string | null> {
+ *  that was typed, a search word for example, so only its hash is stored. A
+ *  new version of the script may expect another shape: it starts anew. */
+async function nameOf(script: string, key: string): Promise<string | null> {
   // Only a page over https, or on this machine, has it.
   if (!globalThis.crypto?.subtle) return null
-  const bytes = new TextEncoder().encode(JSON.stringify([path, key]))
+  const bytes = new TextEncoder().encode(JSON.stringify([script, key]))
   const hash = await crypto.subtle.digest('SHA-256', bytes)
   return [...new Uint8Array(hash)]
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')
 }
 
-/** The copy for the page script at `path`, e.g. `cron/page.js`. */
-export function pageCopyOf(path: string): PageCopy {
-  const timers = new Map<string, ReturnType<typeof setTimeout>>()
-  /** The last thing that was asked for a key: only that is done. */
-  const last = new Map<string, symbol>()
-  const begin = (key: string) => {
-    clearTimeout(timers.get(key))
-    timers.delete(key)
-    const turn = Symbol(key)
-    last.set(key, turn)
-    return () => last.get(key) === turn
-  }
-  const store = async (
+/**
+ * The copy for one version of a page's script, e.g. `cron/page.js@1f3a`.
+ *
+ * Another pane or tab may write and delete the same answer. So the store
+ * decides what is newer, by when a read began, and nothing here has to know
+ * about the others.
+ */
+export function pageCopyOf(script: string): PageCopy {
+  const waiting = new Map<string, { value: unknown; savedAt: number }>()
+  const change = async (
     key: string,
-    isLast: () => boolean,
-    change: (copy: SavedCopy, name: string) => Promise<boolean>,
+    what: (copy: SavedCopy, name: string) => Promise<boolean>,
   ) => {
-    const name = await nameOf(path, key)
-    if (name === null) return
-    await writeSavedCopy(async (copy) => isLast() && change(copy, name))
+    const name = await nameOf(script, key)
+    if (name !== null) await writeSavedCopy((copy) => what(copy, name))
   }
-  const forget = (key: string) =>
-    void store(key, begin(key), (copy, name) => copy.deletePage(name))
+  const forget = (key: string, at: number) => {
+    waiting.delete(key)
+    void change(key, (copy, name) => copy.deletePage(name, at))
+  }
   return {
     async read(key) {
-      const name = await nameOf(path, key)
+      const name = await nameOf(script, key)
       if (name === null) return null
-      return (await copyToShow())?.readPage(name) ?? null
+      const saved = await (await copyToShow())?.readPage(name)
+      // It may have come out meanwhile that another engine is connected.
+      return saved && !isSavedCopyInDoubt() && isSavedCopyOn() ? saved : null
     },
     write(key, value, savedAt) {
-      const isLast = begin(key)
-      timers.set(
-        key,
-        setTimeout(() => {
-          const kept = keepable(value)
-          if (kept === NOTHING) return forget(key)
-          void store(key, isLast, (copy, name) =>
-            copy.writePage(name, kept, savedAt),
-          )
-        }, WRITE_MS),
-      )
+      const isTimed = waiting.has(key)
+      waiting.set(key, { value, savedAt })
+      if (isTimed) return
+      setTimeout(() => {
+        const last = waiting.get(key)
+        waiting.delete(key)
+        if (!last) return
+        const kept = keepable(last.value)
+        if (kept === NOTHING) return forget(key, last.savedAt)
+        void change(key, (copy, name) =>
+          copy.writePage(name, kept, last.savedAt),
+        )
+      }, WRITE_MS)
     },
     forget,
+    onGone(listener) {
+      const offDoubt = onSavedCopyInDoubt(listener)
+      const offSwitch = onSavedCopyOff(listener)
+      return () => {
+        offDoubt()
+        offSwitch()
+      }
+    },
   }
 }
 

@@ -861,8 +861,12 @@ export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 /** What a page showed last, by the key it was read under. It outlives a reload. */
 export interface PageCopy {
   read(key: string): Promise<{ value: unknown; savedAt: number } | null>
+  /** `savedAt`: when the read of it began. An older one never wins. */
   write(key: string, value: unknown, savedAt: number): void
-  forget(key: string): void
+  /** Refused by a read that began `at`. */
+  forget(key: string, at: number): void
+  /** What was read may be another engine's, or was turned off: hide it. */
+  onGone(listener: () => void): () => void
 }
 
 export interface Host {

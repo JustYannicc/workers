@@ -16,8 +16,15 @@ const HOUR = 60 * 60 * 1000
 /** This browser's copy, which outlives the tab. */
 function browserCopy(saved: Record<string, string> = {}) {
   const values = new Map(Object.entries(saved))
+  const gone = new Set<() => void>()
   return {
     values,
+    /** Another engine is connected, or the person turned it off. */
+    end: () => act(async () => gone.forEach((listener) => void listener())),
+    onGone: (listener: () => void) => {
+      gone.add(listener)
+      return () => gone.delete(listener)
+    },
     read: async (key: string) =>
       values.has(key)
         ? { value: values.get(key), savedAt: START - HOUR }
@@ -183,6 +190,33 @@ describe('useWorkerLive with keep', () => {
     expect(page.now.data).toBeNull()
     page.close()
     expect((await open(browserCopy())).now.data).toBeNull()
+  })
+
+  it('hides the copy when it may be another engine\u2019s, and nothing else', async () => {
+    const keep = browserCopy({ [key]: 'two orders' })
+    const page = await open(keep)
+    expect(page.now.data).toBe('two orders')
+    await keep.end()
+    expect(page.now.data).toBeNull()
+    await page.answer('three orders')
+    await keep.end()
+    expect(page.now).toMatchObject({ data: 'three orders', fresh: true })
+  })
+
+  it('writes and deletes only what is newer than another pane was told', async () => {
+    const keep = browserCopy()
+    const one = tab()
+    const first = await one.open(undefined, { keep })
+    const second = await one.open(undefined, { keep })
+    await second.answer('new orders')
+    await first.answer('old orders')
+    expect(keep.values.get(key)).toBe('new orders')
+
+    await first.refresh()
+    await second.refresh()
+    await second.answer('newest orders')
+    await first.fail({ code: 'forbidden', message: 'not yours' })
+    expect(keep.values.get(key)).toBe('newest orders')
   })
 
   it('leaves the copy on screen when nobody answers', async () => {

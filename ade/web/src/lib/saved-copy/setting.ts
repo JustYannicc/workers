@@ -49,3 +49,10 @@ function subscribe(onChange: () => void): () => void {
 export function useSavedCopyOn(): boolean {
   return useSyncExternalStore(subscribe, isSavedCopyOn, () => false)
 }
+
+/** Run `listener` when it is turned off, here or in another tab. */
+export function onSavedCopyOff(listener: () => void): () => void {
+  return subscribe(() => {
+    if (!isSavedCopyOn()) listener()
+  })
+}
