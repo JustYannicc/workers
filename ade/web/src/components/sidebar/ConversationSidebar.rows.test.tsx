@@ -306,7 +306,7 @@ describe('the chat list’s row forms', () => {
         ),
       ),
     )
-    expect(row('Webhooks').textContent).toMatch(/^Working/)
+    expect(row('Webhooks').textContent).toMatch(/^AWWorking/)
     act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
   })
 
