@@ -127,6 +127,7 @@ import {
   useQuoteHighlights,
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { useChatFrame } from '@/lib/chat-frame'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
@@ -279,6 +280,7 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
+import './chat-frame/chat-frame.css'
 import {
   Composer,
   type ComposerSubmitPayload,
@@ -289,6 +291,7 @@ import {
   ConversationDetailsDialog,
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
+import { usePanelPlace } from './chat-frame/use-panel-place'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
@@ -3910,6 +3913,19 @@ export function ChatView({
   // Once every question is answered or dismissed there is nothing to wait
   // on, whatever a status not yet re-projected says.
   const showWaitingOnAnswer = waitingOnAnswer && awaitingQuestions.length > 0
+  const callHeld = useMemo(
+    () =>
+      shownMessages.some(
+        (message) =>
+          message.role === 'function-call' && message.pendingApproval === true,
+      ),
+    [shownMessages],
+  )
+  const waitsForPerson = callHeld || awaitingQuestions.length > 0
+  // On a phone the panel is a sheet over the whole chat: it goes too.
+  useEffect(() => {
+    if (waitsForPerson) setAsideSheetOpen(false)
+  }, [waitsForPerson])
   const awaitingQuestionIds = useMemo(
     () => awaitingQuestions.map((question) => question.messageId),
     [awaitingQuestions],
@@ -4548,6 +4564,8 @@ export function ChatView({
   ])
 
   const conversationBodyRef = useRef<HTMLDivElement>(null)
+  const frame = useChatFrame()
+  const panelPlace = usePanelPlace(frame, conversationBodyRef, phoneViewport)
   // The welcome is for a chat that has nothing in it yet: a draft, or a
   // session the person opened that never started. A sub-agent's session
   // is never that, and neither is one whose transcript failed to load
@@ -5487,7 +5505,13 @@ export function ChatView({
   return (
     <ProviderAccountsProvider value={providerAccounts}>
       <div
-        className={`flex min-h-0 min-w-0 flex-1${asideSide === 'left' ? ' flex-row-reverse' : ''}`}
+        className={cn(
+          'chat-frame flex min-h-0 min-w-0 flex-1',
+          panelPlace.at === 'below'
+            ? 'flex-col'
+            : asideSide === 'left' && 'flex-row-reverse',
+        )}
+        data-chat-width={side ? undefined : frame.conversation}
       >
         {view}
         {asideEnabled ? (
@@ -5496,6 +5520,8 @@ export function ChatView({
             <ChatAside
               conversation={conversation}
               side={asideSide}
+              place={panelPlace}
+              waiting={waitsForPerson}
               phone={phoneViewport}
               sheetOpen={asideSheetOpen}
               onSheetOpenChange={setAsideSheetOpen}

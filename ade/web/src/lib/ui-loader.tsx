@@ -17,6 +17,7 @@ import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
 import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
+import { offerChatFrame, readChatFrame } from '@/lib/chat-frame'
 import { offerChatList, readChatList, refreshChatLists } from '@/lib/chat-parts'
 import {
   attachToComposer,
@@ -206,6 +207,20 @@ function makeHost(
   const track = (off: () => void): (() => void) => {
     cleanups.push(off)
     return off
+  }
+  /** With the whole script: a setup that fails later takes nothing away. */
+  const once = (publish: () => () => void): (() => void) => {
+    let off: (() => void) | undefined
+    let gone = false
+    const offer = () => {
+      if (!gone) off = publish()
+    }
+    if (entry.staged) entry.staged.push(offer)
+    else offer()
+    return () => {
+      gone = true
+      off?.()
+    }
   }
   const decisionChat = decisionChatCapabilities(api.iii)
   const trackDecisionChat = async <T extends DecisionChatHandle | null>(
@@ -537,20 +552,13 @@ function makeHost(
           }),
         )
       },
+      registerFrame(frame) {
+        const offered = readChatFrame(frame, scope, path)
+        return track(once(() => offerChatFrame(offered)))
+      },
       registerList(list) {
         const offered = readChatList(list, scope, path, readRevision)
-        // With the whole script: a setup that fails later takes no list away.
-        let off: (() => void) | undefined
-        let gone = false
-        const offer = () => {
-          if (!gone) off = offerChatList(offered)
-        }
-        if (entry.staged) entry.staged.push(offer)
-        else offer()
-        return track(() => {
-          gone = true
-          off?.()
-        })
+        return track(once(() => offerChatList(offered)))
       },
       compose(draft) {
         // Addressed to one chat (a card inside it): that chat's composer or

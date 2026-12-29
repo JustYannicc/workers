@@ -859,6 +859,23 @@ export interface ChatListRegistration {
   load(): Promise<{ default: React.ComponentType<ChatListProps> }>
 }
 
+/**
+ * Another arrangement of the chat for the person to choose: a description the
+ * console draws itself. Header, conversation and message box are always there,
+ * in this order. A field that isn't here is refused.
+ */
+export interface ChatFrameRegistration {
+  /** kebab-case, unique in the worker. */
+  id: string
+  title: string
+  description?: string
+  /** Where the side panel stands: `beside` the chat (the default), `below`
+      the conversation, or `over` the chat when it is asked for. */
+  panel?: 'beside' | 'below' | 'over'
+  /** How wide the conversation may be; left out, as the person set it. */
+  conversation?: 'comfortable' | 'wide' | 'full'
+}
+
 /** One labelled value of a mention preview card. */
 export interface MentionField {
   label: string
@@ -1063,6 +1080,9 @@ export interface Host {
     registerComposerControl(control: ComposerControlRegistration): () => void
     /** Offer another chat list; the person chooses it in Settings. */
     registerList(list: ChatListRegistration): () => void
+    /** Offer another arrangement of the chat; the person chooses it in
+        Settings. */
+    registerFrame(frame: ChatFrameRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**

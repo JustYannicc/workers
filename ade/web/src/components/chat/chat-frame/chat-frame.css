@@ -1,0 +1,13 @@
+/* A frame that says how wide the conversation may be, over the width the
+   person set for every chat (index.css). */
+.chat-frame[data-chat-width="comfortable"] {
+  --chat-column: 47.5rem;
+}
+
+.chat-frame[data-chat-width="wide"] {
+  --chat-column: 72rem;
+}
+
+.chat-frame[data-chat-width="full"] {
+  --chat-column: 100%;
+}

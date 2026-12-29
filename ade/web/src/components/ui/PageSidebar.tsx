@@ -121,6 +121,12 @@ export interface PageSidebarProps
    * pane button that opened the drawer also closes it). 0 by default.
    */
   drawerOffsetTop?: number
+  /** How far above its container's bottom the drawer ends, so that what
+   *  stands there (the chat's message box) stays in reach. 0 by default. */
+  drawerOffsetBottom?: number
+  /** While true, something under the drawer needs to be seen: turning true
+   *  closes an open drawer. The person can open it again. */
+  drawerYields?: boolean
   /**
    * Whether picking a button, link or tab inside the open drawer closes it
    * (default). Turn it off for a panel people keep working in.
@@ -238,6 +244,8 @@ export function PageSidebar({
   expandRequest,
   collapseRequest,
   drawerOffsetTop = 0,
+  drawerOffsetBottom = 0,
+  drawerYields = false,
   closeDrawerOnSelect = true,
   className,
   style,
@@ -582,6 +590,12 @@ export function PageSidebar({
     else if (effectiveCollapsed) toggle()
   }, [expandRequest, hostDrawer, effectiveCollapsed, setDrawer, toggle])
 
+  const yieldedRef = React.useRef(drawerYields)
+  React.useEffect(() => {
+    const before = yieldedRef.current
+    yieldedRef.current = drawerYields
+    if (drawerYields && !before) setDrawerOpen(false)
+  }, [drawerYields])
   const collapseRequestRef = React.useRef(collapseRequest)
   React.useEffect(() => {
     if (collapseRequestRef.current === collapseRequest) return
@@ -660,6 +674,9 @@ export function PageSidebar({
           '--page-sidebar-drawer-top': drawerOffsetTop
             ? `${drawerOffsetTop}px`
             : undefined,
+          '--page-sidebar-drawer-bottom': drawerOffsetBottom
+            ? `${drawerOffsetBottom}px`
+            : undefined,
         } as React.CSSProperties
       }
       className={cn(
@@ -699,7 +716,7 @@ export function PageSidebar({
           tabIndex={-1}
           aria-label={`close ${label}`}
           className={cn(
-            'absolute top-[var(--page-sidebar-drawer-top,0px)] bottom-0 z-10 cursor-default bg-ink/25',
+            'absolute top-[var(--page-sidebar-drawer-top,0px)] bottom-[var(--page-sidebar-drawer-bottom,0px)] z-10 cursor-default bg-ink/25',
             side === 'left' ? 'left-0' : 'right-0',
           )}
           style={{ width: containerWidth > 0 ? containerWidth : '100vw' }}
@@ -716,7 +733,7 @@ export function PageSidebar({
         className={cn(
           'absolute flex min-h-0 flex-col overflow-hidden',
           hostDrawer
-            ? 'top-[var(--page-sidebar-drawer-top,0px)] bottom-0'
+            ? 'top-[var(--page-sidebar-drawer-top,0px)] bottom-[var(--page-sidebar-drawer-bottom,0px)]'
             : 'inset-y-0',
           side === 'left' ? 'left-0' : 'right-0',
           hostDrawer &&

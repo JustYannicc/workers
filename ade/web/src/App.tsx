@@ -74,6 +74,7 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { MAX_PANEL_MS } from '@/lib/appearance-prefs'
+import { useChatFrameCommands } from '@/lib/chat-frame'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { useChatListSwitch } from '@/lib/chat-parts'
 import { requestChatDialog } from '@/lib/chat-requests'
@@ -598,6 +599,7 @@ export function App({
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
   useChatListSwitch()
+  useChatFrameCommands()
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')

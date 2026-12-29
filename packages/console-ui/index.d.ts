@@ -823,6 +823,23 @@ export interface ChatListRegistration {
   load(): Promise<{ default: React.ComponentType<ChatListProps> }>
 }
 
+/**
+ * Another arrangement of the chat for the person to choose: a description the
+ * console draws itself. Header, conversation and message box are always there,
+ * in this order. A field that isn't here is refused.
+ */
+export interface ChatFrameRegistration {
+  /** kebab-case, unique in the worker. */
+  id: string
+  title: string
+  description?: string
+  /** Where the side panel stands: `beside` the chat (the default), `below`
+      the conversation, or `over` the chat when it is asked for. */
+  panel?: 'beside' | 'below' | 'over'
+  /** How wide the conversation may be; left out, as the person set it. */
+  conversation?: 'comfortable' | 'wide' | 'full'
+}
+
 /** One labelled value of a mention preview card. */
 export interface MentionField {
   label: string
@@ -1035,6 +1052,9 @@ export interface Host {
     /** Offer another chat list; the person chooses it in Settings. Optional on
         consoles that predate it. */
     registerList?(list: ChatListRegistration): () => void
+    /** Offer another arrangement of the chat; the person chooses it in
+        Settings. */
+    registerFrame?(frame: ChatFrameRegistration): () => void
     registerTranscriptRenderer?(renderer: TranscriptRendererRegistration): () => void
     /** Optional on consoles that predate worker-driven conversation switching. */
     selectConversation?(sessionId: string): void

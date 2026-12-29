@@ -38,6 +38,13 @@
   stops working, the ADE's own takes its place. Ctrl+Cmd+L on a Mac, Alt+Shift+L elsewhere, goes to
   the ADE's own list and back. Workers: `host.chat.registerList`. Without such a worker nothing
   changes.
+- **A chat can stand in three ways.** Settings, Workspace, Chat layout, or "Chat layout" in the
+  command palette: the side panel beside the chat as before, below the conversation, or over the
+  chat when you ask for it. Below it, the panel takes at most about a third of the height and gives
+  way when the conversation needs the room. A worker can offer another one with
+  `host.chat.registerFrame`: a description, which the console draws.
+- **A panel over the chat leaves the message box free,** Stop included, and closes when a question
+  or a call waits for you. That goes for a narrow chat too, and for the sheet on a phone.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

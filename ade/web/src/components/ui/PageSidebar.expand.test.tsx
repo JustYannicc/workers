@@ -63,6 +63,52 @@ describe('PageSidebar expandRequest', () => {
   })
 })
 
+describe('PageSidebar drawer over what needs to be seen', () => {
+  const props: PageSidebarProps = {
+    narrow: true,
+    narrowMode: 'drawer',
+    expandRequest: 0,
+    drawerOffsetTop: 44,
+    drawerOffsetBottom: 120,
+  }
+
+  it('ends above what stands at the bottom, its scrim too', () => {
+    const { render, aside } = mount(props)
+    render({ ...props, expandRequest: 1 })
+    expect(aside().style.getPropertyValue('--page-sidebar-drawer-bottom')).toBe(
+      '120px',
+    )
+    const inside = [...aside().children].filter((child) =>
+      child.className.includes('absolute'),
+    )
+    expect(inside.length).toBeGreaterThanOrEqual(2)
+    for (const child of inside)
+      if (child.className.includes('--page-sidebar-drawer-top'))
+        expect(child.className).toContain('--page-sidebar-drawer-bottom')
+  })
+
+  it('closes when something under it starts to wait, and opens again only when asked', () => {
+    const { render, aside } = mount(props)
+    render({ ...props, expandRequest: 1 })
+    expect(aside().getAttribute('data-drawer')).toBe('open')
+    render({ ...props, expandRequest: 1, drawerYields: true })
+    expect(aside().getAttribute('data-drawer')).toBe('closed')
+    // What waits is answered: nothing opens by itself.
+    render({ ...props, expandRequest: 1, drawerYields: false })
+    expect(aside().getAttribute('data-drawer')).toBe('closed')
+    render({ ...props, expandRequest: 1, drawerYields: true })
+    render({ ...props, expandRequest: 2, drawerYields: true })
+    expect(aside().getAttribute('data-drawer')).toBe('open')
+  })
+
+  it('leaves a column beside the content alone', () => {
+    const beside: PageSidebarProps = { collapsible: true }
+    const { render, aside } = mount(beside)
+    render({ ...beside, drawerYields: true })
+    expect(aside().hasAttribute('data-collapsed')).toBe(false)
+  })
+})
+
 describe('PageSidebar collapseRequest', () => {
   it('ignores its first value and folds the column on each new one', () => {
     const props: PageSidebarProps = { collapsible: true, collapseRequest: 0 }

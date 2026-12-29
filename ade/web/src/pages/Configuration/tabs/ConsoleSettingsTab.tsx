@@ -74,6 +74,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
+import { ChatFrameRow } from './ChatFrameRow'
 import { ChatListRow } from './ChatListRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
@@ -688,6 +689,7 @@ export function ConsoleSettingsTab({
             }
           />
           <ChatListRow />
+          <ChatFrameRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"
