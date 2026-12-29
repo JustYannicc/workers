@@ -22,6 +22,12 @@ fixes were taken from T3 Code since:
 842acfac7080744d4dc452e8c60e9a3c7de80a79 (text pasted into inline code) and
 53d2ad29b0e157422c95ebe703d2385a850021cf (waiting for an input method's word).
 
+Later fixes taken from T3 Code into them:
+ab6808b8172 (a code block pasted into a list),
+702b88ef4b6 (a ticked task keeps its tick), a1ff8260047 (Tab leaves code alone),
+add5baf00a4 (a copied line without the next marker) and pull request 68402 at
+84e6d1da6cf (one undo for a word typed over another).
+
 web/src/hooks/use-close-on-back.ts, which lets Android's Back close what is
 open, is adapted from T3 Code as well.
 
@@ -120,7 +126,9 @@ as well, at commit b21c5456548f17190e7f3688f9883b98cbf5221d, changed for iii.
 
 web/src/components/chat/QueuedStrip.tsx, the messages that wait at the end of a
 chat, follows T3 Code's QueuedRunsControl (the same repository, commit
-9f4b2136750), changed for the ADE.
+9f4b2136750), changed for the ADE. web/src/components/chat/steer-mark.tsx, the
+mark on a message that joined a running turn, follows its
+UserMessageDeliveryMarker (commit b205febaab5).
 
 T3 Code is under this license:
 
@@ -184,9 +192,10 @@ apps/web/src/lib/preserveReadingPosition.ts), Copyright (c) 2026 T3 Tools Inc.,
 under the same MIT License. So is web/src/components/chat/find/ChatFindBar.tsx
 (apps/web/src/components/chat/ThreadFindBar.tsx, the same commit).
 
-And, under the same license (commits 65724f4a03d and, for the KaTeX parts, the
-one before 0fb6ac6e65c): how a formula is found, set and shown
-(web/src/lib/math, web/src/components/ui/Formula.tsx) and the changes to
+And, under the same license (commits 65724f4a03d, ce36e44cc90 for a lone
+operator on its line and, for the KaTeX parts, the one before 0fb6ac6e65c): how
+a formula is found, set and shown (web/src/lib/math,
+web/src/components/ui/Formula.tsx) and the changes to
 micromark-extension-llm-math in patches/.
 
 Formulas are set with KaTeX (https://katex.org), MIT License, Copyright (c)

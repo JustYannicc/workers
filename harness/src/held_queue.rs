@@ -729,13 +729,16 @@ pub(crate) fn deliver_first<'a>(
             }
         };
         let rows = crate::stands_alone::readable(rows);
-        let last = last.filter(|last| !goes_on(last));
-        let is_idle = last.is_some();
-        let written = match last {
-            Some(last) => write_promised(deps, &last, at, &rows).await.1,
+        let is_idle = last.as_ref().is_some_and(|last| !goes_on(last));
+        let mut delivered = Vec::new();
+        let written = match &last {
+            Some(last) if is_idle => write_promised(deps, last, at, &rows).await.1,
             // The turn that goes on reads them, and a chat without one has none to promise.
-            None => write(deps, session_id, &rows).await,
+            _ => write_noting(deps, session_id, &rows, &mut delivered).await,
         };
+        if let Some(runs) = last.as_ref().filter(|last| !last.status.is_terminal()) {
+            crate::steered::joined_waiting(deps, runs, &delivered).await;
+        }
         // None written: what stands alone came first after all, and no turn goes on to it.
         if written.is_err() || (is_idle && matches!(written, Ok(0))) {
             hold_again(deps, released).await;
@@ -849,6 +852,16 @@ async fn write(
     session_id: &str,
     rows: &[QueuedMessage],
 ) -> Result<usize, HarnessError> {
+    write_noting(deps, session_id, rows, &mut Vec::new()).await
+}
+
+/// [`write`], which leaves in `delivered` those it wrote, also when it fails.
+async fn write_noting(
+    deps: &Deps,
+    session_id: &str,
+    rows: &[QueuedMessage],
+    delivered: &mut Vec<QueuedMessage>,
+) -> Result<usize, HarnessError> {
     if rows.is_empty() {
         return Ok(0);
     }
@@ -859,17 +872,8 @@ async fn write(
     let turn_id = turn_id.unwrap_or_default();
     let session = deps.session().await;
     let rows = rows.to_vec();
-    let mut delivered = Vec::new();
-    crate::turn_loop::drain_these(
-        deps,
-        &session,
-        session_id,
-        &turn_id,
-        None,
-        rows,
-        &mut delivered,
-    )
-    .await?;
+    crate::turn_loop::drain_these(deps, &session, session_id, &turn_id, None, rows, delivered)
+        .await?;
     Ok(delivered.len())
 }
 

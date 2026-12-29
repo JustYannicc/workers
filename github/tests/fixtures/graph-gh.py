@@ -5,10 +5,14 @@ GH_TOKEN names a private state file, not a token:
   nodes  {"owner/repo#1": <the PullRequest or Issue as GraphQL answers it>}
   pages  {"<cursor>": <a later page of statusCheckRollup.contexts>}
   heavy  one of the nodes, which GitHub gives up on, with all asked for beside it
+  rules  {"owner/repo#1": <the baseRef with the checks it requires, or what gh prints
+         on stderr instead, or {"failed": <why GitHub could not say it>}>}; without
+         one GitHub refuses
   kept   {"owner/repo#1": <why GitHub keeps a part of it back>}
   fail   what gh prints on stderr instead of answering
   login  who is signed in
-  pause  whether gh says that it was asked (<state>.asked) and waits for <state>.answer
+  pause  whether gh says that it was asked (<state>.asked) and waits for <state>.answer;
+         "rules": only when it is asked for the required checks
 Each request is appended to `calls`. No network.
 """
 import fcntl
@@ -31,7 +35,7 @@ with open(os.environ['GH_TOKEN'], 'r+', encoding='utf-8') as stream:
     json.dump(state, stream, ensure_ascii=False)
     stream.truncate()
 
-if state.get('pause'):
+if state.get('pause') is True or (state.get('pause') == 'rules' and body and 'number' in body['variables']):
     here = Path(os.environ['GH_TOKEN'])
     here.with_suffix('.asked').touch()
     deadline = time.monotonic() + 4
@@ -52,6 +56,19 @@ asked = body['variables']
 if 'after' in asked:
     contexts = state['pages'][asked['after']]
     print(json.dumps({'data': {'repository': {'object': {'statusCheckRollup': {'contexts': contexts}}}}}))
+    sys.exit(0)
+if 'number' in asked:
+    refused = 'gh: Resource not accessible by personal access token (HTTP 403)'
+    base = state.get('rules', {}).get(f"{asked['owner']}/{asked['name']}#{asked['number']}", refused)
+    if isinstance(base, str):
+        print(base, file=sys.stderr)
+        sys.exit(1)
+    if 'failed' in base:
+        error = {'message': base['failed'], 'path': ['repository', 'pullRequest', 'baseRef', 'rules']}
+        print(json.dumps({'data': {'repository': {'pullRequest': {'baseRef': None}}}, 'errors': [error]}))
+        print(f"gh: {base['failed']}", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({'data': {'repository': {'pullRequest': {'baseRef': base}}}}))
     sys.exit(0)
 data = {'viewer': {'login': state.get('login', 'me')}, 'rateLimit': state.get('rate', {'limit': 5000, 'remaining': 4990, 'resetAt': '2099-01-01T00:00:00Z'})}
 errors = []

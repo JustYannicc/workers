@@ -116,6 +116,11 @@ impl Worker {
                 settings["disableAllHooks"] = json!(false);
             }
         }
+        if let Some(auto) = picked.auto_compact {
+            let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
+            let files = crate::cli::rules::settings_files(&cwd, &self.claude_config(id));
+            auto.apply(&mut settings, &crate::cli::window::own_settings(&files));
+        }
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
             picked.options = picked.options.delegated();

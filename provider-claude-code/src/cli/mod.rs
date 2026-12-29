@@ -57,4 +57,5 @@ pub mod surface;
 pub mod switch;
 pub mod turns;
 pub mod util;
+pub mod window;
 pub mod worker;

@@ -33,6 +33,7 @@ pub mod on_session_archived;
 pub mod on_session_deleted;
 pub mod project_clones;
 pub mod projects;
+pub mod restart_preview;
 pub mod resume;
 pub mod send;
 pub mod send_queued;
@@ -513,6 +514,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::app_picture::servers::CHOOSE_ID,
         crate::app_picture::servers::CHOOSE_DESC,
         |d, r| async move { crate::app_picture::servers::choose(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        restart_preview::ID,
+        restart_preview::DESC,
+        |d, r| async move { restart_preview::handle(&d, r).await },
     );
     register(
         iii,
@@ -1525,6 +1533,7 @@ mod tests {
             "harness::waiting::list",
             "harness::waiting::stop",
             "harness::waiting::on-work-changed",
+            "harness::restart::preview",
             "harness::handoff::render",
             "harness::switch",
             "harness::fork",

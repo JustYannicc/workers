@@ -225,6 +225,26 @@ function Addresses({ of, none = '–' }: { of: (string | null | undefined)[]; no
   return known ? <PrivateText value={known} what="IP address" /> : none
 }
 
+/** A device's name with the tailnet's: that one says whose it is. */
+function DnsNames({ of, what = 'DNS name', none = '–' }: { of: (string | null | undefined)[]; what?: string; none?: string }) {
+  const known = of.filter(Boolean).join(' · ')
+  return known ? <PrivateText value={known} what={what} /> : none
+}
+
+/** The device's own part of its DNS name, for where nothing can be covered. */
+const deviceOf = (dnsName: string) => dnsName.split('.', 1)[0]
+
+/** A sentence that can name a device in full, with the device's own part alone. */
+const withoutTailnet = (text: string, suffix: string | null | undefined) =>
+  (suffix ? text.replaceAll(`.${suffix}`, '') : text).replace(/(?<=[a-z0-9])\.[a-z0-9-]+\.ts\.net\b/gi, '')
+
+/** Two entries that would read the same are counted: one of each is another device. */
+const numbered = (options: { value: string; label: string }[]) =>
+  options.map((option, index) => {
+    const before = options.slice(0, index).filter(({ label }) => label === option.label).length
+    return before ? { ...option, label: `${option.label} (${before + 1})` } : option
+  })
+
 /** The tailnet of a personal account is called like its sign-in, such as `mira@github`. */
 function TailnetName({ name }: { name: string }) {
   return name.includes('@') ? <PrivateText value={name} what="sign-in" /> : name
@@ -699,13 +719,16 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
     [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, share, routeLive, busy],
   )
 
+  // What Tailscale and the notices say can hold a device's full name.
+  const plain = (text: string) => withoutTailnet(text, status?.magic_dns_suffix)
+
   const visiblePeers = useMemo(() => (peers ?? []).filter((peer) => !onlineOnly || peer.online), [peers, onlineOnly])
 
   const exitOptions = useMemo(
     () => [
       { value: '', label: 'No exit node' },
       { value: 'auto:any', label: 'Best available (auto)' },
-      ...(exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: `${peer.hostname} · ${peer.dns_name}` })),
+      ...numbered((exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: peer.hostname === deviceOf(peer.dns_name) ? peer.hostname : `${peer.hostname} · ${deviceOf(peer.dns_name)}` }))),
     ],
     [exitNodes],
   )
@@ -713,7 +736,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
   // By name alone: an entry of a menu can't be covered.
   const sendOptions = useMemo(() => (fileTargets ?? []).map((t) => ({ value: t.name, label: t.name })), [fileTargets])
 
-  const certOptions = useMemo(() => (dns?.cert_domains ?? []).map((d) => ({ value: d, label: d })), [dns])
+  const certOptions = useMemo(() => numbered((dns?.cert_domains ?? []).map((d) => ({ value: d, label: deviceOf(d) }))), [dns])
 
   const sectionMeta = (id: Section): ReactNode => {
     switch (id) {
@@ -763,10 +786,12 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
               <TableBody>
                 {status.routes.map((route) => {
                   const key = `${route.host}:${route.port}${route.path}`
+                  // A label shows when it is pointed at, so it has no name of the tailnet.
+                  const where = `port ${route.port}${route.path === '/' ? '' : ` ${route.path}`}`
                   return (
                     <TableRow key={key}>
                       <TableCell>{route.mode === 'funnel' ? 'Public' : 'Tailnet'}</TableCell>
-                      <TableCell className="ts-mono">{route.url}</TableCell>
+                      <TableCell className="ts-mono"><PrivateText value={route.url} what="link" /></TableCell>
                       <TableCell className="ts-mono">{route.target}</TableCell>
                       <TableCell className="ts-row-actions">
                         <IconButton
@@ -775,7 +800,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                               ? 'Takes this address off the public internet; the tailnet can still open it'
                               : 'Stops serving this address, for everybody who uses it'
                           }
-                          label={route.mode === 'funnel' ? `Remove public access from ${route.url}` : `Stop ${route.url}`}
+                          label={route.mode === 'funnel' ? `Remove public access from ${where}` : `Stop ${where}`}
                           variant="ghost"
                           disabled={stoppingRoute !== null}
                           onClick={() => void stopRoute(route)}
@@ -822,7 +847,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                   </div>
                   <div>
                     <dt>MagicDNS</dt>
-                    <dd className="ts-mono">{status.dns_name ?? '–'}</dd>
+                    <dd className="ts-mono"><DnsNames of={[status.dns_name]} /></dd>
                   </div>
                   <div>
                     <dt>Tailscale IPs</dt>
@@ -834,7 +859,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                   </div>
                   <div>
                     <dt>Exit node</dt>
-                    <dd>{status.exit_node ?? 'none'}</dd>
+                    <dd>{status.exit_node ? plain(status.exit_node) : 'none'}</dd>
                   </div>
                   <div>
                     <dt>Version</dt>
@@ -1051,7 +1076,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                                   </Chip>
                                 ))}
                               </div>
-                              {peer.dns_name && <div className="ts-mono ts-sub">{peer.dns_name}</div>}
+                              {peer.dns_name && <div className="ts-mono ts-sub"><DnsNames of={[peer.dns_name]} /></div>}
                             </TableCell>
                             <TableCell className="ts-mono"><Addresses of={peer.tailscale_ips.slice(0, 1)} /></TableCell>
                             <TableCell>{peer.os ?? '–'}</TableCell>
@@ -1060,7 +1085,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                               {ping === 'pending'
                                 ? 'Pinging…'
                                 : typeof ping === 'string'
-                                  ? ping
+                                  ? plain(ping)
                                   : ping
                                     ? `${ping.direct ? 'Direct' : 'Relay'} · ${ping.replies.map((r) => (r.latency_ms == null ? '?' : `${r.latency_ms.toFixed(0)}ms`)).join(' ')}`
                                     : peer.relay
@@ -1098,7 +1123,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                 ) : (
                   <>
                     <Select aria-label="Exit node" value={exitChoice} options={exitOptions} onChange={setExitChoice} />
-                    {suggestion && <p className="ts-note">{suggestion}</p>}
+                    {suggestion && <p className="ts-note">{plain(suggestion)}</p>}
                     <div className="ts-actions">
                       <Button variant="primary" disabled={busy || !online || exitChoice === (exitNodes.current ?? '')} onClick={() => void applyExitNode()}>
                         Apply
@@ -1125,7 +1150,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                       <dt>MagicDNS</dt>
                       <dd>
                         {dns.magic_dns ? 'On' : 'Off'}
-                        {dns.magic_dns_suffix ? <span className="ts-mono"> · {dns.magic_dns_suffix}</span> : null}
+                        {dns.magic_dns_suffix ? <span className="ts-mono"> · <DnsNames of={[dns.magic_dns_suffix]} what="tailnet’s domain" /></span> : null}
                       </dd>
                     </div>
                     <div>
@@ -1134,21 +1159,21 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
                     </div>
                     <div>
                       <dt>Search domains</dt>
-                      <dd className="ts-mono">{dns.search_domains.join(' · ') || '–'}</dd>
+                      <dd className="ts-mono"><DnsNames of={dns.search_domains} what="domain" /></dd>
                     </div>
                     <div>
                       <dt>Split DNS</dt>
                       <dd className="ts-mono">
                         <PrivateSentence
                           text={dns.split_dns_routes.map((r) => `${r.domain} → ${r.resolvers.join(', ')}`).join(' · ') || '–'}
-                          values={dns.split_dns_routes.flatMap((r) => r.resolvers)}
-                          what="IP address"
+                          values={dns.split_dns_routes.flatMap((r) => [r.domain, ...r.resolvers])}
+                          what="DNS route"
                         />
                       </dd>
                     </div>
                     <div>
                       <dt>Certificate domains</dt>
-                      <dd className="ts-mono">{dns.cert_domains.join(' · ') || '–'}</dd>
+                      <dd className="ts-mono"><DnsNames of={dns.cert_domains} /></dd>
                     </div>
                   </dl>
                 ) : (
@@ -1437,7 +1462,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
       <PageHeader
         icon={<Globe size={16} />}
         title="Tailscale"
-        description={status?.dns_name ? <span className="ts-mono">{status.dns_name}</span> : 'Your tailnet from the ADE'}
+        description={status?.dns_name ? <span className="ts-mono"><DnsNames of={[status.dns_name]} /></span> : 'Your tailnet from the ADE'}
         actions={
           <>
             {updatedLabel && <span className="ts-updated">{refreshing ? 'refreshing…' : updatedLabel}</span>}
@@ -1480,9 +1505,9 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
           </List>
         </PageSidebar>
         <PageMain className="ts-main">
-          {error && <StatusPanel variant="alert" headline="Tailscale request failed" detail={<PrivateEmails text={error} />} />}
-          {notice && !error && <StatusPanel variant="success" headline="Done" detail={notice} />}
-          {status?.error && !error && section !== 'egress-routes' && <StatusPanel variant="warn" headline="Tailscale is not available" detail={<PrivateEmails text={status.error} />} />}
+          {error && <StatusPanel variant="alert" headline="Tailscale request failed" detail={<PrivateEmails text={plain(error)} />} />}
+          {notice && !error && <StatusPanel variant="success" headline="Done" detail={plain(notice)} />}
+          {status?.error && !error && section !== 'egress-routes' && <StatusPanel variant="warn" headline="Tailscale is not available" detail={<PrivateEmails text={plain(status.error)} />} />}
           {status && status.installed && !status.error && !online && section !== 'overview' && section !== 'egress-routes' && (
             <StatusPanel variant="warn" headline="Tailscale is not connected" detail="Connect from the Overview section; most actions need the node online." />
           )}

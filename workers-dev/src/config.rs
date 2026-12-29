@@ -790,6 +790,7 @@ mod tests {
                 "provider-openai-codex",
                 "provider-openai",
                 "provider-anthropic",
+                "writing",
                 "context-manager",
                 "iii-directory",
                 "cron",

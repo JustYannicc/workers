@@ -638,6 +638,27 @@ yours and your plugins'. When your own settings (`settings.json` in Claude
 Code's folder) turn hooks off, the file says nothing of it. iii's hooks then
 don't run either, unless the folder itself says `false`, and the conversation
 says so once. A conversation with limits has them on in any case (below).
+### Where it compacts by itself
+
+Every turn says where Claude Code compacts the conversation by itself
+(`auto_compact { tokens, default? }`, resolved by the harness from iii's
+Auto-compact setting). It goes into the settings file the conversation has for
+itself; nobody's own files change.
+
+- A size chosen in iii, or the model's limit (`tokens: null`), is
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which goes before the person's settings. Under
+  100,000 Claude Code takes 100,000. A changed one, or one taken back, restarts an
+  idle Claude Code with the next message; a busy one keeps going, and takes it later.
+  So does a session from before each conversation had its own settings file.
+- `default: true` is 400,000 for the models with a 1M window, as `modelSettings`,
+  and only when the person's settings (their own, or the folder's) name no size.
+  Claude Code picks that itself since 2.1.334, but keeps 1M where it can't read
+  its feature flags. It applies from the next start.
+
+The Chat's meter shows that size. Claude Code compacts a little before it, to keep
+room for the summary, and not at all where its auto-compact is switched off
+(`autoCompactEnabled: false`). A turn without the key (an older harness) leaves it
+to Claude Code.
 
 ### Skipping permission prompts
 
@@ -1493,7 +1514,15 @@ gets the same; the agent retries it, once its account is signed in, with a
 Any other API error fails the turn with the kind Claude Code's transcript names:
 `llm.transient` when Anthropic is down, overloaded or cut the answer off,
 `llm.rate_limited` for too many requests, `llm.auth_expired` for a refused
-sign-in, else `llm.generation_failed` (a prompt that is too long, say).
+sign-in, else `llm.generation_failed`.
+
+A conversation that fills the model's window ("Prompt is too long") fails with
+`llm.context_overflow`, not retryable: Claude Code refuses every message until it
+is compacted, so the harness sends `/compact` before the next one. With its own
+compaction switched on (the default) Claude Code tries that itself with every
+message, and its error names why it failed. A 429 or a limit there fails the turn with
+`llm.rate_limited`, a provider that is down with `llm.transient`: `/compact` would
+meet the same, and a later message compacts.
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the

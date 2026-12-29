@@ -70,6 +70,7 @@ import {
   ProviderMoreRow,
   ProviderRow,
 } from './MentionRow'
+import { afterTyping } from './pasted-trigger'
 import { useFileSearch } from './use-file-search'
 import { $createWorkerMentionNode } from './WorkerMentionNode'
 
@@ -103,6 +104,8 @@ export function atTriggerFn(text: string, _editor?: LexicalEditor) {
     replaceableString: match[2],
   }
 }
+
+const typedAt = afterTyping(atTriggerFn)
 
 interface MentionsPluginProps {
   /** When set, true while the menu shows options, so the composer's Enter
@@ -175,7 +178,7 @@ export function MentionsPlugin({
       const node = $isRangeSelection(selection)
         ? selection.anchor.getNode()
         : null
-      return follow(atTriggerFn(text, editor), {
+      return follow(typedAt(text, editor), {
         block: node?.getKey() ?? '',
         text: node?.getTextContent() ?? text,
         caret: text.length,

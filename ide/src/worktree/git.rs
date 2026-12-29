@@ -145,6 +145,8 @@ pub async fn git_for(
         cmd.env("GIT_PROGRESS_DELAY", "0");
     }
     let (mut child, stdout, stderr) = started(cmd)?;
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
     let pid = child.id();
     let ended = {
         let ended = tokio::time::timeout(limit, child.wait());
@@ -172,7 +174,13 @@ pub async fn git_for(
     // Killed by somebody else, or for want of memory, git took nothing back either.
     let (code, left) = match code {
         Some(_) => (code, Left::Nothing),
-        None => end(&mut child, pid, limit, makes).await,
+        None => {
+            #[cfg(windows)]
+            if let Some(tree) = tree {
+                tree.end();
+            }
+            end(&mut child, pid, limit, makes).await
+        }
     };
     if code.is_none() {
         return Ok(Output {
@@ -210,14 +218,16 @@ pub async fn run(cmd: tokio::process::Command, limit: Duration) -> Result<Output
 }
 
 /// The same, but at `limit` git is asked to end and has `grace` for it, in
-/// which it takes its locks away. Where there are no process groups it is
-/// killed at once, and what it started is not.
+/// which it takes its locks away. On Windows it is killed at once, with what it
+/// started.
 pub async fn run_gently(
     cmd: tokio::process::Command,
     limit: Duration,
     grace: Duration,
 ) -> Result<Output, FsError> {
     let (mut child, stdout, stderr) = started(cmd)?;
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
     match tokio::time::timeout(limit, child.wait()).await {
         Err(_) => {
             // Not waited for before the last signal: its number stays its own
@@ -227,6 +237,10 @@ pub async fn run_gently(
                 tokio::time::sleep(grace).await;
             }
             signal_group(pid, KILL);
+            #[cfg(windows)]
+            if let Some(tree) = tree {
+                tree.end();
+            }
             // Where there are no groups, at least git itself.
             let _ = child.start_kill();
             let _ = child.wait().await;

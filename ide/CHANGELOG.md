@@ -733,6 +733,11 @@
   are dropped; delete `repos/<id>` under the turn store to reclaim it at
   once (those turns lose their trees and fall back to the hooks'
   pre-images).
+- **Changes and diffs keep up while an agent works.** The list of changes and
+  the open diff were read again at each change, and a read that a newer change
+  overtook was thrown away. Where reading takes longer than that, in a big
+  repository or on a busy machine, nothing new was shown until the agent
+  stopped. Reads now run one after another, and each one is shown.
 - **Stopping a session kills its background jobs.** A `sleep 300` started
   with `shell::exec_bg` kept running after `harness::stop` stopped the agent
   that started it, and nothing could tell whose job it was. Each job now
@@ -837,6 +842,18 @@
 - The launcher's "Recently opened" resolved history entries as raw tab ids,
   so a diff visit showed `diff:turn=…` as its folder and reopened nothing;
   it now lists the files behind those visits.
+- **No branch switch under a chat that is working.** Checkout, rebase, merge,
+  pull, update and removing a worktree only looked at the chat beside the
+  IDE, and Revert commit and Unstash to a new branch at none. Another chat at
+  work in the same checkout had its files changed under it. All of these now
+  leave the checkout alone while any chat works in it, also in a subfolder or
+  behind a link, and name that chat.
+- **The page works with a git that speaks another language.** It reads git's
+  words to tell a conflict, a blocked checkout or a branch without an upstream
+  from other failures, and git said them in the machine's language. With a
+  German one, a folder outside every repository showed an error, the first push
+  of a new branch failed, and a conflict wasn't recognised. git now answers the
+  page in English.
 - **Two panes saving at once could lose each other's state.** Every pane
   used to read the whole `shell-ui` map, put its own slice in and write
   the whole map back, so two saves in flight at the same time (a split
@@ -847,6 +864,9 @@
   that seeds a pane now retries on any failure — the worker still coming
   up (`function_not_found`) included — and a failed save is retried on the
   next change instead of switching persistence off for the page.
+- **A diff comes back at the line you left.** Going from one diff tab to
+  another and back started at the top again. Each open diff now keeps its
+  place.
 - **The explorer forgot everything on a worker restart.** The worker
   registered its `shell-ui` configuration entry with an `initial_value` of
   `{}` on every boot, and `configuration::register` replaces the stored

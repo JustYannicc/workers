@@ -3856,6 +3856,58 @@ async fn a_step_drain_failing_after_a_notification_still_notes_it() {
     assert_eq!(queued, ["e_user_2"]);
 }
 
+/// Prevents: a chat that does not show which messages joined a running turn, or marks the one
+/// that started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
+    let ((), calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |deps| async move {
+            queue_notification_then_message(&deps).await;
+            let cfg = deps.cfg().await;
+            let rows = crate::state::list_queued(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            let mut before = rows[1].clone();
+            before.id = "q_0".into();
+            before.entry_id = "e_user_0".into();
+            before.queued_at = 0;
+            // Written while the turn was being made, queued once it ran.
+            let mut early = rows[1].clone();
+            early.id = "q_3".into();
+            early.entry_id = "e_user_3".into();
+            early.written_at = Some(0);
+            early.queued_at = 3;
+            for row in [before, early] {
+                crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+            }
+            step_one(deps.clone()).await.ok();
+            assert!(queued_entries(&deps).await.is_empty());
+        },
+    )
+    .await;
+    let noted: Vec<_> = calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == crate::steered::SCOPE
+        })
+        .map(|(_, data)| data["value"].clone())
+        .collect();
+    assert_eq!(
+        noted,
+        [json!([
+            { "entry_id": "e_user_2", "turn_id": "t1", "read": true },
+            { "entry_id": "e_user_3", "turn_id": "t1", "read": true },
+        ])]
+    );
+}
+
 /// A stuck delete must start a turn for the delivered message, but must
 /// not keep starting new turns if the reseeded step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

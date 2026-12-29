@@ -132,6 +132,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::app_picture::servers::ChooseRequest,
             crate::app_picture::servers::ServersResponse,
         >(crate::app_picture::servers::CHOOSE_ID),
+        spec::<
+            crate::functions::restart_preview::PreviewRequest,
+            crate::functions::restart_preview::PreviewResponse,
+        >(crate::functions::restart_preview::ID),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
         spec::<crate::chat_key::RegisterRequest, crate::chat_key::RegisterResponse>(
             crate::chat_key::REGISTER_ID,

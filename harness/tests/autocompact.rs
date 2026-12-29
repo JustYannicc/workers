@@ -2128,6 +2128,10 @@ async fn send_back(stack: &Stack, compact_first: Option<bool>) {
     if let Some(on) = compact_first {
         options["compact_first"] = json!(on);
     }
+    send_with(stack, options).await;
+}
+
+async fn send_with(stack: &Stack, options: Value) {
     harness::functions::send::handle(
         &stack.deps,
         serde_json::from_value(
@@ -2225,6 +2229,7 @@ async fn a_conversation_another_device_went_on_with_is_not_compacted() {
             json!({ "timestamp": now - minute, "usage": null }),
             true,
         ),
+        ("nothing stored", json!({}), false),
         (
             "refused, with an empty usage",
             json!({ "timestamp": now - minute, "usage": {} }),
@@ -2238,6 +2243,9 @@ async fn a_conversation_another_device_went_on_with_is_not_compacted() {
             snap[key] = value.clone();
         }
         world.put("harness_context", S, snap);
+        if case == "nothing stored" {
+            world.put("harness_context", S, Value::Null);
+        }
         let stack = Stack::new(world, projects(), global(None)).await;
         send_back(&stack, Some(true)).await;
         stack.run(S, 0).await;
@@ -2900,38 +2908,25 @@ async fn a_schedule_compacts_a_conversation_that_went_cold() {
     }
 }
 
-/// The cron worker's own send of a saved schedule's prompt, told by the name
-/// the engine gives its caller. Its own answer to `compact_first` wins, and a
-/// turn that ended before its first step passes its mark on to nobody.
+/// A send that says nobody is there to be asked, as a saved schedule's does.
+/// Its own answer to `compact_first` wins, and a turn that ended before its
+/// first step passes its mark on to nobody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_saved_schedule_compacts_first_and_no_other_worker() {
-    let by = |worker: &str| iii_sdk::InvocationCtx {
-        function_id: "harness::send".into(),
-        invocation_id: "inv".into(),
-        caller: Some(iii_sdk::protocol::Caller {
-            worker_name: Some(worker.into()),
-            ..Default::default()
-        }),
-        activation: None,
-        observe_depth: 0,
-        metadata: None,
-        traceparent: None,
-        baggage: None,
-    };
-    for (worker, option, compacts) in [
-        ("cron", None, true),
-        ("cron", Some(false), false),
-        ("workflow", None, false),
+async fn an_unattended_send_compacts_a_cold_conversation_first() {
+    for (options, compacts) in [
+        (json!({ "unattended": true }), true),
+        (json!({ "unattended": true, "compact_first": false }), false),
+        (json!({}), false),
     ] {
         let mut world = returned_world();
         let mut snap = snapshot(S, 216_000, 0, 916_000);
         snap["cache_expires_at_ms"] = json!(2_000);
         world.put("harness_context", S, snap);
         let stack = Stack::new(world, projects(), global(None)).await;
-        iii_sdk::scope(by(worker), send_back(&stack, option)).await;
+        send_with(&stack, options.clone()).await;
         stack.run(S, 0).await;
         let asked = stack.store().sent("context::compact").len();
-        assert_eq!(asked, usize::from(compacts), "{worker} {option:?}");
+        assert_eq!(asked, usize::from(compacts), "{options}");
     }
 
     let mut world = returned_world();

@@ -547,6 +547,15 @@ function SettingsForm({
   }
   const retryRestart = async () => {
     if (saveLock.current || actions.busy) return
+    const agreed = await actions.confirmRestart(
+      {
+        title: `Restart ${name}?`,
+        description: `Compose restarts only ${name}.`,
+        confirmLabel: 'Restart',
+      },
+      { containers: [name], onlyIfLost: true },
+    )
+    if (!agreed) return
     begin()
     try {
       const restarted = await actions.run(`Restarting ${name}`, () =>
@@ -593,16 +602,18 @@ function SettingsForm({
     try {
       const also = alsoStarts(actions.idle, [name])
       if (
-        also.length &&
-        !(await actions.confirm({
-          title: `Save ${name}?`,
-          description: withAlsoStarts(
-            `Compose rewrites the declaration and restarts ${name}.`,
-            actions.idle,
-            [name],
-          ),
-          confirmLabel: 'Save and restart',
-        }))
+        !(await actions.confirmRestart(
+          {
+            title: `Save ${name}?`,
+            description: withAlsoStarts(
+              `Compose rewrites the declaration and restarts ${name}.`,
+              actions.idle,
+              [name],
+            ),
+            confirmLabel: 'Save and restart',
+          },
+          { containers: [name], onlyIfLost: !also.length },
+        ))
       ) {
         focusResult.current = false
         return

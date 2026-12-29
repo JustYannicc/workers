@@ -416,6 +416,36 @@ pub async fn resolve(deps: &Deps, session: &SessionClient, record: &TurnRecord) 
     resolve_with(&metadata, &projects, &cfg.autocompact)
 }
 
+/// [`resolve`] for a conversation another harness runs. `None` when what decides
+/// can't be read: a size that applies is not taken away for that.
+pub async fn resolve_session(deps: &Deps, session_id: &str) -> Option<Resolution> {
+    let session = deps.session().await;
+    let read = async |id: &str| match session.metadata_of(id).await {
+        Ok(metadata) => Some(metadata),
+        Err(error) => {
+            tracing::warn!(session_id, %error, "autocompact: session metadata unreadable");
+            None
+        }
+    };
+    let own = read(session_id).await?.unwrap_or_default();
+    let metadata = match crate::side_chat::side_chat_parent(&own) {
+        Some(parent) => read(parent).await?.unwrap_or(own),
+        None => own,
+    };
+    let cfg = deps.cfg().await;
+    let mut projects = Vec::new();
+    if level_of(metadata.get(SESSION_KEY)) == Level::Inherit && project_id_of(&metadata).is_some() {
+        match deps.projects.list(&cfg.projects_file_path).await {
+            Ok(document) => projects = document.projects,
+            Err(error) => {
+                tracing::warn!(session_id, %error, "autocompact: the projects could not be read");
+                return None;
+            }
+        }
+    }
+    Some(resolve_with(&metadata, &projects, &cfg.autocompact))
+}
+
 /// What a turn keeps of its resolution: the setting, the rule, and the
 /// session's back-off while it still holds (judged on the stored snapshot;
 /// the turn's own snapshots judge it at each later step).
@@ -727,7 +757,7 @@ const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
 /// conversation is short by now, was `answered` within the hour, or is still
 /// cached for the model that answers now (`same_model`). A client decides
 /// from its own copy, which can be behind: another device may have gone on or
-/// compacted meanwhile. Where nobody answered last, its word counts.
+/// compacted meanwhile. Where the last request got no answer, its word counts.
 pub(crate) fn stays_whole(
     last: &ContextSnapshotV1,
     answered: bool,
@@ -740,8 +770,9 @@ pub(crate) fn stays_whole(
 }
 
 /// Compact before a turn's first step when its send asked for it, unless the
-/// conversation [`stays_whole`]. The turn's message stays word for word;
-/// without a summary the turn goes on with the whole conversation.
+/// conversation [`stays_whole`] or nothing is known of it. The turn's message
+/// stays word for word; without a summary the turn goes on with the whole
+/// conversation.
 pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
     if !take_compact_first(&mut record.options) {
         return Ok(());
@@ -750,18 +781,24 @@ pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     let timeout = cfg.session_timeout_ms;
     let last = crate::context_snapshot::get(&deps.iii, &record.session_id, timeout).await;
-    if let Ok(Some(last)) = last
-        && stays_whole(
-            &last,
-            // Some providers send an empty usage with a refusal.
-            last.usage
-                .as_ref()
-                .is_some_and(|usage| *usage != Default::default()),
-            last.model == record.options.model
-                && (last.provider.is_none() || last.provider == record.options.provider),
-            AgentMessage::now_ms(),
-        )
-    {
+    let last = match last {
+        Ok(Some(last)) => last,
+        unknown => {
+            let error = unknown.err();
+            tracing::warn!(session_id = %record.session_id, ?error, "not compacted before the message: the conversation's size is not known");
+            return Ok(());
+        }
+    };
+    if stays_whole(
+        &last,
+        // Some providers send an empty usage with a refusal.
+        last.usage
+            .as_ref()
+            .is_some_and(|usage| *usage != Default::default()),
+        last.model == record.options.model
+            && (last.provider.is_none() || last.provider == record.options.provider),
+        AgentMessage::now_ms(),
+    ) {
         tracing::info!(session_id = %record.session_id, "not compacted before the message: short or cached by now");
         return Ok(());
     }

@@ -4,9 +4,9 @@ description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
   Taildrop, certificates, and through the admin API every device and its
-  routes, auth keys and OAuth clients, the tailnet's DNS, users, settings
-  and access policy. Use it for anything a person would otherwise do with the
-  `tailscale` CLI, the Tailscale app or the admin console.
+  routes, auth keys and OAuth clients, the tailnet's DNS, users and settings,
+  and the access policy. Use it for anything a person would otherwise do with
+  the `tailscale` CLI, the Tailscale app or the admin console.
 ---
 
 # tailscale
@@ -47,7 +47,7 @@ unless `serve::reset` is called with `confirm=true`.
 - A program's traffic must leave from another place, such as a home address,
   while the rest of the host stays as it is.
 - A person wants a user approved, suspended or given a role, or the tailnet's
-  DNS or settings read or changed.
+  DNS, settings or access policy read or changed, or a policy tested.
 
 ## Boundaries
 
@@ -59,7 +59,8 @@ unless `serve::reset` is called with `confirm=true`.
 - No `devices::*`, `keys::*`, `dns::config::*`, `users::*`,
   `tailnet::settings::*` or `policy::*` function is allowed by default, reads
   included, since the admin API reads everything the credential sees. A call
-  waits for approval unless the session runs in full mode or it was already allowed.
+  waits for approval unless the session runs in full mode or it was already
+  allowed.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
   says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's

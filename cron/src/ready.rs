@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::agents::model_of_profile;
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Definition, EachRun, Work};
-use crate::fire::chat_of;
+use crate::fire::current_chat;
 use crate::log::{Log, Reason, RunStatus};
 
 /// `{ ready }`, or why not and until when. A harness without it says nothing
@@ -118,7 +118,7 @@ fn asked(definition: &Definition, agent: &AgentWork, log: &Log) -> Value {
             runs.filter(|run| run.started_at >= Some(definition.updated_at))
                 .find_map(|run| run.session_id.clone())
         }
-        EachRun::SameChat => chat_of(definition, None),
+        EachRun::SameChat => current_chat(definition, None, log),
     };
     say("session_id", chat.as_deref());
     say("harness", agent.other_harness());

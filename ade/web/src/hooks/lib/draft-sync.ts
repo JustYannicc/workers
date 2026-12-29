@@ -234,6 +234,7 @@ export function createDraftSync(books: DraftBooks) {
   const saveDraft = async (
     id: string,
     draft: SavedDraft,
+    isOver: () => boolean = () => false,
   ): Promise<string[] | undefined> => {
     const entry = lastSaved.get(id)
     const over = knownOf(id)
@@ -251,6 +252,7 @@ export function createDraftSync(books: DraftBooks) {
     sent.set(id, [...others, next].slice(-MAX_SENT))
     try {
       const { refused } = await saveDraftWithFiles(id, text, attachmentIds)
+      if (isOver()) return
       const got = refused === undefined ? next : { ...over, text }
       failed.delete(id)
       doubt.delete(id)
@@ -273,6 +275,7 @@ export function createDraftSync(books: DraftBooks) {
       mine.set(id, announce(id, what, heard))
       return refused
     } catch (error) {
+      if (isOver()) return
       if (errText(error).includes('session/not_found')) {
         // A deleted chat has no draft to save.
         failed.delete(id)

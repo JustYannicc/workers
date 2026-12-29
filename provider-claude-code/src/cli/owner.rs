@@ -758,6 +758,7 @@ esac
                 own_settings: true,
                 options: Default::default(),
                 limited: false,
+                auto_compact: None,
             });
         });
         let want = crate::cli::sess::Want {
@@ -765,6 +766,7 @@ esac
             effort: None,
             skip_permissions: None,
             options: None,
+            auto_compact: None,
         };
         let started = w.ensure_claude("c1", &want).await;
         assert!(
@@ -824,6 +826,7 @@ esac
                 own_settings: true,
                 options: Default::default(),
                 limited: false,
+                auto_compact: None,
             })
         });
         let want = crate::cli::sess::Want {
@@ -831,6 +834,7 @@ esac
             effort: None,
             skip_permissions: None,
             options: None,
+            auto_compact: None,
         };
         let error = match w.ensure_claude("c1", &want).await {
             Err(crate::cli::turns::EnsureError::Failed(reason)) => reason,

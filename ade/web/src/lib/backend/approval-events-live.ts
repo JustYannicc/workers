@@ -11,6 +11,7 @@
  * `input.session_id` filter before delivery.
  */
 
+import { onEngineReturned } from '@/lib/engine-return'
 import type { IiiClient } from '@/lib/iii-client'
 import type { Conversation } from '@/types/chat'
 import type {
@@ -152,13 +153,15 @@ export function startSettingsChangedSubscription(
 /**
  * Catch-up read of the pending inbox for one session — the reconnect path.
  * Returns the held calls (ordered by `pending_at` ascending); empty when the
- * gate is absent or unreachable (best-effort).
+ * gate is absent or unreachable (best-effort). `onPage` gets each page as it
+ * arrives, so that one that fails takes none before it along.
  */
 export async function listPendingApprovals(
   client: Pick<IiiClient, 'call'>,
   sessionId?: string,
+  onPage?: (records: PendingApprovalRecord[]) => void,
 ): Promise<PendingApprovalRecord[]> {
-  return (await readPendingApprovals(client, sessionId)).records
+  return (await readPendingApprovals(client, sessionId, onPage)).records
 }
 
 /** The same, and whether that is all of them: only then does a call that isn't
@@ -166,22 +169,33 @@ export async function listPendingApprovals(
 export async function readPendingApprovals(
   client: Pick<IiiClient, 'call'>,
   sessionId?: string,
+  onPage?: (records: PendingApprovalRecord[]) => void,
 ): Promise<{ records: PendingApprovalRecord[]; complete: boolean }> {
-  const res = await client.call<{
-    pending?: PendingApprovalRecord[]
-    next_cursor?: string | null
-  }>(
-    'approval::list-pending',
-    sessionId ? { session_id: sessionId } : { limit: 500 },
-  )
-  return Array.isArray(res?.pending)
-    ? { records: res.pending, complete: !res.next_cursor }
-    : { records: [], complete: false }
+  const pending: PendingApprovalRecord[] = []
+  let cursor: string | undefined
+  do {
+    const page = await client.call<{
+      pending?: PendingApprovalRecord[]
+      next_cursor?: string | null
+    }>('approval::list-pending', {
+      ...(sessionId ? { session_id: sessionId } : { limit: 500 }),
+      ...(cursor ? { cursor } : {}),
+    })
+    if (Array.isArray(page?.pending)) {
+      pending.push(...page.pending)
+      onPage?.(page.pending)
+    } else return { records: pending, complete: false }
+    // The same one again would never end.
+    const next = page?.next_cursor || undefined
+    if (next && next === cursor) return { records: pending, complete: false }
+    cursor = next
+  } while (cursor)
+  return { records: pending, complete: true }
 }
 
 /**
  * Follow the calls that wait: the gate's events and, to begin with, its list.
- * `onListed` comes once, when that list was whole, with all that wait then
+ * `onListed` comes when that list was whole, with all that wait then
  * (`callKey` and turn): a call that isn't among them was decided or stopped.
  */
 export function watchPendingApprovals(
@@ -191,6 +205,7 @@ export function watchPendingApprovals(
     /** Also for a record marked `approved`: that call runs. */
     onPending: (record: PendingApprovalRecord) => void
     onResolved: (event: PendingResolvedEvent) => void
+    onMissing?: (record: PendingApprovalRecord) => void
     onListed: (held: ReadonlyMap<string, string>) => void
     onListFailed: (error: unknown) => void
   },
@@ -198,18 +213,22 @@ export function watchPendingApprovals(
   let stopped = false
   const seen = new Map<string, string>()
   const held = new Map<string, string>()
+  const waiting = new Map<string, PendingApprovalRecord>()
   // What the events said while the list was on its way is newer than the list.
-  const newest = new Map<string, number>()
+  let newest = new Map<string, number>()
   const pending = (record: PendingApprovalRecord) => {
     const key = pendingApprovalKey(record)
-    newest.set(key, record.pending_at)
     if (record.approved) {
+      waiting.delete(key)
       held.delete(key)
-      on.onPending(record)
-      return
+      seen.delete(key)
+    } else {
+      if (!acceptPendingApprovalRevision(seen, record)) return
+      waiting.set(key, record)
+      held.set(key, record.turn_id)
     }
-    held.set(key, record.turn_id)
-    if (acceptPendingApprovalRevision(seen, record)) on.onPending(record)
+    newest.set(key, record.pending_at)
+    on.onPending(record)
   }
   const stop = startApprovalEventsSubscription(client, sessionId, {
     onCreated: pending,
@@ -217,20 +236,50 @@ export function watchPendingApprovals(
       const key = pendingApprovalKey(event)
       seen.delete(key)
       held.delete(key)
+      waiting.delete(key)
       newest.set(key, event.resolved_at)
       on.onResolved(event)
     },
   })
-  readPendingApprovals(client, sessionId).then(({ records, complete }) => {
-    if (stopped) return
-    for (const record of records) {
-      const known = newest.get(pendingApprovalKey(record))
-      if (known === undefined || known < record.pending_at) pending(record)
+  const recover = async () => {
+    const before = [...waiting]
+    const told = new Map<string, number>()
+    newest = told
+    try {
+      const { records, complete } = await readPendingApprovals(
+        client,
+        sessionId,
+        (page) => {
+          if (stopped || newest !== told) return
+          for (const record of page) {
+            const key = pendingApprovalKey(record)
+            const known = told.get(key)
+            if (known !== undefined && known >= record.pending_at) continue
+            const shown = waiting.get(key)
+            if (shown && shown.pending_at > record.pending_at) continue
+            pending(record)
+          }
+        },
+      )
+      if (stopped || newest !== told || !complete) return
+      const still = new Set(records.map(pendingApprovalKey))
+      for (const [key, record] of before) {
+        if (still.has(key) || told.has(key)) continue
+        seen.delete(key)
+        held.delete(key)
+        waiting.delete(key)
+        on.onMissing?.(record)
+      }
+      on.onListed(held)
+    } catch (error) {
+      if (!stopped && newest === told) on.onListFailed(error)
     }
-    if (complete) on.onListed(held)
-  }, on.onListFailed)
+  }
+  const offReturned = onEngineReturned(() => void recover())
+  void recover()
   return () => {
     stopped = true
+    offReturned()
     stop()
   }
 }

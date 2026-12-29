@@ -586,6 +586,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
   uses the entry's own `env.III_URL` if it has one, else the project's compose
   file or the local default engine.
+- **Codex runs commands in a folder reached through a link on macOS.** Its sandbox
+  refuses every command there when it's told the link's path, so the built-in
+  Codex gets the folder's own.
 - **Text typed for a choice with no free text is no longer dropped.** A choice the agent
   gave no free-text field to (a dropdown, say) showed the card's "Something else" row, and
   what the person typed there never reached the agent. Such a question now takes only its
@@ -627,6 +630,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   prompt, so a `/goal` or `/plan` from the earlier messages could start when a
   chat went on there. It is only a word now, and longer paths and addresses stay
   as they are.
+- **Nor does one quoted in a message no person wrote, or said aloud.** What another
+  chat, a notification or a schedule sends to Antigravity starts a command only
+  when it begins with one.
 - **A choice's own free text is held to its length.** The text typed in a choice's "Other"
   row went to the agent whatever `minLength` and `maxLength` the agent's schema gave that
   text. It now opens the card again with the reason, as a text field of its own does.

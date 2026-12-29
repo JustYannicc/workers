@@ -34,7 +34,7 @@ describe('approval cards after a break in the connection', () => {
     } as never)
     stop =
       realBackend.watchApprovals?.({ sessionId: 's' } as never, (event) =>
-        seen.push(
+        event.kind !== 'approvals-listed' && seen.push(
           `${event.kind} ${(event as { functionCallId?: string }).functionCallId}`,
         ),
       ) ?? (() => {})
@@ -59,6 +59,75 @@ describe('approval cards after a break in the connection', () => {
     answer({ pending: [waits('a'), waits('b')] })
     await new Promise((resolve) => setTimeout(resolve))
     expect(seen).toEqual(['fcall-start new'])
+    stop()
+  })
+
+  it('reads every page before it takes a card away', async () => {
+    call.mockImplementation(async (_id, { cursor }: { cursor?: string }) =>
+      cursor
+        ? { pending: [waits('b')] }
+        : { pending: [waits('a')], next_cursor: 'more' },
+    )
+    engineReturned()
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3))
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual([])
+    stop()
+  })
+
+  it('keeps one that is asked for anew while it reads', async () => {
+    let answer: (list: unknown) => void = () => {}
+    call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    handlers.get('iii::console::approval_pending_created')?.({
+      ...waits('a'),
+      pending_at: 2,
+    })
+    answer({ pending: [waits('b')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).not.toContain('fcall-approval-cleared a')
+    stop()
+  })
+
+  it('brings none back that is answered while it reads', async () => {
+    let answer: (list: unknown) => void = () => {}
+    call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    handlers.get('iii::console::approval_pending_resolved')?.({
+      ...waits('a'),
+      outcome: 'allow',
+      resolved_at: 2,
+    })
+    answer({ pending: [waits('a'), waits('b')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).not.toContain('fcall-start a')
+    stop()
+  })
+
+  it('shows the later stage of one that is told again while it reads', async () => {
+    let answer: (list: unknown) => void = () => {}
+    call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    const created = handlers.get('iii::console::approval_pending_created')
+    // Told again, as events can be. The list has what became of it.
+    created?.(waits('a'))
+    // This one is asked for anew, and the list is from before that.
+    created?.({ ...waits('b'), pending_at: 3 })
+    const later = { ...waits('a'), kind: 'filesystem_access', pending_at: 2 }
+    answer({ pending: [later, waits('b')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual(['fcall-start b', 'fcall-start a'])
+    stop()
+  })
+
+  it('shows what the first page has when the second one fails', async () => {
+    call.mockImplementation(async (_id, { cursor }: { cursor?: string }) => {
+      if (cursor) throw new Error('away')
+      return { pending: [waits('c')], next_cursor: 'more' }
+    })
+    engineReturned()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual(['fcall-start c'])
     stop()
   })
 

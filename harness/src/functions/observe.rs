@@ -730,6 +730,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // What any chat waits for, its cards included, and the person's Stop on it.
         || function_id == crate::functions::waiting::LIST_ID
         || function_id == crate::functions::waiting::STOP_ID
+        // It names every chat at work, whoever it belongs to.
+        || function_id == crate::functions::restart_preview::ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
@@ -3720,6 +3722,7 @@ pub(crate) mod tests {
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,
         crate::needs_you::LIST_ID,
+        crate::functions::restart_preview::ID,
         crate::needs_you::approvals::ON_APPROVAL_ID,
         // The person's devices, what was shown on them, and cron's word.
         crate::notices::PRESENT_ID,

@@ -221,10 +221,18 @@ pub struct SendOptions {
     /// as a turn of its own with the message queued behind it (`queued`),
     /// where it waits like any other. Ignored on a new session, on a message
     /// a running turn takes in, on `/compact`, and when the conversation is
-    /// under 200,000 tokens or was answered within the hour or is still cached
-    /// (another device went on with it).
+    /// under 200,000 tokens, was answered within the hour, is still cached
+    /// (another device went on with it), or its size is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_first: Option<bool>,
+    /// Nobody is there to be asked: a schedule sends it, not a person. A
+    /// conversation of iii's own that is over 200,000 tokens, whose provider
+    /// no longer has it cached and whose last request is an hour or more ago,
+    /// then compacts before the message runs, unless `compaction.idle` is
+    /// `never` or `compact_first` says otherwise. What the turn may do stays
+    /// the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// Session create/ensure options applied when this send creates the session.
@@ -1958,12 +1966,13 @@ pub(crate) async fn start_with_delivery_lock(
         turn_loop::mark_parallel_request(&mut options);
     }
     let compact_first = req.options.as_ref().and_then(|o| o.compact_first);
+    let unattended = req.options.as_ref().is_some_and(|o| o.unattended);
     if let Some(prev) = &prev
         && match compact_first {
             Some(asked) => asked,
             None => {
-                prev.status.is_terminal()
-                    && by_a_schedule(iii_sdk::current_invocation().as_ref())
+                unattended
+                    && prev.status.is_terminal()
                     && crate::autocompact::went_cold(deps, &prev.session_id).await
             }
         }
@@ -4868,6 +4877,12 @@ async fn seed_or_merge(
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
                     deps.hooks.tell_post_folder_change(&r, folder.as_deref());
+                    if !queued
+                        && d.channel != DeliveryChannel::Notification
+                        && let Some(entry_id) = d.entry_id
+                    {
+                        crate::steered::taken(deps, session_id, &r.turn_id, entry_id, false).await;
+                    }
                     Ok(StartOutcome {
                         session_id: session_id.to_string(),
                         turn_id: r.turn_id,

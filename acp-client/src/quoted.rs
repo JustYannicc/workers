@@ -1,4 +1,5 @@
-//! Commands quoted in what iii puts before the person's message.
+//! Commands quoted in what no person wrote as one: the earlier messages, iii's
+//! note, what was said aloud, and a message from another chat.
 //!
 //! An agent reads a prompt that starts with `/` as a command. Antigravity
 //! (`agy`) runs one it knows wherever it stands in the prompt, as T3 Code found
@@ -80,6 +81,15 @@ impl Quoted {
             }
         }
         out
+    }
+
+    /// [`Quoted::quiet`] for a message: the command it starts with is what it
+    /// was sent for, and stays one.
+    pub(crate) fn quiet_after(&self, text: &str) -> String {
+        match text.strip_prefix('/') {
+            Some(rest) if self.starts(rest) => format!("/{}", self.quiet(rest)),
+            _ => self.quiet(text),
+        }
     }
 
     /// Whether `rest`, what follows a slash, is a command's name and no longer
@@ -278,6 +288,21 @@ mod tests {
         }
         for command in ["opencode", "codex-acp", "agy-other", "/agy/opencode"] {
             assert!(quoted(command, &[]).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_the_command_a_message_starts_with_stays_one() {
+        for (text, sent) in [
+            ("/goal then /plan", "/goal then /!plan"),
+            ("/goal", "/goal"),
+            ("/goal,/plan", "/goal,/!plan"),
+            ("/srv/app: I ran /plan", "/srv/app: I ran /!plan"),
+            ("/other /plan", "/other /!plan"),
+            (" /goal", " /!goal"),
+            ("then /goal", "then /!goal"),
+        ] {
+            assert_eq!(agy().quiet_after(text), joined(sent), "{text}");
         }
     }
 

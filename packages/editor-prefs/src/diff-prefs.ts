@@ -40,7 +40,8 @@ const store = createPrefStore<DiffPrefs>({
     // Each worker page has a copy of this: an older one keeps what it doesn't know.
     ...value,
     diffLayout: value.diffLayout === 'split' ? 'split' : 'stacked',
-    diffColorScheme: value.diffColorScheme === 'blue-orange' ? 'blue-orange' : 'red-green',
+    diffColorScheme:
+      value.diffColorScheme === 'blue-orange' ? 'blue-orange' : 'red-green',
     diffIgnoreWhitespace: value.diffIgnoreWhitespace === true,
     openChangesAfterTurn: value.openChangesAfterTurn === true,
     diffFilesCollapsed: value.diffFilesCollapsed === true,

@@ -13,7 +13,7 @@ fn pr(number: u64) -> Value {
     json!({
         "number": number, "title": "Add a cache", "url": format!("https://github.com/owner/repo/pull/{number}"),
         "state": "OPEN", "isDraft": false, "merged": false,
-        "updatedAt": "2026-01-01T00:00:00Z", "headRefOid": "head-1",
+        "updatedAt": "2026-01-01T00:00:00Z", "headRefOid": "head-1", "baseRefName": "main",
         "author": { "__typename": "User", "login": "me" },
         "commits": { "nodes": [{ "commit": { "oid": "head-1", "statusCheckRollup": null } }] },
         "comments": { "nodes": [] }, "reviews": { "nodes": [] },
@@ -131,7 +131,11 @@ impl Fake {
     /// Runs `call` until it has asked GitHub and stops it there, as a worker that
     /// ends does.
     pub(super) async fn stopped_while_asking<T>(&self, call: impl Future<Output = T>) {
-        self.edit(|state| state["pause"] = json!(true));
+        self.stopped_at(json!(true), call).await;
+    }
+    /// `pause`: at which request, as the fixture has it.
+    pub(super) async fn stopped_at<T>(&self, pause: Value, call: impl Future<Output = T>) {
+        self.edit(|state| state["pause"] = pause);
         let asked = self.state.with_extension("asked");
         let has_asked = async {
             while !asked.exists() {
@@ -157,6 +161,12 @@ impl Fake {
             });
             self.s.poll(true).await.unwrap();
         }
+    }
+    /// What is on disk is all a new process has.
+    pub(super) async fn restart(&self) {
+        let kept = Store::inspect(&self._dir.path().join("store.sqlite3")).unwrap();
+        self.change(|d| d.watches = kept.watches);
+        *self.s.clock.lock().await = Clock::default();
     }
     pub(super) async fn started() -> Self {
         let fake = Self::new().await;
@@ -436,6 +446,10 @@ async fn asked_again_without_an_observer_it_says_how_it_is_now() {
 /// The observer of `w1` gets digests, and asks when all checks have passed.
 async fn asked_for_all_passed() -> Fake {
     let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    fake
+}
+pub(super) fn ask_for_all_passed(fake: &Fake) {
     let asks = notifications::NotificationPolicy {
         ignore_self: false,
         notify_all_passed: true,
@@ -445,16 +459,18 @@ async fn asked_for_all_passed() -> Fake {
         let sub = d.subscribers.get_mut("observer-of-w1").unwrap();
         sub.filter.notifications = Some(asks);
     });
-    fake
 }
 /// The kinds in the digests that wait to be delivered.
-fn waiting(fake: &Fake) -> Vec<String> {
+pub(super) fn waiting(fake: &Fake) -> Vec<String> {
+    items(fake).into_iter().map(|item| item.kind).collect()
+}
+pub(super) fn items(fake: &Fake) -> Vec<notifications::DigestItem> {
     let jobs = fake.s.store().unwrap().read().unwrap().jobs;
     let digests = jobs.values().filter_map(|job| match job {
         Job::ReviewNotify { payload, .. } => Some(payload.items.clone()),
         _ => None,
     });
-    digests.flatten().map(|item| item.kind).collect()
+    digests.flatten().collect()
 }
 
 #[tokio::test]
@@ -715,10 +731,7 @@ async fn a_restarted_worker_tells_nothing_twice_and_loses_nothing() {
     fake.pr(|pr| pr["comments"]["nodes"] = json!([comment(1, "2026-01-01T04:00:00Z", "one")]));
     fake.s.poll(true).await.unwrap();
     assert_eq!(fake.kinds(), ["issue_comment:created"]);
-    // What is on disk is all a new process has.
-    let kept = Store::inspect(&fake._dir.path().join("store.sqlite3")).unwrap();
-    fake.change(|d| d.watches = kept.watches);
-    *fake.s.clock.lock().await = Clock::default();
+    fake.restart().await;
     fake.pr(|pr| {
         let comments = pr["comments"]["nodes"].as_array_mut().unwrap();
         comments.push(comment(2, "2026-01-01T04:10:00Z", "while it was down"));

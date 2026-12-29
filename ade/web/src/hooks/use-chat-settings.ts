@@ -28,6 +28,10 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { type IdleCompaction, parseIdleCompaction } from '@/lib/idle-compaction'
 import { onEngineReturned } from '@/lib/engine-return'
 import { type GlobalWorktrees, parseGlobalWorktrees } from '@/lib/chat-worktree'
+import {
+  type ClaudeAutoCompact,
+  parseClaudeAutoCompact,
+} from '@/lib/claude-auto-compact'
 import { getIiiClient } from '@/lib/iii-client'
 import { parseCarryOnSetting } from '@/lib/limit-waits'
 import { type NewChats, parseNewChats } from '@/lib/new-chats'
@@ -60,7 +64,11 @@ let active = false
 let off: (() => void)[] = []
 const listeners = new Set<() => void>()
 
+/** Counts every change, so that a read knows when it is overtaken. */
+let revision = 0
+
 function set(settings: ChatSettings | null, failed = false): void {
+  revision++
   state = { settings, failed }
   for (const listener of listeners) listener()
 }
@@ -69,8 +77,12 @@ function set(settings: ChatSettings | null, failed = false): void {
 let heard = 0
 
 async function read(): Promise<void> {
+  const before = revision
   try {
-    set(await getChatSettings())
+    const settings = await getChatSettings()
+    if (before === revision) set(settings)
+    // A change that was taken back counts too: what holds now is asked again.
+    else if (active) await read()
   } catch {
     // Keep the last answer; without one, say so.
     if (active && !state.settings) set(null, true)
@@ -120,44 +132,70 @@ function stop(): void {
   set(null)
 }
 
-/* ── claude_code.skip_permissions (claude-code-skip-permissions §1) ── */
+/* ── claude_code.* (claude-code-skip-permissions §1) ── */
 
-/** The settings with `claude_code.skip_permissions` set, the rest as they are. */
-function withSkip(settings: ChatSettings, on: boolean): ChatSettings {
-  const claudeCode =
-    settings.claude_code &&
-    typeof settings.claude_code === 'object' &&
-    !Array.isArray(settings.claude_code)
-      ? (settings.claude_code as Record<string, unknown>)
-      : {}
-  return { ...settings, claude_code: { ...claudeCode, skip_permissions: on } }
+function claudeCodeGroup(
+  settings: ChatSettings | null,
+): Record<string, unknown> {
+  const group = settings?.claude_code
+  return group && typeof group === 'object' && !Array.isArray(group)
+    ? (group as Record<string, unknown>)
+    : {}
 }
 
-/** The latest switch change; an earlier one that ends after it is ignored. */
-let skipRequest = 0
+/** The settings with one `claude_code` key set, the rest as they are. */
+function withClaudeCode(
+  settings: ChatSettings,
+  key: string,
+  value: unknown,
+): ChatSettings {
+  return {
+    ...settings,
+    claude_code: { ...claudeCodeGroup(settings), [key]: value },
+  }
+}
+
+/** The latest change of each key; an earlier one that ends after it is ignored. */
+const claudeCodeRequests = new Map<string, number>()
+/** The latest change of any key. */
+let claudeCodeRequest = 0
 
 /**
- * Write the switch: shown at once, then the harness's merged answer. Only
- * the latest change writes its answer or rolls back. A rollback touches
- * `claude_code.skip_permissions` alone, so a change another device made to
- * another setting meanwhile stays, and the harness is read again to settle
- * what an overlapping earlier change may have left.
+ * Write one key of `claude_code`: shown at once, then the harness's merged
+ * answer. Only the key's latest change writes its answer or rolls back. A
+ * rollback touches that key alone, so a change another device made to another
+ * setting meanwhile stays, and the harness is read again to settle what an
+ * overlapping earlier change may have left.
  */
-async function setSkipPermissions(on: boolean): Promise<void> {
-  const seq = ++skipRequest
-  const was = parseClaudeCodeSettings(state.settings)?.skipPermissions
-  if (state.settings) set(withSkip(state.settings, on))
+async function setClaudeCode(
+  key: string,
+  value: unknown,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  const seq = (claudeCodeRequests.get(key) ?? 0) + 1
+  claudeCodeRequests.set(key, seq)
+  const overall = ++claudeCodeRequest
+  const latest = () => claudeCodeRequests.get(key) === seq
+  const was = claudeCodeGroup(state.settings)[key]
+  if (state.settings) set(withClaudeCode(state.settings, key, value))
   try {
-    const answer = await setChatSettings(skipPermissionsPatch(on))
-    if (seq === skipRequest) set(answer)
+    const answer = await setChatSettings(patch)
+    if (overall === claudeCodeRequest) set(answer)
+    // Another key's change went out since: this answer may not have it.
+    else if (latest() && state.settings) {
+      set(withClaudeCode(state.settings, key, claudeCodeGroup(answer)[key]))
+    }
   } catch (err) {
-    if (seq === skipRequest) {
+    if (latest()) {
       if (state.settings && was !== undefined) {
-        set(withSkip(state.settings, was))
+        set(withClaudeCode(state.settings, key, was))
       }
+      const before = revision
       void getChatSettings().then(
         (settings) => {
-          if (seq === skipRequest) set(settings)
+          if (!latest()) return
+          if (before === revision) set(settings)
+          else void read()
         },
         () => {
           // keep the rolled-back value
@@ -292,6 +330,11 @@ async function setNotices(patch: Partial<PhoneNotices>): Promise<void> {
     throw err
   }
 }
+const setSkipPermissions = (on: boolean): Promise<void> =>
+  setClaudeCode('skip_permissions', on, skipPermissionsPatch(on))
+
+const setClaudeAutoCompact = (value: ClaudeAutoCompact): Promise<void> =>
+  setClaudeCode('auto_compact', value, { claude_code: { auto_compact: value } })
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
@@ -389,6 +432,10 @@ export interface ChatSettingsApi {
   phoneNotices: PhoneNotices | null
   /** A rejection is thrown back with the shown value restored. */
   setPhoneNotices: (patch: Partial<PhoneNotices>) => Promise<void>
+  /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
+  claudeAutoCompact: ClaudeAutoCompact | null
+  /** A rejection is thrown back with the shown value restored. */
+  setClaudeAutoCompact: (value: ClaudeAutoCompact) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -501,6 +548,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
         set(await setChatSettings({ repositories })),
       phoneNotices: parsePhoneNotices(current.settings),
       setPhoneNotices: setNotices,
+      claudeAutoCompact: parseClaudeAutoCompact(current.settings),
+      setClaudeAutoCompact,
     }),
     [available, current],
   )
@@ -517,7 +566,7 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
  */
 export function resetChatSettingsForTests(): void {
   stop()
-  skipRequest = 0
+  claudeCodeRequests.clear()
   compactionRequest = 0
   compactionPending = 0
   newChatsRequest = 0

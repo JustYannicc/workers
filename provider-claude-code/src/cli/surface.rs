@@ -495,6 +495,9 @@ pub struct Capabilities {
     /// its turns) are held to them: `harness::limits::check` judges each
     /// shell command that calls one (chat-harnesses Part 9, H53).
     pub limits: bool,
+    /// Its running turns go on when this worker restarts: the background
+    /// session keeps working, and the turn is picked up again.
+    pub outlives_restart: bool,
 }
 
 /// One pick from a model's `option_descriptors`: the option's id, and the id
@@ -565,8 +568,8 @@ pub struct TurnRequest {
     /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
     #[serde(default)]
     pub limited: bool,
-    /// A person wrote `message`; said in a conversation with limits alone,
-    /// where any other one is no command of Claude Code's and answers no card.
+    /// Whether a person wrote `message`. In a conversation with limits any
+    /// other one is no command of Claude Code's and answers no card.
     #[serde(default)]
     pub person: bool,
     /// What was said aloud in the conversation before `message`, for Claude

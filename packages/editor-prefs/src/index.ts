@@ -16,23 +16,51 @@ export const DEFAULT_EDITOR_FONT_SIZE = 13
 
 /** The code faces on offer. Geist Mono ships with the console; the others
     render when installed on the machine and fall back to it otherwise. */
-export const EDITOR_FONT_FAMILIES: readonly { id: string; label: string; stack: string }[] = [
+export const EDITOR_FONT_FAMILIES: readonly {
+  id: string
+  label: string
+  stack: string
+}[] = [
   { id: 'geist-mono', label: 'Geist Mono (default)', stack: '"Geist Mono"' },
-  { id: 'jetbrains-mono', label: 'JetBrains Mono', stack: '"JetBrains Mono", "JetBrainsMono Nerd Font"' },
-  { id: 'fira-code', label: 'Fira Code', stack: '"Fira Code", "FiraCode Nerd Font"' },
-  { id: 'cascadia-code', label: 'Cascadia Code', stack: '"Cascadia Code", "Cascadia Mono"' },
-  { id: 'source-code-pro', label: 'Source Code Pro', stack: '"Source Code Pro"' },
+  {
+    id: 'jetbrains-mono',
+    label: 'JetBrains Mono',
+    stack: '"JetBrains Mono", "JetBrainsMono Nerd Font"',
+  },
+  {
+    id: 'fira-code',
+    label: 'Fira Code',
+    stack: '"Fira Code", "FiraCode Nerd Font"',
+  },
+  {
+    id: 'cascadia-code',
+    label: 'Cascadia Code',
+    stack: '"Cascadia Code", "Cascadia Mono"',
+  },
+  {
+    id: 'source-code-pro',
+    label: 'Source Code Pro',
+    stack: '"Source Code Pro"',
+  },
   { id: 'ibm-plex-mono', label: 'IBM Plex Mono', stack: '"IBM Plex Mono"' },
   { id: 'sf-mono', label: 'SF Mono', stack: '"SF Mono", ui-monospace' },
   { id: 'menlo', label: 'Menlo', stack: 'Menlo' },
   { id: 'consolas', label: 'Consolas', stack: 'Consolas' },
-  { id: 'system', label: 'System monospace', stack: 'ui-monospace, SFMono-Regular, Menlo, Consolas' },
+  {
+    id: 'system',
+    label: 'System monospace',
+    stack: 'ui-monospace, SFMono-Regular, Menlo, Consolas',
+  },
 ]
 export const DEFAULT_EDITOR_FONT_FAMILY = 'geist-mono'
-const FALLBACK_STACK = '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+const FALLBACK_STACK =
+  '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
 
 export function isEditorFontFamily(value: unknown): value is string {
-  return typeof value === 'string' && EDITOR_FONT_FAMILIES.some((family) => family.id === value)
+  return (
+    typeof value === 'string' &&
+    EDITOR_FONT_FAMILIES.some((family) => family.id === value)
+  )
 }
 
 /** The CSS font-family value for a family id, always ending in the console's own stack. */
@@ -65,18 +93,35 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
 export function clampEditorFontSize(value: unknown): number {
   const size = Number(value)
   if (!Number.isFinite(size)) return DEFAULT_EDITOR_FONT_SIZE
-  return Math.min(MAX_EDITOR_FONT_SIZE, Math.max(MIN_EDITOR_FONT_SIZE, Math.round(size)))
+  return Math.min(
+    MAX_EDITOR_FONT_SIZE,
+    Math.max(MIN_EDITOR_FONT_SIZE, Math.round(size)),
+  )
 }
 
-function parseFields(value: Partial<Record<keyof EditorPrefs, unknown>>): EditorPrefs {
+function parseFields(
+  value: Partial<Record<keyof EditorPrefs, unknown>>,
+): EditorPrefs {
   return {
-    fontSize: value.fontSize === undefined ? DEFAULT_EDITOR_FONT_SIZE : clampEditorFontSize(value.fontSize),
-    fontFamily: isEditorFontFamily(value.fontFamily) ? value.fontFamily : DEFAULT_EDITOR_FONT_FAMILY,
-    showFileInfo: typeof value.showFileInfo === 'boolean' ? value.showFileInfo : DEFAULT_EDITOR_PREFS.showFileInfo,
+    fontSize:
+      value.fontSize === undefined
+        ? DEFAULT_EDITOR_FONT_SIZE
+        : clampEditorFontSize(value.fontSize),
+    fontFamily: isEditorFontFamily(value.fontFamily)
+      ? value.fontFamily
+      : DEFAULT_EDITOR_FONT_FAMILY,
+    showFileInfo:
+      typeof value.showFileInfo === 'boolean'
+        ? value.showFileInfo
+        : DEFAULT_EDITOR_PREFS.showFileInfo,
     showSaveButton:
-      typeof value.showSaveButton === 'boolean' ? value.showSaveButton : DEFAULT_EDITOR_PREFS.showSaveButton,
+      typeof value.showSaveButton === 'boolean'
+        ? value.showSaveButton
+        : DEFAULT_EDITOR_PREFS.showSaveButton,
     renderMarkdown:
-      typeof value.renderMarkdown === 'boolean' ? value.renderMarkdown : DEFAULT_EDITOR_PREFS.renderMarkdown,
+      typeof value.renderMarkdown === 'boolean'
+        ? value.renderMarkdown
+        : DEFAULT_EDITOR_PREFS.renderMarkdown,
   }
 }
 
@@ -84,7 +129,9 @@ function parseFields(value: Partial<Record<keyof EditorPrefs, unknown>>): Editor
 export function parseEditorPrefs(raw: string | null | undefined): EditorPrefs {
   if (!raw) return DEFAULT_EDITOR_PREFS
   try {
-    const value = JSON.parse(raw) as Partial<Record<keyof EditorPrefs, unknown>> | null
+    const value = JSON.parse(raw) as Partial<
+      Record<keyof EditorPrefs, unknown>
+    > | null
     if (value === null || typeof value !== 'object') return DEFAULT_EDITOR_PREFS
     return parseFields(value)
   } catch {

@@ -106,8 +106,8 @@ pub struct StatusReport {
     /// Messages queued while a step streams, in arrival order; they land in
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
-    /// The messages sent into a running turn of another harness, oldest first, and whether
-    /// its agent has read them. Verbose only.
+    /// The messages sent into a running turn, oldest first, and whether its agent has read
+    /// them. In iii's own loop a message waits in `queued` until then. Verbose only.
     #[serde(default)]
     pub steered: Option<Vec<crate::steered::SteeredMessage>>,
     pub result: Option<Value>,
@@ -462,6 +462,11 @@ async fn own_status(
         .then(|| active.unwrap_or_default())
         .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
+    let steered = if req.verbose {
+        Some(crate::steered::list(deps, &record.session_id, None).await)
+    } else {
+        None
+    };
     let waits =
         crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
             .await?;
@@ -499,8 +504,7 @@ async fn own_status(
             .then(|| record.tools_off.as_deref().cloned().unwrap_or_default()),
         children,
         queued,
-        // In iii's own loop a message waits in the queue until a turn reads it.
-        steered: None,
+        steered,
         result: record.result.clone(),
         answer: None,
         reply_unread: false,

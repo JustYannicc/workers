@@ -767,6 +767,23 @@ impl Turn {
         }
     }
 
+    /// Whether the agent's sandbox takes no folder that a link leads to, as
+    /// Codex's on macOS: it then refuses every command. The built-in Codex is
+    /// the one that moves its sessions.
+    fn takes_no_link(&self) -> bool {
+        let builtins = self.manager.options.builtins;
+        cfg!(target_os = "macos") && crate::builtin::moves_sessions(builtins, &self.entry)
+    }
+
+    /// `folder` as the agent's session is told it.
+    fn named_folder(&self, folder: &str) -> String {
+        let real = self
+            .takes_no_link()
+            .then(|| Path::new(folder).canonicalize());
+        let real = real.and_then(|real| real.ok()?.to_str().map(str::to_string));
+        real.unwrap_or_else(|| folder.to_string())
+    }
+
     /// True when the agent session last ran in another folder than `cwd`
     /// and the agent would not move it there. Never for a session still
     /// marked adopted: the person asked for that one.
@@ -806,7 +823,7 @@ impl Turn {
             ));
         }
         let command = may_read_as_slash(&prompt_blocks(&self.req.message, false));
-        (self.req.limited && !self.req.person && command).then(|| {
+        (self.req.limited && self.req.person != Some(true) && command).then(|| {
             format!("A message no person wrote cannot start with \"/\": {name} would read it as a command.")
         })
     }
@@ -845,8 +862,10 @@ impl Turn {
                 // W8, D466); how the account was chosen changes nothing.
                 && left.placed.home == self.placed.home
                 && left.placed.account_id() == self.placed.account_id()
-                // At `edits` that folder decides: `cwd` still leads to it.
-                && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
+                // At `edits` that folder decides, and a session that was told
+                // it by its own path stays there: `cwd` still leads to it.
+                && (level != AutoAllow::Edits && !self.takes_no_link()
+                    || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
                 // A shell it left running outside its sandbox, before the
                 // limits, would go round them; so would a rule that the person
@@ -1302,7 +1321,7 @@ impl Turn {
         let (id, new) = match reopened {
             Some(id) => (id, None),
             None => {
-                let mut params = json!({"cwd": cwd, "mcpServers": []});
+                let mut params = json!({"cwd": self.named_folder(cwd), "mcpServers": []});
                 Habits::opens(&self.entry, &mut params);
                 self.allow_uploads(&values, &mut params);
                 note_in_system = values.caps.system_prompt && self.iii_reaches(cwd);
@@ -1416,7 +1435,8 @@ impl Turn {
             return Ok(None);
         };
         let method = "session/fork";
-        let mut params = wire::reopen_params(process.rpc.wire(), &from, cwd, false);
+        let folder = self.named_folder(cwd);
+        let mut params = wire::reopen_params(process.rpc.wire(), &from, &folder, false);
         self.allow_uploads(values, &mut params);
         if original.note_in_system && values.caps.system_prompt && self.manager.iii_url().is_some()
         {
@@ -1520,7 +1540,8 @@ impl Turn {
             .or_else(uploads::this_cache_folder)
             .and_then(|cache| uploads::root(&cache));
         if let Some(root) = root {
-            params["additionalDirectories"] = json!([root.display().to_string()]);
+            let root = self.named_folder(&root.display().to_string());
+            params["additionalDirectories"] = json!([root]);
         }
     }
 
@@ -1541,7 +1562,8 @@ impl Turn {
             (false, false) => None,
         };
         if let Some(method) = method {
-            let mut params = wire::reopen_params(process.rpc.wire(), &id, cwd, false);
+            let folder = self.named_folder(cwd);
+            let mut params = wire::reopen_params(process.rpc.wire(), &id, &folder, false);
             Habits::opens(&self.entry, &mut params);
             self.allow_uploads(values, &mut params);
             if self.row.note_in_system
@@ -2603,8 +2625,6 @@ impl Turn {
             }
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         }
-        prompt.extend(said_block(self.req.said.as_deref()));
-        prompt.extend(said_block(self.req.note.as_deref()));
         let known = self.manager.cache(&self.entry.key).await;
         let live = slot.as_mut().expect("the turn's process is up");
         // The session's own list may still be on its way.
@@ -2617,6 +2637,21 @@ impl Turn {
             Some(quoted) => json!({"type": "text", "text": quoted.quiet(&text)}),
             None => json!({"type": "text", "text": text}),
         };
+        // A message no person wrote only quotes a command, but for one at its
+        // start: that is what it was sent for.
+        if let Some(quoted) = quoted.as_ref().filter(|_| self.req.person == Some(false)) {
+            let mut texts = prompt.iter_mut().filter(|block| block["type"] == "text");
+            if let Some(first) = texts.next() {
+                let text = first["text"].as_str().unwrap_or_default();
+                first["text"] = json!(quoted.quiet_after(text));
+            }
+            for block in texts {
+                let text = block["text"].as_str().unwrap_or_default();
+                block["text"] = json!(quoted.quiet(text));
+            }
+        }
+        prompt.extend(self.req.said.clone().map(from_iii));
+        prompt.extend(self.req.note.clone().map(from_iii));
         if let Some(r) = &earlier {
             prompt.insert(0, from_iii(r.text.clone()));
         }

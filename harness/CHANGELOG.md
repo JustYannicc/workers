@@ -342,6 +342,8 @@
   session-manager that has `session::settle`, also as the target of an observer
   ("once these pull requests are merged"). It reaches no other conversation.
   While something in a settled conversation waits for the person, it is open.
+  A pinned conversation, and one in which a message the person wrote still waits,
+  is settled by nobody but them.
 - **A snoozed conversation is back when it needs the person**, with a
   session-manager that has `session::snooze`. A question, an approval or
   anything else in the Needs-you index ends the snooze of its main conversation,
@@ -503,6 +505,10 @@
   `{ kind: "none" }` leaves it to the client again. `harness::projects::list`
   answers it, a picture by its `version` only, and `icon_kinds`; the new,
   internal `harness::projects::icon` answers the picture.
+- **The worker of another harness learns with every message whether a person
+  wrote it.** `<ns>::harness::turn` and `<ns>::harness::steer` always get
+  `person`, `true` or `false`; before, only `true`, and only in a conversation
+  with limits.
 - **A worker's question card takes a free-text question, a longer list and a choice with no
   free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
   the person types the answer to, a question may have up to 12 options (it was 4), and
@@ -581,6 +587,11 @@
   Before going back to an earlier harness, answer or dismiss every open question
   with a preview: that harness can't close its card, and deleting the chat there
   doesn't finish. Starting this version again puts it right.
+- **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
+  carries `auto_compact`: the size of the conversation, its project or the global
+  setting, as iii's own conversations follow it. Where none applies,
+  `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
+  own 400,000 tokens on models with a 1M window, or `"model_limit"`.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the
   problem `default_unchanged` and why; `result.default` is what tmux says, or said last.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.
@@ -901,6 +912,11 @@
   The context a harness worker reports was kept on its turn only, while the ADE's meter reads
   the `harness_context` row, so it said "waiting for usage" for good. Its breakdown shows one
   "Used by the agent" row, since such an agent does not say what fills its window.
+- **A message sent into another agent's running turn says whether the agent has read it.**
+  `harness::status` lists it in `steered[]`: not read yet, read, or never confirmed before the
+  turn ended. A worker takes part with `confirms_read: true` in its answer to
+  `<namespace>::harness::steer` and `read` in `harness::turn::report`.
+  Messages that joined one of iii's own turns are listed as read.
 - **What another chat sent is not listed as yours.** Pictures and files of a
   message with a `sender` are `received` in `harness::context-items`, not `sent`.
 - `harness::context-items` lists the files an ACP agent read, edited, deleted and moved
@@ -1088,6 +1104,11 @@
   goes on (a saved answer is still delivered) and watches the card again in the background
   (1 s doubling to 60 s), from its state then. A relay of a multi-select answer that names no
   `choice` takes the answer's first pick.
+- **`harness::restart::preview { workers, stop? }` says what a restart would interrupt**
+  (internal): the chats at work that the workers' stop reaches, each with what happens to
+  it (it ends, may end, loses the call it is making, or goes on by itself), and how many
+  background commands and terminals end. A harness says with `capabilities.outlives_restart` that its
+  running turns go on when its worker restarts. What could not be read is named.
 - **A chat at its usage limit looks again as soon as there is room.** When another
   chat on the same model and account gets an answer, the ones that wait for that limit
   try at once instead of at the time the provider named, every 30 minutes at most.
@@ -1217,8 +1238,9 @@
   turn. Agents cannot call `*::harness::steer` (the H18 guard, here and in code-runner).
 - **A schedule compacts a long conversation that went cold.** When it sends to one
   over 200,000 tokens an hour or more after its last request, and the provider
-  no longer has it cached, the turn compacts first. `compaction.idle: "never"`
-  turns it off.
+  no longer has it cached, the turn compacts first. A saved schedule says so with
+  the new `options.unattended` of `harness::send`, which any scheduler can set, so
+  it needs this cron worker too. `compaction.idle: "never"` turns it off.
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.
@@ -1323,6 +1345,10 @@
 - A sub-agent spawned with no `display.name` and no profile is named by the start of its task,
   in place of a session id. One a person renamed goes by its title among the files of
   `harness::context-items`.
+- **A full conversation in another agent goes on by itself.** When a turn fails with
+  `llm.context_overflow`, the agent refuses every later message too, also a schedule's
+  or another conversation's, until somebody types `/compact`. The harness now sends it
+  before the next message, which waits behind it. The refused one is not sent again.
 - **Stop answers at once, also while the turn prepares.** Before the model is
   asked, a turn runs its hooks and reads the function list, and holds the
   session's lock all that time. `harness::stop` waited for the lock, and the turn
@@ -1465,6 +1491,11 @@
   moved, edited and removed, and an edit to `/clear` makes a queued message the
   command. A Stop holds it with all behind it, and so does a refusal, which the
   chat explains. Before, `/clear` was refused then.
+- **Deleting a chat ends the commands its agent left running.** A server or a build
+  started with `shell::exec_bg` ran on after its chat was gone, and nothing led to
+  it any more; only Stop ended them. `harness::delete-session-tree` now ends those of
+  every session it deletes, sub-agents and side chats included, once their calls have
+  ended. `keep_jobs: true` in its request leaves them running.
 - **A chat's metadata is no longer written back whole.** A send that stored the
   folder, model or language, a worktree the session moved to and a re-tasked
   sub-agent each wrote back what they had read, and so undid what somebody else
@@ -1486,10 +1517,6 @@
   again. A provider seldom says which picture it means, so the others sent with it
   are left out too. Before, the turn failed, and so did
   every later one, because the picture went out with each of them.
-- **A message sent into another agent's running turn says whether the agent has read it.**
-  `harness::status` lists it in `steered[]`: not read yet, read, or never confirmed before the
-  turn ended. A worker takes part with `confirms_read: true` in its answer to
-  `<namespace>::harness::steer` and `read` in `harness::turn::report`.
 - **A timer keeps its time over a sleep of the computer.** `harness::on-timer`, an observer's
   deadline and a question's were late by as long as a laptop had slept since they were set. They
   look at the wall clock every half minute now.

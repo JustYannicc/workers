@@ -32,6 +32,13 @@ pub(crate) struct Data {
     pub(crate) fail_session_get: bool,
     /// The ids `engine::functions::list` answers.
     pub(crate) registry: Vec<String>,
+    /// Functions `engine::functions::list` answers with the worker that
+    /// registered them, beside `registry`.
+    pub(crate) owners: BTreeMap<String, String>,
+    /// The jobs `shell::list` answers; unset, an error.
+    pub(crate) jobs: Value,
+    /// The terminals `shell::pty::sessions` answers.
+    pub(crate) terminals: Vec<Value>,
     /// The session is `working` (`session::get`, `session::list`).
     pub(crate) working: bool,
     /// The metadata `session::get` answers; unset, `{}`.
@@ -300,11 +307,6 @@ impl Data {
             "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
                 Err("state unavailable".into())
             }
-            "harness::state::compare-and-set"
-                if self.fail_steered_set && scope == crate::steered::SCOPE =>
-            {
-                Err("state unavailable".into())
-            }
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -340,7 +342,8 @@ impl Data {
             "harness::state::compare-and-set"
                 if (self.fail_limit_swap && scope == crate::limit_wait::SCOPE)
                     || (self.fail_record_swap && scope == SCOPE)
-                    || (self.fail_binding_swap && scope == crate::state::BINDING_SCOPE) =>
+                    || (self.fail_binding_swap && scope == crate::state::BINDING_SCOPE)
+                    || (self.fail_steered_set && scope == crate::steered::SCOPE) =>
             {
                 Err("state unavailable".into())
             }
@@ -607,8 +610,12 @@ impl Data {
             "test::hook" if self.hook_answer == NO_REPLY => Err(NO_REPLY.into()),
             "test::hook" => Ok(self.hook_answer.clone()),
             "engine::functions::list" => Ok(json!({
-                "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
+                "functions": self.registry.iter().map(|id| json!({"function_id": id}))
+                    .chain(self.owners.iter().map(|(id, worker)| json!({"function_id": id, "worker_name": worker})))
+                    .collect::<Vec<_>>()
             })),
+            "shell::pty::sessions" => Ok(json!({ "sessions": self.terminals })),
+            "shell::list" if !self.jobs.is_null() => Ok(json!({ "jobs": self.jobs })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
@@ -951,7 +958,8 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
             "model": "m", "provider": "acp-fake", "thinking_level": "high",
             "model_options": [{ "id": "effort", "value": "high" }, { "id": "ultracode", "value": true }],
             "cwd": "/work",
-            "tools_off": {"skills": [], "servers": []}
+            "tools_off": {"skills": [], "servers": []},
+            "person": true
         })]
     );
     assert_eq!(
@@ -1539,6 +1547,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         instructions: false,
         limits: false,
         limits_detail: None,
+        outlives_restart: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -5191,6 +5200,7 @@ async fn a_failed_turn_is_retried_by_its_worker_on_a_new_account() {
             "model":"m","provider":"claude-code","thinking_level":"high",
             "tools_off":{"skills":[],"servers":[]},
             "cwd": turns[0]["cwd"],
+            "person": false,
             "account":{"id":"main","source":"session"}})
     );
     assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
@@ -6270,6 +6280,34 @@ async fn only_the_verbose_status_shows_skip_permissions() {
     );
 }
 
+// Prevents: iii's Auto-compact size stopping short of a Claude Code chat, or
+// Claude Code's own size over one that somebody chose for the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_turn_carries_where_it_compacts() {
+    let own = json!({ "tokens": 400_000, "default": true });
+    let limit = json!({ "tokens": null });
+    let cases = [
+        (json!({}), "off", own),
+        (json!({}), "tokens", json!({ "tokens": 300_000 })),
+        (
+            json!({ "autocompact": { "mode": "tokens", "tokens": 160_000 } }),
+            "tokens",
+            json!({ "tokens": 160_000 }),
+        ),
+        (json!({ "autocompact": { "mode": "off" } }), "tokens", limit),
+    ];
+    for (metadata, global, expected) in cases {
+        let (stack, _dir) = claude_code_harness(false).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.autocompact =
+            serde_json::from_value(json!({ "mode": global, "tokens": 300_000 })).unwrap();
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        stack.data.lock().unwrap().metadata = metadata.clone();
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(turn["auto_compact"], expected, "{metadata} {global}");
+    }
+}
+
 // Prevents: another harness (even one that runs Claude Code accounts) told
 // to skip prompts it knows nothing about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6287,6 +6325,7 @@ async fn other_harnesses_get_no_skip_permissions() {
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert!(turns[0].get("skip_permissions").is_none(), "{}", turns[0]);
+    assert!(turns[0].get("auto_compact").is_none(), "{}", turns[0]);
     assert!(stack.record("s1").await.skip_permissions.is_none());
     assert!(
         verbose_status(&stack)
@@ -6838,6 +6877,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 mod aloud;
 #[path = "ext_turn_device_tests.rs"]
 mod device;
+#[path = "ext_turn_full_tests.rs"]
+mod full_window;
 #[path = "held_queue_ext_tests.rs"]
 mod held_queue;
 #[path = "ext_turn_limits_tests.rs"]
@@ -6977,6 +7018,24 @@ async fn unreadable_projects_leave_off_what_was_off() {
 }
 #[path = "ext_turn_sender_tests.rs"]
 mod sender;
+/// Ends the turn `turn_id` hours ago, with 216k tokens in the window.
+async fn long_and_cold(stack: &Stack, turn_id: &str) {
+    report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn_id, "kind": "progress",
+            "context": { "used": 216_000, "size": 1_000_000 }
+        })),
+    )
+    .await
+    .unwrap();
+    complete_turn(stack, turn_id).await;
+    let key = (SCOPE.to_string(), "s1".to_string());
+    let mut data = stack.data.lock().unwrap();
+    let record = data.state.get_mut(&key).unwrap();
+    record["ended_at"] = json!(record["ended_at"].as_i64().unwrap() - 3 * 3_600_000);
+}
+
 // Prevents: a message that asked to compact first running on the whole
 // conversation because the agent's own compaction was not waited for, or an
 // agent that cannot compact losing the message.
@@ -6991,7 +7050,7 @@ async fn a_message_waits_behind_the_compaction_it_asked_for() {
                 "capabilities":{"compact":takes_compact}}),
         );
         let first = send_text(&stack, "hello").await;
-        complete_turn(&stack, &first.turn_id).await;
+        long_and_cold(&stack, &first.turn_id).await;
         let ran = || -> Vec<String> {
             let turns = stack.calls("acp-fake::harness::turn");
             let text = |turn: &Value| turn["message"]["content"][0]["text"].clone();
@@ -7082,6 +7141,31 @@ async fn an_agents_conversation_somebody_went_on_with_is_not_compacted() {
         };
         assert_eq!(turns[1]["message"]["content"][0]["text"], ran, "{case}");
     }
+}
+
+// Prevents: a history given up on the word of a page that was behind, for an
+// agent that never told how long the conversation is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_conversation_of_unknown_size_stays_whole() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().describe.insert(
+        "acp-fake".into(),
+        json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+            "capabilities":{"compact":true}}),
+    );
+    let first = send_text(&stack, "hello").await;
+    complete_turn(&stack, &first.turn_id).await;
+    let sent = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "And the docs.",
+            "options": { "compact_first": true } })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent.queued, None);
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns[1]["message"]["content"][0]["text"], "And the docs.");
 }
 
 // Prevents: the agent compacting twice when the message is `/compact` itself.

@@ -39,13 +39,19 @@ export function createPrefStore<T extends object>({
   // string changes. `chosen` holds only what somebody chose, so a default
   // can still be told from a choice, and can still change.
   // `text` is what they were read from: `raw`, or what couldn't be stored.
-  type Snapshot = { raw: string | null; text: string | null; chosen: Partial<T>; prefs: T }
+  type Snapshot = {
+    raw: string | null
+    text: string | null
+    chosen: Partial<T>
+    prefs: T
+  }
   let cached: Snapshot = { raw: null, text: null, chosen: {}, prefs: defaults }
 
   const snapshot = (raw: string | null, text: string | null): Snapshot => {
     try {
       const value = JSON.parse(text || '{}')
-      if (value !== null && typeof value === 'object') return { raw, text, chosen: value, prefs: parse(value) }
+      if (value !== null && typeof value === 'object')
+        return { raw, text, chosen: value, prefs: parse(value) }
     } catch {
       // Falls through to the defaults.
     }
@@ -70,7 +76,9 @@ export function createPrefStore<T extends object>({
   const write = (patch: Partial<T>): T => {
     const prefs = parse({ ...current().chosen, ...patch })
     const fields = Object.keys({ ...current().chosen, ...patch }) as (keyof T)[]
-    const text = JSON.stringify(Object.fromEntries(fields.map((field) => [field, prefs[field]])))
+    const text = JSON.stringify(
+      Object.fromEntries(fields.map((field) => [field, prefs[field]])),
+    )
     try {
       storage()?.setItem(key, text)
     } catch {
@@ -78,7 +86,8 @@ export function createPrefStore<T extends object>({
     }
     cached = snapshot(stored(), text)
     // Another bundle's copy may not find it in the storage: it goes along.
-    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(event, { detail: text }))
+    if (typeof window !== 'undefined')
+      window.dispatchEvent(new CustomEvent(event, { detail: text }))
     return cached.prefs
   }
 
@@ -91,7 +100,8 @@ export function createPrefStore<T extends object>({
       const { detail } = change as CustomEvent<unknown>
       // Also when it is what the storage has: this copy may hold a later one
       // that couldn't be stored.
-      if (typeof detail === 'string' && detail !== cached.text) cached = snapshot(stored(), detail)
+      if (typeof detail === 'string' && detail !== cached.text)
+        cached = snapshot(stored(), detail)
       onChange()
     }
     window.addEventListener('storage', onStorage)

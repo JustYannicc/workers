@@ -16,6 +16,8 @@
   of Claude Code's own. A message no person wrote is never a command of Claude
   Code's there, nor the answer to a card, and a Claude Code that nothing would hold
   (hooks off, an unknown version, no engine address) doesn't start. The description declares `limits`, while the hooks are on.
+- The description declares `outlives_restart`: a running turn goes on when this worker
+  restarts, so the console doesn't warn that an update of it would end the turn.
 - **What a client says of a conversation** (`instructions` of a turn) follows the
   note sessions get about iii. The description declares `instructions`.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
@@ -46,6 +48,11 @@
   `llm.transient` when Anthropic is down, overloaded or cut the answer off, `llm.rate_limited`, or
   `llm.auth_expired` when somebody has to sign in, by what Claude Code calls the error.
   Anything else stays `llm.generation_failed`, as all of them were.
+- **A full conversation says so.** "Prompt is too long" fails the turn with
+  `llm.context_overflow`, and the harness sends `/compact` before the next message.
+  When Claude Code had tried to compact by itself and met a limit or a provider that is
+  down, the turn fails with that (`llm.rate_limited`, `llm.transient`), since a later
+  message compacts then.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -502,6 +509,10 @@
   six it does not report, such as Opus 5.5, stay listed after them, unless
   `availableModels` is set. The six are also the list when Claude Code does not
   answer.
+- **Claude Code compacts where iii says** (`auto_compact` of a turn): at the size
+  chosen in iii, at the model's limit, or at 400,000 tokens when nobody chose one and
+  the person's Claude Code settings name none. It goes into the settings file each
+  conversation has; the person's files stay as they are, and the meter shows the size.
 - **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload
   carries `parent_session_id` (an iii agent's `harness::spawn` with
   `harness: "claude-code"`) marks the conversation delegated, saved in

@@ -27,6 +27,7 @@ pub(crate) mod chat_folders;
 pub mod chat_git;
 pub mod chat_key;
 pub mod child_report;
+pub mod claude_auto_compact;
 pub mod clients;
 pub(crate) mod compact_command;
 pub mod compaction;

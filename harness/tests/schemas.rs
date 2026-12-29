@@ -127,6 +127,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::app::pictures",
             "harness::app::servers",
             "harness::app::choose",
+            "harness::restart::preview",
             "harness::link-card",
             "harness::chat-key::register",
             "harness::chat-key::revoke",

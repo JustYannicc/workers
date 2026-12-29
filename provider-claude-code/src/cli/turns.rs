@@ -645,11 +645,15 @@ impl Worker {
         // A turn that failed on Claude Code's sign-in runs again on a Claude
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
+        // A size somebody chose. Its settings file is read anew at any start,
+        // so it needs none of the flags again.
+        let fits_window = crate::cli::window::fits(want.auto_compact, launch.as_ref());
         let fits = fits_with(now_on.as_ref())
             && fits_options
             && fits_setup
             && fits_folder
             && fits_start
+            && fits_window
             && !sign_in;
         // The person asked for it in the Chat (never for an agent's
         // sub-agent). A start this builds with flags takes the bypass flag
@@ -829,7 +833,7 @@ impl Worker {
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, options_change = !fits_options, setup_changes = !fits_setup,
-                skip_changes = !fits_skip, mode_resets = !fits_mode, sign_in,
+                skip_changes = !fits_skip, mode_resets = !fits_mode, window_changes = !fits_window, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
             // Said once in the Chat, until the restart happens; a move to
@@ -1169,9 +1173,16 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
+        let auto_compact = own_settings
+            .then(|| {
+                want.auto_compact
+                    .or(launch.as_ref().and_then(|l| l.auto_compact))
+            })
+            .flatten();
         let picked = InFile {
             options,
             names_effort: effort.is_some(),
+            auto_compact,
         };
         let mut hooks_off = false;
         if own_settings {
@@ -1246,6 +1257,7 @@ impl Worker {
                     own: Options::own(&target.config_dir, model.as_deref()),
                 },
                 limited,
+                auto_compact,
             });
             s.went = None;
             s.restart_held_told = false;

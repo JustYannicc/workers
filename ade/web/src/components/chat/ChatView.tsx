@@ -579,7 +579,7 @@ import type { SavedEnd } from './SavedChat'
 import { SharedInStrip } from './SharedInStrip'
 import { effectiveSpeed, speedOptionsFor } from './speed'
 import { withSentInPlace } from './sent-messages'
-import { SteerMarksContext, useSteerMarks } from './steer-mark'
+import { SteerMarksContext, useOncePerRun, useSteerMarks } from './steer-mark'
 import {
   beginStop,
   endStop,
@@ -1876,7 +1876,8 @@ export function ChatView({
   )
   const waitRecord = useLimitWait(conversation.id, realBackend)
   const limitWait = useLimitWaitEntry(waitRecord)
-  const [steerMarks, onSteered, onSteeredLost] = useSteerMarks(conversation.id)
+  const [steered, onSteered, onSteeredLost] = useSteerMarks(conversation.id)
+  const steerMarks = useOncePerRun(conversation.messages, steered)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -8914,6 +8915,10 @@ export function ChatView({
           ? 'steers'
           : 'waits',
     )
+  // Another harness's agent has what joined its turn already: what still waits there does not.
+  const joinsTurn = (id: string) =>
+    harnessId === DEFAULT_HARNESS_ID &&
+    serverQueued.some((row) => row.id === id && row.joins)
   const queue =
     !readOnly && visibleQueued.length > 0 ? (
       <QueuedStrip
@@ -8922,6 +8927,7 @@ export function ChatView({
           attachments: queuedDrafts.find((draft) => draft.id === row.id)
             ?.attachments,
           editing: row.id === browsedQueuedId,
+          joins: joinsTurn(row.id),
         }))}
         onCancelEdit={() => setCancelEditRequest((count) => count + 1)}
         // No edits while they are being delivered: the person would lose.

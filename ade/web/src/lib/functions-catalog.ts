@@ -1,7 +1,4 @@
-import {
-  forgetEngineFunctions,
-  readListedFunctions,
-} from '@/lib/engine-functions'
+import { readListedFunctions } from '@/lib/engine-functions'
 import type { FunctionEntry } from '@/lib/functions'
 
 /** The gate's reading of the mark: a missing, null or false one is none, and
@@ -32,12 +29,6 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
 }
 
 /** The functions the engine lists by default (no internal ones). */
-export async function fetchFunctionsCatalog({
-  fresh = false,
-}: {
-  /** Skip what is kept: something has just changed. */
-  fresh?: boolean
-} = {}): Promise<FunctionEntry[]> {
-  if (fresh) forgetEngineFunctions()
+export async function fetchFunctionsCatalog(): Promise<FunctionEntry[]> {
   return parseFunctionsCatalogResponse(await readListedFunctions())
 }

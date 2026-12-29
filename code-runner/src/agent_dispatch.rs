@@ -154,6 +154,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::resume_queued"
         || function_id == "harness::send_queued"
         || function_id == "harness::hold_queued"
+        // It names every chat at work, whoever it belongs to.
+        || function_id == "harness::restart::preview"
         || function_id == "session::set-harness"
         // Any conversation. An agent says it of its own with a call of its
         // turn, never from a script.

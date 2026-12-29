@@ -71,7 +71,8 @@ async fn a_send_while_a_steerable_turn_runs_is_taken_into_it() {
         vec![json!({
             "session_id": "s1", "turn_id": first.turn_id, "harness": "cc-steer",
             "message": appended[1]["message"], "user_entry_id": "e_idem_k2",
-            "confirm_read": true
+            "confirm_read": true,
+            "person": true
         })]
     );
     assert!(queued(&stack).await.is_empty());

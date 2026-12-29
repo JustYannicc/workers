@@ -426,6 +426,47 @@ describe('back after a lost connection', () => {
     expect(call.mock.calls[0][1].since).toBe(since)
   })
 
+  it('does not count as read while the chat above a new one could not be read', async () => {
+    // It may be archived, and then nothing under it is to be seen. The list
+    // ends before it, and it didn't change.
+    change('above', { created_at: 1 })
+    log.pop()
+    unreadable.add('above')
+    await away(() =>
+      change('new', {
+        updated_at: 200,
+        metadata: { spawned_by: 'agent', parent_session_id: 'above' },
+      }),
+    )
+    const since = call.mock.calls[0][1].since
+    unreadable.clear()
+    await away()
+    expect(call.mock.calls[0][1].since).toBe(since)
+    await away()
+    expect(call.mock.calls[0][1].since).not.toBe(since)
+  })
+
+  it('keeps the messages of a chat that is read while another is read again', async () => {
+    await act(async () => void api.watchConversation('c1'))
+    const answerAs = call.getMockImplementation()
+    if (!answerAs) throw new Error('nobody answers')
+    let answer = () => {}
+    call.mockImplementation(async (fn, input) => {
+      if (fn === 'session::messages-tail' && input.session_id === 'c2')
+        await new Promise<void>((resolve) => (answer = resolve))
+      return answerAs(fn, input)
+    })
+    await act(async () => connection('disconnected'))
+    change('c1', { updated_at: 500 })
+    await act(async () => void api.watchConversation('c2'))
+    await act(async () => connection('connected'))
+    await act(async () => answer())
+    const isRead = (id: string) =>
+      api.conversations.find((c) => c.id === id)?.hydrated
+    expect([isRead('c1'), isRead('c2')]).toEqual([true, true])
+    call.mockImplementation(answerAs)
+  })
+
   it('compares the draft of a chat that opens while the list could not be read', async () => {
     listWaits = () => Promise.reject(new Error('offline'))
     await away(() => {

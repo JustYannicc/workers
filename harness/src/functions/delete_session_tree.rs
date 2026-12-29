@@ -31,6 +31,10 @@ const DEADLINE_MS: i64 = 120_000;
 // (notably _caller_worker_id). Domain identifiers remain required.
 pub struct DeleteRequest {
     pub session_id: String,
+    /// Leave the background jobs (`shell::exec_bg`) of the deleted sessions
+    /// running. Without it they end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_jobs: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -77,6 +81,9 @@ struct Operation {
     /// asks again when it fails.
     #[serde(default)]
     given_up: bool,
+    /// `keep_jobs` of the request that began this attempt.
+    #[serde(default)]
+    keep_jobs: bool,
 }
 
 // Storage-only migration: pre-review operations are attempt 1. The public
@@ -122,6 +129,7 @@ impl Operation {
             planned: false,
             notified: false,
             given_up: false,
+            keep_jobs: false,
         }
     }
 }
@@ -281,9 +289,13 @@ pub async fn handle(deps: &Deps, req: DeleteRequest) -> Result<Snapshot, Harness
             op.snapshot.status = DeletionStatus::Deleting;
             op.snapshot.error = None;
             op.deadline = AgentMessage::now_ms() + DEADLINE_MS;
+            op.keep_jobs = req.keep_jobs;
             op
         }
-        None => Operation::of(&req.session_id),
+        None => Operation {
+            keep_jobs: req.keep_jobs,
+            ..Operation::of(&req.session_id)
+        },
     };
     // Save before admission is closed: recovery can finish a partial guard write.
     save(deps, &op).await?;
@@ -732,6 +744,10 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         }
         op.notified = true;
         save(deps, op).await?;
+    }
+    // The members' calls have ended, so the harness starts no other job of theirs.
+    if !op.keep_jobs {
+        super::stop::kill_session_jobs(deps, op.members.clone()).await;
     }
     // Children first: a partial failure leaves the surviving root metadata
     // available, and the saved plan retains already-deleted members for retry.
@@ -1242,6 +1258,7 @@ mod tests {
             planned: true,
             notified: false,
             given_up: false,
+            keep_jobs: false,
         };
         // What follows the stop (the iii records, the erase) is not this test's.
         let _ = prepare(&stack.deps, &mut op).await;
@@ -1282,6 +1299,7 @@ mod tests {
             planned: true,
             notified: false,
             given_up: false,
+            keep_jobs: false,
         };
         let text = notification(&op);
         for required in [

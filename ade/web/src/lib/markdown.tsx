@@ -657,7 +657,10 @@ function LinkTarget({
   const openFile = useOpenMessageFile()
   const picture = useContext(PictureButtonSlot) !== undefined
   const item = useItemLink(picture ? undefined : href)
-  const storage = href ? parseStorageLink(href) : null
+  // An empty address, or one the console doesn't open (`obsidian://…`, see
+  // `urlTransform`): as a link it would open this page a second time.
+  if (!href) return <span className={className} dir={dir}>{children}</span>
+  const storage = parseStorageLink(href)
   if (storage) {
     return (
       <StorageLinkButton
@@ -671,8 +674,8 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
-  const chat = href ? chatFromLink(href) : null
-  if (href && chat) {
+  const chat = chatFromLink(href)
+  if (chat) {
     return (
       <InsideLink.Provider value={true}>
         <ChatAddress
@@ -685,10 +688,8 @@ function LinkTarget({
       </InsideLink.Provider>
     )
   }
-  const ref = href
-    ? (parseMarkdownFileLink(href) ?? parseMarkdownFolderLink(href))
-    : null
-  const problem = href ? markdownFileLinkError(href) : null
+  const ref = parseMarkdownFileLink(href) ?? parseMarkdownFolderLink(href)
+  const problem = markdownFileLinkError(href)
   if (openFile && (ref || problem)) {
     return (
       <FileReferenceButton
@@ -1629,8 +1630,11 @@ const writingRehypePlugins: Options['rehypePlugins'] = [
   [rehypeTextDirection, { writing: true }],
 ]
 
-const remarkPluginsWith = (math: MathChunk | null) =>
-  math ? [math.remarkMath, ...remarkPlugins] : remarkPlugins
+const remarkPluginsWith = (
+  math: MathChunk | null,
+  writing = false,
+): NonNullable<Options['remarkPlugins']> =>
+  math ? [[math.remarkMath, { writing }], ...remarkPlugins] : remarkPlugins
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1735,7 +1739,7 @@ export function parseMarkdownBlocks(
   const tree = renderMarkdownTree({
     children: source,
     urlTransform,
-    remarkPlugins: [...remarkPluginsWith(math), readBlocks],
+    remarkPlugins: [...remarkPluginsWith(math, true), readBlocks],
     rehypePlugins: writingRehypePlugins,
     components: markdownComponents,
   }) as ReactElement<{ children?: ReactNode }>

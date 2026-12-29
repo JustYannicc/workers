@@ -22,7 +22,7 @@ type OnFork = Box<dyn Fn(&str) + Send>;
 
 #[derive(Default)]
 pub(crate) struct Data {
-    state: BTreeMap<(String, String), Value>,
+    pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) sessions: BTreeMap<String, Value>,
     pub(crate) entries: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,

@@ -161,6 +161,10 @@
   chip stands, and two files of one name are told apart: the second `image.png` is `image-2.png`.
   Before, the pictures went after the text in the order you added them: paste one, put another in
   front of it, and the model took each for the other.
+- **Settings › Chat › Auto-compact: where Claude Code chats compact** while no size
+  applies to all: at 400k, Claude Code's own size on models with a 1M window, or only
+  at the model's limit. A size for all chats, a project or one chat now holds for
+  Claude Code chats too.
 - **The line you read stays where it is** when the pane changes its width, a picture above it
   arrives or older messages load. New text is followed again once you come back down to the end.
 - **The chat is easier to read.** Text, headings, lists, tables and code have T3 Code's sizes and
@@ -446,8 +450,16 @@
   one place for the model, your style and your rules for titles and other short texts.
 - **An audio file says how it reached the model.** Its chip reads "Sent as a recording", "Sent as a
   transcript" or "Not transcribed".
+- **Before an update, a restart or a stop, the Workers page says what it would interrupt.** The
+  question names the chats at work and what happens to each: it stops working and doesn't go on by itself,
+  it loses the call it is making, or it pauses and goes on. It counts the background commands and
+  open terminals that end, and says when it couldn't check. Restarting one worker, or saving its
+  settings, asks only when something would be lost, or when it couldn't check.
 - **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
   list, the same order, workers' commands, `/side` and `/model` included.
+- **Why a check failed, beside the pull request.** "Log" opens the end of what it printed, with its
+  errors in red, and "Run again" runs this check alone, after a click that names it. The checks are
+  unfolded when one needs somebody. Where a service offers neither, the link stays.
 - **`/clear` starts a fresh session in the same chat.** After it a line above the composer says that
   your next message starts one; its X keeps the current session. Then "New session" stands in the
   chat: everything above it stays on screen, and the agent sees none of it. During a reply `/clear`
@@ -460,6 +472,9 @@
   offered to open. Before a tab moves to an engine that isn't at this machine's own address for the
   first time you are asked, with the whole address, and again when that changes. An engine saved
   earlier is asked about the next time you switch to it.
+- **A pull request's row shows its branch**, and its repository unless only one is chosen. In a
+  search, one with a word in the title and another in its branch or author comes before what was only
+  found in the text.
 - **Pinned chats are the same on every device.** The engine keeps the pins and their order
   (`session::pin`), so a chat pinned on the phone is on top on the desktop too. Pins made in a
   browser before go there when it opens the console, in their order. An archived chat keeps its pin
@@ -736,6 +751,10 @@
 - **Code follows the theme.** The code editor, code in the chat and the Traces page lie on the chosen
   theme's page, in the theme's own code colours where it brings some and in iii's otherwise, made
   readable there.
+- **A message sent while another agent works says whether the agent has read it.**
+  Agents read such a message between two steps. Until then it says "waiting to be read";
+  when the turn ends first, that it may not have arrived. Claude Code confirms what it
+  read; on a message to an agent that can't tell, it only says that it joined the turn.
 - **A worker's section in a chat's side panel can be off at first.** `registerContextSection` takes
   `offAtFirst`: the section stands unticked in the "Sections" list and renders only once somebody
   ticks it. The `system` worker's new "Machine" does: processor, memory and disk of the engine's
@@ -894,6 +913,8 @@
   it go on. The turns it starts are marked "Goal · turn 2 of 25" in the chat, not as your messages.
   It needs a harness worker with `capabilities.goal` and the `writing` worker; with an older harness
   the menu says so. Claude Code and other agents keep their own `/goal`.
+- **"Steer" above a message shows that it joined the running turn.** A message that started a
+  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
 - **Copy a link to a chat or to one message.** "Copy link" is in a chat's menu in the sidebar, in
   the palette ("Copy link to this chat"), beside the copy button of a message you sent (with a
   mouse; a phone shows no buttons there; both now stand under the message and cover no words) and in the menu under a reply. A link to a message opens
@@ -1166,10 +1187,6 @@
   painted JPEG no longer holds its place and camera.
 - A Markdown block in a reply (a README, a prompt, the text of a pull request) has an eye in its head
   that shows it as the finished text.
-- **A message sent while another agent works says whether the agent has read it.**
-  Agents read such a message between two steps. Until then it says "waiting to be read";
-  when the turn ends first, that it may not have arrived. Claude Code confirms what it
-  read; under a message to an agent that can't tell, it only says that it joined the turn.
 - **The end of the chat says what it waits for,** in every harness: "Waiting on 2 sub-agents and 1
   command", with a clock, Details and Stop, or "Running" for a dev server nobody waits for. A
   sub-agent that asks you something comes first, and a usage limit stands there with its buttons.
@@ -1298,6 +1315,9 @@
 - **A file added to a message again takes the place of its older copy** when a page says which file
   it is (`host.chat.compose({ files, sources })`), at the same spot in the text. Undo brings the
   older one back. Files you drop, paste or pick yourself all stay.
+- **You say which workers' pages the ADE loads.** Started with `--allowed-ui-workers state,kanban@1.4.0`
+  (or `III_CONSOLE_ALLOWED_UI_WORKERS`), it loads only what these workers add, and its own pages. The
+  list holds until the next start, and the settings show it. Without it nothing changes.
 - **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
   no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
   works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
@@ -1352,6 +1372,8 @@
 - **"Action required" lands on its card.** Pressed right after scrolling, it could stop with the card
   outside of the view.
 - **The times of a Traces tab no longer show through the tab in front of it.**
+- A link in a reply that leads nowhere (`[Note](obsidian://…)`, `[Note]()`) is text. It looked like
+  a link, and a click opened the console a second time in a new tab.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -1433,6 +1455,9 @@
   that is this slow to compare is edited above its diff instead of in it.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A diff pasted into the message box is sent as it was pasted.** Its `+ ` lines were read as a
+  list and written back as `- `, so the agent got added lines as removed ones, and other lines lost
+  some of their indent. A list with a `+ ` line in it stays text now, too, sent as written.
 - **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
   had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
   opening a chat does.
@@ -1536,6 +1561,9 @@
   It keeps the keyboard in another way now.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **Enter sends a pasted text that ends in `/word`, `@word` or `#word`.** It opened the menu, and Enter
+  put its first entry into the text instead. The same for a waiting message taken back to edit. The
+  menu opens once you write on.
 - **What you write while a new chat is still starting is saved.** Words typed right after the first
   message, and files attached then, were gone after a reload.
 - **A permission mode changes in every window.** `approval-gate` says when a chat's settings changed

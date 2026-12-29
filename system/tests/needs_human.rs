@@ -31,7 +31,9 @@ const NOT_MARKED: &[&str] = &[
     "system::on-containers",
     "system::on-processes",
     "system::on-sample",
+    "system::on-trouble",
     "system::on-workers",
+    "system::trouble",
 ];
 
 #[tokio::test]

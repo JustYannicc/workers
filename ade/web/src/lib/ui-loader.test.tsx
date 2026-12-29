@@ -922,6 +922,7 @@ describe('injectable UI script updates', () => {
     const importModule = vi.fn(async () => ({
       default(host: Parameters<SetupFn>[0]) {
         const label = `visit ${++visit}`
+        host.pages.register({ id: 'voice', title: 'Voice', render: () => null })
         host.configForms.register('llm-router', () => <p>{label}</p>)
         return () => teardown(label)
       },
@@ -941,8 +942,8 @@ describe('injectable UI script updates', () => {
     // What a page was opened with it has done: "start dictation", "new tab".
     requestPanelOpen({ pageId: 'voice', context: { dictate: true } })
     engineReturned()
-    expect(getPanelContext('voice')).toBeUndefined()
     await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 2'))
+    expect(getPanelContext('voice')).toBeUndefined()
     expect(importModule).toHaveBeenCalledOnce()
     expect(teardown).toHaveBeenCalledExactlyOnceWith('visit 1')
 
@@ -950,6 +951,81 @@ describe('injectable UI script updates', () => {
     engineReturned()
     await Promise.resolve()
     expect(visit).toBe(2)
+  })
+
+  it('takes no page away that somebody began to write in meanwhile', async () => {
+    vi.useFakeTimers()
+    const unsaved = (event: Event) => event.preventDefault()
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let slow = deferred<void>()
+      slow.resolve()
+      let ownWorker = slow
+      let visits = 0
+      const scripts: Record<string, SetupFn> = {
+        // Asks its worker first, which is slow right after a break.
+        'a/slow.js': async () => slow.promise,
+        'b/ide.js': (host) => {
+          const label = `visit ${++visits}`
+          host.configForms.register('llm-router', () => <p>{label}</p>)
+        },
+        'c/late.js': async (host) => {
+          await ownWorker.promise
+          host.pages.register({ id: 'late', title: 'Late', render: () => null })
+        },
+      }
+      const harness = createHarness({
+        importModule: vi.fn(async (url: string) => ({
+          default: Object.entries(scripts).find(([path]) =>
+            url.includes(path),
+          )?.[1] as SetupFn,
+        })),
+      })
+      harness.emit({
+        op: 'sync',
+        assets: Object.keys(scripts).map((path) => ({
+          path,
+          kind: 'script' as const,
+          hash: 'one',
+        })),
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(renderCurrentForm()).toContain('visit 1')
+      const late = getExtPage('late')
+
+      slow = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      // The page is in use again while the first worker is waited for.
+      window.addEventListener('beforeunload', unsaved)
+      slow.resolve()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(renderCurrentForm()).toContain('visit 1')
+      expect(getExtPage('late')).toBe(late)
+
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(renderCurrentForm()).toContain('visit 2')
+      const second = getExtPage('late')
+      expect(second).not.toBe(late)
+
+      // The same while the page's own worker is waited for.
+      ownWorker = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(renderCurrentForm()).toContain('visit 3')
+      window.addEventListener('beforeunload', unsaved)
+      ownWorker.resolve()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('late')).toBe(second)
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('late')).not.toBe(second)
+      harness.stop()
+    } finally {
+      window.removeEventListener('beforeunload', unsaved)
+      vi.useRealTimers()
+    }
   })
 
   it('tries a setup that failed after a break again, until it works', async () => {

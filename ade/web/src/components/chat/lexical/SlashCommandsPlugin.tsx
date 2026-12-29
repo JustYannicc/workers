@@ -34,6 +34,7 @@ import { useSlashEntries } from '@/lib/slash-lists'
 import { namesIt } from '@/lib/slash-search'
 import { FlipMenu } from './FlipMenu'
 import { SlashRow } from './MentionRow'
+import { afterTyping } from './pasted-trigger'
 import { $createSlashCommandNode } from './SlashCommandNode'
 
 class SlashCommandOption extends MenuOption {
@@ -85,6 +86,9 @@ function triggerOf(pattern: RegExp) {
 
 export const slashTriggerFn = triggerOf(SLASH_PATTERN)
 export const agentSlashTriggerFn = triggerOf(AGENT_SLASH_PATTERN)
+
+const typedSlash = afterTyping(slashTriggerFn)
+const typedAgentSlash = afterTyping(agentSlashTriggerFn)
 
 /** Whether nothing but blanks stands before the `/` at the caret. */
 function $slashLeads(): boolean {
@@ -267,7 +271,7 @@ export function SlashCommandsPlugin({
         refresh()
       }}
       onClose={release}
-      triggerFn={other ? agentSlashTriggerFn : slashTriggerFn}
+      triggerFn={other ? typedAgentSlash : typedSlash}
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
       commandPriority={COMMAND_PRIORITY_NORMAL}

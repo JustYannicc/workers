@@ -22,6 +22,7 @@ mod note;
 mod place;
 mod process;
 mod progress;
+mod redirect;
 mod relay;
 mod restart;
 mod run;
@@ -30,7 +31,7 @@ mod status;
 mod testing;
 mod text;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 mod work;
 
 use std::sync::Arc;

@@ -201,6 +201,8 @@ export interface ReportAnswer {
   report: string
   text?: ItemText | null
   read_at: string
+  /** It is what the worker still had, since the service didn't answer. */
+  late?: Late | null
 }
 
 export interface ListRequest {
@@ -367,6 +369,24 @@ export interface Check {
   optional?: boolean | null
   required?: boolean | null
   url?: string | null
+  /** `log` reads what it printed, `rerun_check` runs this one again. */
+  can?: ItemAction[] | null
+}
+
+/** One step of a check, with the end of what it printed. */
+export interface CheckStep {
+  job: string
+  step?: string | null
+  /** Those of its lines that report an error. */
+  errors: string[]
+  lines: string[]
+  /** How many lines came before those. */
+  left_out?: number | null
+}
+
+/** What a check's `log` answers; no steps when there is none (any more). */
+export interface CheckLog {
+  steps: CheckStep[]
 }
 
 export interface TiedItem {

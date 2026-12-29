@@ -128,6 +128,7 @@ pub(crate) struct InFile {
     pub options: Options,
     /// It starts with `--effort`.
     pub names_effort: bool,
+    pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
 impl InFile {
@@ -135,6 +136,7 @@ impl InFile {
         launch.map_or_else(Self::default, |l| Self {
             options: l.options.picked,
             names_effort: l.effort.is_some(),
+            auto_compact: l.auto_compact,
         })
     }
 

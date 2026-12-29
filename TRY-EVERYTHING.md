@@ -1,6 +1,6 @@
 # Try it: our open pull requests, all together
 
-This branch is iii's `main` (68ab260a7e) with **840 of our open pull requests at iii-hq/workers** in it, as of 29 December 2026. It's there so you can start iii once and see them work together. A few are left out. [The list of those that are in](try/PULL-REQUESTS.md) names each one with the commit it stands at.
+This branch is iii's `main` (7ca826c764) with **862 of our open pull requests at iii-hq/workers** in it, as of 29 December 2026. It's there so you can start iii once and see them work together. A few are left out. [The list of those that are in](try/PULL-REQUESTS.md) names each one with the commit it stands at.
 
 **It's for trying only.** iii has not reviewed or merged it, and nobody should merge this branch: the pull requests go in one by one, as always. Use no real accounts and no real data in it.
 

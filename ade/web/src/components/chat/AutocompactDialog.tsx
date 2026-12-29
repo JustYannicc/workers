@@ -97,6 +97,7 @@ import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { AutocompactTokenInput } from './AutocompactTokenInput'
 import { BackgroundSummaryRow } from './BackgroundSummaryRow'
+import { ClaudeAutoCompactRow } from './ClaudeAutoCompactRow'
 import { ConversationDetailsDialog } from './ConversationDetailsDialog'
 import { IdleCompactionRow } from './IdleCompactionRow'
 
@@ -502,6 +503,12 @@ export function AutocompactDialog({
               value={chatSettings.idleCompaction}
               onChange={chatSettings.setIdleCompaction}
             />
+            {ready && !on ? (
+              <ClaudeAutoCompactRow
+                value={chatSettings.claudeAutoCompact}
+                onChange={chatSettings.setClaudeAutoCompact}
+              />
+            ) : null}
 
             <section
               className="flex flex-col gap-2"

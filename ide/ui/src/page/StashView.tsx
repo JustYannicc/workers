@@ -39,6 +39,7 @@ import { TextDialog } from './TextDialog'
 import { useSpin } from './use-spin'
 import { VirtualList } from './VirtualList'
 import { writeBranchForStash, writeStashMessage } from './written-texts'
+import { refuseUnderAgents } from './working-chats'
 
 interface StashViewProps {
   host: Host
@@ -368,6 +369,7 @@ export function StashView({
           if (!stash) return
           if (name !== '') {
             void perform('branch', async () => {
+              await refuseUnderAgents(host, root ?? '')
               await gitStashBranch(host, root ?? '', name, stash.ref)
               return `switched to ${name} with ${stash.ref} applied`
             })

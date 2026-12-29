@@ -70,6 +70,10 @@ pub struct Launch {
     /// It was started as a conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    /// Where it was told to compact by itself (`window.rs`). None: Claude
+    /// Code decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
 impl Launch {
@@ -108,6 +112,9 @@ pub struct Want {
     /// the effort included, is at its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Options>,
+    /// The turn's `auto_compact` (`window.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
 /// What a hook of iii's tells Claude Code with one message (a turn's `note`).
@@ -1161,6 +1168,7 @@ mod tests {
             own_settings: true,
             options: Default::default(),
             limited: false,
+            auto_compact: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

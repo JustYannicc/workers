@@ -482,6 +482,7 @@ mod tests {
                 thinking: Some(false),
             },
             names_effort: false,
+            auto_compact: None,
         };
         let on_file = |w: &Worker| -> Value {
             w.write_conversation_settings("c1", None, picked).unwrap();

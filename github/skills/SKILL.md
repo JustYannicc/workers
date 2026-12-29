@@ -89,7 +89,8 @@ an address: another host is refused unless a person listed it in
   conversation, checks and what the login may do: `github::item`.
 - See what a repository has open and what goes out next:
   `github::repo::overview`.
-- Read why a run failed without downloading its log: `github::run::failed-log`.
+- Read why a run failed without downloading its log: `github::run::failed-log`,
+  with `job_id` in place of `run_id` for one job, also while others still run.
 - Read the reports attached to a pull request: `github::pr::artifacts`, then
   `github::pr::artifact`.
 - Change a few files without a checkout: `github::branch::create`, then
@@ -111,7 +112,8 @@ an address: another host is refused unless a person listed it in
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.
 - Watch or poke CI: `github::run::list` / `view` / `rerun` / `cancel`;
-  dispatch with `github::workflow::run`.
+  dispatch with `github::workflow::run`. `rerun` takes `run_id`, or `job_id` for
+  one job and those that need it.
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
 - Find things org-wide: `github::search::repos` / `issues` / `prs` / `code`
   (qualifiers like `repo:o/r is:open` go in the query string).
@@ -220,7 +222,9 @@ needs an agent action, as one `kind: "digest"` payload per watch:
 
 Observe again, with the same `watch_id`, at the end of each turn.
 
-Never delivered: CI success (unless your `notifications` ask for it) or progress, cancelled/skipped/neutral runs, pushes,
+Never delivered: CI success (unless your `notifications` ask for it with
+`notify_all_passed`, which without webhooks also tells `ci:not_reported`: checks that
+never came, named in `detail.body`) or progress, cancelled/skipped/neutral runs, pushes,
 labels, assignments. The agent checks current CI with `github::pr::checks` when it
 acts. Every item carries `event_id`; fetch the full event with
 `github::pr::event-detail`.

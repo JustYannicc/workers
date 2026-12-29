@@ -1124,28 +1124,34 @@ export function visibleConversations(
 /** Read up `meta`'s parent chain until a listed session (never archived: the
  * sidebar lists none), a known archived root, a root or a cycle, remembering
  * each link and each archived root on the way (a read begun at `began`; at
- * most 8 reads; a failed read ends the walk). */
+ * most 8 reads). `false` when one of them failed, so that it isn't known. */
 export async function readArchivedAncestry(
   knowledge: ArchiveKnowledge,
   meta: SessionMeta,
   listed: ReadonlySet<string>,
   read: (sessionId: string) => Promise<SessionMeta | null>,
   began: number,
-): Promise<void> {
+): Promise<boolean> {
   const seen = new Set([meta.session_id])
   let id = parentSessionIdOf(meta.metadata)
   for (let reads = 0; id !== undefined && reads < 8; reads++) {
-    if (seen.has(id) || listed.has(id) || knowledge.roots.has(id)) return
+    if (seen.has(id) || listed.has(id) || knowledge.roots.has(id)) return true
     seen.add(id)
-    const parent = await read(id).catch(() => null)
-    if (!parent) return
+    let parent: SessionMeta | null
+    try {
+      parent = await read(id)
+    } catch {
+      return false
+    }
+    if (!parent) return true
     rememberParentLink(knowledge, id, parent.metadata, began)
     if (isArchivedMetadata(parent.metadata)) {
       applyArchiveRead(knowledge, id, true, began)
-      return
+      return true
     }
     id = parentSessionIdOf(parent.metadata)
   }
+  return true
 }
 
 /** Whether a session read by itself is a row of the sidebar: not archived, not
@@ -3239,6 +3245,8 @@ export function useConversations(
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const [draftUploads] = useState(createDraftUploads)
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
+  /** Changes when a chat's saves begin anew after a break. */
+  const draftSaveRunRef = useRef(new Map<string, symbol>())
   const draftBreakRef = useRef<ReturnType<typeof useDraftAfterBreak>>(null)
   /** What the session holds unsent, as it last confirmed it. */
   const confirmedDraft = useCallback((id: string): DraftContent => {
@@ -3598,11 +3606,12 @@ export function useConversations(
             }
             // A child whose parent is not listed may belong to a conversation
             // archived before this client knew it: read up its chain first.
+            let isAncestryKnown = true
             if (
               meta &&
               !inArchivedTree(archiveRef.current, sessionId, meta.metadata)
             ) {
-              await readArchivedAncestry(
+              isAncestryKnown = await readArchivedAncestry(
                 archiveRef.current,
                 meta,
                 new Set(
@@ -3713,6 +3722,8 @@ export function useConversations(
                 conversation.id === sessionId ? merged : conversation,
               )
             })
+            // Else the next break asks from before this change again.
+            if (!isAncestryKnown) return
             if (!tree) options.onSettled?.()
             else
               void tree.then((complete) => {
@@ -3854,6 +3865,9 @@ export function useConversations(
             hydrationRetryTimersRef.current.delete(sessionId)
           }
           hydrationEpochRef.current += 1
+          // The others were asked for on this connection, and still count.
+          for (const run of hydrationRunsRef.current.values())
+            run.connectionEpoch = hydrationEpochRef.current
           setHydrationEpoch(hydrationEpochRef.current)
           setConversations((current) =>
             current.map((conversation) =>
@@ -4771,6 +4785,7 @@ export function useConversations(
   useEffect(() => {
     // See the transcript subscription effect above.
     void watchLifecycleRevision
+    void hydrationEpoch
     const runs = hydrationRunsRef.current
     const wanted = new Set(
       serverEnabled ? sessionIdsFromSignature(serverWatchedSignature) : [],
@@ -4796,7 +4811,8 @@ export function useConversations(
       const watchEpoch = watchLifecycleEpochsRef.current.get(sessionId) ?? 0
       const run: HydrationRun = {
         cancelled: false,
-        connectionEpoch: hydrationEpoch,
+        // Not the state: this can run between its change and the next render.
+        connectionEpoch: hydrationEpochRef.current,
         watchEpoch,
         upserts,
       }
@@ -5812,6 +5828,7 @@ export function useConversations(
         replacedCopiesRef.current.delete(deletedId)
         void forgetChat(deletedId).catch(() => {})
         draftUploadChainRef.current.delete(deletedId)
+        draftSaveRunRef.current.delete(deletedId)
         loadedDraftFilesRef.current.delete(deletedId)
         if (pendingSelectIdRef.current === deletedId)
           pendingSelectIdRef.current = null
@@ -6590,8 +6607,15 @@ export function useConversations(
       settleStashed(pending.id)
       return
     }
+    const runs = draftSaveRunRef.current
+    const run = runs.get(pending.id)
+    /** What a break left behind says and saves nothing any more. */
+    const isOver = () => runs.get(pending.id) !== run
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
+        // Over a break it must not go out before it is clear what the session
+        // holds. The text is still here, and is saved with the answer to that.
+        if (isOver() || draftBreakRef.current?.holds(pending.id)) return
         // Re-check under the chain: an earlier link may have saved this very
         // value already. The saved-marker moves only AFTER the RPC resolves —
         // a failed save stays eligible for retry on the next flush. A chat
@@ -6599,7 +6623,8 @@ export function useConversations(
         // there. All of it is saved once it is joined.
         if (isSaved() || draftSync.isUnread(pending.id)) return
         catchUpRef.current?.noteSaved(pending.id, pending.text)
-        const refused = await draftSync.saveDraft(pending.id, pending)
+        const refused = await draftSync.saveDraft(pending.id, pending, isOver)
+        if (isOver()) return
         if (refused) storeAgainRef.current(pending.id, refused)
         else {
           const there = lastSavedDraftRef.current.get(pending.id)?.attachmentIds
@@ -7193,8 +7218,10 @@ export function useConversations(
       return { items, hasMore: page.hasMore }
     },
     settle: (id, draft, confirmed, { isOwn, showsAnother }) => {
-      // An old save that never ends must not hold up the next one.
+      // An old save that never ends must not hold up the next one, and what
+      // waits behind it must not go out over it.
       draftSaveChainRef.current.delete(id)
+      draftSaveRunRef.current.set(id, Symbol(id))
       sentDraftsRef.current.delete(id)
       if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
       const texts = draftTextsRef.current

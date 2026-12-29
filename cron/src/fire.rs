@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Authority, Definition, EachRun, FunctionWork, Work};
-use crate::log::Reason;
+use crate::log::{Log, Reason};
 use crate::quiet;
 
 pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
@@ -25,6 +25,7 @@ const MESSAGES_FN: &str = "session::messages-tail";
 const CHATS_FN: &str = "session::list";
 /// The harness's refusal of a send that names another harness than the chat's.
 const HARNESS_MISMATCH: &str = "harness_mismatch";
+const SESSION_GET_FN: &str = "session::get";
 pub const FUNCTION_INFO_FN: &str = "engine::functions::info";
 
 /// What the engine answers for a call whose worker went away before its own
@@ -131,6 +132,8 @@ pub struct Firing<'a> {
     /// asked for by hand came with.
     pub authority: Option<&'a Authority>,
     pub run_id: &'a str,
+    /// The chat it goes to, when it starts an agent.
+    pub chat: Option<&'a str>,
     /// Epoch ms.
     pub scheduled_at: i64,
     /// It starts when its model can work again, and not when it was scheduled.
@@ -202,6 +205,27 @@ pub fn chat_of(definition: &Definition, run: Option<&str>) -> Option<String> {
     }
 }
 
+/// Where the newest run went, for a schedule with a chat of its own.
+pub fn current_chat(definition: &Definition, run: Option<&str>, log: &Log) -> Option<String> {
+    let first = chat_of(definition, run)?;
+    let Work::Agent { agent } = &definition.target else {
+        return None;
+    };
+    if agent.session_id.is_some() || agent.each_run == EachRun::NewChat {
+        return Some(first);
+    }
+    let later = format!("{first}-new-");
+    let went_to = log.newest_chat(|chat| chat == first || chat.starts_with(&later));
+    Some(went_to.map(str::to_string).unwrap_or(first))
+}
+
+/// Whether a chat was deleted. `false` when nobody can say.
+pub async fn is_gone(bus: &dyn Bus, session_id: &str) -> bool {
+    let request = json!({ "session_id": session_id });
+    let call = Outgoing::new(SESSION_GET_FN, request, STATUS_TIMEOUT);
+    bus.call(call).await.is_ok_and(|chat| chat.is_null())
+}
+
 /// From this long after its time a run tells its agent that it is late.
 const LATE: TimeDelta = TimeDelta::minutes(5);
 
@@ -269,13 +293,9 @@ impl Firing<'_> {
     }
 
     async fn call(&self, bus: &dyn Bus, target: &FunctionWork) -> Outcome {
-        let call = Outgoing::new(
-            target.function_id.clone(),
-            target.input.clone(),
-            self.timeout(),
-        )
-        .in_namespace(target.namespace.clone())
-        .traced(self.run_id);
+        let call = Outgoing::new(target.function_id.clone(), input_of(target), self.timeout())
+            .in_namespace(target.namespace.clone())
+            .traced(self.run_id);
         match bus.call(call).await {
             Ok(_) => Outcome::Ok,
             Err(error) => failed(&error, self.timeout()),
@@ -331,7 +351,7 @@ impl Firing<'_> {
             waited: false,
         };
         let within = |most: Duration| most.min(time.up.duration_since(Instant::now()));
-        let Some(session_id) = chat_of(self.definition, Some(self.run_id)) else {
+        let Some(session_id) = self.chat.map(str::to_string) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
         let asked_at = Utc::now().timestamp_millis();
@@ -347,7 +367,8 @@ impl Firing<'_> {
         }
         // Without an `idempotency_key`: the harness takes a send with one for a
         // person's own message, which answers what the chat is asking. A run
-        // is sent once.
+        // is sent once. `unattended`: nobody is there to say whether a long
+        // chat that went cold compacts first.
         let mut request = json!({
             "session_id": session_id,
             "message": prompt,
@@ -360,6 +381,7 @@ impl Firing<'_> {
                 "drop_if_refused": true,
                 "carry_on": true,
                 "time_zone": self.definition.timezone().name(),
+                "unattended": true,
             },
         });
         if let Some(model) = &agent.model {
@@ -461,6 +483,7 @@ impl Firing<'_> {
             };
             let ended = follow(bus, chat, first_look, &mut seen, &mut time);
             let why = match ended.await {
+                Some(outcome) if seen.is_null() => return outcome,
                 Some(Outcome::Failed(why)) => Some(why),
                 // Not of this run, while its prompt still waits.
                 Some(Outcome::Ok) if waiting.is_some() => {
@@ -775,6 +798,14 @@ async fn follow(
             on_carried(Carried::of(session_id, &status));
         }
         *seen = status;
+        // Its turn went with it: nothing is left that could end.
+        if seen.is_null()
+            && tokio::time::timeout_at(time.up, is_gone(bus, session_id))
+                .await
+                .ok()?
+        {
+            return Some(Outcome::Failed("its chat was deleted".to_string()));
+        }
         let outcome = ended(seen);
         if seen[OBSERVED_BEFORE] != true {
             over = None;
@@ -922,6 +953,24 @@ async fn disconnected(bus: &dyn Bus) {
     }
 }
 
+/// What a function is called with. A message to a chat says that nobody is
+/// there, as an agent's prompt does, unless it answers that itself.
+fn input_of(target: &FunctionWork) -> Value {
+    let mut input = target.input.clone();
+    if target.function_id == HARNESS_SEND_FN
+        && let Some(send) = input.as_object_mut()
+    {
+        let options = send.entry("options").or_insert(Value::Null);
+        if options.is_null() {
+            *options = json!({});
+        }
+        if let Some(options) = options.as_object_mut() {
+            options.entry("unattended").or_insert(json!(true));
+        }
+    }
+    input
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -936,6 +985,8 @@ mod tests {
     struct Harness {
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
+        /// What `session::get` answers.
+        chat: Result<Value, Error>,
         calls: Mutex<Vec<Outgoing>>,
         /// The harness the chat was moved to: a send that names one is refused.
         moved: bool,
@@ -975,6 +1026,7 @@ mod tests {
             Self {
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
+                chat: Ok(json!({ "meta": {} })),
                 calls: Mutex::default(),
                 moved: false,
                 absent: Mutex::default(),
@@ -1080,6 +1132,8 @@ mod tests {
                             .to_string(),
                     stacktrace: None,
                 })
+            } else if call.function_id == SESSION_GET_FN {
+                self.chat.clone()
             } else {
                 self.sends.clone().map_err(|message| Error::Remote {
                     code: "INVALID_REQUEST".to_string(),
@@ -1141,12 +1195,33 @@ mod tests {
             definition,
             authority: None,
             run_id: "r1",
+            chat: chat_of(definition, Some("r1")).as_deref(),
             scheduled_at: planned.timestamp_millis(),
             waited: false,
             on_carried: &|_| (),
         }
         .run(harness)
         .await
+    }
+
+    #[test]
+    fn a_message_to_a_chat_says_that_nobody_is_there() {
+        let input = |function_id: &str, input: Value| {
+            input_of(&FunctionWork {
+                function_id: function_id.to_string(),
+                namespace: None,
+                input,
+            })
+        };
+        let send = json!({ "session_id": "chat-7", "message": "Look" });
+        let mut said = send.clone();
+        said["options"] = json!({ "unattended": true });
+        assert_eq!(input(HARNESS_SEND_FN, send.clone()), said);
+        let mut own = send.clone();
+        own["options"] = json!({ "unattended": false, "force": true });
+        assert_eq!(input(HARNESS_SEND_FN, own.clone()), own);
+        assert_eq!(input("shell::exec", send.clone()), send);
+        assert_eq!(input(HARNESS_SEND_FN, Value::Null), Value::Null);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1182,6 +1257,7 @@ mod tests {
                     "carry_on": true,
                     "functions": { "allow": ["*"], "deny": ["harness::message"] },
                     "agent": "ops",
+                    "unattended": true,
                 },
             })
         );
@@ -1191,7 +1267,8 @@ mod tests {
         assert_eq!(
             harness.sent()["options"],
             json!({
-                "drop_if_refused": true, "carry_on": true, "time_zone": "UTC", "functions": { "allow": ["*"], "deny": ["harness::message"] },
+                "drop_if_refused": true, "carry_on": true, "time_zone": "UTC", "unattended": true,
+                "functions": { "allow": ["*"], "deny": ["harness::message"] },
             })
         );
     }
@@ -1273,7 +1350,7 @@ mod tests {
                 "session_id": "cron-s1-claude-code",
                 "message": "Look at the failed runs",
                 "harness": "claude-code",
-                "options": { "drop_if_refused": true, "carry_on": true, "time_zone": "UTC" },
+                "options": { "drop_if_refused": true, "carry_on": true, "time_zone": "UTC", "unattended": true },
                 "session": {
                     "title": "Morning check",
                     "kind": "automation",
@@ -1681,10 +1758,12 @@ mod tests {
         let harness = Harness::with(&[json!({ "status": "completed" })]);
         let planned = Utc::now() - TimeDelta::hours(2);
         let schedule = schedule(Some("chat-7"), None);
+        let chat = chat_of(&schedule, Some("r1"));
         let waited = Firing {
             definition: &schedule,
             authority: None,
             run_id: "r1",
+            chat: chat.as_deref(),
             scheduled_at: planned.timestamp_millis(),
             waited: true,
             on_carried: &|_| (),
@@ -1757,10 +1836,12 @@ mod tests {
         ]);
         let told = std::sync::Mutex::new(Vec::new());
         let schedule = schedule(None, None);
+        let chat = chat_of(&schedule, Some("r1"));
         let firing = Firing {
             definition: &schedule,
             authority: None,
             run_id: "r1",
+            chat: chat.as_deref(),
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
             on_carried: &|carried| told.lock().unwrap().push(carried),
@@ -1815,10 +1896,12 @@ mod tests {
         };
         let told = std::sync::Mutex::new(Vec::new());
         let schedule = schedule(Some("chat-7"), None);
+        let chat = chat_of(&schedule, Some("r1"));
         let firing = Firing {
             definition: &schedule,
             authority: None,
             run_id: "r1",
+            chat: chat.as_deref(),
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
             on_carried: &|carried| told.lock().unwrap().push(carried),
@@ -1865,7 +1948,8 @@ mod tests {
         assert_eq!(
             sent["options"],
             json!({
-                "drop_if_refused": true, "carry_on": true, "time_zone": "UTC", "require_existing_session": true,
+                "drop_if_refused": true, "carry_on": true, "time_zone": "UTC", "unattended": true,
+                "require_existing_session": true,
             })
         );
         assert_eq!(
@@ -2094,6 +2178,27 @@ mod tests {
         let why = "no answer after 30 s; the prompt may be waiting in its chat, or have started";
         assert_eq!(outcome, Outcome::Failed(why.to_string()));
         assert!(harness.taken_back().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_ends_when_its_chat_is_deleted() {
+        let running = json!({ "status": "running" });
+        let goes_on = "the agent was still working after 1 h; its chat goes on";
+        for (chat, why, after) in [
+            (Ok(Value::Null), "its chat was deleted", 10),
+            // Without a turn, or with nobody to ask, it may still begin.
+            (Ok(json!({ "meta": {} })), goes_on, 3600),
+            (Err(Error::Timeout), goes_on, 3600),
+        ] {
+            let started = Instant::now();
+            let harness = Harness {
+                chat,
+                ..Harness::with(&[running.clone(), Value::Null])
+            };
+            let outcome = run(&harness, &schedule(Some("chat-7"), None)).await;
+            assert_eq!(outcome, Outcome::Failed(why.to_string()));
+            assert_eq!(started.elapsed().as_secs(), after);
+        }
     }
 
     /// The time a run may take is of all of it, the asking included.

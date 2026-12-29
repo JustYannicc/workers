@@ -285,7 +285,11 @@ function MessageBody({
           <ForkMarks messageId={message.id} />
         </>
       ) : (
-        <UserMessage message={message} sessionId={chatId} />
+        // Always there, so a mark that comes later mounts nothing again.
+        <div className="flex flex-col gap-1">
+          <SteerMark messageId={message.id} />
+          <UserMessage message={message} sessionId={chatId} />
+        </div>
       )
     case 'assistant':
       return (
@@ -880,7 +884,6 @@ function UserMessage({
         </div>
       ) : null}
       {message.upload ? <UploadStatus upload={message.upload} /> : null}
-      <SteerMark messageId={message.id} />
       {blocks.length > 0 ? (
         <div
           data-message-blocks=""

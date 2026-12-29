@@ -27,6 +27,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use iii_sdk::IIIClient;
 
+use crate::allowed_workers::AllowedWorkers;
 use crate::ui_assets::UiRegistry;
 use crate::{assets, probe, proxy, ui_files};
 
@@ -85,6 +86,8 @@ pub struct AppState {
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
     /// Whose chats a browser may show from its own copy ([`crate::copy_id`]).
     pub copy_id: Option<Arc<str>>,
+    /// Whose files `/ui-files` serves; every worker's when absent.
+    pub allowed_workers: Option<AllowedWorkers>,
 }
 
 impl AppState {
@@ -101,12 +104,18 @@ impl AppState {
             iii,
             cloud: None,
             copy_id: None,
+            allowed_workers: None,
         }
     }
 
     /// The same state with the id browsers keep their copies under.
     pub fn with_copy_id(mut self, copy_id: Option<String>) -> Self {
         self.copy_id = copy_id.map(Arc::from);
+        self
+    }
+
+    pub fn with_allowed_workers(mut self, allowed: Option<AllowedWorkers>) -> Self {
+        self.allowed_workers = allowed;
         self
     }
 

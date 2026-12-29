@@ -1,13 +1,14 @@
-# The 840 pull requests in this branch
+# The 862 pull requests in this branch
 
-As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6bf557`. "At" is the commit of the pull request that is in here.
+As of 29 December 2026, on iii's `main` at `7ca826c764237ae10ec38e08cf9fc4d1f998ea9e`. "At" is the commit of the pull request that is in here.
 
-## ade (369)
+## ade (382)
 
 | Pull request | What | At |
 |---|---|---|
 | [#2596](https://github.com/iii-hq/workers/pull/2596) | refactor(ade): the chat talks to its composer through one typed host | `22abdd41c6` |
 | [#2607](https://github.com/iii-hq/workers/pull/2607) | feat(ade): a reply shows the reply, and the rest when you need it | `db3d8c154c` |
+| [#2617](https://github.com/iii-hq/workers/pull/2617) | fix(ade): a page's text is sent only in the chat the page names | `94297dd41a` |
 | [#2622](https://github.com/iii-hq/workers/pull/2622) | fix(ade): Stop brings a queued message back after a break in the connection | `15a133f677` |
 | [#2631](https://github.com/iii-hq/workers/pull/2631) | perf(ade): a reply being written reads only its open end again | `d851077d3b` |
 | [#2635](https://github.com/iii-hq/workers/pull/2635) | feat(ade): T3 Code's model picker, on iii's models | `e4292af128` |
@@ -20,38 +21,40 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2653](https://github.com/iii-hq/workers/pull/2653) | perf(ade): send compressed what gets smaller | `5eeba0eaed` |
 | [#2658](https://github.com/iii-hq/workers/pull/2658) | fix(ade): a file named with its line opens from inline code | `ce4c3fcd15` |
 | [#2661](https://github.com/iii-hq/workers/pull/2661) | fix(ade): an Enter waits for the list of models instead of failing without one | `547a15e7c4` |
-| [#2662](https://github.com/iii-hq/workers/pull/2662) | fix(ade): search finds a chat however old it is | `315e60b804` |
+| [#2662](https://github.com/iii-hq/workers/pull/2662) | fix(ade): search finds a chat however old it is | `70c23dbdd1` |
 | [#2666](https://github.com/iii-hq/workers/pull/2666) | perf(ade): a streamed reply redraws only its own row | `a3c1a541d4` |
 | [#2667](https://github.com/iii-hq/workers/pull/2667) | feat(ade): the CI count of a pull request, live | `a911d57946` |
 | [#2668](https://github.com/iii-hq/workers/pull/2668) | feat(ade): a row says what happened in the worker's words, and links to it | `838472e9e7` |
 | [#2671](https://github.com/iii-hq/workers/pull/2671) | feat(harness, ade): context-items counts a pull request's checks | `01a9c27b23` |
-| [#2674](https://github.com/iii-hq/workers/pull/2674) | feat(ade): the text engine for a TipTap composer, reading today's drafts | `1b371f8353` |
+| [#2674](https://github.com/iii-hq/workers/pull/2674) | feat(ade): the text engine for a TipTap composer, reading today's drafts | `ac3c19b315` |
 | [#2675](https://github.com/iii-hq/workers/pull/2675) | perf(ade): a screen's code loads when it is opened | `c245e8f008` |
 | [#2676](https://github.com/iii-hq/workers/pull/2676) | feat(ade): a mentioned chat shows its title as it is now, and one component names a chat | `9783cba134` |
 | [#2678](https://github.com/iii-hq/workers/pull/2678) | feat(ade): a clicked file offers to add or start the IDE | `08584ac446` |
 | [#2679](https://github.com/iii-hq/workers/pull/2679) | feat(ade, ide): a folder in a reply opens in the IDE | `673ef84efd` |
-| [#2681](https://github.com/iii-hq/workers/pull/2681) | fix(ade): the chat list goes on past the newest 200 sessions | `6288c83026` |
-| [#2682](https://github.com/iii-hq/workers/pull/2682) | fix(ade): a pinned chat stays in the list, however old it is | `9aa4d00083` |
+| [#2681](https://github.com/iii-hq/workers/pull/2681) | fix(ade): the chat list goes on past the newest 200 sessions | `1191cb6922` |
+| [#2682](https://github.com/iii-hq/workers/pull/2682) | fix(ade): a pinned chat stays in the list, however old it is | `cd8051a014` |
 | [#2685](https://github.com/iii-hq/workers/pull/2685) | perf(ade): the console reads the engine's function list once | `f3032120d6` |
 | [#2692](https://github.com/iii-hq/workers/pull/2692) | feat(ade, approval-gate): a permission mode this console may not change says so | `25d3145b98` |
 | [#2693](https://github.com/iii-hq/workers/pull/2693) | feat(ade): a panel opened from a chat belongs to that chat | `d961c7f03f` |
 | [#2696](https://github.com/iii-hq/workers/pull/2696) | feat(ade): what an agent opens is shown beside its own chat | `731ec80ed5` |
 | [#2703](https://github.com/iii-hq/workers/pull/2703) | feat(console-ui): build a worker page with the React Compiler, Functions and Observers first | `4dc57394f2` |
-| [#2705](https://github.com/iii-hq/workers/pull/2705) | feat(ade): a TipTap editor for the chat's draft | `c00b1d66af` |
-| [#2706](https://github.com/iii-hq/workers/pull/2706) | feat(ade): a rich text composer behind a switch | `86187336f4` |
+| [#2705](https://github.com/iii-hq/workers/pull/2705) | feat(ade): a TipTap editor for the chat's draft | `df7ecf0c53` |
+| [#2706](https://github.com/iii-hq/workers/pull/2706) | feat(ade): a rich text composer behind a switch | `c936e5d56f` |
 | [#2716](https://github.com/iii-hq/workers/pull/2716) | feat(ade): link a pull request or an issue to a chat, and take it off again | `6ec39f7059` |
 | [#2726](https://github.com/iii-hq/workers/pull/2726) | feat(ade): open a chat's folder in your editor, from anywhere in the chat | `db52704b8f` |
 | [#2727](https://github.com/iii-hq/workers/pull/2727) | feat(ade): your editor opens files on another machine over SSH | `be08c2cbb7` |
 | [#2735](https://github.com/iii-hq/workers/pull/2735) | feat(ade): a chat says who started it when no person did | `35815f96df` |
-| [#2740](https://github.com/iii-hq/workers/pull/2740) | feat(ade): a chat you wrote but never sent stays in the list | `4149c0b4f7` |
-| [#2741](https://github.com/iii-hq/workers/pull/2741) | feat(ade): a chat with something unsent in its composer says so in the list | `154a383fe8` |
+| [#2737](https://github.com/iii-hq/workers/pull/2737) | fix(harness, ade): a file in an old reply opens from the folder it was written in | `d9d9ba45bf` |
+| [#2739](https://github.com/iii-hq/workers/pull/2739) | feat(ade): pinning and archiving in the chat list can be undone | `bcc897d964` |
+| [#2740](https://github.com/iii-hq/workers/pull/2740) | feat(ade): a chat you wrote but never sent stays in the list | `cde867da16` |
+| [#2741](https://github.com/iii-hq/workers/pull/2741) | feat(ade): a chat with something unsent in its composer says so in the list | `4bbed14458` |
 | [#2742](https://github.com/iii-hq/workers/pull/2742) | feat(ade): a chat's row says in words what the chat does | `cf07e46081` |
 | [#2750](https://github.com/iii-hq/workers/pull/2750) | perf(ade): a reply being written leaves the chat list and the composer alone | `2e445f386d` |
 | [#2752](https://github.com/iii-hq/workers/pull/2752) | feat(ade): lint text that would stand still in a compiled component | `e9dec90cf6` |
 | [#2779](https://github.com/iii-hq/workers/pull/2779) | feat(console-ui): worker pages keep up with bursts of events, and the page check knows more | `0424019444` |
 | [#2781](https://github.com/iii-hq/workers/pull/2781) | feat(ade): contrast, chat width and panel animation, chosen per device | `16c013ffe9` |
-| [#2786](https://github.com/iii-hq/workers/pull/2786) | fix(ade): what you write while a new chat starts is saved | `4d600dedf5` |
-| [#2788](https://github.com/iii-hq/workers/pull/2788) | fix(ade): a file that changed in nearly every line no longer freezes the console | `729c99869a` |
+| [#2786](https://github.com/iii-hq/workers/pull/2786) | fix(ade): what you write while a new chat starts is saved | `15024913d1` |
+| [#2788](https://github.com/iii-hq/workers/pull/2788) | fix(ade): a file that changed in nearly every line no longer freezes the console | `b9d2692f21` |
 | [#2789](https://github.com/iii-hq/workers/pull/2789) | feat(ade): themes, one for light and one for dark | `bfa48f9f8b` |
 | [#2791](https://github.com/iii-hq/workers/pull/2791) | feat(ade): your own themes, from a file or made in the settings | `51d380cf1b` |
 | [#2795](https://github.com/iii-hq/workers/pull/2795) | feat(ade): load a worker's settings form when its settings open | `e7a3db0151` |
@@ -60,48 +63,48 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2808](https://github.com/iii-hq/workers/pull/2808) | feat(ade): a link to a pull request or an issue has its symbol in the chat | `5afb2e0cb8` |
 | [#2809](https://github.com/iii-hq/workers/pull/2809) | feat(ade): a dangerous yes says what it does | `700c3142d4` |
 | [#2812](https://github.com/iii-hq/workers/pull/2812) | feat(ade): `InertMarkdown` for text from a file nobody vouches for | `6ab9298325` |
-| [#2814](https://github.com/iii-hq/workers/pull/2814) | fix(ade): Keep on a question's side chat writes only its own mark | `ceab00b499` |
+| [#2814](https://github.com/iii-hq/workers/pull/2814) | fix(ade): Keep on a question's side chat writes only its own mark | `e229ed8d18` |
 | [#2819](https://github.com/iii-hq/workers/pull/2819) | feat(ade): finished agents fold away, and rows hold still under the pointer | `2788bc9eff` |
-| [#2822](https://github.com/iii-hq/workers/pull/2822) | fix(ade): a reload opens the chat again that was open | `4aec9f54a8` |
+| [#2820](https://github.com/iii-hq/workers/pull/2820) | feat(ade): one set of diff settings, for every diff | `632088a6b7` |
+| [#2822](https://github.com/iii-hq/workers/pull/2822) | fix(ade): a reload opens the chat again that was open | `ceb29d8e82` |
 | [#2823](https://github.com/iii-hq/workers/pull/2823) | fix(ade): the composer says what really holds for permissions | `46d30968a8` |
 | [#2824](https://github.com/iii-hq/workers/pull/2824) | feat(ade): the permissions are in sight on a phone too | `3bfe8fc143` |
-| [#2826](https://github.com/iii-hq/workers/pull/2826) | fix(ade): a call that fails says why, in one place | `00851ca804` |
+| [#2826](https://github.com/iii-hq/workers/pull/2826) | fix(ade): a call that fails says why, in one place | `4344eab645` |
 | [#2827](https://github.com/iii-hq/workers/pull/2827) | fix(ade): a key stored again stays with the workers that could read it | `e2dc5bd2de` |
 | [#2829](https://github.com/iii-hq/workers/pull/2829) | fix(ade): open no pane before the stored layout has arrived | `72119df8da` |
 | [#2830](https://github.com/iii-hq/workers/pull/2830) | test(ade): the shared controls by keyboard, in a real browser | `6322e7fc92` |
 | [#2834](https://github.com/iii-hq/workers/pull/2834) | feat(ade): look at a related chat without opening it, or open it beside this one | `17a6b32e3a` |
-| [#2835](https://github.com/iii-hq/workers/pull/2835) | feat(ade, harness): a question from the agent takes the composer's place | `bf0f725dc7` |
+| [#2835](https://github.com/iii-hq/workers/pull/2835) | feat(ade, harness): a question from the agent takes the composer's place | `82e022f1a6` |
 | [#2836](https://github.com/iii-hq/workers/pull/2836) | fix(ade): an Enter in the chat is never lost | `ea78426483` |
 | [#2839](https://github.com/iii-hq/workers/pull/2839) | feat(ade): broadcast mode hides personal details on a shared screen | `236762b9ef` |
 | [#2840](https://github.com/iii-hq/workers/pull/2840) | feat(ade, harness): the send button goes on where a chat stopped | `a81761365f` |
-| [#2841](https://github.com/iii-hq/workers/pull/2841) | fix(ade): the browser no longer translates the console, which broke it | `37b3ea1e7b` |
 | [#2842](https://github.com/iii-hq/workers/pull/2842) | fix(ade): a retried lazy module gets an address of its own | `b58b7988ae` |
 | [#2845](https://github.com/iii-hq/workers/pull/2845) | feat(ade): a lock on the send button | `dbf24aec76` |
 | [#2846](https://github.com/iii-hq/workers/pull/2846) | feat(ade): the changes open beside a chat when its turn finishes, if asked to | `81c33a611e` |
 | [#2847](https://github.com/iii-hq/workers/pull/2847) | feat(ade): type or paste from anywhere, and it lands in the chat | `d7b9a20b66` |
 | [#2848](https://github.com/iii-hq/workers/pull/2848) | feat(ade): ↑ in an empty composer brings back what you sent | `a0438d4867` |
-| [#2852](https://github.com/iii-hq/workers/pull/2852) | feat(ade): chat rows show the project, the harness and more | `eb560a9ce9` |
+| [#2852](https://github.com/iii-hq/workers/pull/2852) | feat(ade): chat rows show the project, the harness and more | `607786e7f9` |
 | [#2854](https://github.com/iii-hq/workers/pull/2854) | fix(ade): a tab nobody has clicked in no longer silences the others | `66db56f8d0` |
 | [#2856](https://github.com/iii-hq/workers/pull/2856) | feat(ade): a chat has an address of its own | `3c496a1f12` |
-| [#2858](https://github.com/iii-hq/workers/pull/2858) | feat(ade): a new chat asks which project it is for | `acdd6990b7` |
-| [#2860](https://github.com/iii-hq/workers/pull/2860) | feat(ade): put a prompt aside with ⌘S, and get it back in any chat | `68790800de` |
-| [#2861](https://github.com/iii-hq/workers/pull/2861) | feat(ade): the chat rows can be arranged in Settings | `73a92b0225` |
-| [#2862](https://github.com/iii-hq/workers/pull/2862) | feat(ade): a chat's row shows the pull requests and issues it is linked to | `de0cf0e44a` |
+| [#2858](https://github.com/iii-hq/workers/pull/2858) | feat(ade): a new chat asks which project it is for | `20d57f97e5` |
+| [#2860](https://github.com/iii-hq/workers/pull/2860) | feat(ade): put a prompt aside with ⌘S, and get it back in any chat | `c83f8457a1` |
+| [#2861](https://github.com/iii-hq/workers/pull/2861) | feat(ade): the chat rows can be arranged in Settings | `7b7b9da4cd` |
+| [#2862](https://github.com/iii-hq/workers/pull/2862) | feat(ade): a chat's row shows the pull requests and issues it is linked to | `2170ff77b9` |
 | [#2864](https://github.com/iii-hq/workers/pull/2864) | feat(ade): Archive in the chat list archives the chat, on every device | `4fc3975adf` |
 | [#2866](https://github.com/iii-hq/workers/pull/2866) | feat(ade): stop a sub-agent from the list | `9caf71727d` |
 | [#2868](https://github.com/iii-hq/workers/pull/2868) | feat(voice): dictation goes in where the caret is | `f56c21685e` |
 | [#2869](https://github.com/iii-hq/workers/pull/2869) | feat(console-ui): worker pages cover emails like the console does | `2248d03507` |
-| [#2870](https://github.com/iii-hq/workers/pull/2870) | feat(ade): coming back after a break keeps the page | `c0bafbc532` |
-| [#2872](https://github.com/iii-hq/workers/pull/2872) | feat(ade): the rich composer keeps the caret's place for dictation | `4168d05f93` |
+| [#2870](https://github.com/iii-hq/workers/pull/2870) | feat(ade): coming back after a break keeps the page | `b868d796bb` |
+| [#2872](https://github.com/iii-hq/workers/pull/2872) | feat(ade): the rich composer keeps the caret's place for dictation | `a4c284c3c2` |
 | [#2873](https://github.com/iii-hq/workers/pull/2873) | feat(whatsapp): phone numbers are covered until you point at them | `a4115bcd07` |
 | [#2878](https://github.com/iii-hq/workers/pull/2878) | test(ade): measure switching between workspaces, and limit what it may cost | `2fc087e8a0` |
 | [#2880](https://github.com/iii-hq/workers/pull/2880) | feat(ade): the slash menu lists everything, and workers bring commands | `3a9f8f855a` |
 | [#2882](https://github.com/iii-hq/workers/pull/2882) | fix(ade): one copy of what the chat list keeps in the browser | `d817c16b6e` |
 | [#2883](https://github.com/iii-hq/workers/pull/2883) | feat(ade): /usage-limits shows how much of the plan is used | `2f4f379932` |
-| [#2884](https://github.com/iii-hq/workers/pull/2884) | fix(ade): a model that has only an id shows its version with a dot | `097d7677ec` |
+| [#2884](https://github.com/iii-hq/workers/pull/2884) | fix(ade): a model that has only an id shows its version with a dot | `dc5576e291` |
 | [#2885](https://github.com/iii-hq/workers/pull/2885) | fix(ade): effects that work a second time after their cleanup | `1a48ec4714` |
 | [#2886](https://github.com/iii-hq/workers/pull/2886) | feat(ade): keep the workspaces used last as they were left | `0b50f3f272` |
-| [#2887](https://github.com/iii-hq/workers/pull/2887) | fix(ade): Backspace deletes the whole selection, pills and all | `3cd84f4f94` |
+| [#2887](https://github.com/iii-hq/workers/pull/2887) | fix(ade): Backspace deletes the whole selection, pills and all | `4d9f0505cc` |
 | [#2888](https://github.com/iii-hq/workers/pull/2888) | feat(ade): a worker's page can say that it is resumable | `7173d1ae29` |
 | [#2889](https://github.com/iii-hq/workers/pull/2889) | fix(ade): code gets its colours on a busy page too | `33548c343f` |
 | [#2893](https://github.com/iii-hq/workers/pull/2893) | fix(ade): "Merge when ready" asks before it merges | `209abb15f9` |
@@ -114,13 +117,13 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2906](https://github.com/iii-hq/workers/pull/2906) | feat(ade): check counts follow GitHub's event where the chat watches | `db4091272f` |
 | [#2907](https://github.com/iii-hq/workers/pull/2907) | feat(ade): one "Chat options" menu in the rich text composer | `a869311a0b` |
 | [#2908](https://github.com/iii-hq/workers/pull/2908) | feat(ade): one system for messages in the corner | `96defbb836` |
-| [#2910](https://github.com/iii-hq/workers/pull/2910) | perf(ade): the clean-up of answered side chats lists only those | `f2db3c8088` |
-| [#2911](https://github.com/iii-hq/workers/pull/2911) | feat(ade): chats can be snoozed, and those at work can have a section | `931c71e5ea` |
-| [#2912](https://github.com/iii-hq/workers/pull/2912) | perf(ade): after a break the console asks only which chats changed (stands on #2682 and #2870) | `09b18bc9b9` |
+| [#2910](https://github.com/iii-hq/workers/pull/2910) | perf(ade): the clean-up of answered side chats lists only those | `db2ca18268` |
+| [#2911](https://github.com/iii-hq/workers/pull/2911) | feat(ade): chats can be snoozed, and those at work can have a section | `775a3de331` |
+| [#2912](https://github.com/iii-hq/workers/pull/2912) | perf(ade): after a break the console asks only which chats changed (stands on #2682 and #2870) | `50aa6ea239` |
 | [#2914](https://github.com/iii-hq/workers/pull/2914) | feat(ade): groups of chats, made by the person | `d68f4982d3` |
-| [#2918](https://github.com/iii-hq/workers/pull/2918) | fix(ade): no permission mode shows before the gate has said which one holds | `6c58d50d23` |
+| [#2918](https://github.com/iii-hq/workers/pull/2918) | fix(ade): no permission mode shows before the gate has said which one holds | `e36ebb6f4d` |
 | [#2919](https://github.com/iii-hq/workers/pull/2919) | feat(ade): menus the page can shine through, solid by default | `40bcc5111d` |
-| [#2927](https://github.com/iii-hq/workers/pull/2927) | fix(ade, harness): a disabled switch, checkbox or radio button looks disabled | `cd86863c13` |
+| [#2927](https://github.com/iii-hq/workers/pull/2927) | fix(ade, harness): a disabled switch, checkbox or radio button looks disabled | `5289d351b5` |
 | [#2928](https://github.com/iii-hq/workers/pull/2928) | feat(ade): a default model for new chats | `f41d680aa3` |
 | [#2931](https://github.com/iii-hq/workers/pull/2931) | feat(ade): print a chat, not a picture of the console | `c0fa38d8ef` |
 | [#2932](https://github.com/iii-hq/workers/pull/2932) | feat(ade): a chat an agent started names the chat it came from | `92c1c3afbe` |
@@ -134,28 +137,28 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2963](https://github.com/iii-hq/workers/pull/2963) | feat(ade): a map of your engines in Settings | `e81c20342e` |
 | [#2971](https://github.com/iii-hq/workers/pull/2971) | feat(ade): the approval card shows how the function's worker describes it | `05b26b941d` |
 | [#2974](https://github.com/iii-hq/workers/pull/2974) | feat(ade): add an engine without leaving the one you are on | `b9e221618f` |
-| [#2976](https://github.com/iii-hq/workers/pull/2976) | feat(ade): T3 Code's "Add project" screen | `731356e23f` |
+| [#2976](https://github.com/iii-hq/workers/pull/2976) | feat(ade): T3 Code's "Add project" screen | `e632bbcda0` |
 | [#2984](https://github.com/iii-hq/workers/pull/2984) | feat(ade): a chat at its usage limit says when it carries on | `4d75496a87` |
 | [#2985](https://github.com/iii-hq/workers/pull/2985) | feat(ade): merge a fork back into the chat it came from | `6d5d9ba8ee` |
 | [#2987](https://github.com/iii-hq/workers/pull/2987) | feat(ade): start a new chat on another engine | `f2545358b2` |
-| [#2998](https://github.com/iii-hq/workers/pull/2998) | fix(ade): a chat in a git worktree lists only its own changes | `a559831d80` |
+| [#2998](https://github.com/iii-hq/workers/pull/2998) | fix(ade): a chat in a git worktree lists only its own changes | `79dfd2e48b` |
 | [#3003](https://github.com/iii-hq/workers/pull/3003) | feat(ade): choose which single rows the Context panel shows | `3381a69a05` |
 | [#3006](https://github.com/iii-hq/workers/pull/3006) | feat(ade): a long output is fetched when its row is opened | `3b9375a220` |
 | [#3009](https://github.com/iii-hq/workers/pull/3009) | feat(ade): a long result arrives in an open chat as its brief | `06590d2fe1` |
 | [#3010](https://github.com/iii-hq/workers/pull/3010) | feat(ade): the console can speak another language, the General page first | `1cd93a6f33` |
 | [#3013](https://github.com/iii-hq/workers/pull/3013) | feat(ade, harness): how long a sub-agent took | `47774d3780` |
-| [#3015](https://github.com/iii-hq/workers/pull/3015) | feat(ade): a new chat can get a git worktree of its own | `cae51cec28` |
-| [#3022](https://github.com/iii-hq/workers/pull/3022) | fix(ade): a message waits for the chat's permission mode | `550fd66851` |
-| [#3025](https://github.com/iii-hq/workers/pull/3025) | feat(ade): Cmd+Enter starts a new chat in the background | `0bc96362f9` |
+| [#3015](https://github.com/iii-hq/workers/pull/3015) | feat(ade): a new chat can get a git worktree of its own | `c66a9233d7` |
+| [#3022](https://github.com/iii-hq/workers/pull/3022) | fix(ade): a message waits for the chat's permission mode | `58630dbbe6` |
+| [#3025](https://github.com/iii-hq/workers/pull/3025) | feat(ade): Cmd+Enter starts a new chat in the background | `cf560ecd4c` |
 | [#3027](https://github.com/iii-hq/workers/pull/3027) | feat(ade): install agents of the ACP registry from Settings | `51af45e65f` |
 | [#3029](https://github.com/iii-hq/workers/pull/3029) | feat(ade): one question to several models | `920051c8bc` |
 | [#3032](https://github.com/iii-hq/workers/pull/3032) | feat(ade): a chat at its usage limit says when it carries on, with what you can do | `30adb836c5` |
 | [#3035](https://github.com/iii-hq/workers/pull/3035) | feat(ade): a pull request's row has a button for what comes next | `9d274f7fdd` |
-| [#3036](https://github.com/iii-hq/workers/pull/3036) | feat(ade): the empty composer suggests what you might write next | `fa95935c6d` |
+| [#3036](https://github.com/iii-hq/workers/pull/3036) | feat(ade): the empty composer suggests what you might write next | `5805d5c8e6` |
 | [#3040](https://github.com/iii-hq/workers/pull/3040) | feat(ade): find in the whole chat | `e680de531e` |
-| [#3043](https://github.com/iii-hq/workers/pull/3043) | feat(ade): a page for pull requests and one for issues, over every connected service | `71c928a9aa` |
+| [#3043](https://github.com/iii-hq/workers/pull/3043) | feat(ade): a page for pull requests and one for issues, over every connected service | `83d3e22562` |
 | [#3044](https://github.com/iii-hq/workers/pull/3044) | feat(ade): a chat's side panel lists its running servers, opens and stops them | `717ffc3617` |
-| [#3048](https://github.com/iii-hq/workers/pull/3048) | feat(ade): write "babysit this PR", and the skill comes along | `eb4ea365de` |
+| [#3048](https://github.com/iii-hq/workers/pull/3048) | feat(ade): write "babysit this PR", and the skill comes along | `b837a03351` |
 | [#3050](https://github.com/iii-hq/workers/pull/3050) | feat(ade): an eye on the pull request a chat watches | `49dbad56d6` |
 | [#3052](https://github.com/iii-hq/workers/pull/3052) | feat(ade): filters, typed filters and saved views on the pull requests and issues pages | `93737c1e5f` |
 | [#3053](https://github.com/iii-hq/workers/pull/3053) | feat(ade): a pull request or an issue opens beside the list | `3e505400ff` |
@@ -166,7 +169,7 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3067](https://github.com/iii-hq/workers/pull/3067) | feat(ade): the goal of a chat above its composer | `e710ad5300` |
 | [#3068](https://github.com/iii-hq/workers/pull/3068) | feat(ade): the issues page reads Jira | `4fd88d65a7` |
 | [#3070](https://github.com/iii-hq/workers/pull/3070) | test(ade): one question to two models, with real worktrees and a real approval gate | `4b6e3fe01b` |
-| [#3074](https://github.com/iii-hq/workers/pull/3074) | feat(ade): fix a pull request in a new chat with a worktree of its own | `42d03098d8` |
+| [#3074](https://github.com/iii-hq/workers/pull/3074) | feat(ade): fix a pull request in a new chat with a worktree of its own | `71b48288eb` |
 | [#3084](https://github.com/iii-hq/workers/pull/3084) | feat(ade): keys for the previous and the next turn of a chat | `60d2e4a6bd` |
 | [#3086](https://github.com/iii-hq/workers/pull/3086) | feat(console-ui): a new worker page starts with every rule of the page check | `14a6615675` |
 | [#3088](https://github.com/iii-hq/workers/pull/3088) | feat(ade): a worker can put a button under a reply | `beeb1f6195` |
@@ -180,31 +183,33 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3100](https://github.com/iii-hq/workers/pull/3100) | feat(ade): a chat that waits for something only you can do says so at its end | `8b9202bc88` |
 | [#3102](https://github.com/iii-hq/workers/pull/3102) | refactor(ade): two pickers nothing draws any more are gone | `99d459d422` |
 | [#3105](https://github.com/iii-hq/workers/pull/3105) | feat(ade): a new workspace opens with the chat alone | `727c2952ce` |
-| [#3106](https://github.com/iii-hq/workers/pull/3106) | feat(ade): what the agent did reads as quiet lines | `55d4671c5d` |
-| [#3107](https://github.com/iii-hq/workers/pull/3107) | feat(tailscale): addresses and sign-in emails are covered on its page | `da911e2867` |
-| [#3108](https://github.com/iii-hq/workers/pull/3108) | feat(ade): "Needs you" in the chat list for what only you can do | `367105d1ab` |
+| [#3107](https://github.com/iii-hq/workers/pull/3107) | feat(tailscale): addresses and sign-in emails are covered on its page | `ba70d6f981` |
+| [#3108](https://github.com/iii-hq/workers/pull/3108) | feat(ade): "Needs you" in the chat list for what only you can do | `ef67f679fe` |
 | [#3112](https://github.com/iii-hq/workers/pull/3112) | refactor(ade): the context meter uses the shared popover as it is | `b468622c41` |
-| [#3114](https://github.com/iii-hq/workers/pull/3114) | fix(ade): the files under a reply are the ones that changed | `22d1019314` |
-| [#3116](https://github.com/iii-hq/workers/pull/3116) | fix(ade): a footnote and a link to a heading lead to their place | `ae44a276bd` |
+| [#3114](https://github.com/iii-hq/workers/pull/3114) | fix(ade): the files under a reply are the ones that changed | `5c12a463be` |
+| [#3115](https://github.com/iii-hq/workers/pull/3115) | feat(ade,harness,providers): compact a long chat when you return to it | `426457dc49` |
+| [#3116](https://github.com/iii-hq/workers/pull/3116) | fix(ade): a footnote and a link to a heading lead to their place | `7d322344cf` |
+| [#3117](https://github.com/iii-hq/workers/pull/3117) | feat(ade): the card of a skill opens its instructions | `aa67ec58e8` |
 | [#3118](https://github.com/iii-hq/workers/pull/3118) | feat(ade): the rich text composer's / menu lists everything, best match first | `094bb7a756` |
 | [#3120](https://github.com/iii-hq/workers/pull/3120) | test(ade): the row at the end of a chat, with the real shell on a real engine | `8ce10430f6` |
 | [#3121](https://github.com/iii-hq/workers/pull/3121) | feat(ade): a localhost link in a chat opens in iii's browser | `6a7db8fcab` |
 | [#3125](https://github.com/iii-hq/workers/pull/3125) | feat(ade,ide): one shared terminal on Ghostty's engine, and the IDE on it | `4482e38782` |
-| [#3126](https://github.com/iii-hq/workers/pull/3126) | fix(ade): what somebody opened in a chat is still open when they come back | `f0976ae5ed` |
-| [#3127](https://github.com/iii-hq/workers/pull/3127) | feat(ade): dictated words light up a skill | `47080510d4` |
+| [#3126](https://github.com/iii-hq/workers/pull/3126) | fix(ade): what somebody opened in a chat is still open when they come back | `cf5604766d` |
+| [#3127](https://github.com/iii-hq/workers/pull/3127) | feat(ade): dictated words light up a skill | `664e63f606` |
 | [#3128](https://github.com/iii-hq/workers/pull/3128) | fix(ade): Enter that finishes a word in an input method doesn't run a search result | `bea8a0228e` |
 | [#3130](https://github.com/iii-hq/workers/pull/3130) | feat(ade): a whole chat can be copied or saved | `9b28710e38` |
-| [#3133](https://github.com/iii-hq/workers/pull/3133) | fix(ade): saving a worker's settings keeps what changed elsewhere | `e3ef32a368` |
+| [#3132](https://github.com/iii-hq/workers/pull/3132) | fix(ade): the palette's search finds chats, not their sub-agents | `b7fa3dfad0` |
+| [#3133](https://github.com/iii-hq/workers/pull/3133) | fix(ade): saving a worker's settings keeps what changed elsewhere | `3ff7df5a15` |
 | [#3136](https://github.com/iii-hq/workers/pull/3136) | refactor(ade): the console's warnings are drawn by one part | `ee4a3ff704` |
 | [#3139](https://github.com/iii-hq/workers/pull/3139) | feat(ade): a search hit opens the chat at its message | `bb8a916c92` |
-| [#3140](https://github.com/iii-hq/workers/pull/3140) | fix(ade): saving a provider's settings keeps what changed elsewhere | `5737e58fd2` |
-| [#3141](https://github.com/iii-hq/workers/pull/3141) | fix(ade): a reply without recalled memories has no empty line above it | `94aeaf2e32` |
+| [#3140](https://github.com/iii-hq/workers/pull/3140) | fix(ade): saving a provider's settings keeps what changed elsewhere | `b5a808954f` |
+| [#3141](https://github.com/iii-hq/workers/pull/3141) | fix(ade): a reply without recalled memories has no empty line above it | `6d4c74fced` |
 | [#3144](https://github.com/iii-hq/workers/pull/3144) | feat(ade, harness): a pasted API key stays out of the message | `7ba3b2a1c2` |
 | [#3145](https://github.com/iii-hq/workers/pull/3145) | fix(ade): on a phone, Return starts a new line and the button sends | `478b0769e5` |
 | [#3146](https://github.com/iii-hq/workers/pull/3146) | fix(ade,workers): a phone's keyboard leaves names, commands and addresses as typed | `47fa55231f` |
 | [#3147](https://github.com/iii-hq/workers/pull/3147) | fix(ade): Android's Back closes what is open instead of leaving the page | `1622cf0f5d` |
 | [#3148](https://github.com/iii-hq/workers/pull/3148) | feat(ade): share a reply from the phone's share sheet | `a5231f0581` |
-| [#3150](https://github.com/iii-hq/workers/pull/3150) | fix(ade): one Escape does one thing in a running chat | `d69224842b` |
+| [#3150](https://github.com/iii-hq/workers/pull/3150) | fix(ade): one Escape does one thing in a running chat | `1a8b438865` |
 | [#3154](https://github.com/iii-hq/workers/pull/3154) | fix(ade): on a phone, pulling the conversation down puts the keyboard away | `a209a20bc2` |
 | [#3156](https://github.com/iii-hq/workers/pull/3156) | feat(pages): a risky button says what it does | `db36fd2a45` |
 | [#3158](https://github.com/iii-hq/workers/pull/3158) | feat(ade): the chat header shows its meter and its dot only when they say something | `9989f81bcf` |
@@ -215,13 +220,13 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3173](https://github.com/iii-hq/workers/pull/3173) | feat(ade): a Markdown block can be shown as the finished text | `e6d2f37943` |
 | [#3174](https://github.com/iii-hq/workers/pull/3174) | feat(ade): the chat's header says where the chat belongs | `2bd5a487c5` |
 | [#3176](https://github.com/iii-hq/workers/pull/3176) | feat(ade,ide): a terminal button for every chat | `503f355aea` |
-| [#3179](https://github.com/iii-hq/workers/pull/3179) | feat(ade): every source in "Add project" | `593a62e198` |
+| [#3179](https://github.com/iii-hq/workers/pull/3179) | feat(ade): every source in "Add project" | `7357dc7a17` |
 | [#3181](https://github.com/iii-hq/workers/pull/3181) | feat(ade): the rich text composer's menus show the chosen row in full | `d40eab81d5` |
 | [#3182](https://github.com/iii-hq/workers/pull/3182) | refactor(ade): the warning in "Add engine" is a StatusPanel | `4f05cacae1` |
 | [#3183](https://github.com/iii-hq/workers/pull/3183) | feat(ade): $ lists the skills in the rich text composer, and : puts in a skill's text | `c677652fc8` |
 | [#3184](https://github.com/iii-hq/workers/pull/3184) | feat(ade): # finds the repository's pull requests in the rich text composer | `227e857536` |
 | [#3185](https://github.com/iii-hq/workers/pull/3185) | perf(ade): dragging a divider moves the widths and draws nothing else | `8b8766d704` |
-| [#3186](https://github.com/iii-hq/workers/pull/3186) | feat(ade): each browser tab of the console has its own layout | `56920c611a` |
+| [#3186](https://github.com/iii-hq/workers/pull/3186) | feat(ade): each browser tab of the console has its own layout | `29e7acf0c1` |
 | [#3190](https://github.com/iii-hq/workers/pull/3190) | feat(ade): the pull requests pages have no clock for what their worker watches | `4016e4eec8` |
 | [#3191](https://github.com/iii-hq/workers/pull/3191) | feat(ade): a link to a chat shows the chat | `1db669c1a3` |
 | [#3192](https://github.com/iii-hq/workers/pull/3192) | feat(ade): a worker's page can put an entry into the bar over marked text | `6986bcef03` |
@@ -232,9 +237,9 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3202](https://github.com/iii-hq/workers/pull/3202) | feat(ade): several chats of the list at once | `938cfcbf1f` |
 | [#3203](https://github.com/iii-hq/workers/pull/3203) | feat(ade): archive and pin the open chat by key | `e4cf0b2df0` |
 | [#3204](https://github.com/iii-hq/workers/pull/3204) | fix(ade): pictures reach the model in the order the sentence names them | `22dc6fb257` |
-| [#3208](https://github.com/iii-hq/workers/pull/3208) | fix(ade): a tap in the phone composer's row gets its click in WebKit | `a59cbdb20f` |
+| [#3208](https://github.com/iii-hq/workers/pull/3208) | fix(ade): a tap in the phone composer's row gets its click in WebKit | `3d438de539` |
 | [#3211](https://github.com/iii-hq/workers/pull/3211) | feat(ade): go through the chats by keyboard | `69b588bcd8` |
-| [#3212](https://github.com/iii-hq/workers/pull/3212) | feat(ade): a new chat says what waits for you and where you left off | `b629e6f9f1` |
+| [#3212](https://github.com/iii-hq/workers/pull/3212) | feat(ade): a new chat says what waits for you and where you left off | `6b7e3d5724` |
 | [#3214](https://github.com/iii-hq/workers/pull/3214) | feat(ade): what goes wrong around the model is one quiet row | `a36cb2773b` |
 | [#3217](https://github.com/iii-hq/workers/pull/3217) | feat(ade): the chat list is there at once after a reload | `4333dfad71` |
 | [#3218](https://github.com/iii-hq/workers/pull/3218) | feat(ade): what you attached stays in your sentence | `caa45f3a8f` |
@@ -242,21 +247,21 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3224](https://github.com/iii-hq/workers/pull/3224) | feat(ade): a pull request or an issue opens beside the chat | `9797deabb0` |
 | [#3226](https://github.com/iii-hq/workers/pull/3226) | feat(ade): the chat list starts with one row: Search, view options, New chat | `12dcdc0c1d` |
 | [#3227](https://github.com/iii-hq/workers/pull/3227) | feat(ade): the command palette finds settings | `d080c2552f` |
-| [#3228](https://github.com/iii-hq/workers/pull/3228) | feat(ade): a new chat's project is picked in the command palette | `49f592b896` |
-| [#3229](https://github.com/iii-hq/workers/pull/3229) | feat(ade): the command palette finds projects | `40deee523f` |
-| [#3230](https://github.com/iii-hq/workers/pull/3230) | feat(ade): the ways to add a project are found where projects are | `51c22776e7` |
-| [#3231](https://github.com/iii-hq/workers/pull/3231) | fix(ade): a file an undo brings back into a draft is stored again | `c88a1bba9c` |
-| [#3232](https://github.com/iii-hq/workers/pull/3232) | fix(ade): an open tooltip no longer uses up the Escape | `cfe4c19019` |
+| [#3228](https://github.com/iii-hq/workers/pull/3228) | feat(ade): a new chat's project is picked in the command palette | `04cf5c20c8` |
+| [#3229](https://github.com/iii-hq/workers/pull/3229) | feat(ade): the command palette finds projects | `8d231144e0` |
+| [#3230](https://github.com/iii-hq/workers/pull/3230) | feat(ade): the ways to add a project are found where projects are | `e03f6ebe29` |
+| [#3231](https://github.com/iii-hq/workers/pull/3231) | fix(ade): a file an undo brings back into a draft is stored again | `ca1ede9f80` |
+| [#3232](https://github.com/iii-hq/workers/pull/3232) | fix(ade): an open tooltip no longer uses up the Escape | `8e7bcf2d00` |
 | [#3233](https://github.com/iii-hq/workers/pull/3233) | feat(ade): a folded message opens for the hit in it | `bc75275e8d` |
-| [#3235](https://github.com/iii-hq/workers/pull/3235) | feat(ade): a page can tell which console window it is in | `47e237ab3d` |
-| [#3236](https://github.com/iii-hq/workers/pull/3236) | feat(ade): the @ menu finds names with spaces | `731fbac5f7` |
+| [#3235](https://github.com/iii-hq/workers/pull/3235) | feat(ade): a page can tell which console window it is in | `711f5edd14` |
+| [#3236](https://github.com/iii-hq/workers/pull/3236) | feat(ade): the @ menu finds names with spaces | `6180cb197e` |
 | [#3237](https://github.com/iii-hq/workers/pull/3237) | feat(ade): a chat dragged from the list into a chat is mentioned there | `5d344f0036` |
 | [#3238](https://github.com/iii-hq/workers/pull/3238) | feat(ade): a setting whether the files of a pull request start folded | `7dfcc99113` |
 | [#3239](https://github.com/iii-hq/workers/pull/3239) | feat(ade): #123, @name and a commit are links on the pull requests pages | `f5544af51c` |
 | [#3240](https://github.com/iii-hq/workers/pull/3240) | feat(ade): the order of comments on a pull request is remembered | `59c3600744` |
-| [#3241](https://github.com/iii-hq/workers/pull/3241) | feat(ade): what is attached to a pull request has a tab | `ae56c913ac` |
+| [#3241](https://github.com/iii-hq/workers/pull/3241) | feat(ade): what is attached to a pull request has a tab | `6e94a6a0e5` |
 | [#3249](https://github.com/iii-hq/workers/pull/3249) | feat(ade,cron): an agent's reminders stand beside the chat's schedules | `ee36bd3bba` |
-| [#3250](https://github.com/iii-hq/workers/pull/3250) | fix(ade): a message just sent keeps its bubble | `706209175b` |
+| [#3250](https://github.com/iii-hq/workers/pull/3250) | fix(ade): a message just sent keeps its bubble | `8abeb4227b` |
 | [#3251](https://github.com/iii-hq/workers/pull/3251) | feat(ade): work without an answer yet folds as "so far" | `5867ad6a6a` |
 | [#3252](https://github.com/iii-hq/workers/pull/3252) | feat(ade): an update that a newer answer replaces folds away | `aa07c5105a` |
 | [#3254](https://github.com/iii-hq/workers/pull/3254) | feat(ade, harness): a sub-agent's chat says where to write, and a card says who asks | `4dc5c400e9` |
@@ -266,82 +271,83 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3276](https://github.com/iii-hq/workers/pull/3276) | feat(ade): a table in a reply can be copied | `b2aafa48d8` |
 | [#3279](https://github.com/iii-hq/workers/pull/3279) | feat(ade): a folded heading says what waits inside, and its name has the whole line | `8c668407f0` |
 | [#3282](https://github.com/iii-hq/workers/pull/3282) | feat(ade): the code of a pull request without its tests, and source first | `f5b4e9b965` |
-| [#3283](https://github.com/iii-hq/workers/pull/3283) | feat(ade): a sentence that means a skill gets an offer | `940126a2be` |
+| [#3283](https://github.com/iii-hq/workers/pull/3283) | feat(ade): a sentence that means a skill gets an offer | `caaf6e3bff` |
 | [#3284](https://github.com/iii-hq/workers/pull/3284) | fix(ade): a chat whose folder is gone stays where it is | `16003621b0` |
-| [#3285](https://github.com/iii-hq/workers/pull/3285) | fix(ade): the chat doesn't jump on an iPhone when the finger lifts | `e319bd9505` |
+| [#3285](https://github.com/iii-hq/workers/pull/3285) | fix(ade): the chat doesn't jump on an iPhone when the finger lifts | `23740ac2a0` |
 | [#3294](https://github.com/iii-hq/workers/pull/3294) | feat(ade): your own CSS, for the text of the chat on this device | `77c5f33c2d` |
-| [#3296](https://github.com/iii-hq/workers/pull/3296) | fix(ade): Arabic and Hebrew in a message read from the right | `efa2486471` |
+| [#3296](https://github.com/iii-hq/workers/pull/3296) | fix(ade): Arabic and Hebrew in a message read from the right | `d7ec096c6b` |
 | [#3297](https://github.com/iii-hq/workers/pull/3297) | feat(ade): one side panel width in every chat, for whoever wants it | `ed341c1943` |
-| [#3300](https://github.com/iii-hq/workers/pull/3300) | feat(ade): Cmd+Enter in a chat sends and goes to the next one | `ff5a89d022` |
+| [#3300](https://github.com/iii-hq/workers/pull/3300) | feat(ade): Cmd+Enter in a chat sends and goes to the next one | `a7e36700f6` |
 | [#3302](https://github.com/iii-hq/workers/pull/3302) | refactor(ade): the error card and the web request card use the shared parts, and long headers can be read | `befaadda74` |
 | [#3303](https://github.com/iii-hq/workers/pull/3303) | feat(ade): the effort beside the model as a word or as bars | `48b0b4ac07` |
 | [#3304](https://github.com/iii-hq/workers/pull/3304) | feat(ade): a picture of your own behind the messages | `66b129428c` |
-| [#3305](https://github.com/iii-hq/workers/pull/3305) | feat(ade): formulas in replies, for a device that turns them on | `dc90e978e9` |
-| [#3306](https://github.com/iii-hq/workers/pull/3306) | feat(ade): a card shows how a new chat's worktree is set up | `f2ee3a81a6` |
+| [#3305](https://github.com/iii-hq/workers/pull/3305) | feat(ade): formulas in replies, for a device that turns them on | `c2a1e63ef6` |
+| [#3306](https://github.com/iii-hq/workers/pull/3306) | feat(ade): a card shows how a new chat's worktree is set up | `b6ac4a1d8e` |
 | [#3309](https://github.com/iii-hq/workers/pull/3309) | feat(ade): agent credits are taken out of what a merge writes | `76e4a857ee` |
-| [#3311](https://github.com/iii-hq/workers/pull/3311) | feat(ade): a new chat says which pull requests wait for you | `e46ec5627f` |
-| [#3312](https://github.com/iii-hq/workers/pull/3312) | feat(ade): a new chat suggests what iii can do for you | `5bf8962a2f` |
+| [#3311](https://github.com/iii-hq/workers/pull/3311) | feat(ade): a new chat says which pull requests wait for you | `ac3ddb4303` |
+| [#3312](https://github.com/iii-hq/workers/pull/3312) | feat(ade): a new chat suggests what iii can do for you | `868d709e79` |
 | [#3319](https://github.com/iii-hq/workers/pull/3319) | perf(traces-ui): the traces strip rests while nothing moves | `014b4aa08c` |
 | [#3320](https://github.com/iii-hq/workers/pull/3320) | feat(ade): a marked part of a chat is copied as Markdown | `34b30597c2` |
-| [#3325](https://github.com/iii-hq/workers/pull/3325) | feat(ade): ask an agent to arrange the chat rows, and undo it | `aa057a6228` |
+| [#3325](https://github.com/iii-hq/workers/pull/3325) | feat(ade): ask an agent to arrange the chat rows, and undo it | `b3d6541365` |
 | [#3327](https://github.com/iii-hq/workers/pull/3327) | fix(ade): a table, document or notebook named in a reply opens | `b5c75bdf9e` |
 | [#3329](https://github.com/iii-hq/workers/pull/3329) | feat(ade): the copy button of your own message stands under the bubble | `048ce3250a` |
-| [#3330](https://github.com/iii-hq/workers/pull/3330) | feat(ade): a chat dragged from the list is mentioned in the rich composer too | `696bf49ffb` |
+| [#3330](https://github.com/iii-hq/workers/pull/3330) | feat(ade): a chat dragged from the list is mentioned in the rich composer too | `e26f0365f6` |
 | [#3331](https://github.com/iii-hq/workers/pull/3331) | refactor(ade): the folder browser and the memory chip use the shared parts as they are | `cbad897250` |
 | [#3335](https://github.com/iii-hq/workers/pull/3335) | feat(ade): a notice in the header while the machine runs out | `644734929b` |
 | [#3336](https://github.com/iii-hq/workers/pull/3336) | feat(ade): share into the console from an Android phone | `a9d45618c9` |
 | [#3337](https://github.com/iii-hq/workers/pull/3337) | feat(system): the machine's processor, memory and disk in a chat's side panel | `828057924f` |
 | [#3338](https://github.com/iii-hq/workers/pull/3338) | feat(ade): add a secret to a message on purpose | `c0e99defd2` |
-| [#3340](https://github.com/iii-hq/workers/pull/3340) | fix(ade): on a phone, an address opens its page in front | `8d9458e180` |
+| [#3340](https://github.com/iii-hq/workers/pull/3340) | fix(ade): on a phone, an address opens its page in front | `3d5598ca3d` |
 | [#3344](https://github.com/iii-hq/workers/pull/3344) | feat(ade): a chat whose worktree was cleaned up gets it back | `49f7959864` |
 | [#3348](https://github.com/iii-hq/workers/pull/3348) | feat(ade): drag a chat onto another project, and search where to move it | `a6125482d5` |
 | [#3351](https://github.com/iii-hq/workers/pull/3351) | feat(ade): a double click marks a whole piece of inline code | `b5c086a6c9` |
 | [#3353](https://github.com/iii-hq/workers/pull/3353) | feat(ade): a schedule's name on its message opens it | `d3a1661032` |
-| [#3358](https://github.com/iii-hq/workers/pull/3358) | fix(ade): an Enter right after a reply is no longer dropped | `d2865b581d` |
+| [#3358](https://github.com/iii-hq/workers/pull/3358) | fix(ade): an Enter right after a reply is no longer dropped | `15cf659916` |
 | [#3359](https://github.com/iii-hq/workers/pull/3359) | feat(ade): what is read is the same on every device | `9224a4ae39` |
 | [#3364](https://github.com/iii-hq/workers/pull/3364) | docs(ade): only the engine's environment turns telemetry off | `6506ad3805` |
 | [#3366](https://github.com/iii-hq/workers/pull/3366) | feat(ade): phrases light up in /goal and the agent's own commands | `8053840f95` |
 | [#3367](https://github.com/iii-hq/workers/pull/3367) | feat(ade): the rich text composer's @ menu finds names with spaces | `5618eca418` |
 | [#3368](https://github.com/iii-hq/workers/pull/3368) | feat(ade): a person's own permission lists in Settings | `9e994de3eb` |
 | [#3371](https://github.com/iii-hq/workers/pull/3371) | fix(ade): a file sent while it is still being stored is stored once | `de640ee230` |
-| [#3377](https://github.com/iii-hq/workers/pull/3377) | fix(ade): a finished call keeps its row when a later one has the same id | `2b996132e4` |
+| [#3372](https://github.com/iii-hq/workers/pull/3372) | feat(ade): Traces comes back the way it was left, per chat | `98b8f34040` |
+| [#3377](https://github.com/iii-hq/workers/pull/3377) | fix(ade): a finished call keeps its row when a later one has the same id | `671f7d42d8` |
 | [#3381](https://github.com/iii-hq/workers/pull/3381) | feat(ade): a project switches skills and MCP servers on or off for itself | `b1247ea698` |
 | [#3382](https://github.com/iii-hq/workers/pull/3382) | feat(ade): swipe a chat in the list to archive, snooze or pin it | `9671654a98` |
 | [#3383](https://github.com/iii-hq/workers/pull/3383) | feat(ade): a new chat in this project, or without one, with one key | `8f1d8dd079` |
-| [#3385](https://github.com/iii-hq/workers/pull/3385) | fix(ade): a folder dropped on a chat says that it can't be attached | `c8b757e21f` |
+| [#3385](https://github.com/iii-hq/workers/pull/3385) | fix(ade): a folder dropped on a chat says that it can't be attached | `9c69acc003` |
 | [#3387](https://github.com/iii-hq/workers/pull/3387) | feat(harness, ade): the page names the agents that don't go by the switches | `fb4f1e0b81` |
 | [#3393](https://github.com/iii-hq/workers/pull/3393) | feat(ade): the boxes of a pull request and an issue can have a text written | `a58e37cd25` |
-| [#3394](https://github.com/iii-hq/workers/pull/3394) | fix(ade): the times of a hidden Traces tab don't show through | `52ab50f6f6` |
+| [#3394](https://github.com/iii-hq/workers/pull/3394) | fix(ade): the times of a hidden Traces tab don't show through | `2e434a1f21` |
 | [#3398](https://github.com/iii-hq/workers/pull/3398) | feat(ade): the palette's search finds archived chats | `1518d2e4f3` |
 | [#3399](https://github.com/iii-hq/workers/pull/3399) | refactor(ade): the sidebar of the Workers page uses the page's own search box | `ab47a16815` |
 | [#3401](https://github.com/iii-hq/workers/pull/3401) | fix(ade): many rows at once show no empty frame, and a jump lands on its approval | `77bc919c32` |
-| [#3402](https://github.com/iii-hq/workers/pull/3402) | fix(ade): a question for approval stands at its own call | `1dbc60fd9d` |
-| [#3405](https://github.com/iii-hq/workers/pull/3405) | feat(ade): a skill that is off leaves the / menu, and its full name brings it once | `eee8b6d927` |
-| [#3411](https://github.com/iii-hq/workers/pull/3411) | feat(harness, ade): edit a waiting message beside a draft, and lose neither | `dfd627b8d6` |
+| [#3402](https://github.com/iii-hq/workers/pull/3402) | fix(ade): a question for approval stands at its own call | `853d609c53` |
+| [#3405](https://github.com/iii-hq/workers/pull/3405) | feat(ade): a skill that is off leaves the / menu, and its full name brings it once | `6446fdf358` |
+| [#3411](https://github.com/iii-hq/workers/pull/3411) | feat(harness, ade): edit a waiting message beside a draft, and lose neither | `6c0c1cc683` |
 | [#3412](https://github.com/iii-hq/workers/pull/3412) | fix(ade): long paths in seven more tool cards can be read, and the cards use the shared parts | `3d6d6b570b` |
 | [#3414](https://github.com/iii-hq/workers/pull/3414) | test(ade): the side chat test holds its reads back until it has sent | `d3e70ee865` |
 | [#3415](https://github.com/iii-hq/workers/pull/3415) | feat(ade): an agent's open asks the page whose it is | `ce70fba9c6` |
-| [#3416](https://github.com/iii-hq/workers/pull/3416) | feat(ade): waiting messages stand at the end of the chat, in full | `fb4a090cd0` |
-| [#3417](https://github.com/iii-hq/workers/pull/3417) | fix(ade): the rich composer says that a folder can't be attached, too | `13a44ca22a` |
+| [#3416](https://github.com/iii-hq/workers/pull/3416) | feat(ade): waiting messages stand at the end of the chat, in full | `9c7ba01fbd` |
+| [#3417](https://github.com/iii-hq/workers/pull/3417) | fix(ade): the rich composer says that a folder can't be attached, too | `735b710ec0` |
 | [#3421](https://github.com/iii-hq/workers/pull/3421) | feat(ade): a file link in a chat can open in a window over the chat | `18a66e307a` |
 | [#3430](https://github.com/iii-hq/workers/pull/3430) | feat(ade): name a folder outside the project in a message | `3345ff83e2` |
 | [#3433](https://github.com/iii-hq/workers/pull/3433) | feat(ade): a call the harness asks about can be answered in the chat | `813f0d609c` |
 | [#3435](https://github.com/iii-hq/workers/pull/3435) | feat(ade): the chat you were in is there to read at once after a reload | `4b64734b1f` |
 | [#3444](https://github.com/iii-hq/workers/pull/3444) | feat(ade): a finished chat can be settled, and settled chats fold away | `5d2668af87` |
 | [#3445](https://github.com/iii-hq/workers/pull/3445) | refactor(ade): sixteen small places use the shared parts as they are | `c4e0f389ac` |
-| [#3447](https://github.com/iii-hq/workers/pull/3447) | feat(ade): a file link in a chat has a menu with Download | `18db6a280c` |
+| [#3447](https://github.com/iii-hq/workers/pull/3447) | feat(ade): a file link in a chat has a menu with Download | `e8366d8965` |
 | [#3449](https://github.com/iii-hq/workers/pull/3449) | feat(ade): a link to a pull request of the chat shows its checks | `9715579d18` |
-| [#3450](https://github.com/iii-hq/workers/pull/3450) | feat(ade): a model's word for more effort shows in the message box | `bfa3597c77` |
-| [#3451](https://github.com/iii-hq/workers/pull/3451) | feat(ade): a link to a picture opens it over the chat | `33021fd2f1` |
+| [#3450](https://github.com/iii-hq/workers/pull/3450) | feat(ade): a model's word for more effort shows in the message box | `d1884e5010` |
+| [#3451](https://github.com/iii-hq/workers/pull/3451) | feat(ade): a link to a picture opens it over the chat | `c8e21210e2` |
 | [#3453](https://github.com/iii-hq/workers/pull/3453) | feat(ade): whose account pays and which mode an agent needs stands above the first message | `ceed69f520` |
 | [#3456](https://github.com/iii-hq/workers/pull/3456) | test(writing): the item pages' texts are among the weekly cases | `a995117ad0` |
 | [#3460](https://github.com/iii-hq/workers/pull/3460) | feat(ade): Settings say what your hooks do in each harness | `6170b05990` |
 | [#3464](https://github.com/iii-hq/workers/pull/3464) | feat(ade): a text file of any kind can be attached | `250a38baee` |
-| [#3466](https://github.com/iii-hq/workers/pull/3466) | fix(ade): a draft from another browser is there when its chat is opened | `de1bcd6fbe` |
+| [#3466](https://github.com/iii-hq/workers/pull/3466) | fix(ade): a draft from another browser is there when its chat is opened | `0aec751008` |
 | [#3468](https://github.com/iii-hq/workers/pull/3468) | feat(ade): "or start without a project" shows its key, and leaves the project | `34ef23412c` |
 | [#3474](https://github.com/iii-hq/workers/pull/3474) | feat(ade): what agents and programs send reaches the person in the console | `4c88ff9abc` |
 | [#3479](https://github.com/iii-hq/workers/pull/3479) | feat(ade): find your secrets with $ in the rich text composer | `96270e7517` |
-| [#3481](https://github.com/iii-hq/workers/pull/3481) | perf(ade): the relay holds no small message back | `b4a61d3192` |
+| [#3481](https://github.com/iii-hq/workers/pull/3481) | perf(ade): the relay holds no small message back | `72223af2e6` |
 | [#3482](https://github.com/iii-hq/workers/pull/3482) | perf(ade): the dots of a chat at work only fade | `57b7120811` |
 | [#3486](https://github.com/iii-hq/workers/pull/3486) | fix(ade): a page behind another one in its column paints nothing | `81a1f50cfa` |
 | [#3488](https://github.com/iii-hq/workers/pull/3488) | feat(ade): a file link with a short path opens the file it means | `a316d527d5` |
@@ -349,11 +355,11 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3503](https://github.com/iii-hq/workers/pull/3503) | perf(ade): a long transcript is put together at once | `85abba2e12` |
 | [#3512](https://github.com/iii-hq/workers/pull/3512) | feat(ade): a panel fills the workspace and goes back | `78713f245e` |
 | [#3516](https://github.com/iii-hq/workers/pull/3516) | feat(ade): the keys a terminal needs, beside a phone's keyboard | `5406128006` |
-| [#3525](https://github.com/iii-hq/workers/pull/3525) | feat(ade): a picture opened from a chat goes into the message with one click | `c7910352d2` |
-| [#3526](https://github.com/iii-hq/workers/pull/3526) | feat(ade): "Add project" clones with the connected GitHub account | `4ccb66c8ec` |
+| [#3525](https://github.com/iii-hq/workers/pull/3525) | feat(ade): a picture opened from a chat goes into the message with one click | `e535c693c3` |
+| [#3526](https://github.com/iii-hq/workers/pull/3526) | feat(ade): "Add project" clones with the connected GitHub account | `5373dee8ca` |
 | [#3527](https://github.com/iii-hq/workers/pull/3527) | feat(ade): with two chats side by side, a panel says whose it is | `0a9420a5cf` |
 | [#3528](https://github.com/iii-hq/workers/pull/3528) | feat(ade, ide): a file added to a message again replaces its older copy | `8c199acefe` |
-| [#3529](https://github.com/iii-hq/workers/pull/3529) | feat(ade, ide): a file link opens what the chat changed in the file | `6c4685efeb` |
+| [#3529](https://github.com/iii-hq/workers/pull/3529) | feat(ade, ide): a file link opens what the chat changed in the file | `e65f6c9a45` |
 | [#3531](https://github.com/iii-hq/workers/pull/3531) | feat(claude-code,pi): the pages draw on the console's shared terminal | `05b5cc4260` |
 | [#3532](https://github.com/iii-hq/workers/pull/3532) | feat(ade): a chat that waits for its provider doesn't look failed in the list | `14c58c9091` |
 | [#3534](https://github.com/iii-hq/workers/pull/3534) | feat(ade): the sign-in window draws on the shared terminal | `6800c2b824` |
@@ -361,8 +367,8 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3542](https://github.com/iii-hq/workers/pull/3542) | fix(ade): running times are right on a device whose clock is off | `67cec635c1` |
 | [#3543](https://github.com/iii-hq/workers/pull/3543) | feat(ade): several files fit a link, and a menu lets you choose | `cbd505915b` |
 | [#3544](https://github.com/iii-hq/workers/pull/3544) | feat(ade): an agent opens its chat's Traces with a filter | `7d3577f65e` |
-| [#3546](https://github.com/iii-hq/workers/pull/3546) | fix(ade): a reload no longer loses what you were sending or changing | `f311e5d0c0` |
-| [#3548](https://github.com/iii-hq/workers/pull/3548) | A page opens without reading the engine's whole function list | `fef4eaac77` |
+| [#3546](https://github.com/iii-hq/workers/pull/3546) | fix(ade): a reload no longer loses what you were sending or changing | `c77f23de83` |
+| [#3548](https://github.com/iii-hq/workers/pull/3548) | A page opens without reading the engine's whole function list | `95627f274d` |
 | [#3550](https://github.com/iii-hq/workers/pull/3550) | CI fails when an open chat receives more than it has to | `37103af5c2` |
 | [#3557](https://github.com/iii-hq/workers/pull/3557) | feat(ade): a chat that will settle by itself says when | `b7ec6aabe5` |
 | [#3558](https://github.com/iii-hq/workers/pull/3558) | fix(ade): a text button is readable in the dark theme | `8c1abe14bb` |
@@ -375,6 +381,13 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3581](https://github.com/iii-hq/workers/pull/3581) | fix(ade): a stray click beside a dialog no longer throws away what you typed | `7fdd906eb6` |
 | [#3582](https://github.com/iii-hq/workers/pull/3582) | feat(ade): the code of a pull request comes back at the line you left | `cc840bbbd0` |
 | [#3583](https://github.com/iii-hq/workers/pull/3583) | feat(ade): line breaks, raised numbers and parts that fold in a reply | `d0fd0ba65b` |
+| [#3589](https://github.com/iii-hq/workers/pull/3589) | feat(ade): a failed check's log opens beside the pull request, and one check runs again | `bf7963a3ed` |
+| [#3592](https://github.com/iii-hq/workers/pull/3592) | fix(ade): a link that leads nowhere is text | `d7a1bdd719` |
+| [#3596](https://github.com/iii-hq/workers/pull/3596) | fix(ade): pasted text that ends in /word opens no menu | `5be59d0c27` |
+| [#3604](https://github.com/iii-hq/workers/pull/3604) | feat(ade): "Steer" above a message that joined the running turn | `3e52d8eb4f` |
+| [#3605](https://github.com/iii-hq/workers/pull/3605) | fix(ade): a diff pasted into the message box is sent as it was pasted | `434d45d757` |
+| [#3608](https://github.com/iii-hq/workers/pull/3608) | feat(ade): a pull request's row shows its branch, and a search counts every word it shows | `44246c42bf` |
+| [#3609](https://github.com/iii-hq/workers/pull/3609) | feat(ade): you say which workers' pages the ADE loads | `f657cb3798` |
 
 ## harness (118)
 
@@ -390,22 +403,20 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2729](https://github.com/iii-hq/workers/pull/2729) | feat(harness, session-manager): a message remembers which chat sent it | `88b9409455` |
 | [#2730](https://github.com/iii-hq/workers/pull/2730) | feat(harness): a run remembers which chat stopped it | `31b744b006` |
 | [#2731](https://github.com/iii-hq/workers/pull/2731) | feat(harness): the agent is told that another chat wrote to it | `6109937db4` |
-| [#2733](https://github.com/iii-hq/workers/pull/2733) | feat(harness): a key ties another harness's agent to its chat | `30a1f96040` |
-| [#2737](https://github.com/iii-hq/workers/pull/2737) | fix(harness, ade): a file in an old reply opens from the folder it was written in | `d9d9ba45bf` |
+| [#2733](https://github.com/iii-hq/workers/pull/2733) | feat(harness): a key ties another harness's agent to its chat | `fc04abff85` |
 | [#2744](https://github.com/iii-hq/workers/pull/2744) | feat(harness): hooks before the agent adds or completes a task | `6c228cfdf4` |
 | [#2745](https://github.com/iii-hq/workers/pull/2745) | feat(harness,ade): a hook before a compaction stops it or says what it keeps | `c230ce807c` |
 | [#2746](https://github.com/iii-hq/workers/pull/2746) | feat(harness, provider-claude-code): an option of a question can show a preview | `b8f29131af` |
 | [#2748](https://github.com/iii-hq/workers/pull/2748) | feat(harness,session-manager): a conversation says who started it | `78a1a69118` |
 | [#2749](https://github.com/iii-hq/workers/pull/2749) | feat(cron): a saved schedule starts an agent of any harness | `53717872eb` |
-| [#2753](https://github.com/iii-hq/workers/pull/2753) | feat(harness): a question can leave the agent working | `5fe27f591f` |
-| [#2754](https://github.com/iii-hq/workers/pull/2754) | feat(harness, provider-claude-code): an answer can carry files | `2a492d8e67` |
+| [#2753](https://github.com/iii-hq/workers/pull/2753) | feat(harness): a question can leave the agent working | `7706f144ac` |
+| [#2754](https://github.com/iii-hq/workers/pull/2754) | feat(harness, provider-claude-code): an answer can carry files | `d6e191ea5e` |
 | [#2762](https://github.com/iii-hq/workers/pull/2762) | feat(harness,ade): a hook after a batch of calls | `9e838ef4bf` |
 | [#2774](https://github.com/iii-hq/workers/pull/2774) | feat(harness): harness::ask::list says how many entries it could not read | `9aa5ae7380` |
 | [#2790](https://github.com/iii-hq/workers/pull/2790) | feat(harness, provider-claude-code): every stop keeps what waits in the queue | `d906b97ce3` |
 | [#2793](https://github.com/iii-hq/workers/pull/2793) | fix(harness): a send no longer asks the engine for its function list | `b93d956a85` |
 | [#2794](https://github.com/iii-hq/workers/pull/2794) | feat(harness): linked items show how they stand now | `3769969fb9` |
 | [#2797](https://github.com/iii-hq/workers/pull/2797) | feat(harness): a pull request the agent opens is linked to its chat | `3b87990dca` |
-| [#2802](https://github.com/iii-hq/workers/pull/2802) | feat(harness, session-manager): merge a fork back into the chat it came from | `06c86faaf0` |
 | [#2803](https://github.com/iii-hq/workers/pull/2803) | feat(harness): the pull requests of a chat's branch are linked to it | `0e3da38d03` |
 | [#2850](https://github.com/iii-hq/workers/pull/2850) | fix(harness): Stop answers at once, whatever the turn waits for | `ae2d114b52` |
 | [#2857](https://github.com/iii-hq/workers/pull/2857) | feat(harness): a sub-agent can have a git worktree of its own | `034dec0540` |
@@ -415,7 +426,7 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2930](https://github.com/iii-hq/workers/pull/2930) | feat(harness): the pre-call hook says which chat started this one | `50dc1d42e0` |
 | [#2934](https://github.com/iii-hq/workers/pull/2934) | fix(harness, acp-client): side chats work in every agent's conversation | `6bf0517684` |
 | [#2937](https://github.com/iii-hq/workers/pull/2937) | feat(harness): a project from a repository's address, or from nothing | `49dbb7a885` |
-| [#2946](https://github.com/iii-hq/workers/pull/2946) | feat(harness): the harness decides once what the person is told, and where | `dc7e4c98a0` |
+| [#2946](https://github.com/iii-hq/workers/pull/2946) | feat(harness): the harness decides once what the person is told, and where | `366abe6a61` |
 | [#2947](https://github.com/iii-hq/workers/pull/2947) | feat(harness): what the person is told can go to a phone | `9ca7dbf7ea` |
 | [#2953](https://github.com/iii-hq/workers/pull/2953) | fix(harness): what another chat sent is not listed as the person's | `7792a4e99d` |
 | [#2956](https://github.com/iii-hq/workers/pull/2956) | fix(harness): a question card of a later harness can be closed | `4862f7ef20` |
@@ -442,26 +453,25 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3080](https://github.com/iii-hq/workers/pull/3080) | fix(harness): a finished answer is kept while the session store is away | `f86a01b5cf` |
 | [#3094](https://github.com/iii-hq/workers/pull/3094) | feat(harness): an agent can say what only the person can do | `5490162f3e` |
 | [#3111](https://github.com/iii-hq/workers/pull/3111) | fix(harness): a picture the provider refuses is left out, and the chat goes on | `cfe5a6ba0c` |
-| [#3115](https://github.com/iii-hq/workers/pull/3115) | feat(ade,harness,providers): compact a long chat when you return to it | `e2c4f25224` |
 | [#3187](https://github.com/iii-hq/workers/pull/3187) | feat(harness): a chat without a project gets a folder of its own | `c53ce819a7` |
 | [#3194](https://github.com/iii-hq/workers/pull/3194) | fix(harness): why an answer failed stays out of the next request | `539a74f369` |
 | [#3205](https://github.com/iii-hq/workers/pull/3205) | feat(harness, session-manager, ade): "Edit from here" takes a chat back to one of your messages | `b9439bc108` |
-| [#3207](https://github.com/iii-hq/workers/pull/3207) | feat(harness, ade): choose whether a message joins the running turn, and send a waiting one now | `6bfed0df9d` |
+| [#3207](https://github.com/iii-hq/workers/pull/3207) | feat(harness, ade): choose whether a message joins the running turn, and send a waiting one now | `94bdb0a4f8` |
 | [#3213](https://github.com/iii-hq/workers/pull/3213) | feat(harness): on-pre-call hooks can cover other harnesses' chats | `4d59e23d09` |
 | [#3215](https://github.com/iii-hq/workers/pull/3215) | feat(harness): an agent can show a message in full while its turn runs | `a6f255df96` |
 | [#3222](https://github.com/iii-hq/workers/pull/3222) | feat(harness): hooks for a turn that failed and a call that was refused | `48e8e51f55` |
 | [#3242](https://github.com/iii-hq/workers/pull/3242) | feat(harness): the person is asked after 60 sub-agents in a day | `da05e07d53` |
 | [#3243](https://github.com/iii-hq/workers/pull/3243) | feat(harness): an agent hears that its sub-agent was stopped, and gets a late report | `cef1dbe5ad` |
-| [#3247](https://github.com/iii-hq/workers/pull/3247) | feat(harness,ade): the summary of a long chat can be written in the background | `915276c27a` |
+| [#3247](https://github.com/iii-hq/workers/pull/3247) | feat(harness,ade): the summary of a long chat can be written in the background | `64a68f72b3` |
 | [#3260](https://github.com/iii-hq/workers/pull/3260) | feat(harness): the hook list names the events other workers announce | `6f048c0515` |
 | [#3261](https://github.com/iii-hq/workers/pull/3261) | feat(harness): a hook before a slash command | `9945ded3e8` |
 | [#3263](https://github.com/iii-hq/workers/pull/3263) | feat(harness): a hook after a conversation moved to another folder | `e3ce70ff09` |
 | [#3264](https://github.com/iii-hq/workers/pull/3264) | feat(harness,context-manager): the compaction hook is asked inside a turn too | `b19a4965ad` |
-| [#3265](https://github.com/iii-hq/workers/pull/3265) | feat(harness): a hook that sets a folder up once | `2593e76159` |
-| [#3266](https://github.com/iii-hq/workers/pull/3266) | feat(harness,ade): a hook decides what is shown of a reply | `ccbc4525a0` |
+| [#3265](https://github.com/iii-hq/workers/pull/3265) | feat(harness): a hook that sets a folder up once | `1ca2ff1a79` |
+| [#3266](https://github.com/iii-hq/workers/pull/3266) | feat(harness,ade): a hook decides what is shown of a reply | `5d733c5ed9` |
 | [#3270](https://github.com/iii-hq/workers/pull/3270) | test(harness): a switch of accounts comes after the sign-in it belongs to | `c6a887cd06` |
 | [#3275](https://github.com/iii-hq/workers/pull/3275) | feat(harness, ade): the agent knows which day it is | `431917ab8c` |
-| [#3277](https://github.com/iii-hq/workers/pull/3277) | feat(harness): a notice says when only the person can do it | `278910bb3c` |
+| [#3277](https://github.com/iii-hq/workers/pull/3277) | feat(harness): a notice says when only the person can do it | `d27fdb6242` |
 | [#3278](https://github.com/iii-hq/workers/pull/3278) | fix(harness): a new worker's functions are there at once | `cce883cde3` |
 | [#3293](https://github.com/iii-hq/workers/pull/3293) | feat(harness): skills and MCP servers on or off, per project | `bffb650ab2` |
 | [#3307](https://github.com/iii-hq/workers/pull/3307) | feat(ade): switch skills and MCP servers off in the settings | `394355d7ef` |
@@ -470,7 +480,7 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3349](https://github.com/iii-hq/workers/pull/3349) | fix(harness): a held call that uses an id again shows its card | `f6b214dab5` |
 | [#3356](https://github.com/iii-hq/workers/pull/3356) | feat(cron): a schedule waits while its model is at its limit, then runs once | `141d89d28e` |
 | [#3370](https://github.com/iii-hq/workers/pull/3370) | fix(harness): a local model's path stays out of the usage reports | `5899dce12e` |
-| [#3375](https://github.com/iii-hq/workers/pull/3375) | feat(harness): the background summary reads the chat from the provider's cache | `743356a747` |
+| [#3375](https://github.com/iii-hq/workers/pull/3375) | feat(harness): the background summary reads the chat from the provider's cache | `d166721437` |
 | [#3403](https://github.com/iii-hq/workers/pull/3403) | feat(harness, acp-client): a fork can go on in a copy of the agent's own session | `f13727f5bd` |
 | [#3404](https://github.com/iii-hq/workers/pull/3404) | perf(harness): a step that asks Memory reads a compacted chat from its last summary | `1258a471c5` |
 | [#3410](https://github.com/iii-hq/workers/pull/3410) | fix(harness): a side chat reads a notification as one, not as the person's words | `30d5a54d8f` |
@@ -482,24 +492,27 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3431](https://github.com/iii-hq/workers/pull/3431) | feat(harness): an observer can collect what comes too fast | `a39f489768` |
 | [#3439](https://github.com/iii-hq/workers/pull/3439) | feat(harness): a hook can tell another harness's agent something with a message | `019bbc2b10` |
 | [#3454](https://github.com/iii-hq/workers/pull/3454) | test(harness): a schedule waits for its limit, with the real cron and harness | `e815bff8ae` |
-| [#3459](https://github.com/iii-hq/workers/pull/3459) | feat(harness, provider-claude-code, ade): a message says whether the agent has read it | `fe19602d83` |
+| [#3459](https://github.com/iii-hq/workers/pull/3459) | feat(harness, provider-claude-code, ade): a message says whether the agent has read it | `11308ce277` |
 | [#3465](https://github.com/iii-hq/workers/pull/3465) | feat(harness): harness::status can say what a turn answered | `272a907296` |
-| [#3470](https://github.com/iii-hq/workers/pull/3470) | feat(harness,ade): the summary of a quiet chat is written before its cache ends | `2c85e8a552` |
+| [#3470](https://github.com/iii-hq/workers/pull/3470) | feat(harness,ade): the summary of a quiet chat is written before its cache ends | `cf38de046a` |
 | [#3472](https://github.com/iii-hq/workers/pull/3472) | feat(harness): the usage over a window also by day | `d637d26a7a` |
 | [#3485](https://github.com/iii-hq/workers/pull/3485) | feat(harness): a message nobody sits in front of waits for its provider | `98f12e197b` |
-| [#3490](https://github.com/iii-hq/workers/pull/3490) | feat(harness): a schedule compacts a long chat that went cold | `cc3258abdd` |
-| [#3496](https://github.com/iii-hq/workers/pull/3496) | feat(harness): an agent can say that its own conversation is done, also once something happens | `a65521f7a3` |
-| [#3505](https://github.com/iii-hq/workers/pull/3505) | fix(harness): a message the agent may already have does not go out twice | `7f0aeedc5c` |
+| [#3490](https://github.com/iii-hq/workers/pull/3490) | feat(harness): a schedule compacts a long chat that went cold | `d5d63fb3c8` |
+| [#3496](https://github.com/iii-hq/workers/pull/3496) | feat(harness): an agent can say that its own conversation is done, also once something happens | `9bdd6baad3` |
+| [#3505](https://github.com/iii-hq/workers/pull/3505) | fix(harness): a message the agent may already have does not go out twice | `248c85d89a` |
 | [#3506](https://github.com/iii-hq/workers/pull/3506) | feat(harness, ide, ade): the person enters a secret for a command that failed without one | `8cf8290645` |
 | [#3514](https://github.com/iii-hq/workers/pull/3514) | fix(harness): a chat no longer says that it tries again after the harness went down | `68e9cab9cf` |
 | [#3517](https://github.com/iii-hq/workers/pull/3517) | test(harness): a scheduled run waits for a sign-in, with the real cron and harness | `16c068875a` |
 | [#3522](https://github.com/iii-hq/workers/pull/3522) | feat(harness): a project remembers the account its repository was cloned with | `da73148fcd` |
-| [#3538](https://github.com/iii-hq/workers/pull/3538) | feat(harness, ade): /compact waits its turn in the queue | `637832295b` |
+| [#3538](https://github.com/iii-hq/workers/pull/3538) | feat(harness, ade): /compact waits its turn in the queue | `ee434ffd2b` |
 | [#3549](https://github.com/iii-hq/workers/pull/3549) | feat(harness): an agent's call to a tool for its app's page only is refused | `e29646adb0` |
 | [#3562](https://github.com/iii-hq/workers/pull/3562) | fix(harness): the person's last message goes along when a chat moves to another agent | `91428515f0` |
 | [#3575](https://github.com/iii-hq/workers/pull/3575) | feat(harness): a chat at its usage limit looks again as soon as there is room | `a732369df6` |
+| [#3588](https://github.com/iii-hq/workers/pull/3588) | feat(harness,ade): the question before an update names the chats it interrupts | `974ca0db46` |
+| [#3597](https://github.com/iii-hq/workers/pull/3597) | fix(harness): deleting a chat ends the commands its agent left running | `98415bedf0` |
+| [#3602](https://github.com/iii-hq/workers/pull/3602) | feat(harness,provider-claude-code): a full Claude Code chat goes on by itself | `dfbc64e16f` |
 
-## ide (50)
+## ide (54)
 
 | Pull request | What | At |
 |---|---|---|
@@ -514,10 +527,10 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2921](https://github.com/iii-hq/workers/pull/2921) | feat(ide): a new worktree shares its files with a kept checkout | `ba8b33e10a` |
 | [#2922](https://github.com/iii-hq/workers/pull/2922) | feat(ide): the worker removes the worktrees it made, when nothing gets lost | `e5d3e63d6d` |
 | [#2924](https://github.com/iii-hq/workers/pull/2924) | feat(ide): what a worktree costs in disk space is known before | `9859897321` |
-| [#2925](https://github.com/iii-hq/workers/pull/2925) | feat(ide): the worker clones repositories in the background | `996558a74d` |
+| [#2925](https://github.com/iii-hq/workers/pull/2925) | feat(ide): the worker clones repositories in the background | `1b29f9f9f4` |
 | [#2933](https://github.com/iii-hq/workers/pull/2933) | test(ide): the test of moved and deleted trees waits for what it needs | `b6db36952e` |
 | [#2935](https://github.com/iii-hq/workers/pull/2935) | fix(ide): a big deletion no longer hides the files a call writes after it | `41024ce806` |
-| [#2936](https://github.com/iii-hq/workers/pull/2936) | feat(ide): the worker makes a new repository from a name | `dd9d8f55b0` |
+| [#2936](https://github.com/iii-hq/workers/pull/2936) | feat(ide): the worker makes a new repository from a name | `b461b08450` |
 | [#2943](https://github.com/iii-hq/workers/pull/2943) | feat(ide, harness): a chat's running servers, live, and Stop for the right one | `1e29ca3f0c` |
 | [#2997](https://github.com/iii-hq/workers/pull/2997) | feat(ide, provider-claude-code): a background command that a restart ends or loses says so in its chat | `c6b401a1eb` |
 | [#3051](https://github.com/iii-hq/workers/pull/3051) | feat(ide): a command can use a secret its caller isn't given | `29f4db00d4` |
@@ -542,7 +555,7 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3397](https://github.com/iii-hq/workers/pull/3397) | feat(ade,ide): a file path in the terminal opens in the editor | `955dda72d9` |
 | [#3422](https://github.com/iii-hq/workers/pull/3422) | feat(ide): a file can be downloaded | `8726a22fba` |
 | [#3423](https://github.com/iii-hq/workers/pull/3423) | fix(ide): an open picture shows its new version | `672f6420ec` |
-| [#3436](https://github.com/iii-hq/workers/pull/3436) | fix(ade, ide): a `~/` path in a chat opens from the home folder | `dc5a8ba737` |
+| [#3436](https://github.com/iii-hq/workers/pull/3436) | fix(ade, ide): a `~/` path in a chat opens from the home folder | `79cd85f5b6` |
 | [#3438](https://github.com/iii-hq/workers/pull/3438) | refactor(ide): pages ask the worker for a repository's name and host | `2501e5551f` |
 | [#3442](https://github.com/iii-hq/workers/pull/3442) | feat: a private repository is cloned with the connected GitHub account | `b9e06d9e04` |
 | [#3480](https://github.com/iii-hq/workers/pull/3480) | feat(ide): removing a worktree names the files git ignores | `3f942b5ca1` |
@@ -553,8 +566,12 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3530](https://github.com/iii-hq/workers/pull/3530) | fix(ide): every way to undo a turn asks first | `aeb65156a1` |
 | [#3537](https://github.com/iii-hq/workers/pull/3537) | fix(ide): a turn's list says when it isn't complete | `84fd76acfd` |
 | [#3574](https://github.com/iii-hq/workers/pull/3574) | fix(ide): push sends a branch to one of its own name, not into the one it was made from | `440f320f17` |
+| [#3584](https://github.com/iii-hq/workers/pull/3584) | fix(ide): changes and diffs keep up while an agent works | `43a4620357` |
+| [#3593](https://github.com/iii-hq/workers/pull/3593) | fix(ide): the page asks git to answer in English, since it reads why git refused | `784bfc4828` |
+| [#3607](https://github.com/iii-hq/workers/pull/3607) | fix(ide): no branch switch, merge or removal under another chat that is working there | `cbe3f7f260` |
+| [#3610](https://github.com/iii-hq/workers/pull/3610) | fix(ide): a diff comes back at the line its tab was left at | `4259a7ca70` |
 
-## acp-client (40)
+## acp-client (42)
 
 | Pull request | What | At |
 |---|---|---|
@@ -598,8 +615,10 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3501](https://github.com/iii-hq/workers/pull/3501) | fix(acp-client): Codex without its adapter answers a message once it was read | `aa7032e2ee` |
 | [#3564](https://github.com/iii-hq/workers/pull/3564) | fix(acp-client): a chat with Kilo no longer hangs when its model wants to ask something | `ed6624627e` |
 | [#3569](https://github.com/iii-hq/workers/pull/3569) | fix(acp-client): commands quoted in the earlier conversation don't start anything in Antigravity | `2034807c07` |
+| [#3587](https://github.com/iii-hq/workers/pull/3587) | fix(acp-client): Codex runs commands in a linked folder on macOS | `cd39044a05` |
+| [#3591](https://github.com/iii-hq/workers/pull/3591) | fix(acp-client, harness): commands quoted in messages no person wrote don't start anything in Antigravity | `535827ae6d` |
 
-## session-manager (21)
+## session-manager (22)
 
 | Pull request | What | At |
 |---|---|---|
@@ -609,6 +628,7 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2777](https://github.com/iii-hq/workers/pull/2777) | feat(session-manager,ade,context-manager): what old tool output would go, and a chat that shows what is gone | `6bc97945d8` |
 | [#2787](https://github.com/iii-hq/workers/pull/2787) | feat(session-manager): delete old tool output each night, if switched on | `5e2a6c291c` |
 | [#2799](https://github.com/iii-hq/workers/pull/2799) | feat(session-manager): session::changes tells a client which sessions changed while it was away | `68f79e0ece` |
+| [#2802](https://github.com/iii-hq/workers/pull/2802) | feat(harness, session-manager): merge a fork back into the chat it came from | `06c86faaf0` |
 | [#2818](https://github.com/iii-hq/workers/pull/2818) | feat(session-manager): find a chat by its branch | `0fbee452c9` |
 | [#2874](https://github.com/iii-hq/workers/pull/2874) | feat(session-manager, ade): a running answer sends only its new text | `cf82231c35` |
 | [#2902](https://github.com/iii-hq/workers/pull/2902) | feat(session-manager, harness): conversations can be snoozed, and grouped | `1efa40ec37` |
@@ -618,12 +638,84 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3004](https://github.com/iii-hq/workers/pull/3004) | feat(session-manager): a long result reaches an open chat as its brief | `8ec0502973` |
 | [#3077](https://github.com/iii-hq/workers/pull/3077) | feat(harness, session-manager): a failed session says why as a code, so a list can tell a used-up limit | `42608ae3a7` |
 | [#3163](https://github.com/iii-hq/workers/pull/3163) | feat(session-manager): a session says since when it has its status | `25c687f4ac` |
-| [#3268](https://github.com/iii-hq/workers/pull/3268) | feat(session-manager): take a chat out whole and put it back, on this engine or another | `adb00a91cf` |
+| [#3268](https://github.com/iii-hq/workers/pull/3268) | feat(session-manager): take a chat out whole and put it back, on this engine or another | `8e2e6adc16` |
 | [#3298](https://github.com/iii-hq/workers/pull/3298) | fix(session-manager): the search reads a link by its words, not its address | `4a33ff6725` |
 | [#3343](https://github.com/iii-hq/workers/pull/3343) | feat(session-manager): what the person has read is kept with the conversation | `6fb54b9479` |
 | [#3426](https://github.com/iii-hq/workers/pull/3426) | feat(session-manager): a conversation can be settled, done and still there | `f836f5fccb` |
 | [#3428](https://github.com/iii-hq/workers/pull/3428) | feat(session-manager, ade): searches while you type don't pile up | `2cb2cf390b` |
 | [#3568](https://github.com/iii-hq/workers/pull/3568) | feat(session-manager): pinned conversations, in the same order for every client | `ef135d5142` |
+
+## cron (19)
+
+| Pull request | What | At |
+|---|---|---|
+| [#3005](https://github.com/iii-hq/workers/pull/3005) | feat(cron): a late run tells its agent when it was planned | `4a04423b47` |
+| [#3017](https://github.com/iii-hq/workers/pull/3017) | feat(cron): a schedule can start a new chat for each run | `7c6a1b2f23` |
+| [#3019](https://github.com/iii-hq/workers/pull/3019) | feat(cron): a run that finds nothing says so, and one that waits for a person too | `997201e982` |
+| [#3037](https://github.com/iii-hq/workers/pull/3037) | feat(cron): a saved schedule can run once, at a time written in plain words | `e8d31de4e6` |
+| [#3189](https://github.com/iii-hq/workers/pull/3189) | feat(cron): a chat's side panel lists the schedules that write into it | `bd46c14ee6` |
+| [#3210](https://github.com/iii-hq/workers/pull/3210) | feat(cron): every scheduled run of an agent says what time it is | `59c56febe5` |
+| [#3253](https://github.com/iii-hq/workers/pull/3253) | fix(cron): what a chat observed before a scheduled run does not hold it | `956d79dadc` |
+| [#3289](https://github.com/iii-hq/workers/pull/3289) | feat(cron): a schedule's time zone goes to the harness with each run | `57f61be825` |
+| [#3290](https://github.com/iii-hq/workers/pull/3290) | feat(cron): a setting lets saved schedules start agents only | `a0d87e0f60` |
+| [#3323](https://github.com/iii-hq/workers/pull/3323) | feat(cron): the page lists the saved schedules and edits them | `f52c82eb91` |
+| [#3324](https://github.com/iii-hq/workers/pull/3324) | fix(harness,cron): timers are not late by the time the computer slept | `b6f8aae55f` |
+| [#3373](https://github.com/iii-hq/workers/pull/3373) | feat(cron): the form offers a new chat for each run, and quiet runs | `d405bd1889` |
+| [#3378](https://github.com/iii-hq/workers/pull/3378) | refactor(cron): the harness says whether a limit is the run's own | `ab7090dbe0` |
+| [#3437](https://github.com/iii-hq/workers/pull/3437) | feat(cron): the console says that a schedule waits for its limit, and until when | `ebb4bdfec5` |
+| [#3455](https://github.com/iii-hq/workers/pull/3455) | feat(cron): no prompt is added while the agent of the last run is still at it | `21c7104c61` |
+| [#3477](https://github.com/iii-hq/workers/pull/3477) | feat(cron): the Schedules page comes back the way you left it | `e7ffd4b6a8` |
+| [#3504](https://github.com/iii-hq/workers/pull/3504) | feat(cron): a run whose provider is away or signed out waits, and is tried again without a second prompt | `0763434b79` |
+| [#3513](https://github.com/iii-hq/workers/pull/3513) | feat(cron): the console says that a run waits for its provider, or for somebody to sign in | `1705d05c04` |
+| [#3595](https://github.com/iii-hq/workers/pull/3595) | fix(cron): deleting a schedule's chat doesn't stop the schedule | `6a4b56c51b` |
+
+## github (19)
+
+| Pull request | What | At |
+|---|---|---|
+| [#2700](https://github.com/iii-hq/workers/pull/2700) | feat(github): typed github::gist::* functions for gists, their revisions and comments | `53d607e2ff` |
+| [#2747](https://github.com/iii-hq/workers/pull/2747) | feat(github): read title, state and checks of many linked items at once | `428c5dea67` |
+| [#2758](https://github.com/iii-hq/workers/pull/2758) | feat(github): let an approval policy tell pull requests apart by repository | `7339690916` |
+| [#2807](https://github.com/iii-hq/workers/pull/2807) | feat(github): watch a pull request without webhooks | `c4c47961a4` |
+| [#2811](https://github.com/iii-hq/workers/pull/2811) | feat(github): a watch tells only what needs somebody, and loses nothing in between | `806ef4cedb` |
+| [#2816](https://github.com/iii-hq/workers/pull/2816) | feat(github): a watch ends by itself and says why | `47614ce555` |
+| [#2837](https://github.com/iii-hq/workers/pull/2837) | feat(github): watch an issue until it is closed | `9bf03636b6` |
+| [#2838](https://github.com/iii-hq/workers/pull/2838) | feat(github): an event for whatever concerns the signed-in account | `2945640996` |
+| [#2960](https://github.com/iii-hq/workers/pull/2960) | feat(github): linked items know their stack, and a branch finds its pull requests | `9325350144` |
+| [#3039](https://github.com/iii-hq/workers/pull/3039) | feat(github): list pull requests and issues over all repositories, and tell what changed | `169fb8d098` |
+| [#3042](https://github.com/iii-hq/workers/pull/3042) | feat(github): read one item whole, with what can be done with it now | `4c4ab3259d` |
+| [#3045](https://github.com/iii-hq/workers/pull/3045) | feat(github): work on a pull request or an issue without leaving iii | `e9e8e7d85c` |
+| [#3046](https://github.com/iii-hq/workers/pull/3046) | feat(github): read the code of a pull request, and comment on the line that was read | `be4fc1aebb` |
+| [#3047](https://github.com/iii-hq/workers/pull/3047) | feat(github): a merge names the commit that was read, and a lost answer is no refusal | `64a3a7c4dc` |
+| [#3313](https://github.com/iii-hq/workers/pull/3313) | feat(github): the worker looks, and a page needs no timer | `a8db1897d4` |
+| [#3560](https://github.com/iii-hq/workers/pull/3560) | test(github): the account's checks on a real engine | `8a9ff25d4b` |
+| [#3567](https://github.com/iii-hq/workers/pull/3567) | fix(github): a watch says all passed again when a workflow ran twice for one commit | `8831d45488` |
+| [#3598](https://github.com/iii-hq/workers/pull/3598) | fix(github): "all passed" waits for required checks that never reported | `aa9970b61b` |
+| [#3599](https://github.com/iii-hq/workers/pull/3599) | feat(github): a check has its own log and can run again alone | `d0b65c509d` |
+
+## provider-claude-code (19)
+
+| Pull request | What | At |
+|---|---|---|
+| [#2619](https://github.com/iii-hq/workers/pull/2619) | fix(provider-claude-code): a message sent as the worker starts is not lost | `1f4750d4b1` |
+| [#2687](https://github.com/iii-hq/workers/pull/2687) | feat(provider-claude-code): the picker has Claude Code's own models and efforts | `d0070bd984` |
+| [#2709](https://github.com/iii-hq/workers/pull/2709) | feat(provider-claude-code): Ultracode, fast mode, thinking and the context window can be picked | `d2fd073add` |
+| [#3007](https://github.com/iii-hq/workers/pull/3007) | feat(acp-client): Kiro, fx and Antigravity do in a chat what the chat shows | `e65cb2fcd1` |
+| [#3085](https://github.com/iii-hq/workers/pull/3085) | feat(acp-client): fx is found when it is installed, with its models | `8069e76e55` |
+| [#3131](https://github.com/iii-hq/workers/pull/3131) | feat(provider-claude-code): the chat says when Claude Code runs another model or speed than you picked | `0fac96d91c` |
+| [#3137](https://github.com/iii-hq/workers/pull/3137) | fix(provider-claude-code): an answer that broke off and was asked for again stands in the chat once | `8d46b377bf` |
+| [#3138](https://github.com/iii-hq/workers/pull/3138) | fix(provider-claude-code): a conversation no longer hangs on a dead connection after sleep or a change of Wi-Fi | `d8d7993fbe` |
+| [#3180](https://github.com/iii-hq/workers/pull/3180) | fix(provider-claude-code): a project's disableAllHooks no longer turns off the hooks iii adds | `5e3db85642` |
+| [#3216](https://github.com/iii-hq/workers/pull/3216) | feat(provider-claude-code): iii's hooks can refuse Claude Code's tool calls | `e4bc86a935` |
+| [#3219](https://github.com/iii-hq/workers/pull/3219) | fix(provider-claude-code): a photo Claude Code can't open is the picture the app made of it | `204ead3587` |
+| [#3288](https://github.com/iii-hq/workers/pull/3288) | fix(provider-claude-code): a background sub-agent keeps its question when the turn finishes | `ae773faba9` |
+| [#3291](https://github.com/iii-hq/workers/pull/3291) | fix(provider-claude-code): an answer given right after a restart is not lost | `910100c16f` |
+| [#3483](https://github.com/iii-hq/workers/pull/3483) | feat(provider-claude-code): a failed turn says which kind of API error it met | `e7af98fe1b` |
+| [#3508](https://github.com/iii-hq/workers/pull/3508) | fix(provider-claude-code): a file in a linked folder gets one card | `6d710589dd` |
+| [#3509](https://github.com/iii-hq/workers/pull/3509) | fix(provider-claude-code): a Stop is over once Claude Code sits idle | `ef72e654c4` |
+| [#3553](https://github.com/iii-hq/workers/pull/3553) | fix(provider-claude-code): a new chat whose terminal got no screen starts all the same | `eedf2ef22e` |
+| [#3555](https://github.com/iii-hq/workers/pull/3555) | fix(provider-claude-code): a stopped command with a long text leaves no name in the prompt | `24f8671920` |
+| [#3603](https://github.com/iii-hq/workers/pull/3603) | feat(harness,provider-claude-code,ade): Auto-compact reaches Claude Code chats | `30de397972` |
 
 ## voice (19)
 
@@ -649,81 +741,13 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3521](https://github.com/iii-hq/workers/pull/3521) | fix(voice): a slow old read no longer replaces newer settings | `e7e1de03cb` |
 | [#3563](https://github.com/iii-hq/workers/pull/3563) | fix(voice): the end of a dictation is kept when the page is busy as it stops | `3b52c4f892` |
 
-## cron (18)
-
-| Pull request | What | At |
-|---|---|---|
-| [#3005](https://github.com/iii-hq/workers/pull/3005) | feat(cron): a late run tells its agent when it was planned | `4a04423b47` |
-| [#3017](https://github.com/iii-hq/workers/pull/3017) | feat(cron): a schedule can start a new chat for each run | `7c6a1b2f23` |
-| [#3019](https://github.com/iii-hq/workers/pull/3019) | feat(cron): a run that finds nothing says so, and one that waits for a person too | `997201e982` |
-| [#3037](https://github.com/iii-hq/workers/pull/3037) | feat(cron): a saved schedule can run once, at a time written in plain words | `e8d31de4e6` |
-| [#3189](https://github.com/iii-hq/workers/pull/3189) | feat(cron): a chat's side panel lists the schedules that write into it | `bd46c14ee6` |
-| [#3210](https://github.com/iii-hq/workers/pull/3210) | feat(cron): every scheduled run of an agent says what time it is | `59c56febe5` |
-| [#3253](https://github.com/iii-hq/workers/pull/3253) | fix(cron): what a chat observed before a scheduled run does not hold it | `956d79dadc` |
-| [#3289](https://github.com/iii-hq/workers/pull/3289) | feat(cron): a schedule's time zone goes to the harness with each run | `57f61be825` |
-| [#3290](https://github.com/iii-hq/workers/pull/3290) | feat(cron): a setting lets saved schedules start agents only | `a0d87e0f60` |
-| [#3323](https://github.com/iii-hq/workers/pull/3323) | feat(cron): the page lists the saved schedules and edits them | `f52c82eb91` |
-| [#3324](https://github.com/iii-hq/workers/pull/3324) | fix(harness,cron): timers are not late by the time the computer slept | `b6f8aae55f` |
-| [#3373](https://github.com/iii-hq/workers/pull/3373) | feat(cron): the form offers a new chat for each run, and quiet runs | `d405bd1889` |
-| [#3378](https://github.com/iii-hq/workers/pull/3378) | refactor(cron): the harness says whether a limit is the run's own | `ab7090dbe0` |
-| [#3437](https://github.com/iii-hq/workers/pull/3437) | feat(cron): the console says that a schedule waits for its limit, and until when | `ebb4bdfec5` |
-| [#3455](https://github.com/iii-hq/workers/pull/3455) | feat(cron): no prompt is added while the agent of the last run is still at it | `21c7104c61` |
-| [#3477](https://github.com/iii-hq/workers/pull/3477) | feat(cron): the Schedules page comes back the way you left it | `e7ffd4b6a8` |
-| [#3504](https://github.com/iii-hq/workers/pull/3504) | feat(cron): a run whose provider is away or signed out waits, and is tried again without a second prompt | `0763434b79` |
-| [#3513](https://github.com/iii-hq/workers/pull/3513) | feat(cron): the console says that a run waits for its provider, or for somebody to sign in | `1705d05c04` |
-
-## provider-claude-code (18)
-
-| Pull request | What | At |
-|---|---|---|
-| [#2619](https://github.com/iii-hq/workers/pull/2619) | fix(provider-claude-code): a message sent as the worker starts is not lost | `1f4750d4b1` |
-| [#2687](https://github.com/iii-hq/workers/pull/2687) | feat(provider-claude-code): the picker has Claude Code's own models and efforts | `d0070bd984` |
-| [#2709](https://github.com/iii-hq/workers/pull/2709) | feat(provider-claude-code): Ultracode, fast mode, thinking and the context window can be picked | `d2fd073add` |
-| [#3007](https://github.com/iii-hq/workers/pull/3007) | feat(acp-client): Kiro, fx and Antigravity do in a chat what the chat shows | `e65cb2fcd1` |
-| [#3085](https://github.com/iii-hq/workers/pull/3085) | feat(acp-client): fx is found when it is installed, with its models | `8069e76e55` |
-| [#3131](https://github.com/iii-hq/workers/pull/3131) | feat(provider-claude-code): the chat says when Claude Code runs another model or speed than you picked | `0fac96d91c` |
-| [#3137](https://github.com/iii-hq/workers/pull/3137) | fix(provider-claude-code): an answer that broke off and was asked for again stands in the chat once | `8d46b377bf` |
-| [#3138](https://github.com/iii-hq/workers/pull/3138) | fix(provider-claude-code): a conversation no longer hangs on a dead connection after sleep or a change of Wi-Fi | `d8d7993fbe` |
-| [#3180](https://github.com/iii-hq/workers/pull/3180) | fix(provider-claude-code): a project's disableAllHooks no longer turns off the hooks iii adds | `5e3db85642` |
-| [#3216](https://github.com/iii-hq/workers/pull/3216) | feat(provider-claude-code): iii's hooks can refuse Claude Code's tool calls | `e4bc86a935` |
-| [#3219](https://github.com/iii-hq/workers/pull/3219) | fix(provider-claude-code): a photo Claude Code can't open is the picture the app made of it | `204ead3587` |
-| [#3288](https://github.com/iii-hq/workers/pull/3288) | fix(provider-claude-code): a background sub-agent keeps its question when the turn finishes | `ae773faba9` |
-| [#3291](https://github.com/iii-hq/workers/pull/3291) | fix(provider-claude-code): an answer given right after a restart is not lost | `910100c16f` |
-| [#3483](https://github.com/iii-hq/workers/pull/3483) | feat(provider-claude-code): a failed turn says which kind of API error it met | `e7af98fe1b` |
-| [#3508](https://github.com/iii-hq/workers/pull/3508) | fix(provider-claude-code): a file in a linked folder gets one card | `6d710589dd` |
-| [#3509](https://github.com/iii-hq/workers/pull/3509) | fix(provider-claude-code): a Stop is over once Claude Code sits idle | `ef72e654c4` |
-| [#3553](https://github.com/iii-hq/workers/pull/3553) | fix(provider-claude-code): a new chat whose terminal got no screen starts all the same | `eedf2ef22e` |
-| [#3555](https://github.com/iii-hq/workers/pull/3555) | fix(provider-claude-code): a stopped command with a long text leaves no name in the prompt | `24f8671920` |
-
-## github (17)
-
-| Pull request | What | At |
-|---|---|---|
-| [#2700](https://github.com/iii-hq/workers/pull/2700) | feat(github): typed github::gist::* functions for gists, their revisions and comments | `53d607e2ff` |
-| [#2747](https://github.com/iii-hq/workers/pull/2747) | feat(github): read title, state and checks of many linked items at once | `428c5dea67` |
-| [#2758](https://github.com/iii-hq/workers/pull/2758) | feat(github): let an approval policy tell pull requests apart by repository | `7339690916` |
-| [#2807](https://github.com/iii-hq/workers/pull/2807) | feat(github): watch a pull request without webhooks | `c4c47961a4` |
-| [#2811](https://github.com/iii-hq/workers/pull/2811) | feat(github): a watch tells only what needs somebody, and loses nothing in between | `806ef4cedb` |
-| [#2816](https://github.com/iii-hq/workers/pull/2816) | feat(github): a watch ends by itself and says why | `47614ce555` |
-| [#2837](https://github.com/iii-hq/workers/pull/2837) | feat(github): watch an issue until it is closed | `9bf03636b6` |
-| [#2838](https://github.com/iii-hq/workers/pull/2838) | feat(github): an event for whatever concerns the signed-in account | `2945640996` |
-| [#2960](https://github.com/iii-hq/workers/pull/2960) | feat(github): linked items know their stack, and a branch finds its pull requests | `9325350144` |
-| [#3039](https://github.com/iii-hq/workers/pull/3039) | feat(github): list pull requests and issues over all repositories, and tell what changed | `169fb8d098` |
-| [#3042](https://github.com/iii-hq/workers/pull/3042) | feat(github): read one item whole, with what can be done with it now | `4c4ab3259d` |
-| [#3045](https://github.com/iii-hq/workers/pull/3045) | feat(github): work on a pull request or an issue without leaving iii | `e9e8e7d85c` |
-| [#3046](https://github.com/iii-hq/workers/pull/3046) | feat(github): read the code of a pull request, and comment on the line that was read | `be4fc1aebb` |
-| [#3047](https://github.com/iii-hq/workers/pull/3047) | feat(github): a merge names the commit that was read, and a lost answer is no refusal | `64a3a7c4dc` |
-| [#3313](https://github.com/iii-hq/workers/pull/3313) | feat(github): the worker looks, and a page needs no timer | `a8db1897d4` |
-| [#3560](https://github.com/iii-hq/workers/pull/3560) | test(github): the account's checks on a real engine | `8a9ff25d4b` |
-| [#3567](https://github.com/iii-hq/workers/pull/3567) | fix(github): a watch says all passed again when a workflow ran twice for one commit | `8831d45488` |
-
-## browser (14)
+## browser (16)
 
 | Pull request | What | At |
 |---|---|---|
 | [#2531](https://github.com/iii-hq/workers/pull/2531) | fix(browser): logins in regular tabs outlive sleep, restarts and a stop | `91ff0d0743` |
 | [#2701](https://github.com/iii-hq/workers/pull/2701) | feat(browser): blocked_hosts keeps tabs and scraping away from listed hosts | `5d99d7580d` |
-| [#2707](https://github.com/iii-hq/workers/pull/2707) | fix(browser): a provider's download holds up neither a PDF render nor a stop | `bf364aee96` |
+| [#2707](https://github.com/iii-hq/workers/pull/2707) | fix(browser): a provider's download holds up neither a PDF render nor a stop | `534305e974` |
 | [#2761](https://github.com/iii-hq/workers/pull/2761) | perf(browser,computer,database,iii-directory,memory,sandbox-code-runner,workflow,worktree): the pages leave out zod's texts in other languages | `398f0c6e08` |
 | [#2875](https://github.com/iii-hq/workers/pull/2875) | feat(browser): a tab knows the chat it was opened from, and the page shows that chat's tabs | `255e7c5be0` |
 | [#3109](https://github.com/iii-hq/workers/pull/3109) | feat(browser): show a tab's page in light or dark | `0e62ae9b31` |
@@ -735,32 +759,32 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3518](https://github.com/iii-hq/workers/pull/3518) | test(browser): the test's web server answers every connection at once | `ce5a3b6c1d` |
 | [#3559](https://github.com/iii-hq/workers/pull/3559) | feat(browser): the settings can name the one Chromium that draws documents | `c1366c25a8` |
 | [#3577](https://github.com/iii-hq/workers/pull/3577) | feat(browser): request addresses hide the values of known sign-in names | `041d57e927` |
+| [#3586](https://github.com/iii-hq/workers/pull/3586) | fix(browser): every character can be typed into the live view, from a phone too | `b35c044e0f` |
+| [#3594](https://github.com/iii-hq/workers/pull/3594) | fix(browser): the address bar searches times, code and addresses with words behind them | `f6bc6a2bae` |
 
-## tailscale (14)
+## tailscale (13)
 
 | Pull request | What | At |
 |---|---|---|
-| [#2613](https://github.com/iii-hq/workers/pull/2613) | feat(tailscale): the tailnet's DNS, users and settings through the admin API | `84e818922d` |
-| [#2663](https://github.com/iii-hq/workers/pull/2663) | feat(tailscale): `node_guard` limits what the worker may change on its node | `f19eb6af00` |
-| [#2736](https://github.com/iii-hq/workers/pull/2736) | feat(tailscale): node_guard covers the owner of this node, MagicDNS and HTTPS | `e19e184a66` |
-| [#2760](https://github.com/iii-hq/workers/pull/2760) | feat(tailscale): read, validate and save the access policy, with rollback | `eab12ba25b` |
-| [#2776](https://github.com/iii-hq/workers/pull/2776) | feat(tailscale): egress routes send a program's traffic out through an exit node | `b7fd7cfdd0` |
-| [#2780](https://github.com/iii-hq/workers/pull/2780) | feat(tailscale): an egress route can make its node's auth key | `66866bcfa3` |
+| [#2663](https://github.com/iii-hq/workers/pull/2663) | feat(tailscale): `node_guard` limits what the worker may change on its node | `779ef1e5a1` |
+| [#2736](https://github.com/iii-hq/workers/pull/2736) | feat(tailscale): node_guard covers the owner of this node, MagicDNS and HTTPS | `f9ff88eaed` |
+| [#2760](https://github.com/iii-hq/workers/pull/2760) | feat(tailscale): read, validate and save the access policy, with rollback | `766301f58c` |
+| [#2776](https://github.com/iii-hq/workers/pull/2776) | feat(tailscale): egress routes send a program's traffic out through an exit node | `98da96e49f` |
+| [#2780](https://github.com/iii-hq/workers/pull/2780) | feat(tailscale): an egress route can make its node's auth key | `cf824a9ec3` |
 | [#2792](https://github.com/iii-hq/workers/pull/2792) | feat(harness, acp-client): a stopped or failed chat can go on, in every harness | `82ee1eee57` |
-| [#2796](https://github.com/iii-hq/workers/pull/2796) | feat(tailscale): a locked egress route stays as it is until the worker restarts | `f42b67f097` |
-| [#3000](https://github.com/iii-hq/workers/pull/3000) | feat(tailscale): the page shows egress routes and chooses their exit node | `c75b573021` |
-| [#3024](https://github.com/iii-hq/workers/pull/3024) | fix(tailscale): a connection the exit node leaves unanswered gets a second one | `2eb868cb75` |
-| [#3143](https://github.com/iii-hq/workers/pull/3143) | feat(tailscale): a locked egress route cannot connect past its exit node | `9fd825c764` |
+| [#2796](https://github.com/iii-hq/workers/pull/2796) | feat(tailscale): a locked egress route stays as it is until the worker restarts | `dc0946d570` |
+| [#3000](https://github.com/iii-hq/workers/pull/3000) | feat(tailscale): the page shows egress routes and chooses their exit node | `b415aafa52` |
+| [#3024](https://github.com/iii-hq/workers/pull/3024) | fix(tailscale): a connection the exit node leaves unanswered gets a second one | `4802b3f9e3` |
+| [#3143](https://github.com/iii-hq/workers/pull/3143) | feat(tailscale): a locked egress route cannot connect past its exit node | `661c8e4106` |
 | [#3286](https://github.com/iii-hq/workers/pull/3286) | feat: 15 more workers say which functions need a person | `475e619db2` |
 | [#3345](https://github.com/iii-hq/workers/pull/3345) | feat(tailscale): a worker without a default port publishes only on a port that is named | `ddedf31e88` |
 | [#3493](https://github.com/iii-hq/workers/pull/3493) | feat(tailscale): the page comes back to the section it was left on | `d7165215c3` |
 
-## kanban (11)
+## kanban (10)
 
 | Pull request | What | At |
 |---|---|---|
 | [#2724](https://github.com/iii-hq/workers/pull/2724) | docs(ade,kanban): agents that build a worker give it events and a watch | `e2a5336006` |
-| [#2820](https://github.com/iii-hq/workers/pull/2820) | feat(ade): one set of diff settings, for every diff | `632088a6b7` |
 | [#2843](https://github.com/iii-hq/workers/pull/2843) | feat(ade): a chat keeps the folder it was started in, and the row to choose it goes | `95a07ac8d1` |
 | [#2988](https://github.com/iii-hq/workers/pull/2988) | feat(ide): the writing worker writes the commit message, in your style | `1a41ff63be` |
 | [#2999](https://github.com/iii-hq/workers/pull/2999) | perf(kanban): the agent tree hears that something happened, not all of it | `455fbfad60` |
@@ -770,36 +794,6 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3165](https://github.com/iii-hq/workers/pull/3165) | feat(ade): a message names the schedule, workflow or worker that sent it | `bd7fb83301` |
 | [#3321](https://github.com/iii-hq/workers/pull/3321) | feat(harness, acp-client): turns of other harnesses are in the usage over a window | `e3daa93be7` |
 | [#3499](https://github.com/iii-hq/workers/pull/3499) | feat(ade): a schedule's chat says that it waits for its provider | `5c24102cf3` |
-
-## iii-cloud (10)
-
-| Pull request | What | At |
-|---|---|---|
-| [#2640](https://github.com/iii-hq/workers/pull/2640) | feat(ade): the console picks harness, model and options in T3 Code's picker | `a7bcdb41bc` |
-| [#2654](https://github.com/iii-hq/workers/pull/2654) | feat(harness)!: agents write no chat description any more | `1ba386ac07` |
-| [#2686](https://github.com/iii-hq/workers/pull/2686) | feat(llm-router,harness): what a model lets you choose, as one list | `500a29ba5e` |
-| [#2739](https://github.com/iii-hq/workers/pull/2739) | feat(ade): pinning and archiving in the chat list can be undone | `87d97d66d4` |
-| [#2785](https://github.com/iii-hq/workers/pull/2785) | feat(ade): a chat's whole family in one list | `843d169a2f` |
-| [#2798](https://github.com/iii-hq/workers/pull/2798) | feat(ade): a message from another chat says which one, and so does a run it stopped | `dd6695fc17` |
-| [#2871](https://github.com/iii-hq/workers/pull/2871) | fix(ade): the names of chats are read again after a break | `1e683b2f4d` |
-| [#3132](https://github.com/iii-hq/workers/pull/3132) | fix(ade): the palette's search finds chats, not their sub-agents | `b7fa3dfad0` |
-| [#3151](https://github.com/iii-hq/workers/pull/3151) | feat(ade): code in a reply says which file it is from | `181f395b38` |
-| [#3520](https://github.com/iii-hq/workers/pull/3520) | feat(harness,ade): send a recording to a model that takes audio, else its transcript | `c04746b4dd` |
-
-## packages (10)
-
-| Pull request | What | At |
-|---|---|---|
-| [#2617](https://github.com/iii-hq/workers/pull/2617) | fix(ade): a page's text is sent only in the chat the page names | `94297dd41a` |
-| [#2764](https://github.com/iii-hq/workers/pull/2764) | build(traces-ui): publish types that nodenext can read | `1c89e4d008` |
-| [#2817](https://github.com/iii-hq/workers/pull/2817) | fix(traces-ui): the times of a hidden trace no longer show through the tab in front | `b009e02bc3` |
-| [#2909](https://github.com/iii-hq/workers/pull/2909) | feat(console-ui, database): a worker's page loads its code when it is opened | `a3e69ac7ed` |
-| [#2938](https://github.com/iii-hq/workers/pull/2938) | perf(traces-ui): ask for nothing while the page is covered | `a6c509718c` |
-| [#3354](https://github.com/iii-hq/workers/pull/3354) | feat(session-manager): a search finds a word with or without its accents, and inside Chinese text | `7da3c4c449` |
-| [#3372](https://github.com/iii-hq/workers/pull/3372) | feat(ade): Traces comes back the way it was left, per chat | `98b8f34040` |
-| [#3487](https://github.com/iii-hq/workers/pull/3487) | fix(claude-code,pi): the terminal waits for output that is only late | `5786bf1443` |
-| [#3495](https://github.com/iii-hq/workers/pull/3495) | feat(ade): draw on a picture before it is sent | `7cb492461f` |
-| [#3519](https://github.com/iii-hq/workers/pull/3519) | fix(traces): a time range goes on listing new traces | `113b46594e` |
 
 ## approval-gate (9)
 
@@ -811,9 +805,35 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2916](https://github.com/iii-hq/workers/pull/2916) | feat(approval-gate): a worker can mark a function as needing a person | `4ab0337db6` |
 | [#2917](https://github.com/iii-hq/workers/pull/2917) | feat(approval-gate,ade): a mark that no "always" lifts | `8b0a80350c` |
 | [#3060](https://github.com/iii-hq/workers/pull/3060) | feat(approval-gate): a held call says what it would do | `e4627118b2` |
-| [#3350](https://github.com/iii-hq/workers/pull/3350) | feat(approval-gate, ade): a chat's changed permission settings are an event, and the console listens | `33beb04b19` |
+| [#3350](https://github.com/iii-hq/workers/pull/3350) | feat(approval-gate, ade): a chat's changed permission settings are an event, and the console listens | `964fd8aca6` |
 | [#3396](https://github.com/iii-hq/workers/pull/3396) | feat(approval-gate): mode full can ask about functions nobody marked | `71efce098c` |
 | [#3409](https://github.com/iii-hq/workers/pull/3409) | feat(approval-gate): a shell command that only lists needs nobody | `7a1a6fe2a4` |
+
+## iii-cloud (8)
+
+| Pull request | What | At |
+|---|---|---|
+| [#2640](https://github.com/iii-hq/workers/pull/2640) | feat(ade): the console picks harness, model and options in T3 Code's picker | `a7bcdb41bc` |
+| [#2654](https://github.com/iii-hq/workers/pull/2654) | feat(harness)!: agents write no chat description any more | `1ba386ac07` |
+| [#2686](https://github.com/iii-hq/workers/pull/2686) | feat(llm-router,harness): what a model lets you choose, as one list | `500a29ba5e` |
+| [#2785](https://github.com/iii-hq/workers/pull/2785) | feat(ade): a chat's whole family in one list | `843d169a2f` |
+| [#2798](https://github.com/iii-hq/workers/pull/2798) | feat(ade): a message from another chat says which one, and so does a run it stopped | `dd6695fc17` |
+| [#2871](https://github.com/iii-hq/workers/pull/2871) | fix(ade): the names of chats are read again after a break | `1e683b2f4d` |
+| [#3151](https://github.com/iii-hq/workers/pull/3151) | feat(ade): code in a reply says which file it is from | `181f395b38` |
+| [#3520](https://github.com/iii-hq/workers/pull/3520) | feat(harness,ade): send a recording to a model that takes audio, else its transcript | `c04746b4dd` |
+
+## packages (8)
+
+| Pull request | What | At |
+|---|---|---|
+| [#2764](https://github.com/iii-hq/workers/pull/2764) | build(traces-ui): publish types that nodenext can read | `1c89e4d008` |
+| [#2817](https://github.com/iii-hq/workers/pull/2817) | fix(traces-ui): the times of a hidden trace no longer show through the tab in front | `b009e02bc3` |
+| [#2909](https://github.com/iii-hq/workers/pull/2909) | feat(console-ui, database): a worker's page loads its code when it is opened | `a3e69ac7ed` |
+| [#2938](https://github.com/iii-hq/workers/pull/2938) | perf(traces-ui): ask for nothing while the page is covered | `a6c509718c` |
+| [#3354](https://github.com/iii-hq/workers/pull/3354) | feat(session-manager): a search finds a word with or without its accents, and inside Chinese text | `7da3c4c449` |
+| [#3487](https://github.com/iii-hq/workers/pull/3487) | fix(claude-code,pi): the terminal waits for output that is only late | `5786bf1443` |
+| [#3495](https://github.com/iii-hq/workers/pull/3495) | feat(ade): draw on a picture before it is sent | `7cb492461f` |
+| [#3519](https://github.com/iii-hq/workers/pull/3519) | fix(traces): a time range goes on listing new traces | `113b46594e` |
 
 ## writing (8)
 
@@ -828,18 +848,6 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3099](https://github.com/iii-hq/workers/pull/3099) | feat(ide): Generate follows the project's and the repository's writing settings | `c130ad634e` |
 | [#3443](https://github.com/iii-hq/workers/pull/3443) | test(writing): branch names and stash messages are among the weekly cases | `9265da2ca5` |
 
-## iii-directory (7)
-
-| Pull request | What | At |
-|---|---|---|
-| [#2590](https://github.com/iii-hq/workers/pull/2590) | fix(iii-directory): keep known contracts when a catalog refresh is incomplete | `58facb7450` |
-| [#2867](https://github.com/iii-hq/workers/pull/2867) | fix(iii-directory): a kit update no longer saves one conflict's text for the next one | `6292e93eaf` |
-| [#2877](https://github.com/iii-hq/workers/pull/2877) | feat(iii-directory): a skill's row says where it comes from | `524d17bc47` |
-| [#2993](https://github.com/iii-hq/workers/pull/2993) | feat(iii-directory): a skill can be asked for in plain words | `b6b04c9413` |
-| [#3117](https://github.com/iii-hq/workers/pull/3117) | feat(ade): the card of a skill opens its instructions | `67541d4861` |
-| [#3122](https://github.com/iii-hq/workers/pull/3122) | feat(iii-directory): the skill list says each skill's name | `adfc67e963` |
-| [#3510](https://github.com/iii-hq/workers/pull/3510) | feat(iii-directory,harness): the skills index leaves out what it is told to | `73407cd61b` |
-
 ## .github (6)
 
 | Pull request | What | At |
@@ -851,16 +859,16 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3081](https://github.com/iii-hq/workers/pull/3081) | ci: warn about files and exports a pull request leaves unused | `a9ee7e3808` |
 | [#3110](https://github.com/iii-hq/workers/pull/3110) | test(home): a new function elsewhere no longer breaks Home's tests | `40d974adea` |
 
-## email (6)
+## context-manager (6)
 
 | Pull request | What | At |
 |---|---|---|
-| [#2751](https://github.com/iii-hq/workers/pull/2751) | feat(email): an opt-in catch-up on mail that arrived while the IDLE listener was away | `777888924c` |
-| [#3054](https://github.com/iii-hq/workers/pull/3054) | feat(email): a new mail's event has an id that stays the same | `cd35e80717` |
-| [#3056](https://github.com/iii-hq/workers/pull/3056) | feat(email): new mail is announced on a server without IDLE too | `8cd99fcb5f` |
-| [#3059](https://github.com/iii-hq/workers/pull/3059) | feat(email): a sent mail's Message-ID is known to its sender | `d349f4a5ad` |
-| [#3063](https://github.com/iii-hq/workers/pull/3063) | feat(email): a chat can wait for a reply, a sender or any new mail | `39beb987fe` |
-| [#3580](https://github.com/iii-hq/workers/pull/3580) | fix(email): lettre 0.11.26 (RUSTSEC-2026-0665 to -0669) | `6dfb6110cd` |
+| [#2975](https://github.com/iii-hq/workers/pull/2975) | feat(clients): the thinking levels are the model's own | `1a1b06a410` |
+| [#3106](https://github.com/iii-hq/workers/pull/3106) | feat(ade): what the agent did reads as quiet lines | `55d4671c5d` |
+| [#3328](https://github.com/iii-hq/workers/pull/3328) | feat(ade): a whole path with a line opens from running text | `7fdafa0854` |
+| [#3341](https://github.com/iii-hq/workers/pull/3341) | feat(context-manager): a summary can be asked for in the chat's own request | `2590ab56d3` |
+| [#3446](https://github.com/iii-hq/workers/pull/3446) | fix(context-manager): remembered limits are a mark of their own beside "fallback" | `50e206e532` |
+| [#3511](https://github.com/iii-hq/workers/pull/3511) | feat(harness,context-manager): what a summary costs is counted | `3c5ff784a5` |
 
 ## llm-router (6)
 
@@ -873,15 +881,25 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3157](https://github.com/iii-hq/workers/pull/3157) | feat(llm-router, provider-elevenlabs, provider-sarvam): names and terms a recogniser listens for | `c96140e837` |
 | [#3365](https://github.com/iii-hq/workers/pull/3365) | fix(harness,llm-router): an answer's stream says why it ended early | `4163fd9cb6` |
 
-## context-manager (5)
+## email (5)
 
 | Pull request | What | At |
 |---|---|---|
-| [#2975](https://github.com/iii-hq/workers/pull/2975) | feat(clients): the thinking levels are the model's own | `1a1b06a410` |
-| [#3328](https://github.com/iii-hq/workers/pull/3328) | feat(ade): a whole path with a line opens from running text | `7fdafa0854` |
-| [#3341](https://github.com/iii-hq/workers/pull/3341) | feat(context-manager): a summary can be asked for in the chat's own request | `2590ab56d3` |
-| [#3446](https://github.com/iii-hq/workers/pull/3446) | fix(context-manager): remembered limits are a mark of their own beside "fallback" | `50e206e532` |
-| [#3511](https://github.com/iii-hq/workers/pull/3511) | feat(harness,context-manager): what a summary costs is counted | `3c5ff784a5` |
+| [#2751](https://github.com/iii-hq/workers/pull/2751) | feat(email): an opt-in catch-up on mail that arrived while the IDLE listener was away | `777888924c` |
+| [#3054](https://github.com/iii-hq/workers/pull/3054) | feat(email): a new mail's event has an id that stays the same | `cd35e80717` |
+| [#3056](https://github.com/iii-hq/workers/pull/3056) | feat(email): new mail is announced on a server without IDLE too | `8cd99fcb5f` |
+| [#3059](https://github.com/iii-hq/workers/pull/3059) | feat(email): a sent mail's Message-ID is known to its sender | `d349f4a5ad` |
+| [#3580](https://github.com/iii-hq/workers/pull/3580) | fix(email): lettre 0.11.26 (RUSTSEC-2026-0665 to -0669) | `6dfb6110cd` |
+
+## iii-directory (5)
+
+| Pull request | What | At |
+|---|---|---|
+| [#2867](https://github.com/iii-hq/workers/pull/2867) | fix(iii-directory): a kit update no longer saves one conflict's text for the next one | `6292e93eaf` |
+| [#2877](https://github.com/iii-hq/workers/pull/2877) | feat(iii-directory): a skill's row says where it comes from | `524d17bc47` |
+| [#2993](https://github.com/iii-hq/workers/pull/2993) | feat(iii-directory): a skill can be asked for in plain words | `b6b04c9413` |
+| [#3122](https://github.com/iii-hq/workers/pull/3122) | feat(iii-directory): the skill list says each skill's name | `adfc67e963` |
+| [#3510](https://github.com/iii-hq/workers/pull/3510) | feat(iii-directory,harness): the skills index leaves out what it is told to | `73407cd61b` |
 
 ## mcp-client (4)
 
@@ -900,15 +918,6 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#2680](https://github.com/iii-hq/workers/pull/2680) | feat(provider-openai): each GPT model offers its own effort levels, max included | `4f4c616890` |
 | [#3332](https://github.com/iii-hq/workers/pull/3332) | feat(llm-router,provider-openai): send audio to a model and a build that both take it | `c577631645` |
 | [#3419](https://github.com/iii-hq/workers/pull/3419) | feat(llm-router,provider-openai): send audio through a gateway the operator lists | `77f9e78fff` |
-
-## slack (4)
-
-| Pull request | What | At |
-|---|---|---|
-| [#2899](https://github.com/iii-hq/workers/pull/2899) | feat(slack): a message, an answer and a reaction say in one line what they do | `531fbb3308` |
-| [#2977](https://github.com/iii-hq/workers/pull/2977) | feat(slack): slack::on-message says that a message arrived | `83f70c2146` |
-| [#2978](https://github.com/iii-hq/workers/pull/2978) | feat(slack): a chat follows a channel, a thread or a person until it ends | `cf04e814e0` |
-| [#3155](https://github.com/iii-hq/workers/pull/3155) | feat(whatsapp,slack,email): say which functions need a person | `9ba39e2c25` |
 
 ## crates (3)
 
@@ -934,13 +943,29 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3374](https://github.com/iii-hq/workers/pull/3374) | feat(mcp-server): an endpoint says which chats its callers may see | `462201b762` |
 | [#3386](https://github.com/iii-hq/workers/pull/3386) | fix(mcp-server): full pages in the list of chats, and nothing about the ones not shown | `af6135acad` |
 
+## slack (3)
+
+| Pull request | What | At |
+|---|---|---|
+| [#2899](https://github.com/iii-hq/workers/pull/2899) | feat(slack): a message, an answer and a reaction say in one line what they do | `531fbb3308` |
+| [#2977](https://github.com/iii-hq/workers/pull/2977) | feat(slack): slack::on-message says that a message arrived | `83f70c2146` |
+| [#3155](https://github.com/iii-hq/workers/pull/3155) | feat(whatsapp,slack,email): say which functions need a person | `9ba39e2c25` |
+
+## storage (3)
+
+| Pull request | What | At |
+|---|---|---|
+| [#2755](https://github.com/iii-hq/workers/pull/2755) | feat(web): a chat can watch a website and is told when it changed | `21eec19379` |
+| [#2978](https://github.com/iii-hq/workers/pull/2978) | feat(slack): a chat follows a channel, a thread or a person until it ends | `cf04e814e0` |
+| [#3063](https://github.com/iii-hq/workers/pull/3063) | feat(email): a chat can wait for a reply, a sender or any new mail | `39beb987fe` |
+
 ## usage (3)
 
 | Pull request | What | At |
 |---|---|---|
 | [#3467](https://github.com/iii-hq/workers/pull/3467) | feat(usage): a worker that says what was used on an engine | `68cc115b66` |
 | [#3539](https://github.com/iii-hq/workers/pull/3539) | feat(usage): a page with cost, tokens and calls per day | `a663c50922` |
-| [#3552](https://github.com/iii-hq/workers/pull/3552) | feat(usage): an export of finished weeks, for an estimate | `5faad3c5a1` |
+| [#3552](https://github.com/iii-hq/workers/pull/3552) | feat(usage): an export of finished weeks, for an estimate | `6f336d2b5e` |
 
 ## computer (2)
 
@@ -968,7 +993,7 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | Pull request | What | At |
 |---|---|---|
 | [#3360](https://github.com/iii-hq/workers/pull/3360) | feat(oauth): sign in to other services, and give workers a fresh token | `26cd04aeab` |
-| [#3476](https://github.com/iii-hq/workers/pull/3476) | feat(oauth): who is signed in, for the workers that take people into a team | `0a57fc4231` |
+| [#3476](https://github.com/iii-hq/workers/pull/3476) | feat(oauth): who is signed in, for the workers that take people into a team | `4706a35a78` |
 
 ## provider-openai-codex (2)
 
@@ -984,19 +1009,19 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 | [#3225](https://github.com/iii-hq/workers/pull/3225) | fix(state): a claim answers once it is saved | `6a41e099cd` |
 | [#3458](https://github.com/iii-hq/workers/pull/3458) | feat(state): the State page comes back to its scope and key | `14f102a1db` |
 
+## system (2)
+
+| Pull request | What | At |
+|---|---|---|
+| [#3334](https://github.com/iii-hq/workers/pull/3334) | feat(system): say when the machine runs out of memory, disk or CPU | `f4024d7cc1` |
+| [#3590](https://github.com/iii-hq/workers/pull/3590) | fix(system): on a Mac, memory in use no longer counts as available | `c891402461` |
+
 ## tmux (2)
 
 | Pull request | What | At |
 |---|---|---|
 | [#3002](https://github.com/iii-hq/workers/pull/3002) | fix(tmux): keep an account's folder while Claude Code uses it | `6ace1eb5e5` |
 | [#3478](https://github.com/iii-hq/workers/pull/3478) | fix(tmux): an overview is read with one configuration | `f89340b797` |
-
-## web (2)
-
-| Pull request | What | At |
-|---|---|---|
-| [#2646](https://github.com/iii-hq/workers/pull/2646) | feat(llm-router,ade): Default says which effort it stands for | `9ee7baef58` |
-| [#2755](https://github.com/iii-hq/workers/pull/2755) | feat(web): a chat can watch a website and is told when it changed | `21eec19379` |
 
 ## whatsapp (2)
 
@@ -1042,6 +1067,12 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 |---|---|---|
 | [#3457](https://github.com/iii-hq/workers/pull/3457) | feat(database): the Database page comes back the way you left it | `802c868d3e` |
 
+## document (1)
+
+| Pull request | What | At |
+|---|---|---|
+| [#3601](https://github.com/iii-hq/workers/pull/3601) | fix(document): calamine 0.41 (RUSTSEC-2026-0628) | `aa788aecb2` |
+
 ## harness-tui (1)
 
 | Pull request | What | At |
@@ -1072,7 +1103,7 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 |---|---|---|
 | [#3333](https://github.com/iii-hq/workers/pull/3333) | feat(onepassword): keep the secrets worker's values in a 1Password vault | `4ff072dc1b` |
 
-## pnpm-workspace.yaml (1)
+## pnpm-lock.yaml (1)
 
 | Pull request | What | At |
 |---|---|---|
@@ -1120,14 +1151,20 @@ As of 29 December 2026, on iii's `main` at `68ab260a7e5c3fd55697bed7ae3e9589be6b
 |---|---|---|
 | [#3049](https://github.com/iii-hq/workers/pull/3049) | feat(secrets): values that one worker may read once | `ac1fc4b725` |
 
-## system (1)
+## web (1)
 
 | Pull request | What | At |
 |---|---|---|
-| [#3334](https://github.com/iii-hq/workers/pull/3334) | feat(system): say when the machine runs out of memory, disk or CPU | `f4024d7cc1` |
+| [#2646](https://github.com/iii-hq/workers/pull/2646) | feat(llm-router,ade): Default says which effort it stands for | `9ee7baef58` |
 
 ## workflow (1)
 
 | Pull request | What | At |
 |---|---|---|
 | [#2757](https://github.com/iii-hq/workers/pull/2757) | feat(workflow,harness): a node can run in another harness | `8ed25384a6` |
+
+## worktree (1)
+
+| Pull request | What | At |
+|---|---|---|
+| [#3600](https://github.com/iii-hq/workers/pull/3600) | fix(worktree): new files keep a worktree whatever git is set to show | `4442a85d88` |

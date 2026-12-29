@@ -146,7 +146,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       iconOnly={props.signOnly}
     />
   ) : props.hasWoken ? (
-    <WokeLabel iconOnly={variant !== 'card'} />
+    <WokeLabel iconOnly={props.signOnly} />
   ) : null
   const items = (tokens: Parameters<typeof SidebarRowItems>[0]['tokens']) => (
     <SidebarRowItems

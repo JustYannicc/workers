@@ -1093,10 +1093,10 @@ const PRIVATE_SCOPES: [&str; 29] = [
     // How many sub-agents a tree started: an agent that could write it would
     // start more without the person's yes.
     crate::subagent::day_count::SCOPE,
-    // Which hooks ran for a folder: a public write could keep one from running.
-    crate::hooks::folder_opened::SCOPE,
-    // Messages that wait for the agent, as the person wrote them.
+    // What a chat's agent has read of its messages: closed to other workers.
     crate::steered::SCOPE,
+    // Which hooks already ran for a folder: the harness is its only writer.
+    crate::hooks::folder_opened::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -2133,8 +2133,9 @@ mod tests {
             assert!(PRIVATE_SCOPES.contains(&scope), "{scope} must be claimed");
         }
         // Written with `state_set`: the state worker refuses its public functions there.
-        assert!(is_written_whole(crate::hooks::folder_opened::SCOPE));
         assert!(is_written_whole(crate::steered::SCOPE));
+        // Refused to the public functions, so its owner writes it by swapping.
+        assert!(is_written_whole(crate::hooks::folder_opened::SCOPE));
         for scope in [
             crate::functions::delete_session_tree::OPERATIONS,
             crate::functions::delete_session_tree::GUARDS,
