@@ -144,7 +144,16 @@ import {
   effectiveProvider,
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
+import {
+  CONNECTION_LOST,
+  isConnectionGone,
+  isConnectionLost,
+  isNotConnected,
+  onEngineReturned,
+  useConnectionGone,
+} from '@/lib/engine-return'
 import { errorCode, errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
@@ -402,6 +411,9 @@ function isAbortError(err: unknown): boolean {
     (err.name === 'AbortError' || err.code === DOMException.ABORT_ERR)
   )
 }
+
+const STOP_NOT_SENT =
+  'Stop could not go out without a connection. Press it again once it is back.'
 
 function makeSystemNotice(
   content: string,
@@ -1157,8 +1169,17 @@ export function ChatView({
     draft: conversation.draft,
     hydrated: conversation.hydrated,
   })
+  // After a break in the connection, until it is known that no other device
+  // sent this chat's draft meanwhile.
+  const draftUnclear = useDraftUnclear(conversation.id)
+  const connectionGone = useConnectionGone()
   const executionBlocked =
-    readOnly || harnessBlocked || sessionHydrating || workingDirResolving
+    readOnly ||
+    harnessBlocked ||
+    sessionHydrating ||
+    draftUnclear ||
+    connectionGone ||
+    workingDirResolving
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -1363,7 +1384,9 @@ export function ChatView({
     }
     const refills = composerRefills.get(conversation.id) ?? new Set()
     composerRefills.set(conversation.id, refills.add(refill))
+    const offReplaced = onDraftReplaced(conversation.id, refill)
     return () => {
+      offReplaced()
       refills.delete(refill)
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
@@ -1748,10 +1771,12 @@ export function ChatView({
       if (!streamingIndicator) failures = 0
       refresh()
     })
+    const offReturned = onEngineReturned(() => void refresh())
     return () => {
       newest += 1
       clearTimeout(retry)
       off?.()
+      offReturned()
     }
   }, [
     streamingIndicator,
@@ -2805,6 +2830,7 @@ export function ChatView({
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
+    if (connectionGone) return
     let cancelled = false
     void fetchNewChatWorkingDir().then((dir) => {
       if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
@@ -2817,6 +2843,7 @@ export function ChatView({
     harnessReady,
     harnessFolders,
     prefillWorkingDir,
+    connectionGone,
     conversation.draft,
     conversation.workingDir,
     conversation.id,
@@ -3055,6 +3082,7 @@ export function ChatView({
   const getDraftAttachments = conversationsCtx?.getDraftAttachments
   const setDraftAttachments = conversationsCtx?.setDraftAttachments
   const hydratingRef = useRef(new Set<string>())
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a composer that starts over may have new chips.
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
@@ -3079,12 +3107,20 @@ export function ChatView({
         )
       })
       .finally(() => {
-        hydratingRef.current.delete(conversationId)
+        if (!cancelled) hydratingRef.current.delete(conversationId)
       })
     return () => {
+      // Whoever comes next starts again: this one's bytes go nowhere.
       cancelled = true
+      hydratingRef.current.delete(conversationId)
     }
-  }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
+  }, [
+    backend.id,
+    conversation.id,
+    composerGeneration,
+    getDraftAttachments,
+    setDraftAttachments,
+  ])
 
   const importStatusPendingRef = useRef(false)
   // The side chat quote riding on the submit in flight. It is reported sent
@@ -3413,13 +3449,16 @@ export function ChatView({
             )
           } else {
             markQuoteSent()
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `your message arrived, but the harness reported an error — ${errText(err)}`,
-                'warn',
-              ),
-            )
+            // Only its answer was lost: nothing has gone wrong.
+            if (!isConnectionLost(err)) {
+              onAppendMessage(
+                conversationId,
+                makeSystemNotice(
+                  `your message arrived, but the harness reported an error — ${errText(err)}`,
+                  'warn',
+                ),
+              )
+            }
           }
         } finally {
           answered()
@@ -4026,13 +4065,13 @@ export function ChatView({
               // said so by returning to Send, and a card restating it under
               // the partial reply is noise.
               if (event.reason === 'aborted' && stopSeenRef.current) break
-              if (
-                event.message?.startsWith(KICKOFF_FAILED_PREFIX) &&
-                (await notSent(
+              if (event.message?.startsWith(KICKOFF_FAILED_PREFIX)) {
+                const unsent = await notSent(
                   `could not send the message${event.message.slice(KICKOFF_FAILED_PREFIX.length)}`,
-                ))
-              ) {
-                break
+                )
+                // It arrived, and only the answer to the send was lost: the
+                // turn runs, and nothing has failed.
+                if (unsent || event.code === CONNECTION_LOST) break
               }
               let noticeContent = formatStopReason(event.reason, event.message)
               if (event.partialResultAvailable) {
@@ -4358,6 +4397,12 @@ export function ChatView({
     if (readOnly || stopRequestedRef.current) return
     // One is enough: a second would stop what waits for the first.
     if (isStopGoingOut(conversation.id)) return
+    const stopNotSent = () =>
+      onAppendMessage(conversation.id, makeSystemNotice(STOP_NOT_SENT, 'warn'))
+    if (isConnectionGone()) {
+      stopNotSent()
+      return
+    }
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
@@ -4371,7 +4416,8 @@ export function ChatView({
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
-    const notStopped = () => {
+    const notStopped = (error: unknown) => {
+      if (isNotConnected(error)) stopNotSent()
       stopRequestedRef.current = false
       setStopping(false)
       setStopRequested(false)
@@ -4932,6 +4978,7 @@ export function ChatView({
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
+  useEffect(() => onEngineReturned(() => setWorktreeRefresh((t) => t + 1)), [])
   const worktreeInfo = useWorktreeBinding(
     conversation.workingDir ?? null,
     worktreeEnabled && workingDirEnabled,
@@ -6293,7 +6340,11 @@ export function ChatView({
                 }
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating || stopGoingOut}
+                // Not over a lost connection: the chat may go on elsewhere.
+                holdSubmit={
+                  (sessionHydrating || draftUnclear || stopGoingOut) &&
+                  !connectionGone
+                }
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={
