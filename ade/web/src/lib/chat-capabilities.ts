@@ -14,6 +14,11 @@
  * | `needsYou`       | `harness::needs-you::list`  | no Working section and no Snooze              |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
+ * | `cloneProjects` | `harness::projects::clone`    | "Git URL" and the services say that they come later |
+ * | `createNewProjects` | `harness::projects::create-new` | "New project" says the same |
+ * | `cloneRepositories` | `shell::repository::clone` | "Git URL" and the services say that they come later |
+ * | `createRepositories` | `shell::repository::create` | "New project" says the same |
+ * | `repositorySources` | `<worker>::repo::view`   | GitHub and GitLab clone by address; no row for another service |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
@@ -58,6 +63,10 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
 import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
 import {
+  type RepositorySource,
+  repositorySourcesIn,
+} from '@/lib/backend/repositories'
+import {
   askEngineFunctions,
   type EngineFunctionQuestion,
   onEngineFunctionsChanged,
@@ -80,6 +89,14 @@ export interface ChatCapabilities {
   needsYou: boolean
   folders: boolean
   projects: boolean
+  /** `harness::projects::clone`: a project from a repository's address. */
+  cloneProjects: boolean
+  /** `harness::projects::create-new`: a project from nothing but a name. */
+  createNewProjects: boolean
+  /** `shell::repository::clone`: an IDE worker that can do the harness's part of it. */
+  cloneRepositories: boolean
+  /** `shell::repository::create`: the same for a new project. */
+  createRepositories: boolean
   setDescription: boolean
   contextItems: boolean
   /** `harness::link`: pull requests and issues linked to a chat by hand. */
@@ -136,6 +153,8 @@ export interface ChatCapabilities {
    * the composer calls the first three and observes the last.
    */
   optionHarnesses: string[]
+  /** `<worker>::repo::view`: the services a repository can be looked up at. */
+  repositorySources: RepositorySource[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them. */
@@ -147,6 +166,7 @@ type FunctionCapability = Exclude<
   | 'sessionHarnesses'
   | 'backgroundHarnesses'
   | 'optionHarnesses'
+  | 'repositorySources'
 >
 
 export const CAPABILITY_FUNCTIONS = {
@@ -158,6 +178,10 @@ export const CAPABILITY_FUNCTIONS = {
   needsYou: 'harness::needs-you::list',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
+  cloneProjects: 'harness::projects::clone',
+  createNewProjects: 'harness::projects::create-new',
+  cloneRepositories: 'shell::repository::clone',
+  createRepositories: 'shell::repository::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
   links: 'harness::link',
@@ -188,6 +212,10 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   needsYou: false,
   folders: false,
   projects: false,
+  cloneProjects: false,
+  createNewProjects: false,
+  cloneRepositories: false,
+  createRepositories: false,
   setDescription: false,
   contextItems: false,
   links: false,
@@ -211,6 +239,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionHarnesses: [],
   backgroundHarnesses: [],
   optionHarnesses: [],
+  repositorySources: [],
 }
 
 /** What a harness names its own functions: `<harness><suffix>`. */
@@ -253,6 +282,9 @@ export const CAPABILITY_QUESTIONS: readonly EngineFunctionQuestion[] = (() => {
   return [
     ...[...byWorker.values()].map((ids) => ({ prefix: sharedPrefix(ids) })),
     ...[...kinds].map((search) => ({ search })),
+    // Any worker can offer repositories (`repositorySourcesIn`).
+    { search: '::repo::' },
+    { search: '::search::repos' },
   ].map((question) => ({ ...question, include_internal: true }))
 })()
 
@@ -292,7 +324,8 @@ function same(a: ChatCapabilities, b: ChatCapabilities): boolean {
   return (Object.keys(a) as (keyof ChatCapabilities)[]).every((key) => {
     const [x, y] = [a[key], b[key]]
     // A fresh catalogue read builds a new list: compare its ids, not the array.
-    if (Array.isArray(x) && Array.isArray(y)) return x.join() === y.join()
+    if (Array.isArray(x) && Array.isArray(y))
+      return JSON.stringify(x) === JSON.stringify(y)
     return x === y
   })
 }
@@ -323,6 +356,10 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     needsYou: ids.has(CAPABILITY_FUNCTIONS.needsYou),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
+    cloneProjects: ids.has(CAPABILITY_FUNCTIONS.cloneProjects),
+    createNewProjects: ids.has(CAPABILITY_FUNCTIONS.createNewProjects),
+    cloneRepositories: ids.has(CAPABILITY_FUNCTIONS.cloneRepositories),
+    createRepositories: ids.has(CAPABILITY_FUNCTIONS.createRepositories),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     links: ids.has(CAPABILITY_FUNCTIONS.links),
@@ -349,6 +386,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionHarnesses: harnessesWithAll(ids, 'sessions'),
     backgroundHarnesses: harnessesWithAll(ids, 'background'),
     optionHarnesses: harnessesWithAll(ids, 'options'),
+    repositorySources: repositorySourcesIn(ids),
   }
 }
 

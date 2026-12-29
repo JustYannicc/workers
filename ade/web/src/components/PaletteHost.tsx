@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FolderPlus,
   Keyboard,
   LayoutGrid,
   type LucideIcon,
@@ -31,6 +32,11 @@ import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
+import {
+  AddProjectPage,
+  type AddProjectPageHandle,
+} from '@/components/projects/add-project/AddProjectPage'
+import { useAddProjectHost } from '@/components/projects/add-project/use-add-project-host'
 import {
   RegistrySearch,
   useRegistryProviders,
@@ -56,6 +62,7 @@ import {
 } from '@/lib/onboarding/open'
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
+import type { PalettePage } from '@/lib/palette/open-request'
 import { usePaletteSources } from '@/lib/palette/providers'
 import { settingEntries } from '@/lib/palette/settings'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
@@ -185,6 +192,9 @@ export interface PaletteHostProps {
   onThemeChange: (theme: 'light' | 'dark') => void
   /** Text the palette opens with this time (`#` for files). */
   initialQuery?: string
+  /** The page it shows instead of its search. */
+  page?: PalettePage | null
+  onPageChange?: (page: PalettePage | null) => void
 }
 
 export function PaletteHost({
@@ -197,6 +207,8 @@ export function PaletteHost({
   theme,
   onThemeChange,
   initialQuery,
+  page = null,
+  onPageChange,
 }: PaletteHostProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
   const {
@@ -210,6 +222,7 @@ export function PaletteHost({
   } = useConversationsCtx()
   const settingFields = useGeneralSearchFields(approvalGateAvailable)
   const live = backend.id === 'real'
+  const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -231,6 +244,10 @@ export function PaletteHost({
     },
     [openScreen],
   )
+  const openWorkerToSetUp = (name: string) => {
+    setPendingWorkerSearch(name)
+    openScreen('workers')
+  }
   const openFunction = useCallback(
     (functionId: string, worker: string) => {
       setPendingWorkerSearch(worker || functionId)
@@ -463,6 +480,21 @@ export function PaletteHost({
           openScreen('chat')
         },
       },
+      ...(live && onPageChange
+        ? [
+            {
+              id: 'action:add-project',
+              kind: 'action',
+              title: 'Add project',
+              detail: 'Open a folder or clone a repository',
+              keywords: [...(keybinding('project.add').keywords ?? [])],
+              shortcut: bindingsFor('project.add', platform)[0],
+              icon: FolderPlus,
+              keepOpen: true,
+              run: () => onPageChange({ page: 'add-project' }),
+            } satisfies PaletteEntry,
+          ]
+        : []),
       {
         id: 'action:settings',
         kind: 'action',
@@ -581,14 +613,48 @@ export function PaletteHost({
     presentProviders,
     registryProviders,
     settingFields,
+    live,
+    onPageChange,
   ])
+  const closePalette = () => {
+    onOpenChange(false)
+    onPageChange?.(null)
+  }
+  const addProject = useAddProjectHost({
+    live,
+    chatId: page?.chatId,
+    screenOptions,
+    openScreen,
+    openChat,
+    openWorker: openWorkerToSetUp,
+    onClose: closePalette,
+    onExit: () => onPageChange?.(null),
+  })
 
   return (
     <>
       <ModelLibraryHost />
       <CommandPalette
         open={open}
-        onClose={() => onOpenChange(false)}
+        onClose={closePalette}
+        page={
+          open && page
+            ? {
+                label: 'Add project',
+                content: (
+                  <AddProjectPage
+                    // Another source is another beginning, and one asked for
+                    // before the engine's functions are known begins again.
+                    key={`${page.source ?? ''}/${!page.source || addProject.host.capabilities.loaded}`}
+                    ref={addProjectPage}
+                    source={page.source}
+                    {...addProject.host}
+                  />
+                ),
+                onEscape: () => addProjectPage.current?.back(),
+              }
+            : null
+        }
         registryNotice={
           live &&
           (registry.manualReason || registry.error || registry.searching) ? (

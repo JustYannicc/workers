@@ -240,6 +240,12 @@
   a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
   ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
   and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **"Add project" is T3 Code's screen, a page of the command palette.** The chat list's menu, ⌘O, the
+  palette and Settings all lead there. "Local folder" is browsed with the keyboard: Enter goes in, Tab
+  completes, ⌘Enter or Ctrl+Enter takes the folder, and one that isn't there is made on request. It
+  opens a chat in the project. A new project from a name, a Git address, GitHub and GitLab are listed
+  too, and say that they come with the next update until the harness and the `ide` worker have what
+  they need. "Edit project" still sets the colour, more folders and accounts.
 - **The folder picker works with the arrow keys.** They walk from the search field through the
   folders and back, and Enter takes the first match.
 - **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own

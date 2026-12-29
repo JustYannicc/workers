@@ -92,6 +92,10 @@ describe('chat capabilities (spec §0.2)', () => {
       needsYou: false,
       folders: true,
       projects: true,
+      cloneProjects: false,
+      createNewProjects: false,
+      cloneRepositories: false,
+      createRepositories: false,
       setDescription: true,
       contextItems: true,
       links: true,
@@ -115,6 +119,7 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      repositorySources: [],
     })
   })
 
@@ -150,13 +155,16 @@ describe('chat capabilities (spec §0.2)', () => {
   })
 
   it('asks for every function it looks for, in a few questions', async () => {
-    expect(CAPABILITY_QUESTIONS).toHaveLength(7)
+    expect(CAPABILITY_QUESTIONS).toHaveLength(9)
     const ids = [
       ...Object.values(CAPABILITY_FUNCTIONS),
       'one::harness::adopt',
       'two::harness::sessions',
       ...Object.values(BACKGROUND_FUNCTION_SUFFIXES).map((s) => `three${s}`),
       ...Object.values(AGENT_OPTIONS_SUFFIXES).map((s) => `four${s}`),
+      'five::repo::view',
+      'five::repo::list',
+      'five::search::repos',
     ]
     mocks.call.mockReset()
     mocks.call.mockImplementation(async (_id: string, payload: object) =>
@@ -168,6 +176,10 @@ describe('chat capabilities (spec §0.2)', () => {
         functions: ids.map((function_id) => ({ function_id })),
       }),
     )
+    // Asked for by name: the whole list is never read.
+    expect(caps.repositorySources).toEqual([
+      { worker: 'five', canList: true, canSearch: true },
+    ])
     const { adoptHarnesses, sessionHarnesses, ...rest } = caps
     expect(adoptHarnesses).toEqual(['one'])
     expect(sessionHarnesses).toEqual(['two'])
@@ -196,6 +208,10 @@ describe('chat capabilities (spec §0.2)', () => {
       needsYou: false,
       folders: false,
       projects: true,
+      cloneProjects: false,
+      createNewProjects: false,
+      cloneRepositories: false,
+      createRepositories: false,
       setDescription: false,
       contextItems: true,
       links: false,
@@ -219,6 +235,31 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      repositorySources: [],
+    })
+  })
+
+  it('finds the services by what their workers can do', () => {
+    const caps = capabilitiesFromCatalog({
+      functions: [
+        'harness::projects::clone',
+        'shell::repository::clone',
+        'github::repo::view',
+        'github::repo::list',
+        'github::search::repos',
+        'forge::repo::view',
+        'other::repo::list',
+      ].map((function_id) => ({ function_id })),
+    })
+    expect(caps).toMatchObject({
+      cloneProjects: true,
+      createNewProjects: false,
+      cloneRepositories: true,
+      createRepositories: false,
+      repositorySources: [
+        { worker: 'forge', canList: false, canSearch: false },
+        { worker: 'github', canList: true, canSearch: true },
+      ],
     })
   })
 

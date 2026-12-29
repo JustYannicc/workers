@@ -237,6 +237,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { createPullRequestSearch } from '@/lib/pull-request-search'
 import { holdReload } from '@/lib/reload-hold'
@@ -5489,6 +5490,12 @@ export function ChatView({
               saveNewChatNoProject(true)
               chooseNoProject(conversation.id)
             },
+            // The new project is this chat's.
+            onAddProject: () =>
+              requestPaletteOpen({
+                page: 'add-project',
+                chatId: conversation.id,
+              }),
           }
         : undefined,
     [
