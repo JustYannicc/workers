@@ -7,6 +7,7 @@ import type {
 } from '@/types/chat'
 import {
   agentMovedPast,
+  estimateRowSlot,
   type FlatTimelineRow,
   flattenTimelineRows,
   isHistoryPrepend,
@@ -294,6 +295,43 @@ describe('isHistoryPrepend', () => {
     expect(isHistoryPrepend('a', list('a', 'b'))).toBe(false)
     expect(isHistoryPrepend(undefined, list('a'))).toBe(false)
     expect(isHistoryPrepend('z', list('a', 'b'))).toBe(false)
+  })
+})
+
+describe('estimateRowSlot', () => {
+  const slots = (...rows: Parameters<typeof flat>[0]) =>
+    flat(rows).map(estimateRowSlot)
+
+  it('takes a line about a call for a line, however many calls it counts', () => {
+    const [one, five] = slots(
+      groupRow('g', [call('c1')]),
+      groupRow(
+        'h',
+        ['d1', 'd2', 'd3', 'd4', 'd5'].map((id) => call(id)),
+      ),
+    )
+    expect(one).toBe(52)
+    expect(five).toBe(80)
+  })
+
+  it('goes by the length of a text, up to what a tall row counts', () => {
+    const [short, longer, long] = slots(
+      messageRow(assistant('a', { content: 'Step 1.' })),
+      messageRow(assistant('b', { content: 'x'.repeat(400) })),
+      messageRow(assistant('c', { content: 'x'.repeat(9000) })),
+    )
+    expect(short).toBe(96)
+    expect(longer).toBe(192)
+    expect(long).toBe(320)
+  })
+
+  it('counts a picture, and what it does not know, as tall', () => {
+    const picture = {
+      ...assistant('p', { content: '' }),
+      pictures: [{ id: 'one' }],
+    } as unknown as AssistantMessage
+    expect(slots(messageRow(picture))).toEqual([320])
+    expect(estimateRowSlot(undefined)).toBe(320)
   })
 })
 

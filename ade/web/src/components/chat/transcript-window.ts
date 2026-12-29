@@ -15,16 +15,10 @@ import type { AssistantMessage, Message } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
 export const WINDOW_MIN_ROWS = 20
-/** Rows kept mounted past each edge of the viewport. A line about a call is only
- *  28 px high: with half as many, scrolling fast showed an empty chat. */
-export const WINDOW_OVERSCAN_ROWS = 12
+/** Rows kept mounted past each edge of the viewport. */
+export const WINDOW_OVERSCAN_ROWS = 6
 /** Rows mounted at the tail while there is no scroll offset to compute from. */
 export const WINDOW_OPENING_ROWS = 12
-/**
- * Slot of a row that has never been measured. It sizes the spacers, so it only
- * moves the scrollbar: a row's real height replaces it as soon as it mounts.
- */
-export const estimateRowSlot = () => 320
 
 /** One direct child of the transcript stack. Windowing counts these. */
 export type FlatTimelineRow =
@@ -48,6 +42,32 @@ export type FlatTimelineRow =
       /** Thought ids folded into this row after its own (`mergeThoughtRuns`). */
       absorbedIds?: readonly string[]
     }
+
+const TALL_ROW = 320
+/** A line about a call (`tool-group.css`), the gap below a row, a line of text,
+ *  and what stands under a reply. */
+const [CALL_LINE, ROW_GAP, TEXT_LINE, REPLY_FOOT] = [28, 24, 24, 48]
+const CHARS_PER_LINE = 90
+
+/**
+ * Slot of a row that has never been measured; its real height replaces this as
+ * soon as it mounts. It says how many rows a turn of the wheel goes past: with
+ * too high a guess for low rows, somebody who scrolls up fast sees none.
+ */
+export function estimateRowSlot(row: FlatTimelineRow | undefined): number {
+  if (!row) return TALL_ROW
+  if (row.kind === 'activity-group') {
+    // Folded: the line that counts the calls, and the last of them.
+    return CALL_LINE * Math.min(2, row.row.items.length) + ROW_GAP
+  }
+  const { message } = row
+  if (message.role === 'thought') return CALL_LINE + ROW_GAP
+  if (message.role !== 'assistant' && message.role !== 'user') return TALL_ROW
+  const files = message.role === 'user' ? message.attachments : message.pictures
+  if (files?.length) return TALL_ROW
+  const lines = Math.ceil(message.content.length / CHARS_PER_LINE)
+  return Math.min(TALL_ROW, lines * TEXT_LINE + REPLY_FOOT + ROW_GAP)
+}
 
 /**
  * `knownKeys` are the keys already in use. A group is keyed by its first item,

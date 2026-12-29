@@ -316,8 +316,8 @@ test.describe('transcript window', () => {
     await expectAtTail(page)
   })
 
-  test('the viewport stays covered scrolling both ways', async ({ page }) => {
-    await open(page, 'turns=200')
+  const expectCoveredBothWays = async (page: Page, query: string) => {
+    await open(page, query)
     await page.hover('[data-message-list]')
     const wheel = (delta: number) => async () => {
       for (let step = 0; step < 40; step++) {
@@ -332,6 +332,16 @@ test.describe('transcript window', () => {
     }
     expect(await worstCoverage(page, wheel(-400))).toBeGreaterThan(0.5)
     expect(await worstCoverage(page, wheel(400))).toBeGreaterThan(0.5)
+  }
+
+  test('the viewport stays covered scrolling both ways', async ({ page }) => {
+    await expectCoveredBothWays(page, 'turns=200')
+  })
+
+  test('the viewport stays covered scrolling both ways over low rows', async ({
+    page,
+  }) => {
+    await expectCoveredBothWays(page, 'turns=400&low=1')
   })
 
   test('reaches the first row and stays bounded', async ({ page }) => {
@@ -464,8 +474,17 @@ test.describe('transcript window', () => {
   test('a scrollbar drag lands on the row its position promised', async ({
     page,
   }) => {
-    // Every row is far over the estimate and none above the tail is measured,
-    // so a row's estimated place is known exactly, and corrections are large.
+    // Four rows in five are far over the estimate and none above the tail is
+    // measured, so a row's estimated place is known exactly (`estimateRowSlot`:
+    // 96 for the short first of each five), and corrections are large.
+    const rowAt = (y: number) => {
+      const five = 96 + 4 * 320
+      const within = y % five
+      return (
+        Math.floor(y / five) * 5 +
+        (within < 96 ? 0 : 1 + Math.floor((within - 96) / 320))
+      )
+    }
     await open(page, 'turns=200&uniform=46')
     for (const y of [32000, 16000, 6400]) {
       await scrollTo(page, y)
@@ -482,7 +501,7 @@ test.describe('transcript window', () => {
             !!box && !!rect && rect.bottom > box.top && rect.top < box.bottom
           )
         },
-        `row-${Math.floor(y / 320)}`,
+        `row-${rowAt(y)}`,
       )
       expect(expected, `row at ${y} left the view`).toBe(true)
     }
