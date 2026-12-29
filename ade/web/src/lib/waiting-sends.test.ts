@@ -25,7 +25,7 @@ let outcomes: Record<string, SendOutcome>
 
 function write(id: string, more: Partial<NewWaitingSend> = {}) {
   const conversationId = more.conversationId ?? 's'
-  const { place, settled } = sendStarts(conversationId)
+  const { place, settled } = sendStarts(conversationId, id)
   waitForConnection({
     id,
     conversationId,
@@ -276,8 +276,8 @@ describe('beside what went out without waiting', () => {
   it('waits for one whose answer was lost, and stays when that one comes back', async () => {
     setConnectionGone(false)
     engineReturned()
-    const first = sendStarts('s')
-    const second = sendStarts('s')
+    const first = sendStarts('s', 'plums')
+    const second = sendStarts('s', 'figs')
     setConnectionGone(true)
     write('pears')
     await comeBack()
@@ -293,7 +293,7 @@ describe('beside what went out without waiting', () => {
   })
 
   it('takes the place of its send when it turns out late that it never left', async () => {
-    const upload = sendStarts('s')
+    const upload = sendStarts('s', 'plums')
     write('pears')
     waitForConnection({
       id: 'plums',
@@ -374,4 +374,77 @@ it('one that was left half-changed goes on once it is finished', async () => {
   changeWaitingSend('s', 'plums', { text: 'two plums', attachments: [] })
   await settle()
   expect(sent).toEqual(['two plums'])
+})
+
+it('one whose files were still on their way is no news for the next', async () => {
+  setConnectionGone(false)
+  engineReturned()
+  const upload = sendStarts('s', 'plums')
+  setConnectionGone(true)
+  write('pears')
+  await comeBack()
+  upload.settled('sent')
+  await settle()
+  expect(sent).toEqual(['pears'])
+  expect(vi.mocked(chatWentOn).mock.lastCall?.[2]).toContain('plums')
+})
+
+it('asks again when the answer is from before another break', async () => {
+  let answer: (went: 'unknown') => void = () => {}
+  vi.mocked(chatWentOn).mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve
+    }),
+  )
+  write('plums')
+  await comeBack()
+  setConnectionGone(true)
+  await comeBack()
+  answer('unknown')
+  await settle()
+  expect(sent).toEqual(['plums'])
+})
+
+describe('"Send it" for one behind another that is on its way', () => {
+  let arrived: (outcome: SendOutcome) => void
+  beforeEach(async () => {
+    vi.mocked(chatWentOn).mockResolvedValue('yes')
+    write('plums', {
+      send: () => {
+        sent.push('plums')
+        return new Promise((resolve) => {
+          arrived = resolve
+        })
+      },
+    })
+    write('pears')
+    await comeBack()
+    stopWaitingSends('s')
+    sendWaitingAnyway('s', 'plums')
+    await settle()
+    sendWaitingAnyway('s', 'pears')
+    expect(rows().map(([id]) => id)).toEqual(['plums', 'pears'])
+  })
+
+  it('goes after it', async () => {
+    arrived('sent')
+    await settle()
+    expect(sent).toEqual(['plums', 'pears'])
+  })
+
+  it('does not outlive a Stop', async () => {
+    stopWaitingSends('s')
+    arrived('sent')
+    await settle()
+    expect(sent).toEqual(['plums'])
+  })
+
+  it('does not outlive a break', async () => {
+    setConnectionGone(true)
+    arrived('sent')
+    await settle()
+    await comeBack()
+    expect(sent).toEqual(['plums'])
+    expect(rows()).toEqual([['pears', 'wentOn']])
+  })
 })
