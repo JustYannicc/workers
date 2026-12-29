@@ -18,7 +18,11 @@ import {
   WORKTREE_CREATE_FUNCTION_ID,
 } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
-import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import {
+  DEFAULT_HARNESS_ID,
+  getHarnessCatalog,
+  harnessEntry,
+} from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { projectOfChat } from '@/lib/project-scripts'
 import { isOpen, scriptRunsOf } from '@/lib/script-runs'
@@ -91,12 +95,15 @@ export function moveQuestion(changes: string): string | null {
 
 /**
  * Whether the chat's agent works in the chat's folder of each turn. iii's loop
- * does, and so do the agents of the acp worker. The Claude Code worker reads the
- * folder at a chat's first turn only: a moved chat would show one folder while
- * its agent writes in the other.
+ * does, and so do the agents of the acp worker; another harness says so itself.
+ * Where it doesn't, a moved chat would show one folder while its agent writes in
+ * the other.
  */
-const followsFolder = (harness: string | undefined) =>
-  !harness || harness === DEFAULT_HARNESS_ID || harness.startsWith('acp-')
+const followsFolder = (harness = DEFAULT_HARNESS_ID) =>
+  harness === DEFAULT_HARNESS_ID ||
+  harness.startsWith('acp-') ||
+  harnessEntry(getHarnessCatalog(), harness).capabilities.follows_folder ===
+    true
 
 /** Why the chat can't move now; null when it can. `ours`: it waits for this move. */
 export function whyNotMovable(

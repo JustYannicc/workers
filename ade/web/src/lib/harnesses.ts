@@ -55,6 +55,11 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /**
+   * Its agent works in the folder each turn names, so a chat of it can move.
+   * Left out by a harness that doesn't say.
+   */
+  follows_folder?: boolean
 }
 
 export interface HarnessEntry {
@@ -148,6 +153,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    ...(row.follows_folder === true ? { follows_folder: true } : {}),
   }
 }
 

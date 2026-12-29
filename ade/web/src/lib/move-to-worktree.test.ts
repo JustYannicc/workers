@@ -25,6 +25,7 @@ import {
   isMakingWorktree,
   stopChatStart,
 } from '@/lib/chat-start'
+import { parseHarnessCatalog, setHarnessCatalogForTests } from '@/lib/harnesses'
 import { seedScriptRunsForTests } from '@/lib/script-runs'
 import { whileSending } from '@/lib/sends-under-way'
 import {
@@ -252,6 +253,15 @@ it('is for an idle chat with a folder of its own', async () => {
   expect(why({ harness: 'iii' })).toBeNull()
   expect(why({ harness: 'acp-codex' })).toBeNull()
   expect(why({ harness: 'claude-code' })).toContain('folder it started in')
+  const said = (capabilities: object) =>
+    setHarnessCatalogForTests(
+      parseHarnessCatalog({ harnesses: [{ id: 'claude-code', capabilities }] }),
+    )
+  said({ background: true })
+  expect(why({ harness: 'claude-code' })).toContain('folder it started in')
+  said({ follows_folder: true })
+  expect(why({ harness: 'claude-code' })).toBeNull()
+  setHarnessCatalogForTests(null)
   // A message whose files still upload has its folder already.
   let sent = () => {}
   const sending = whileSending(
