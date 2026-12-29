@@ -27,10 +27,8 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
-- **A switch takes the whole touch area.** On a touch screen a tap just beside a switch counts, up
-  to 44px across; the area was there but let the tap through. The shared switch also has a smaller
-  size (`size="sm"`) for rows of settings, in T3 Code's measures. The switches in a worker's
-  form take it by themselves in Settings, and nowhere else.
+- The shared switch has a smaller size (`size="sm"`) for rows of settings, in T3 Code's measures.
+  The switches in a worker's form take it by themselves in Settings, and nowhere else.
 
 ### Added
 

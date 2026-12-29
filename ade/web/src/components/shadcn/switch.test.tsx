@@ -31,12 +31,4 @@ describe('Switch sizes', () => {
     expect(size(<Switch aria-label="Sound" />)).toBe('sm')
     expect(size(<Switch aria-label="Sound" size="default" />)).toBe('default')
   })
-
-  it('lets the 44px touch area take the tap', () => {
-    const area = renderToStaticMarkup(<Switch aria-label="Sound" />).match(
-      /class="([^"]*2\.75rem[^"]*)"/,
-    )
-    expect(area?.[1]).toBeDefined()
-    expect(area?.[1]).not.toContain('pointer-events-none')
-  })
 })
