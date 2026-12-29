@@ -1,6 +1,7 @@
 'use client'
 
 import { Switch as SwitchPrimitive } from '@base-ui/react/switch'
+import { createContext, useContext } from 'react'
 import { cn } from '@/lib/utils'
 
 /* A compact toggle. Track and thumb move on one 150ms ease-out; both are
@@ -19,11 +20,20 @@ const SIZE = {
   },
 } as const
 
+type SwitchSize = keyof typeof SIZE
+
+/** The size of the switches in here that don't ask for one themselves, like
+ *  those of a worker's form, which can't know what page it stands on. */
+const SwitchSizeContext = createContext<SwitchSize>('default')
+const SwitchSizeProvider = SwitchSizeContext.Provider
+
 function Switch({
   className,
-  size = 'default',
+  size: ownSize,
   ...props
-}: SwitchPrimitive.Root.Props & { size?: keyof typeof SIZE }) {
+}: SwitchPrimitive.Root.Props & { size?: SwitchSize }) {
+  const around = useContext(SwitchSizeContext)
+  const size = ownSize ?? around
   return (
     <SwitchPrimitive.Root
       data-slot="switch"
@@ -51,4 +61,4 @@ function Switch({
   )
 }
 
-export { Switch }
+export { Switch, SwitchSizeProvider }

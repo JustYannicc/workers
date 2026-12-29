@@ -31,6 +31,8 @@ export const Switch = React.forwardRef<HTMLInputElement, SwitchProps>(
       id,
       onChange,
       role: _role,
+      // The native field's `size` counts letters; a switch has none.
+      size: _size,
       ...rest
     },
     ref,

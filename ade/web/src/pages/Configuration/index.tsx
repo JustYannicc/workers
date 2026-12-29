@@ -37,6 +37,7 @@ import {
 } from '@iii-workers/icons'
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
+import { SwitchSizeProvider } from '@/components/shadcn/switch'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
@@ -493,13 +494,15 @@ export function Configuration({
                   }
                 />
               ) : selectedEntry ? (
-                <WorkerEditor
-                  key={selectedEntry.id}
-                  entry={selectedEntry}
-                  onDirtyChange={onDirtyChange}
-                  requestCloseSettings={hasWorkspace ? onClose : undefined}
-                  onBack={narrow ? showMobileNavigation : undefined}
-                />
+                <SwitchSizeProvider value="sm">
+                  <WorkerEditor
+                    key={selectedEntry.id}
+                    entry={selectedEntry}
+                    onDirtyChange={onDirtyChange}
+                    requestCloseSettings={hasWorkspace ? onClose : undefined}
+                    onBack={narrow ? showMobileNavigation : undefined}
+                  />
+                </SwitchSizeProvider>
               ) : route.configurationId ? (
                 <ConfigurationUnavailable
                   onBack={narrow ? showMobileNavigation : undefined}

@@ -1,6 +1,8 @@
+import type * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { Switch } from './switch'
+import { Switch as FormSwitch } from '@/components/ui/Switch'
+import { Switch, SwitchSizeProvider } from './switch'
 
 describe('Switch sizes', () => {
   it('keeps its size unless a small one is asked for', () => {
@@ -17,6 +19,17 @@ describe('Switch sizes', () => {
     expect(html).toContain('pointer-fine:h-4.5 pointer-fine:w-7.5')
     expect(html).not.toContain('h-6 w-10')
     expect(html).not.toContain('size-5 ')
+  })
+
+  it('goes by the place it stands in, unless it says otherwise', () => {
+    const size = (node: React.ReactNode) =>
+      renderToStaticMarkup(
+        <SwitchSizeProvider value="sm">{node}</SwitchSizeProvider>,
+      ).match(/data-size="(\w+)"/)?.[1]
+    // A worker's form has the first console API, which knows no size.
+    expect(size(<FormSwitch aria-label="Sound" />)).toBe('sm')
+    expect(size(<Switch aria-label="Sound" />)).toBe('sm')
+    expect(size(<Switch aria-label="Sound" size="default" />)).toBe('default')
   })
 
   it('lets the 44px touch area take the tap', () => {
