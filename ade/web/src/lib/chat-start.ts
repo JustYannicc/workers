@@ -89,6 +89,21 @@ export function isMakingWorktree(chatId: string): boolean {
   return making.has(chatId)
 }
 
+export async function whileMakingWorktree<T>(
+  chatId: string | undefined,
+  make: () => Promise<T>,
+): Promise<T> {
+  if (!chatId) return make()
+  making.add(chatId)
+  changed()
+  try {
+    return await make()
+  } finally {
+    making.delete(chatId)
+    changed()
+  }
+}
+
 /* ── where a new chat works ─────────────────────────────────────────── */
 
 export interface ChatStart {
@@ -299,17 +314,17 @@ async function make(
   if (!ide.has(WORKTREE_CREATE_FUNCTION_ID))
     return inFolder('the IDE worker is too old to make one')
   const client = await getIiiClient()
-  if (chatId) making.add(chatId)
-  changed()
   try {
-    const made = await client.call<CreatedWorktree>(
-      WORKTREE_CREATE_FUNCTION_ID,
-      {
-        path: dir,
-        from_remote: from.fromRemote,
-        ...(from.commit ? { base: from.commit } : {}),
-      },
-      { timeoutMs: CREATE_TIMEOUT_MS },
+    const made = await whileMakingWorktree(chatId, () =>
+      client.call<CreatedWorktree>(
+        WORKTREE_CREATE_FUNCTION_ID,
+        {
+          path: dir,
+          from_remote: from.fromRemote,
+          ...(from.commit ? { base: from.commit } : {}),
+        },
+        { timeoutMs: CREATE_TIMEOUT_MS },
+      ),
     )
     return {
       folder: made.folder,
@@ -322,8 +337,5 @@ async function make(
     const why = errText(err).replace(/^S\d+: /, '')
     // A plain folder never had a worktree to miss.
     return inFolder(why.includes('not in a git repository') ? undefined : why)
-  } finally {
-    if (chatId) making.delete(chatId)
-    changed()
   }
 }

@@ -220,6 +220,8 @@ interface ChatAsideProps {
   onNewChatHere?: () => void
   /** A project's script was picked: its question and its row are in the chat. */
   onScriptPicked?: () => void
+  /** Move this chat into a new worktree (see ChatContextPanel). */
+  onMoveToWorktree?: () => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -269,6 +271,7 @@ export function ChatAside({
   onAskAgent,
   onNewChatHere,
   onScriptPicked,
+  onMoveToWorktree,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -998,6 +1001,7 @@ export function ChatAside({
       onAskAgent={onAskAgent}
       onNewChatHere={onNewChatHere}
       onScriptPicked={onScriptPicked}
+      onMoveToWorktree={onMoveToWorktree}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {

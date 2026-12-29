@@ -76,6 +76,7 @@ import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import { MoveChatHost } from './MoveChatHost'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -760,6 +761,16 @@ export function ChatPanel({
           chats={conversations}
           projects={knownProjects}
           onOpenChat={handleSelect}
+        />
+      ) : null}
+      {realBackend ? (
+        <MoveChatHost
+          chats={conversations}
+          projects={knownProjects === 'none' ? [] : knownProjects}
+          shownId={displayedId ?? null}
+          setWorkingDir={setWorkingDir}
+          moveToProject={moveToProject}
+          appendMessage={appendMessage}
         />
       ) : null}
       {/* Claude Code accounts (chat-projects §4.3.1): the picker's "Open in

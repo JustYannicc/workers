@@ -140,6 +140,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { makeSystemNotice, makeWorkingDirNotice } from '@/lib/chat-notices'
 import {
   beginChatStart,
   type ChatStart,
@@ -198,12 +199,14 @@ import {
   type ProviderListEntry,
   preferredStartingModel,
 } from '@/lib/models-catalog'
+import { whyNotMovable } from '@/lib/move-to-worktree'
 import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
+import { whileSending } from '@/lib/sends-under-way'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import { setUpWorktree } from '@/lib/setup-script'
@@ -247,7 +250,6 @@ import {
   fetchNewChatWorkingDir,
   isInvalidWorkspace,
   validateWorkspaceDir,
-  workingDirScopeNotice,
 } from '@/lib/working-dir'
 import { onWorkingDirectoryChangeRequest } from '@/lib/working-directory-request'
 import {
@@ -281,7 +283,6 @@ import {
   type ThinkingLevel,
   type ThoughtMessage,
   type UserMessage,
-  type WorkingDirScope,
 } from '@/types/chat'
 import type {
   ComposerControlProps,
@@ -337,6 +338,7 @@ import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
+import { requestMoveChat } from './move-chat-request'
 import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
@@ -404,23 +406,6 @@ function isAbortError(err: unknown): boolean {
 
 /** As with a send from an open chat: files upload before it goes out. */
 const startAwake = withScreenWakeLock(startInBackground)
-
-function makeSystemNotice(
-  content: string,
-  tone: 'info' | 'warn' | 'error' = 'info',
-): SystemMessage {
-  return { id: uid(), role: 'system', content, tone, createdAt: Date.now() }
-}
-
-/** The scope-change row: the plain sentence plus the structured before/after. */
-function makeWorkingDirNotice(scope: WorkingDirScope): SystemMessage {
-  const notice = workingDirScopeNotice(scope)
-  return {
-    ...makeSystemNotice(notice.content),
-    kind: 'working-dir',
-    scope: notice.scope,
-  }
-}
 
 function formatCompactResult(result: CompactResult): string {
   switch (result.status) {
@@ -2902,7 +2887,7 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
-  const submit = useCallback(
+  const sendMessage = useCallback(
     async (payload: ComposerSubmitPayload) => {
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
@@ -4100,6 +4085,12 @@ export function ChatView({
       keepText,
     ],
   )
+  // Its folder is fixed from here on, long before the chat counts as working.
+  const submit = useCallback(
+    (payload: ComposerSubmitPayload) =>
+      whileSending(conversation.id, () => sendMessage(payload)),
+    [conversation.id, sendMessage],
+  )
 
   // Includes session creation, attachment preparation/uploads, queue sends
   // and /compact, before any server working/streaming event can arrive.
@@ -4385,7 +4376,9 @@ export function ChatView({
     () => deriveTurnVisualState(messages, streamingIndicator || messageGoes),
     [messages, messageGoes, streamingIndicator],
   )
-  const isThinking = turnVisualState.showWaiting
+  // A chat that moves has no turn, and still makes the person wait.
+  const preparingWorktree = chatStarting && makingWorktree
+  const isThinking = turnVisualState.showWaiting || preparingWorktree
   // A question card is up and only the person can move the chat on: the
   // status line says so, holding still, instead of timing a model that is
   // not what the chat waits on (the sidebar row says the same).
@@ -4787,6 +4780,20 @@ export function ChatView({
       onUpdateWorkingDir,
       onAppendMessage,
     ],
+  )
+
+  // The rest is looked at when it is asked for (MoveChatHost).
+  const movable =
+    workingDirEnabled &&
+    !side &&
+    !readOnly &&
+    !streamingIndicator &&
+    !chatStarting &&
+    chatCaps.worktrees &&
+    whyNotMovable(conversation, () => false) === null
+  const moveChat = useCallback(
+    () => requestMoveChat(conversation.id),
+    [conversation.id],
   )
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
@@ -5780,11 +5787,15 @@ export function ChatView({
                           isThinking={isThinking || showWaitingOnAnswer}
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}
-                          turnKey={turnVisualState.turnKey}
+                          turnKey={
+                            preparingWorktree && !turnVisualState.showWaiting
+                              ? 'preparing-worktree'
+                              : turnVisualState.turnKey
+                          }
                           thinkingDetail={
                             showWaitingOnAnswer
                               ? WAITING_ON_ANSWER_LABEL
-                              : chatStarting && makingWorktree
+                              : preparingWorktree
                                 ? 'preparing worktree'
                                 : conversation.status === 'working' &&
                                     conversation.statusReason
@@ -6107,6 +6118,7 @@ export function ChatView({
               onAskAgent={askAgent}
               onNewChatHere={newChatHere}
               onScriptPicked={revealChat}
+              onMoveToWorktree={movable ? moveChat : undefined}
             />
           </>
         ) : null}

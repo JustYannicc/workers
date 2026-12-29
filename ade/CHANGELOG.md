@@ -52,6 +52,11 @@
   it would run by itself, and again when either or the project's folders change. The yes is for the
   command, not for the files it starts. This browser keeps it, so another device asks once more, and
   the dialog takes it back with "Ask again".
+- **Move to a new worktree.** The menu of the folder row in a chat's side panel moves a chat that has
+  started into a worktree of its own, made from the commit its folder is at. If files have changes
+  that are not committed, it asks first: they stay behind. The next message runs in the new folder,
+  and the project's script for new worktrees runs there. Meanwhile the chat sends nothing; Stop
+  leaves it where it is. Needs an IDE worker with `shell::worktree::create`.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
 - **A reload no longer loses a new chat's first message.** While the chat was starting, its files

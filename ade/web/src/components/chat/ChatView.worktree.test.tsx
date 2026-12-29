@@ -5,7 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { type ChatStart, isChatStarting, stopChatStart } from '@/lib/chat-start'
+import {
+  beginChatStart,
+  type ChatStart,
+  isChatStarting,
+  stopChatStart,
+  whileMakingWorktree,
+} from '@/lib/chat-start'
 import { heldMessages, isMessageHeld, releaseMessage } from '@/lib/held-message'
 import type { Conversation, Message } from '@/types/chat'
 import type { ComposerSubmitPayload } from './composer/host'
@@ -37,6 +43,7 @@ const mocks = vi.hoisted(() => ({
     yield* []
   }),
   newChatHere: undefined as undefined | (() => void),
+  moveChat: undefined as undefined | (() => void),
   open: vi.fn(),
   composer: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
@@ -115,8 +122,12 @@ vi.mock('./Composer', () => ({
 }))
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  ChatAside: (props: { onNewChatHere?: () => void }) => {
+  ChatAside: (props: {
+    onNewChatHere?: () => void
+    onMoveToWorktree?: () => void
+  }) => {
     mocks.newChatHere = props.onNewChatHere
+    mocks.moveChat = props.onMoveToWorktree
     return null
   },
 }))
@@ -130,12 +141,14 @@ vi.mock('./MessageList', async (importOriginal) => ({
   },
 }))
 
+import { isSending } from '@/lib/sends-under-way'
 import { ChatView } from './ChatView'
 import {
   hasComposerHandoff,
   resetComposerHandoff,
   stageComposerHandoff,
 } from './composer-handoff'
+import { onMoveChatRequest } from './move-chat-request'
 
 const backend = {
   id: 'real',
@@ -361,6 +374,62 @@ it('opens another chat in this folder as it is, in the same project', async () =
       text: '',
     }),
   )
+})
+
+it('offers the move to an idle chat that has started, and to no other', async () => {
+  const started = { ...draft, draft: undefined, started: true }
+  await show(started)
+  // An IDE worker that makes none.
+  expect(mocks.moveChat).toBeUndefined()
+  await act(async () =>
+    setChatCapabilitiesForTests({ chatSettings: true, worktrees: true }),
+  )
+  const asked = vi.fn()
+  const off = onMoveChatRequest({ shows: () => true, move: asked })
+  mocks.moveChat?.()
+  expect(asked).toHaveBeenCalledWith('c-new')
+  off()
+  await show({ ...started, status: 'working' })
+  expect(mocks.moveChat).toBeUndefined()
+  await show({ ...started, parentId: 'parent' })
+  expect(mocks.moveChat).toBeUndefined()
+
+  // While it moves: nothing goes out, and the chat says why.
+  await show(started)
+  const start = beginChatStart('c-new')
+  let ready = () => {}
+  let making: Promise<void> | undefined
+  await act(async () => {
+    making = whileMakingWorktree(
+      'c-new',
+      () =>
+        new Promise<void>((resolve) => {
+          ready = resolve
+        }),
+    )
+  })
+  expect(mocks.moveChat).toBeUndefined()
+  expect(mocks.composer?.submitBlocked).toBe(true)
+  expect(mocks.list).toMatchObject({
+    isThinking: true,
+    thinkingDetail: 'preparing worktree',
+  })
+  await act(async () => mocks.composer?.onStop())
+  expect(await start?.stopped).toBe('stopped')
+  await act(async () => {
+    ready()
+    await making
+    start?.end()
+  })
+  expect(isChatStarting('c-new')).toBe(false)
+  expect(mocks.list?.isThinking).toBe(false)
+})
+
+it('marks the chat from Send on, before any status says that it works', async () => {
+  const wait = await sendAndWait()
+  expect(isSending('c-new')).toBe(true)
+  await wait.finish()
+  expect(isSending('c-new')).toBe(false)
 })
 
 it('stays where it was when its worktree is gone, and says so at the next message', async () => {
