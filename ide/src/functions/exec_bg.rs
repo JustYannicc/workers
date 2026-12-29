@@ -279,8 +279,8 @@ pub(crate) async fn spawn_host_job(
                         if end_by.is_some_and(|by| now >= by) {
                             end_by = None;
                             crate::exec::host::kill_process_group(pid);
-                        } else if crate::exec::host::has_exited(pid) {
-                            end_by = end_by.map(|by| by.min(now + CHILDREN_GRACE));
+                        } else if crate::exec::host::has_exited(pid) && drained(&stdout_task) && drained(&stderr_task) {
+                            end_by = end_by.map(|by| by.min(now + UNSEEN_GRACE));
                         }
                     }
                     signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
@@ -516,9 +516,10 @@ pub(crate) async fn spawn_sandbox_job(
 /// How often a job that was asked to end is looked at.
 const END_POLL: Duration = Duration::from_millis(20);
 
-/// What a job started may outlive it by, once it was asked to end: a shell is
-/// gone at once, and the `git` it ran still has its lock file to delete.
-const CHILDREN_GRACE: Duration = Duration::from_millis(500);
+/// A shell that was asked to end is gone at once, and the `git` it ran still has
+/// its lock file to delete. What a job started has the job's whole grace for that
+/// while it holds the job's output. What doesn't can't be seen, and gets this.
+const UNSEEN_GRACE: Duration = Duration::from_millis(500);
 
 /// Resolves with the stop signal once `pid` has stayed stopped for
 /// [`STOPPED_GRACE`]. Only polled while the caller owns the un-reaped child.
@@ -551,6 +552,11 @@ fn stopped_note(signal: i32) -> String {
 
 /// What a stream leaves for its job's end: the kept text, and whether it was cut.
 type KeptOutput = (String, bool);
+
+/// Whether nobody holds a stream of the job any more.
+fn drained(task: &Option<tokio::task::JoinHandle<KeptOutput>>) -> bool {
+    task.as_ref().is_none_or(|task| task.is_finished())
+}
 
 /// Join one drain task under [`DRAIN_GRACE_MS`]; `None` when it had to be
 /// aborted. On grace expiry (a grandchild is holding the pipe open after the

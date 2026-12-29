@@ -28,7 +28,11 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         if is_ending && let Some(signal) = &signal {
             signal.end_within(grace);
         }
-        let reason = if is_ending { "already ending" } else { "not running" };
+        let reason = if is_ending {
+            "already ending"
+        } else {
+            "not running"
+        };
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: false,
@@ -404,7 +408,7 @@ mod host_kill_tests {
         let script = "touch lock; (trap '' TERM; touch deaf; exec sleep 30) & echo $! > child; \
              trap 'rm lock; exit 3' TERM; until [ -e deaf ]; do sleep 0.05; done; touch ready; \
              while :; do sleep 0.05; done";
-        let (response, ended) = end_job(dir.path(), script, 10_000).await;
+        let (response, ended) = end_job(dir.path(), script, 2_000).await;
         assert!(response.killed);
         assert_eq!(response.status, JobStatus::Killed);
         assert_eq!(ended.exit_code, Some(3), "it ended by itself");
@@ -425,7 +429,11 @@ mod host_kill_tests {
         let (_, ended) = end_job(dir.path(), script, 2_000).await;
         assert!(dir.path().join("asked").exists());
         assert_eq!(ended.exit_code, None, "a signal ended it");
-        assert!(ended.took >= Duration::from_millis(2_000), "{:?}", ended.took);
+        assert!(
+            ended.took >= Duration::from_millis(2_000),
+            "{:?}",
+            ended.took
+        );
 
         // Without a grace nobody is asked.
         for name in ["asked", "ready"] {
@@ -443,7 +451,7 @@ mod host_kill_tests {
         let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
         let dir = tempfile::tempdir().unwrap();
         // As in `sh -c 'git commit; …'`: the shell has no trap and goes first.
-        let child = "trap 'sleep 0.1; rm lock; exit' TERM; touch lock ready; \
+        let child = "trap 'sleep 1; rm lock; exit' TERM; touch lock ready; \
              while :; do sleep 0.02; done";
         let script = format!("sh -c \"{child}\"; true");
         let (_, ended) = end_job(dir.path(), &script, 10_000).await;

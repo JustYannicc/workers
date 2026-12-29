@@ -253,7 +253,8 @@ fn check_available(
     for h in registry.values() {
         match h.try_lock() {
             Ok(g) => {
-                if g.record.status == JobStatus::Running {
+                // One that was asked to end is still there until it has.
+                if g.record.status == JobStatus::Running || has_process(&g) {
                     running += 1;
                 }
             }
