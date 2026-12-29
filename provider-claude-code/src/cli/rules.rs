@@ -1320,12 +1320,27 @@ impl Worker {
     }
 
     /// The arguments that say the permission mode of the conversation `id`:
-    /// `harness.claude_args`, or those of one with limits (`limited.rs`).
+    /// `harness.claude_args`, those of one with limits (`limited.rs`), or the
+    /// mode picked in its chat, as its Claude Code started in it
+    /// (`chat_mode.rs`).
     fn mode_args(&self, id: &str) -> Vec<String> {
         let args = &self.config.claude_args;
-        match self.with(id, |s| s.limited) {
-            Some(true) => crate::cli::delegated::limited_args(args),
-            _ => args.clone(),
+        let (limited, picked, cwd, folder) = self
+            .with(id, |s| {
+                let picked = s.launch.as_ref().and_then(|l| l.mode);
+                (s.limited, picked, s.cwd.clone(), s.config_dir.clone())
+            })
+            .unwrap_or_default();
+        if limited {
+            return crate::cli::delegated::limited_args(args);
+        }
+        match picked.filter(|_| !crate::cli::chat_mode::in_args(args)) {
+            Some(mode) => {
+                let config = self.config.on(folder.as_deref());
+                let own = crate::cli::delegated::settings_mode(&config, Path::new(&cwd));
+                mode.flags(own.as_deref()).into()
+            }
+            None => args.clone(),
         }
     }
 

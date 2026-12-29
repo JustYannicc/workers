@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::cli::chat_mode::ChatMode;
 use crate::cli::hooks::futures_lite::BoxFuture;
 use crate::cli::util::{BoundedMap, BoundedSet};
 
@@ -66,6 +67,10 @@ pub struct Launch {
     /// It was started as a conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    /// The mode picked in the chat it was started in (`chat_mode.rs`). None:
+    /// nobody had picked one, or it did not count here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ChatMode>,
 }
 
 impl Launch {
@@ -97,6 +102,9 @@ pub struct Want {
     /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
     /// that does not resolve the setting.
     pub skip_permissions: Option<bool>,
+    /// The mode picked in the turn's chat (`chat_mode.rs`).
+    #[serde(default)]
+    pub mode: Option<ChatMode>,
 }
 
 #[derive(Debug, Clone)]
@@ -1002,6 +1010,7 @@ mod tests {
             waits_ms: None,
             own_settings: true,
             limited: false,
+            mode: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

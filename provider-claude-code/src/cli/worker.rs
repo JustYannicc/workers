@@ -1867,6 +1867,7 @@ mod tests {
                 waits_ms: None,
                 own_settings: true,
                 limited: false,
+                mode: None,
             });
         });
         w.save_state();

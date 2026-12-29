@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
+use crate::cli::chat_mode::ChatMode;
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
@@ -305,7 +306,8 @@ impl Worker {
     /// whose account runs in another folder now moves there (`folder.rs`).
     /// One whose turn wants it with or without `--dangerously-skip-permissions`
     /// otherwise than it started continues under the same Claude session id
-    /// with the new flags (`skip.rs`). None of these restarts stops a session
+    /// with the new flags (`skip.rs`), and so does one whose chat was put on
+    /// another mode (`chat_mode.rs`). None of these restarts stops a session
     /// Claude Code is busy in: the turn types into it as it is, and the
     /// restart waits. One that only shows its account's usage limit (an
     /// `idle`, `blocked` job waiting on nothing) is not busy: a move to the
@@ -602,8 +604,17 @@ impl Worker {
         let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
         // Started before the conversation had limits (`limited.rs`).
         let fits_limits = !limited || launch.as_ref().is_some_and(|l| l.limited);
+        // The mode picked in its chat (`chat_mode.rs`), as the turn says or,
+        // where it doesn't, as the last start had it.
+        let mode_before = launch.as_ref().and_then(|l| l.mode);
+        let chat_mode = (!asks
+            && want.skip_permissions != Some(true)
+            && !crate::cli::chat_mode::in_args(claude_args))
+        .then(|| ChatMode::for_start(want.mode, want.skip_permissions.is_some(), mode_before))
+        .flatten();
+        let fits_chat_mode = launch.is_none() || ChatMode::fits(chat_mode, mode_before, running);
         // What Claude Code takes only when it starts, the session kept.
-        let fits_start = fits_skip && fits_mode && fits_limits;
+        let fits_start = fits_skip && fits_mode && fits_chat_mode && fits_limits;
         // A turn that failed on Claude Code's sign-in runs again on a Claude
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
@@ -786,7 +797,7 @@ impl Worker {
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
-                skip_changes = !fits_skip, mode_resets = !fits_mode, sign_in,
+                skip_changes = !fits_skip, mode_changes = !fits_chat_mode, mode_resets = !fits_mode, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
             // Said once in the Chat, until the restart happens; a move to
@@ -1020,10 +1031,15 @@ impl Worker {
             effort.as_deref(),
             skipping,
         );
-        // The mode the remaining rules give, after a removed mode rule:
-        // never beside a mode the flags name already, nor beside the skip
-        // flag (Claude Code then runs in bypass whatever the mode says).
-        if !fits_mode
+        if let Some(mode) = chat_mode {
+            let own = crate::cli::delegated::settings_mode(&target, cwd_path);
+            flags.extend(mode.flags(own.as_deref()));
+        }
+        // The mode the remaining rules give, after a removed mode rule or a
+        // start whose mode nobody could tell: never beside a mode the flags
+        // name already, nor beside the skip flag (Claude Code then runs in
+        // bypass whatever the mode says).
+        if (!fits_mode || (chat_mode.is_none() && !fits_chat_mode))
             && !crate::cli::skip::in_flags(&flags)
             && !flags
                 .iter()
@@ -1184,6 +1200,7 @@ impl Worker {
                 waits_ms,
                 own_settings,
                 limited,
+                mode: if plain_resume { mode_before } else { chat_mode },
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1460,6 +1477,7 @@ impl Worker {
                 .and_then(crate::cli::catalog::effort_for)
                 .map(str::to_string),
             skip_permissions: crate::cli::skip::from_turn(&payload),
+            mode: ChatMode::from_turn(&payload),
         };
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
@@ -1627,7 +1645,7 @@ impl Worker {
                 tracing::info!(
                     turn = %turn_id, model = ?want.model, effort = ?want.effort,
                     skip_permissions = ?want.skip_permissions,
-                    skip_source = ?crate::cli::skip::source(&payload),
+                    skip_source = ?crate::cli::skip::source(&payload), mode = ?want.mode,
                     retry = payload["retry"] == true, again, "turn"
                 );
                 let (me, sid, tid, message) = (

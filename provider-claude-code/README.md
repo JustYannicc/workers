@@ -562,17 +562,50 @@ outside.
 
 Background sessions start in Claude Code's auto mode, whose classifier does
 not run on an API key: actions are refused there with no PermissionRequest.
-Set `claude_args: ["--permission-mode", "manual"]` to get cards, or turn on
-Skip permission prompts (below) to be asked nothing.
+Pick Manual in the chat, or set `claude_args: ["--permission-mode", "manual"]`
+for every chat, to get cards; turn on Skip permission prompts (below) to be
+asked nothing.
+
+**The mode picked in the chat.** Where a person picked a permission mode in the
+chat (approval-gate keeps it), the turn names it: Full is the skip flag (below),
+and for Manual and Auto the turn says `skip_permissions { on: false, source:
+"chat", mode }`, with which Claude Code starts with `--permission-mode default`
+or `--permission-mode auto`.
+
+- A stricter `defaultMode` in a settings file (the folder's
+  `.claude/settings.local.json`, `.claude/settings.json`, then the account's)
+  stays: Auto doesn't lift `default`, `plan`, `dontAsk` or `acceptEdits` there,
+  and Manual doesn't lift `plan` or `dontAsk`. `--settings` in `claude_args`
+  isn't read for this.
+- A `--permission-mode` or the skip flag in `claude_args` wins, and nothing is
+  added beside it. A sub-agent's conversation and one with limits (below) keep
+  theirs.
+- "Allow all edits" on a card still counts: Claude Code starts in the picked
+  mode, not in the rule's, and the worker allows an edit inside the rule's
+  folders with no card, as after any restart. Remove the rule to be asked again.
+- Another pick restarts Claude Code once, at its next idle turn, as another skip
+  setting does (below). **Until then the running Claude Code goes on in the
+  mode it has, also when the new one is stricter**: a pick in the middle of a
+  turn doesn't reach that turn, nor what is sent into it. Stop the turn to end
+  it at once. A restart ends its background shells and monitors.
+- The conversation remembers the mode its Claude Code started with
+  (`launch.mode` in `sessions.json`). A turn that names none (nobody picked one,
+  approval-gate didn't answer, an older harness) restarts nothing for it, and a
+  start for another reason keeps it.
+- When the harness can't tell the mode (`source: "unresolved"`) and there is none
+  to keep, a Claude Code that has to start asks, with `--permission-mode default`.
+  The next turn that can tell restarts it in the right one. One that runs already
+  goes on as it is.
 
 ### Skipping permission prompts
 
 The Chat can run Claude Code with `--dangerously-skip-permissions`, as many
 people run it in a terminal: it edits files, runs commands and uses tools
 without asking (claude-code-skip-permissions). The harness worker resolves
-the setting for each turn (the conversation's project when it is set to Skip
-or Ask, else the global switch on the Claude Code screen) and names it in the
-turn, `skip_permissions {on, source}`.
+the setting for each turn (the permission mode picked in the chat: Full skips,
+Manual and Auto ask; where nobody picked one, the conversation's project when it
+is set to Skip or Ask, else the global switch on the Claude Code screen) and
+names it in the turn, `skip_permissions {on, source, mode?}`.
 
 **The rule.** Every start the worker builds with flags takes the bypass
 flag only from what is configured now (the turn's explicit Chat setting,
@@ -1521,12 +1554,12 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | upstream 401 despite a valid token | the request no longer resembles Claude Code | keep the identity system block first and the `anthropic-beta: oauth-2025-04-20` header; a future backend change may require a `user-agent` compat header |
 | model routes ambiguously | a `claude-code/*` id collided with another provider | keep ids namespaced; or pin `provider: "claude-code"` |
 | the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | install or update Claude Code, or set `harness.claude` |
-| a `claude-code` turn fails with `Claude Code refuses --dangerously-skip-permissions when it runs as root …` (`harness.skip_permissions_refused`) | Skip permission prompts is on for the conversation, and the worker runs as root | turn it off, or set the project's permission prompts to Ask; in a container, run the worker with `IS_SANDBOX=1` |
-| a `claude-code` turn fails with `Claude Code's settings turn bypass mode off (… sets permissions.disableBypassPermissionsMode) …` | a settings file Claude Code reads there turns bypass mode off: it would ignore the flag | remove that setting, or set the project's permission prompts to Ask |
+| a `claude-code` turn fails with `Claude Code refuses --dangerously-skip-permissions when it runs as root …` (`harness.skip_permissions_refused`) | Skip permission prompts is on for the conversation, and the worker runs as root | turn it off, set the project's permission prompts to Ask, or pick Manual or Auto in the chat; in a container, run the worker with `IS_SANDBOX=1` |
+| a `claude-code` turn fails with `Claude Code's settings turn bypass mode off (… sets permissions.disableBypassPermissionsMode) …` | a settings file Claude Code reads there turns bypass mode off: it would ignore the flag | remove that setting, set the project's permission prompts to Ask, or pick Manual or Auto in the chat |
 | a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | turn Skip permission prompts on for the project or on the Claude Code screen (the worker then accepts the warning), or remove the flag from `claude_args` |
 | a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | send the message again, or turn Skip permission prompts off |
 | the worker logs `the background session is left in the daemon's list: claude rm could delete what it holds`, and a restart continues the conversation under a new id | the session entered a git worktree of its own (EnterWorktree), ran in another folder, or something about it could not be read (the daemon's listing, its job record, its transcript): `claude rm` could delete that worktree, so the worker leaves the stopped session listed | nothing to do; to clear the list, check the worktree its job names (`<folder>/jobs/<id>/state.json`, `worktreePath`), then run `env CLAUDE_CONFIG_DIR=<folder> claude agents --all` and `env CLAUDE_CONFIG_DIR=<folder> claude rm <id>` by hand (`<folder>`: `~/.claude` or the account's folder named in the log); `claude rm` also deletes that worktree when it is clean |
-| the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
+| the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (permission mode, skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
 | a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or `The sign-in of the Claude Code account "…" has expired …`) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again from Claude Code accounts in the iii app or the ADE, then try again |

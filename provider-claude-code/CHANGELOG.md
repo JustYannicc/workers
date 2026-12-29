@@ -366,6 +366,16 @@
   outside a–z (`/1on1`, `/über`) is sent as text in Claude Code 2.1.300, and
   runs in 2.1.348.
 
+- **Claude Code starts in the mode of its chat.** Where a person picked Manual or
+  Auto in the chat, the turn names it (`skip_permissions.mode`), and Claude Code
+  starts with `--permission-mode default` or `auto`; a running one restarts once,
+  at its next idle turn. Before, it ran in its own mode, mostly auto, whatever the
+  picker said. A stricter `defaultMode` in a settings file stays, and a
+  `--permission-mode` in `harness.claude_args` wins, as do the modes of a
+  sub-agent and of a conversation with limits. When the harness can't tell the
+  mode, a Claude Code that has to start asks. Needs a harness that names the
+  mode; with an older one nothing changes.
+
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,
   and "Claude Code" is the name people know the subscription by.

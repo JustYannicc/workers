@@ -1827,7 +1827,7 @@ impl Seen {
 }
 
 /// How much a mode lets run without asking.
-fn freedom(mode: &str) -> u8 {
+pub(crate) fn freedom(mode: &str) -> u8 {
     match mode {
         "dontAsk" => 0,
         "plan" => 1,

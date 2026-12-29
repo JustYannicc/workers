@@ -3,9 +3,11 @@
 //! runs its Claude Code with `--dangerously-skip-permissions`.
 //!
 //! - The harness resolves the setting for every `claude-code` turn (the
-//!   conversation's project, else the global Chat setting) and names it in
-//!   the turn: `skip_permissions {on, source}`. A turn without the key comes
-//!   from a harness older than the setting: the flag is not added then.
+//!   permission mode picked in the chat, else the conversation's project,
+//!   else the global Chat setting) and names it in the turn:
+//!   `skip_permissions {on, source, mode?}` (`mode`: `chat_mode.rs`). A turn
+//!   without the key comes from a harness older than the setting: the flag
+//!   is not added then.
 //! - The flag goes after `--settings <file>` and `harness.claude_args`, once:
 //!   `claude_args` that hold it keep it, whatever the turn says (D6). An
 //!   agent's sub-agent never gets it (`delegated.rs`, D5).
@@ -66,7 +68,7 @@ pub fn from_turn(payload: &Value) -> Option<bool> {
     }
 }
 
-/// Where the turn's setting comes from (`project`, `global`), for logs.
+/// Where the turn's setting comes from (`chat`, `project`, `global`), for logs.
 pub fn source(payload: &Value) -> Option<&str> {
     payload["skip_permissions"]["source"].as_str()
 }
@@ -243,8 +245,7 @@ fn runs_as_root() -> bool {
 }
 
 /// What the person can do about a refusal.
-const WHAT_TO_DO: &str =
-    "Turn off Skip permission prompts, or set this project's permission prompts to Ask.";
+const WHAT_TO_DO: &str = "Turn off Skip permission prompts, set this project's permission prompts to Ask, or pick Manual or Auto in this chat.";
 
 /// Why Claude Code would not run without permission questions for a
 /// conversation in `cwd` on the Claude Code folder of `config`, if it would
@@ -412,6 +413,7 @@ pub(crate) mod tests {
             waits_ms: None,
             own_settings: true,
             limited: false,
+            mode: None,
         }
     }
 
