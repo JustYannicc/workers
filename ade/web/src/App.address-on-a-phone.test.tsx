@@ -13,6 +13,7 @@ import {
 
 const layout = vi.hoisted(() => ({
   open: (_screen: string) => {},
+  screens: [] as (TabScreen | null)[],
 }))
 
 vi.mock('@/hooks/use-workspace-tabs', () => ({
@@ -27,6 +28,7 @@ vi.mock('@/hooks/use-workspace-tabs', () => ({
       )
     layout.open = openScreen as typeof layout.open
     const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0]
+    layout.screens = activeTab.screens
     return {
       tabs,
       activeTab,
@@ -125,10 +127,13 @@ it('shows a page opened by its address while iii is open', async () => {
   expect(shown()).toBe(0)
   await go('#/workers')
   expect(shown()).toBe(1)
+  expect(layout.screens[shown()]).toBe('workers')
   // The next one waits for the panel's opening motion, 400 ms at most.
   await act(() => new Promise((done) => setTimeout(done, 450)))
   await go('#/traces-v2')
-  expect(shown()).toBe(2)
+  // The new pane opens immediately beside chat and moves Workers right.
+  expect(layout.screens).toEqual(['chat', 'traces', 'workers'])
+  expect(layout.screens[shown()]).toBe('traces')
   // An old address of the chat leads to the chat.
   await go('#/chat')
   expect(shown()).toBe(0)

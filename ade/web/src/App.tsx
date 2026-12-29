@@ -283,7 +283,7 @@ export function usePaneCommandsApi(
           paneId,
           commands,
         })
-        const remove = () => {
+        function remove() {
           removersRef.current.delete(remove)
           off()
         }
@@ -394,7 +394,9 @@ export function App({
     if (palette.open) void settingsCode.preload()
   }, [workspace.tabs, palette.open])
   const workspaceRef = useRef(workspace)
-  workspaceRef.current = workspace
+  useLayoutEffect(() => {
+    workspaceRef.current = workspace
+  }, [workspace])
   useEffect(
     () => setAskingChat(() => askingChatIn(workspaceRef.current.activeTab)),
     [],

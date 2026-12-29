@@ -3308,24 +3308,23 @@ export function useConversations(
   serverEnabledRef.current = serverEnabled
   /** Save what the store has for a chat now; set further down. */
   const saveDraftNowRef = useRef((_id: string) => {})
-  const draftSync = useMemo(
-    () =>
-      createDraftSync({
-        shared: () => serverEnabledRef.current === true,
-        held: (id) => draftBreakRef.current?.holds(id) ?? false,
-        conversation: (id) => conversationsRef.current.find((c) => c.id === id),
-        patch: patchConversation,
-        texts: draftTextsRef.current,
-        attachments: draftAttachmentsRef.current,
-        lastSaved: lastSavedDraftRef.current,
-        sent: sentDraftsRef.current,
-        failed: unsavedDraftsRef.current,
-        cancel: (id) => {
-          if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
-        },
-        save: (id) => saveDraftNowRef.current(id),
-      }),
-    [patchConversation],
+  // One sync ledger per store, including its page id and initial read time.
+  const [draftSync] = useState(() =>
+    createDraftSync({
+      shared: () => serverEnabledRef.current === true,
+      held: (id) => draftBreakRef.current?.holds(id) ?? false,
+      conversation: (id) => conversationsRef.current.find((c) => c.id === id),
+      patch: patchConversation,
+      texts: draftTextsRef.current,
+      attachments: draftAttachmentsRef.current,
+      lastSaved: lastSavedDraftRef.current,
+      sent: sentDraftsRef.current,
+      failed: unsavedDraftsRef.current,
+      cancel: (id) => {
+        if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
+      },
+      save: (id) => saveDraftNowRef.current(id),
+    }),
   )
 
   // A metadata event does not say whether the session's updated_at moved

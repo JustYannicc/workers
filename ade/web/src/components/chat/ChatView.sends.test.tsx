@@ -322,7 +322,9 @@ it('a queued message says nothing of a file that was stored with it', async () =
     file: new File(['x'], `${id}.csv`),
     notInDraft: 'the disk is full',
   })
+  draft.text = 'And the plums'
   draft.attachments = [file('stored'), file('refused')]
+  const queueMessage = vi.fn(async () => {})
   vi.mocked(uploadAttachments).mockResolvedValueOnce({
     blocks: [],
     uploaded: [{ id: 'stored', attachmentId: 'a_1', name: 'stored.csv' }],
@@ -332,7 +334,7 @@ it('a queued message says nothing of a file that was stored with it', async () =
     { ...chat, status: 'working' },
     {
       id: 'real',
-      queueMessage: async () => {},
+      queueMessage,
       removeQueued: async () => true,
     },
   )
@@ -341,13 +343,21 @@ it('a queued message says nothing of a file that was stored with it', async () =
       chip.textContent?.replace('not saved', ''),
     )
   expect(marked()).toEqual(['stored.csv', 'refused.csv'])
-  await write('And the plums')
-  await send()
+  const queue = host.querySelector<HTMLButtonElement>(
+    '[aria-label="queue message"], [aria-label="steer message"]',
+  )
+  if (!queue || queue.disabled) throw new Error('the draft cannot be queued')
+  await act(async () => queue.click())
+  await act(async () => {
+    await vi.waitFor(() => expect(queueMessage).toHaveBeenCalledOnce())
+  })
+  expect(uploadAttachments).toHaveBeenCalledOnce()
   expect(marked()).toEqual([])
   // Back in the composer, to be edited.
-  await act(async () =>
-    document.querySelector<HTMLElement>('[aria-label="Edit"]')?.click(),
-  )
+  const edit = host.querySelector<HTMLButtonElement>('[aria-label="Edit"]')
+  if (!edit || edit.disabled)
+    throw new Error('the queued draft cannot be edited')
+  await act(async () => edit.click())
   await settle()
   expect(document.body.textContent).toContain('stored.csv')
   expect(marked()).toEqual(['refused.csv'])

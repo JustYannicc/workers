@@ -197,6 +197,8 @@ beforeEach(async () => {
     removeEventListener: vi.fn(),
   }))
   setChatCapabilitiesForTests({ chatSettings: true, projects: true })
+  // This harness has answered the new-chat settings read: no default model.
+  seedChatSettingsForTests({ descriptions: { agent_writes: true } })
   localStorage.clear()
   vi.clearAllMocks()
   mocks.order = []

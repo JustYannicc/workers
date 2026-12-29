@@ -3,13 +3,24 @@ import type { Composer } from '../../../Composer'
 import type { ComposerHost } from '../../host'
 import { RichComposer } from '../RichComposer'
 
-type Props = ComponentProps<typeof Composer> & Pick<ComposerHost, 'sent'> &
+type Props = ComponentProps<typeof Composer> &
+  Pick<ComposerHost, 'sent'> &
   /** What only the rich composer has. */
   Pick<ComposerHost['files'], 'searchPullRequests'>
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
-export function RichComposerFromProps({ options, folderButton, folderInPane, ...props }: Props & { judge?: string; options?: Partial<ComposerHost['options']>; folderButton?: boolean; folderInPane?: boolean }) {
+export function RichComposerFromProps({
+  options,
+  folderButton,
+  folderInPane,
+  ...props
+}: Props & {
+  judge?: string
+  options?: Partial<ComposerHost['options']>
+  folderButton?: boolean
+  folderInPane?: boolean
+}) {
   const host: ComposerHost = {
     chat: {
       sessionId: props.sessionId ?? 'chat',
@@ -100,6 +111,7 @@ export function RichComposerFromProps({ options, folderButton, folderInPane, ...
       queueWhileStreaming: props.queueWhileStreaming ?? false,
       submitBlocked: props.submitBlocked ?? false,
       holdSubmit: props.holdSubmit ?? false,
+      whilePreparing: props.whilePreparing,
       dropHeld: props.dropHeld,
       dropHeldSubmit: props.dropHeldSubmit,
       onHeldDropped: props.onHeldDropped,

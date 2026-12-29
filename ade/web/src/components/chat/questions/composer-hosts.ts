@@ -33,6 +33,10 @@ export function messageHost(host: ComposerHost, box: MessageBox): ComposerHost {
       ...box.noSends,
       submitBlocked: send.submitBlocked || box.unread || box.landed,
       holdSubmit: !box.landed && (send.holdSubmit || box.unread),
+      whilePreparing:
+        box.unread || box.landed || box.noSends
+          ? undefined
+          : send.whilePreparing,
     },
   }
 }
@@ -82,6 +86,7 @@ export function answerHost(host: ComposerHost, box: AnswerBox): ComposerHost {
       queueWhileStreaming: true,
       submitBlocked: false,
       holdSubmit: false,
+      whilePreparing: undefined,
     },
     queue: undefined,
     editQueuedRequest: undefined,

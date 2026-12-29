@@ -91,6 +91,13 @@ export function takeLeftFork(
   return { words, reply, askAgain: Date.now() - askedAt < ASK_AGAIN_MS }
 }
 
+export const FORK_BUSY =
+  'A copy of this chat is being made. Send /fork again when it is there.'
+
+export function forkCommandPending(chat: string): boolean {
+  return commandOf(chat) !== undefined
+}
+
 /** The `/fork` of `chat` being made in this tab. */
 function commandOf(chat: string): string | undefined {
   return [...(runs.get(chat)?.keys() ?? [])].find((of) => of.startsWith('/'))

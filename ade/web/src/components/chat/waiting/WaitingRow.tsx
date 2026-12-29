@@ -488,6 +488,7 @@ export function waitingSummary(
   waiting: Waiting,
   conversationId: string,
   running: boolean,
+  now = Date.now(),
 ): string | null {
   const entries = shownEntries(waiting, running)
   if (
@@ -497,11 +498,11 @@ export function waitingSummary(
     return 'Waits for you'
   const line = workLine(
     entries.filter((entry) => entry.state !== 'needs_you'),
-    Date.now(),
+    now,
   )
   if (line?.state !== 'waiting') return null
   const until = line.about.length === 1 ? line.about[0].untilMs : undefined
   return until && line.about[0].kind === 'timer'
-    ? `Waiting until ${clockTime(until, Date.now())}`
+    ? `Waiting until ${clockTime(until, now)}`
     : 'Waiting'
 }

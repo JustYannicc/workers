@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   AppWindow,
   Info,
@@ -51,6 +52,7 @@ import {
   useMakingWorktree,
 } from '@/hooks/use-chat-starting'
 import { useClaudePermissionMode } from '@/hooks/use-claude-permission-mode'
+import { useClockValue } from '@/hooks/use-clock-value'
 import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import {
   deriveTitle,
@@ -88,6 +90,7 @@ import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
 import { useNewChatStart } from '@/hooks/use-new-chat-start'
 import { useNextPrompt } from '@/hooks/use-next-prompt'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
+import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { useResumedSetup } from '@/hooks/use-resumed-setup'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useStableCallback } from '@/hooks/use-stable-callback'
@@ -379,6 +382,7 @@ import {
   loadLastModel,
   loadNewChatNoProject,
   saveNewChatNoProject,
+  subscribeLastModel,
 } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -461,7 +465,10 @@ import type {
 } from '@/types/injectable-ui'
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
-import { AgentProfilePicker } from './AgentProfilePicker'
+import {
+  AgentProfilePicker,
+  type AgentProfilePickerProps,
+} from './AgentProfilePicker'
 import { collectSubagentDescendants, subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
 import {
@@ -530,7 +537,7 @@ import type { ReturnFromFind } from './find/use-find-marks'
 import type { FolderRequest } from './folder-request'
 import { ForkedFrom } from './fork/ForkRows'
 import { ForkContext } from './fork/fork-links'
-import { takeLeftFork } from './fork/fork-runs'
+import { FORK_BUSY, forkCommandPending, takeLeftFork } from './fork/fork-runs'
 import { useForkChat } from './fork/use-fork-chat'
 import { GoalLine } from './GoalLine'
 import { GoBackContext, useGoBack } from './go-back'
@@ -545,7 +552,7 @@ import {
   sentNowNotice,
 } from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
-import { bound, knownEqual } from './kept-row'
+import { bound, knownEqual, made } from './kept-row'
 import {
   askWhetherArrived,
   cameBack,
@@ -664,6 +671,21 @@ function compareChips(a: { id: string }, b: { id: string }): number {
 
 /** It shows nothing of a reply, so it isn't drawn while one is written. */
 const KeptComposer = memo(ChatComposer, knownEqual)
+
+function agentPickerFor(
+  id: string,
+  props: AgentProfilePickerProps,
+  dialog: ReactNode,
+  controls: ReactNode,
+) {
+  return (inMenu?: AgentProfilePickerProps['inMenu']) => (
+    <>
+      <AgentProfilePicker key={id} {...props} inMenu={inMenu} />
+      {dialog}
+      {controls}
+    </>
+  )
+}
 
 function isAbortError(err: unknown): boolean {
   return (
@@ -1151,13 +1173,19 @@ export function ChatView({
     (conversationsCtx?.harnessStatus.loading ?? false)
   // A draft on another harness starts on that harness's model: the last one
   // picked when it is in this list, else the harness's default, else its first.
+  const readLastModel = () => (ownModelList ? loadLastModel() : null)
+  const lastModel = useSyncExternalStore(
+    subscribeLastModel,
+    readLastModel,
+    readLastModel,
+  )
   const ownStartingModel = useMemo(
     () =>
       ownModelList
         ? harnessStartingModel(
             ownModels.listHarness,
             harnessId,
-            loadLastModel(),
+            lastModel,
             ownModels.catalogKeys,
             preferredStartingModel(
               ownModels.presentProviders,
@@ -1167,6 +1195,7 @@ export function ChatView({
         : null,
     [
       ownModelList,
+      lastModel,
       ownModels.listHarness,
       ownModels.catalogKeys,
       ownModels.presentProviders,
@@ -3061,7 +3090,11 @@ export function ChatView({
   // The limit card (§4.3.4): the last turn failed with the usage limit, or
   // the conversation is idle and its account's reading is at 100 %.
   // The X writes the put-away key outside React; this re-renders to read it.
-  const [, setLimitTick] = useState(0)
+  const [limitTick, setLimitTick] = useState(0)
+  const limitNow = useRelativeClock(
+    claudeCodeChat || waitRecord ? limitTick : null,
+  )
+  const preferences = useDateTimeFormat()
   const lastFailure = useMemo(
     () => lastTurnFailure(conversation.messages),
     [conversation.messages],
@@ -3076,7 +3109,7 @@ export function ChatView({
           conversation.status !== 'working',
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
-        now: Date.now(),
+        now: limitNow,
         record: waitRecord,
       })
     : null
@@ -3104,7 +3137,11 @@ export function ChatView({
   useEffect(() => {
     if (limitResetsAt == null) return
     const wait = limitResetsAt - Date.now()
-    if (wait <= 0) return
+    if (wait <= 0) {
+      // The record can arrive between clock ticks, already past its reset.
+      setLimitTick((tick) => tick + 1)
+      return
+    }
     const timer = window.setTimeout(
       () => setLimitTick((tick) => tick + 1),
       Math.min(wait + 250, 2 ** 31 - 1),
@@ -3213,6 +3250,7 @@ export function ChatView({
    * users hear them via the polite/assertive ARIA live regions
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
+  const { announce, announceAssertive } = announcer
   const noticeGoBack = useCallback(
     (text: string) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
@@ -4219,6 +4257,7 @@ export function ChatView({
     backend.id === 'real' &&
     (conversationsCtx ? conversationsCtx.worktreeAvailable : false)
 
+  const { approveAlways, setMode } = approvalSettings
   const handleAlwaysAllow = useMemo(() => {
     const resolveFn = backend.resolveApproval
     if (!resolveFn) return undefined
@@ -4229,11 +4268,11 @@ export function ChatView({
       namespace?: string,
     ) => {
       refuseHeld(functionCallId)
-      await approvalSettings.approveAlways(functionId, namespace)
+      await approveAlways(functionId, namespace)
       await resolveFn(sId, functionCallId, 'allow', { namespace })
-      announcer.announce(approvedAlwaysText(functionId, namespace))
+      announce(approvedAlwaysText(functionId, namespace))
     }
-  }, [backend, approvalSettings, announcer, refuseHeld])
+  }, [backend, approveAlways, announce, refuseHeld])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
   const addFilesystemGrant = filesystemGrants.addOptimistic
@@ -4261,7 +4300,7 @@ export function ChatView({
 
       if (action === 'deny') {
         await resolveFn(sId, functionCallId, 'deny')
-        announcer.announce(
+        announce(
           filesystemDecisionText(
             requestedRoot
               ? `denied filesystem access to ${requestedRoot}`
@@ -4280,7 +4319,7 @@ export function ChatView({
         addFilesystemGrant(requestedRoot)
       }
       if (requestedRoot) {
-        announcer.announce(
+        announce(
           filesystemDecisionText(
             action === 'session'
               ? `allowed ${requestedRoot} for this session`
@@ -4292,7 +4331,7 @@ export function ChatView({
         )
       }
     }
-  }, [backend, announcer, addFilesystemGrant])
+  }, [backend, announce, addFilesystemGrant])
 
   const ensureSession = conversationsCtx?.ensureSession
 
@@ -4386,17 +4425,11 @@ export function ChatView({
   const composerInitialAttachments = conversationsCtx
     ? conversationsCtx.getDraftAttachments(conversation.id)
     : conversation.draftAttachments
-  const storedDraft = useMemo(
-    () =>
-      conversationsCtx
-        ? () => ({
-            text: conversationsCtx.getDraftText(conversation.id) ?? '',
-            attachments:
-              conversationsCtx.getDraftAttachments(conversation.id) ?? [],
-          })
-        : undefined,
-    [conversationsCtx, conversation.id],
-  )
+  const readDraft = useStableCallback(() => ({
+    text: conversationsCtx?.getDraftText(conversation.id) ?? '',
+    attachments: conversationsCtx?.getDraftAttachments(conversation.id) ?? [],
+  }))
+  const storedDraft = conversationsCtx ? readDraft : undefined
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
       if (change.reason === 'attach' && workingRef.current)
@@ -4538,8 +4571,8 @@ export function ChatView({
   const freshSession = useFreshSession(conversation.id)
   const armThisChat = useCallback(() => {
     armFreshSession(conversation.id)
-    announcer.announce('Your next message starts a fresh session.')
-  }, [conversation.id, announcer])
+    announce('Your next message starts a fresh session.')
+  }, [conversation.id, announce])
   const keepThisSession = () => {
     armFreshSession(conversation.id, false)
     announcer.announce('Your next message goes on in the current session.')
@@ -4646,6 +4679,35 @@ export function ChatView({
         : chatCommands.commands,
     [forksHere, started, chatCommands.commands],
   )
+  // Taken by submitUnderWay once sendInOrder has assigned the session.
+  const handedOverRef = useRef<(() => void) | null>(null)
+  // The earlier message already claimed its session in sendInOrder. Arm the
+  // next one now, before more typing replaces a held /clear in the editor.
+  const whilePreparing = useStableCallback((text: string) => {
+    if (
+      messageRef.current?.trim() === text ||
+      isStopGoingOut(conversation.id) ||
+      messageWouldAnswer(conversation.id)
+    )
+      return
+    // Keeping this in the pending slot would start a second copy after the first.
+    if (
+      forksHere &&
+      parseForkCommand(text) &&
+      forkCommandPending(conversation.id)
+    ) {
+      forkFailedRef.current(FORK_BUSY)
+      return 'refused' as const
+    }
+    // A command still being looked up may turn out to be an ordinary message.
+    if (handedOverRef.current || !isClearCommand(text)) return
+    const clear = chatCommands.commands.find(
+      (entry) => entry.command === CLEAR_COMMAND,
+    )
+    if (!clear?.run || clear.disabled || clear.yields) return
+    clear.run()
+    return 'consumed' as const
+  })
   const runChatCommandRef = useRef(chatCommands.run)
   runChatCommandRef.current = chatCommands.run
   // The page goes away while a message still waits: it is in no draft then.
@@ -4761,8 +4823,6 @@ export function ChatView({
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
   const isNewChat = conversation.draft === true
-  /** Tells the composer that the send being prepared is with the harness. */
-  const handedOverRef = useRef<() => void>(() => {})
   const beginFirstSend = conversationsCtx?.beginFirstSend
   const archive = conversationsCtx?.archivedConversations
   /**
@@ -4784,8 +4844,8 @@ export function ChatView({
         isBack()
         return copy
       }
-      const handedOver = handedOverRef.current
-      handedOverRef.current = () => {}
+      const handedOver = handedOverRef.current ?? (() => {})
+      handedOverRef.current = null
       onUsed?.()
       // What the composer shows as the person sends: read before any wait.
       const { offered, keep } = compactionRef.current
@@ -5481,9 +5541,10 @@ export function ChatView({
           const queueing = send()
           // A Stop that finds nothing to take back yet waits for the answer.
           queueingSends.set(userMsg.id, queueing)
-          arrived()
           handedOver()
           await queueing
+          // A reload needs the first message until the harness has it.
+          arrived()
           order.arrived()
           kept.done()
           spent()
@@ -6693,9 +6754,9 @@ export function ChatView({
                 : 'the chat cannot send right now'
             }, so your message was not sent. It is still in the composer.`
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
-      announcer.announceAssertive(text)
+      announceAssertive(text)
     },
-    [onAppendMessage, conversation.id, announcer],
+    [onAppendMessage, conversation.id, announceAssertive],
   )
 
   /** The message box's own sends; what was added from another app is dealt with. */
@@ -6811,10 +6872,9 @@ export function ChatView({
       tellBackgroundStart,
     ],
   )
-  const submitFromComposer = useCallback(
+  const submitFromComposer = useStableCallback(
     (payload: ComposerSubmitPayload) =>
       submitToSeveral(payload) ? undefined : submitComposer(payload),
-    [submitToSeveral, submitComposer],
   )
   const submitInBackground = useCallback(
     (payload: ComposerSubmitPayload, to: 'new' | 'next' = 'new') => {
@@ -8695,40 +8755,56 @@ export function ChatView({
       onConfirm={startHandoff}
     />
   )
-  const agentPicker: ComposerHost['options']['agentPicker'] = offersAgent
-    ? (inMenu) => (
-        <>
-          <AgentProfilePicker
-            key={conversation.id}
-            systemPrompt={effectiveSystemPrompt}
-            onSystemPromptChange={bound(
-              conversationsCtx.setSystemPrompt,
-              conversation.id,
-            )}
-            agentProfile={conversation.agentProfile}
-            onAgentProfileChange={bound(
-              conversationsCtx.setAgentProfile,
-              conversation.id,
-            )}
-            preselectDefaultAgent={startsHere && !harnessBlocked}
-            selectionLocked={selectionLocked}
-            onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
-            inMenu={inMenu}
-          />
-          {handoffDialog}
-          {composerControls?.agent}
-        </>
+  const agentPicker = offersAgent
+    ? made(
+        agentPickerFor,
+        conversation.id,
+        {
+          systemPrompt: effectiveSystemPrompt,
+          onSystemPromptChange: bound(
+            conversationsCtx.setSystemPrompt,
+            conversation.id,
+          ),
+          agentProfile: conversation.agentProfile,
+          onAgentProfileChange: bound(
+            conversationsCtx.setAgentProfile,
+            conversation.id,
+          ),
+          preselectDefaultAgent: startsHere && !harnessBlocked,
+          selectionLocked,
+          onPickInNewChat: canHandoff ? setHandoffProfile : undefined,
+        },
+        handoffDialog,
+        composerControls?.agent,
       )
     : undefined
+
+  const chatTitle = useStableCallback(
+    (id: string) => listedConversations?.find((c) => c.id === id)?.title,
+  )
+  const readPrompts = useCallback(
+    () => sentPrompts(messagesRef.current, imported),
+    [imported],
+  )
+  const refreshAgent = agentOptions?.refresh
+  const changeMode = useCallback<
+    ComposerHost['options']['permissions']['onChange']
+  >(
+    (next) => {
+      // It can set the agent's mode too, which the pill names.
+      void setMode(next).then(() => refreshAgent?.())
+    },
+    [setMode, refreshAgent],
+  )
 
   const judgeProvider = conversation.sessionMetadata?.judge_provider
   const loadOlder = conversationsCtx?.loadOlderMessages
   const hasOlder = conversation.history?.hasMore === true
   const sentHost: ComposerSentHost = {
-    prompts: () => sentPrompts(messagesRef.current, imported),
+    prompts: readPrompts,
     waits: queuedStrip.length > 0,
     loadEarlier:
-      loadOlder && hasOlder ? () => void loadOlder(conversation.id) : undefined,
+      loadOlder && hasOlder ? bound(loadOlder, conversation.id) : undefined,
     loadingEarlier: conversation.history?.loadingOlder === true,
     earlierFailed: conversation.history?.error !== undefined,
   }
@@ -8848,10 +8924,10 @@ export function ChatView({
         ? undefined
         : optionsWithAgent
           ? pickerAgent
-            ? (picks) => pickForAgent(pickerAgent, picks)
+            ? bound(pickForAgent, pickerAgent)
             : undefined
           : conversationsCtx
-            ? (next) => conversationsCtx.setModelOptions(conversation.id, next)
+            ? bound(conversationsCtx.setModelOptions, conversation.id)
             : undefined,
       optionsError: pickerAgent?.error ?? null,
       promptWords,
@@ -8861,7 +8937,7 @@ export function ChatView({
       several: canAskSeveral
         ? {
             choices: severalNow,
-            onChange: (next) => setSeveralModels(conversation.id, next),
+            onChange: bound(setSeveralModels, conversation.id),
           }
         : undefined,
     },
@@ -8870,7 +8946,7 @@ export function ChatView({
       slash: slashCommands,
       skills: chatSkills,
       mentionContext,
-      chatTitle: (id) => listedConversations?.find((c) => c.id === id)?.title,
+      chatTitle,
     },
     files: {
       search: searchFiles,
@@ -8909,6 +8985,15 @@ export function ChatView({
       stopping: stopping || stopGoingOut,
       queueWhileStreaming: !!backend.queueMessage,
       submitBlocked: composerBlocked || askingStart,
+      whilePreparing:
+        preparing > 0 &&
+        !submitBlocked &&
+        !switching &&
+        !stopGoingOut &&
+        !startingModelComing &&
+        !askingStart
+          ? whilePreparing
+          : undefined,
       // Blocks that end by themselves: an Enter meanwhile waits for it instead
       // of doing nothing. The folder is checked after every turn.
       holdSubmit:
@@ -8957,11 +9042,7 @@ export function ChatView({
         mode: approvalSettings.mode,
         loading: approvalSettings.loading,
         locked: approvalSettings.lockedReason,
-        onChange: (next) =>
-          // It can set the agent's mode too, which the pill names.
-          void approvalSettings
-            .setMode(next)
-            .then(() => agentOptions?.refresh()),
+        onChange: changeMode,
         note: permissionNote,
       },
       memory: {
@@ -9158,6 +9239,10 @@ export function ChatView({
     [awaitingQuestions],
   )
 
+  const nowSummary = useClockValue(
+    (now) =>
+      waitingSummary(waiting, conversation.id, streamingIndicator, now) ?? '',
+  )
   const view = (
     <section
       ref={viewRef}
@@ -9499,9 +9584,7 @@ export function ChatView({
                     account={lockedAccount}
                     lastFailureId={lastFailure?.id ?? null}
                     stands={
-                      chatCaps.limits
-                        ? limitStands(waitRecord, Date.now())
-                        : null
+                      chatCaps.limits ? limitStands(waitRecord, limitNow) : null
                     }
                   >
                     <ReplyHarnessContext.Provider value={replyHarness}>
@@ -9533,11 +9616,7 @@ export function ChatView({
                                   />
                                 ) : undefined
                               }
-                              nowSummary={waitingSummary(
-                                waiting,
-                                conversation.id,
-                                streamingIndicator,
-                              )}
+                              nowSummary={nowSummary || null}
                               header={
                                 side && shownMessages.length === 0
                                   ? side.empty
@@ -9920,7 +9999,7 @@ export function ChatView({
                 <LimitCard
                   model={limitCard}
                   data={claudeAccounts}
-                  time={{ now: Date.now() }}
+                  time={{ now: limitNow, preferences }}
                   locked={lockedAccount}
                   followsGlobal={
                     accountResolution?.source === 'global' &&

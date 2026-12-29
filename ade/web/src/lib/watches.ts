@@ -6,7 +6,10 @@
  * names and fields of that standard, never by the worker.
  */
 
-import { formatDateTime } from '@iii-dev/console-ui/format'
+import {
+  type DateTimePreferences,
+  formatDateTime,
+} from '@iii-dev/console-ui/format'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 
 export interface WatchTarget {
@@ -136,7 +139,11 @@ function stateInWords(watch: WatchState): string[] {
 }
 
 /** `until 18:43`, `until tomorrow`, `until Friday`, `until 3 Aug 2026`. */
-function untilInWords(at: number, now: number): string | undefined {
+function untilInWords(
+  at: number,
+  now: number,
+  preferences?: DateTimePreferences,
+): string | undefined {
   if (at <= now) return undefined
   const midnight = new Date(now).setHours(0, 0, 0, 0)
   // Rounded: a day is 23 or 25 hours long when the clocks change.
@@ -144,11 +151,11 @@ function untilInWords(at: number, now: number): string | undefined {
     (new Date(at).setHours(0, 0, 0, 0) - midnight) / 86_400_000,
   )
   if (days === 0)
-    return `until ${formatDateTime(at, { date: false, time: { hour: '2-digit', minute: '2-digit' } })}`
+    return `until ${formatDateTime(at, { date: false, time: { hour: '2-digit', minute: '2-digit' } }, preferences)}`
   if (days === 1) return 'until tomorrow'
   if (days < 7)
-    return `until ${formatDateTime(at, { date: { weekday: 'long' }, locale: 'en-US' })}`
-  return `until ${formatDateTime(at, { date: { dateStyle: 'medium' } })}`
+    return `until ${formatDateTime(at, { date: { weekday: 'long' }, locale: 'en-US' }, preferences)}`
+  return `until ${formatDateTime(at, { date: { dateStyle: 'medium' } }, preferences)}`
 }
 
 const ENDED: Record<string, string> = {
@@ -178,11 +185,13 @@ function endInWords(watch: WatchState): string {
 export function watchLine(
   watch: WatchState,
   now = Date.now(),
+  preferences?: DateTimePreferences,
 ): { label: string; detail: string } {
   const thing = watch.thing ?? 'one thing'
   if (!watch.live)
     return { label: `Watched ${thing}`, detail: `Ended: ${endInWords(watch)}` }
-  const until = watch.expiresAt && untilInWords(watch.expiresAt, now)
+  const until =
+    watch.expiresAt && untilInWords(watch.expiresAt, now, preferences)
   return {
     label: `Watching ${thing}`,
     detail: [...stateInWords(watch), until].filter(Boolean).join(' · '),

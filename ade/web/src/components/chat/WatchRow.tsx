@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { type CSSProperties, useState } from 'react'
 import { Switch } from '@/components/shadcn/switch'
@@ -31,6 +32,7 @@ export function WatchRow({
   const { label, detail } = watchLine(
     watch.state,
     useRelativeClock(live ? 0 : null),
+    useDateTimeFormat(),
   )
   return (
     <div

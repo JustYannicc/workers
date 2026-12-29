@@ -288,8 +288,8 @@ function later<T>() {
     refuse: (text: string) => now(() => refuse(new Error(text))),
   }
 }
-const strip = () =>
-  [...host.querySelectorAll('.composer-queue-row')].map((li) => li.textContent)
+const bubbles = () => [...host.querySelectorAll('[data-queued-bubble]')]
+const strip = () => bubbles().map((bubble) => bubble.textContent)
 
 // Prevents: a `/clear` that is sent too early, or once more for each message.
 it('says so above the composer, and goes out right before the next message', async () => {
@@ -442,9 +442,9 @@ describe('in the queue', () => {
     await say('/clear')
     await say('After.')
     expect(strip()).toHaveLength(3)
-    const clear = [...host.querySelectorAll('.composer-queue-row')].find(
-      (li) => li.textContent === '/clear',
-    )
+    const clear = bubbles()
+      .find((bubble) => bubble.textContent === '/clear')
+      ?.closest('li')
     const button = (label: string) =>
       clear?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
     expect(button('Edit')?.disabled).toBe(true)
@@ -615,7 +615,9 @@ describe('between `/clear` and its message', () => {
     await say('/clear')
     await say('What now?')
     await say('/clear')
+    expect(editor()).toBe('')
     await say('And then?')
+    expect(editor()).toBe('And then?')
     expect(sent).toEqual(['/clear'])
     await clear.answer(false)
     expect(sent).toEqual(['/clear', 'What now?', '/clear', 'And then?'])
@@ -753,6 +755,8 @@ it('a message still on its way does not take it', async () => {
   await say('Read this.')
   expect(sent).toEqual([])
   await say('/clear')
+  expect(banner()).not.toBeNull()
+  expect(sent).toEqual([])
   await act(async () => upload())
   await settle()
   expect(sent).toEqual(['Read this.'])

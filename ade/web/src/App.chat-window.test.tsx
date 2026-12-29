@@ -391,7 +391,7 @@ describe("the app in a chat's own window", () => {
 it('a main window has its header and the shared layout, as before', async () => {
   await boot('')
   expect(chats()).toEqual(['list'])
-  expect(host.querySelector('[data-traces]')).not.toBeNull()
+  await until(() => expect(host.querySelector('[data-traces]')).not.toBeNull())
   expect(host.querySelector('header')).not.toBeNull()
   expect(host.querySelector('[data-onboarding]')).not.toBeNull()
   expect(layoutCalls().map(([fn]) => fn)).toContain('ade::workspace::get')

@@ -288,6 +288,13 @@ it('stays held in the queue of a chat that works, until it is taken', async () =
   await send({ ...draft, status: 'working' })
   expect(backend.queueMessage).toHaveBeenCalledOnce()
   expect(isMessageHeld('c-new')).toBe(true)
+  expect(heldMessages(true)).toMatchObject([
+    {
+      chatId: 'c-new',
+      text: message.text,
+      sent: expect.stringMatching(/^e_idem_/),
+    },
+  ])
   await act(async () => take())
   expect(isMessageHeld('c-new')).toBe(false)
 })

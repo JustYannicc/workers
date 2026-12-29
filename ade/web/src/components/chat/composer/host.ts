@@ -38,19 +38,19 @@ import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { PermissionNote } from '@/lib/chat-permissions'
+import type { HeldSend } from '@/lib/chat-sends'
 import type { ChatSkills } from '@/lib/chat-skills'
 import type { FileMentionRef } from '@/lib/file-mention-token'
-import type { FollowUp } from '@/lib/follow-up'
 import type { FileSearchFn } from '@/lib/file-search'
+import type { FollowUp } from '@/lib/follow-up'
 import type { FunctionEntry } from '@/lib/functions'
-import type { HeldSend } from '@/lib/chat-sends'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { PullRequestSearch } from '@/lib/pull-request-search'
-import type { SlashCommand } from '@/lib/slash-commands'
 import type { SendTo } from '@/lib/send-key'
 import type { ModelChoice } from '@/lib/several-models'
+import type { SlashCommand } from '@/lib/slash-commands'
 import type {
   Attachment,
   ModelId,
@@ -297,6 +297,9 @@ export interface ComposerSendHost {
    * the draft was changed since: then it is theirs to send again.
    */
   holdSubmit: boolean
+  /** A local command while a previous message is being prepared. It must
+   * never send a message. Undefined leaves the ordinary wait in place. */
+  whilePreparing?: (text: string) => 'consumed' | 'refused' | undefined
   /** Counts up when what a held send waited for did not happen (a model
    *  switch that failed): the send is off, its text stays in the editor. */
   dropHeld?: number

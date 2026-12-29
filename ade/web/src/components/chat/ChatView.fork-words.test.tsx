@@ -261,6 +261,18 @@ describe('the words behind /fork', () => {
     expect(editor()).toBe('/fork two')
   })
 
+  it('does not retry a refused second fork when the first one finishes', async () => {
+    await open()
+    await fork('one')
+    await fork('two')
+    expect(refused()).toEqual([
+      'A copy of this chat is being made. Send /fork again when it is there.',
+    ])
+    await answer(() => forks[0].copy('copy'))
+    expect(forks).toHaveLength(1)
+    expect(editor()).toBe('/fork two')
+  })
+
   it('outlive a reload: the same fork is asked for again', async () => {
     await open()
     await fork('try it')

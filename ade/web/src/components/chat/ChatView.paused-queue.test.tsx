@@ -238,7 +238,10 @@ async function show(
               onQueuedMessage,
             } as unknown as ChatBackend
           }
-          modelOptions={[{ id: 'openai::gpt-6-astra', label: 'Astra' }]}
+          modelOptions={[
+            { id: 'openai::gpt-6-astra', label: 'Astra' },
+            { id: 'claude-code::opus', label: 'Opus' },
+          ]}
           catalogLoading={false}
           onUpdateModel={noop}
           onUpdateThinkingLevel={noop}
@@ -490,7 +493,7 @@ describe("a goal's Resume", () => {
 describe("a limit card's Retry", () => {
   const atItsLimit = async () => {
     mocks.limit = true
-    await show('idle', { model: 'claude-code/opus', harness: 'claude-code' })
+    await show('idle', { model: 'claude-code::opus', harness: 'claude-code' })
     if (!mocks.retry) throw new Error('the card is not there')
     return mocks.retry
   }
@@ -605,8 +608,14 @@ it('a message that is not held is shown as sent, once the queue is read', async 
   await show('idle')
   expect(rows()).toEqual(['And the plums'])
   expect(words('user')).toEqual([])
-  // As an older harness answers: no `held`.
+  // An older harness answers without `held`. While it still lists the
+  // message, even the last check before showing it as sent must wait.
   await act(async () => answer([row]))
+  await pass()
+  expect(rows()).toEqual(['And the plums'])
+  expect(words('user')).toEqual([])
+  listQueued.mockResolvedValue([])
+  await act(async () => ring())
   await pass()
   expect(strip()).toBeNull()
   expect(words('user')).toEqual(['And the plums'])

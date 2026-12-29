@@ -316,7 +316,35 @@ export function useDraftState(
         payload.text !== '' &&
         selected === null &&
         loading === true
+      const emptyBox = () => {
+        if (recalled.current) setNotice(null)
+        recalled.current = null
+        clear()
+        hostRef.current.draft.onTextChange('')
+        // `remove` would delete the files the message now carries.
+        reportFiles([], { reason: 'submit' })
+        flushPlaces(hostRef.current.chat.composerId)
+      }
       if (!canSendRef.current || waitsForModel) {
+        if (
+          now.holdSubmit &&
+          !blocked &&
+          !waitsForModel &&
+          (!way || way === 'here') &&
+          browsed === null &&
+          arriving.current === 0 &&
+          payload.attachments.length === 0
+        ) {
+          const local = now.whilePreparing?.(payload.text)
+          if (local) {
+            setWaiting(null)
+            if (local === 'consumed') {
+              pagesLeft.current = 0
+              emptyBox()
+            }
+            return
+          }
+        }
         if (
           (now.holdSubmit || canSendRef.current) &&
           (browsed !== null || !empty)
@@ -349,15 +377,9 @@ export function useDraftState(
           way === 'opposite' ? { ...payload, opposite: true } : payload,
         )
       }
-      if (recalled.current) setNotice(null)
-      recalled.current = null
-      clear()
-      hostRef.current.draft.onTextChange('')
-      // `remove` would delete the files the message now carries.
-      reportFiles([], { reason: 'submit' })
-      flushPlaces(hostRef.current.chat.composerId)
+      emptyBox()
     },
-    [clear, editorRef, read, reportFiles, returnToDraft, setWaiting],
+    [blocked, clear, editorRef, read, reportFiles, returnToDraft, setWaiting],
   )
 
   // Before the effects that send: a send that is off must not go out in the

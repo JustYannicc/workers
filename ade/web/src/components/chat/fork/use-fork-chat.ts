@@ -11,7 +11,7 @@ import {
   rowOf,
   unfinishedOf,
 } from './fork-links'
-import { startFork, useForking } from './fork-runs'
+import { FORK_BUSY, startFork, useForking } from './fork-runs'
 
 export interface ForkChat {
   links: ForkLinks
@@ -89,9 +89,7 @@ export function useForkChat({
       const reply = entryId ?? askedAt ?? last
       const fork = startFork(id, { entryId, words, reply })
       if (!fork) {
-        heard.current.onFailed(
-          'A copy of this chat is being made. Send /fork again when it is there.',
-        )
+        heard.current.onFailed(FORK_BUSY)
         return false
       }
       heard.current.onStarted()

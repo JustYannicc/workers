@@ -103,7 +103,7 @@ import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { sendBinding, useSendKey } from '@/lib/send-key'
-import type { SlashCommand } from '@/lib/slash-commands'
+import { isClearCommand, type SlashCommand } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
@@ -424,6 +424,7 @@ interface ComposerProps {
    * a chat that has just opened, where an Enter would otherwise do nothing.
    */
   holdSubmit?: boolean
+  whilePreparing?: ComposerSendHost['whilePreparing']
   /**
    * Goes up when a held send must not go by itself any more: the chat's folder
    * is gone, or the person pressed Stop. The text stays, and only a new send
@@ -793,6 +794,7 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  whilePreparing,
   dropHeld,
   onHeldDropped,
   dropHeldSubmit,
@@ -894,6 +896,9 @@ export function Composer({
   const [hasText, setHasText] = useState(
     () => textRef.current.trim().length > 0,
   )
+  const [clearTyped, setClearTyped] = useState(() =>
+    isClearCommand(textRef.current),
+  )
   const { prompt, readPromptWords } = useDraftPrompt(
     lexicalEditorRef,
     textRef,
@@ -904,6 +909,7 @@ export function Composer({
     (text: string) => {
       textRef.current = text
       setHasText(text.trim().length > 0)
+      setClearTyped(isClearCommand(text))
       readPromptWords()
     },
     [readPromptWords],
@@ -1361,7 +1367,28 @@ export function Composer({
       const wait = modelToCome && words && !giveUpOnModelRef.current
       if (holdsSendRef.current()) return
       if (sendLocked) return
+      const emptyBox = () => {
+        holdText('')
+        reportText('')
+        updateAttachments([], { reason: 'submit' })
+        setClearToken((t) => t + 1)
+      }
       if (submitDisabled || wait) {
+        if (
+          holdSubmit &&
+          !inputDisabled &&
+          !wait &&
+          (!way || way === 'here') &&
+          browseId === null &&
+          attachments.length === 0
+        ) {
+          const local = whilePreparing?.(textRef.current.trim())
+          if (local) {
+            setPending(null)
+            if (local === 'consumed') emptyBox()
+            return
+          }
+        }
         // A block that ends by itself, like a chat still loading or the console
         // its models: the send is held and goes the moment it can (the
         // pending-send effect below), its text left in the editor until then.
@@ -1422,18 +1449,14 @@ export function Composer({
       } else {
         onSubmit(way === 'opposite' ? { ...payload, opposite: true } : payload)
       }
-      holdText('')
-      // The submitted text is no longer a draft; report the clear even if the
-      // editor-clear update below is tag-filtered by the change plugin.
-      reportText('')
-      // Same for the chips — and say WHY they went, so the draft store does not
-      // mistake a send for the user throwing them away.
-      updateAttachments([], { reason: 'submit' })
-      setClearToken((t) => t + 1)
+      // Report the clear even when the editor filters its own change event.
+      emptyBox()
     },
     [
       sendLocked,
       submitDisabled,
+      inputDisabled,
+      whilePreparing,
       modelToCome,
       holdSubmit,
       attachments,
@@ -2225,7 +2248,11 @@ export function Composer({
     !(
       queueWhileStreaming &&
       !answering &&
-      !submitBlocked &&
+      (!submitBlocked ||
+        (whilePreparing &&
+          clearTyped &&
+          browseId === null &&
+          attachments.length === 0)) &&
       (hasText || attachments.length > 0)
     ) ? (
       <SendLockLatch lock={lock} sends={false}>

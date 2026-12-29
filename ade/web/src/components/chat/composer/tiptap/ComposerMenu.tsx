@@ -10,11 +10,11 @@ import {
   useMemo,
   useState,
 } from 'react'
-import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   loadFunctionsCatalog,
   useFunctionsLoading,
 } from '@/hooks/use-functions-catalog'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   fullText,
   type MentionCandidate,
@@ -210,14 +210,15 @@ export function ComposerMenu({
   const listed = open && items.length > 0
   const activeId = listed && active >= 0 ? `${listId}-${active}` : null
   useLayoutEffect(() => {
-    const dom = editor?.view.dom
-    if (!dom || !listed) return
+    // React can restore the workspace before TipTap mounts its new view.
+    if (!listed || !editor || editor.isDestroyed) return
+    const dom = editor.view.dom
     dom.setAttribute('aria-controls', listId)
     return () => dom.removeAttribute('aria-controls')
   }, [editor, listed, listId])
   useLayoutEffect(() => {
-    const dom = editor?.view.dom
-    if (!dom || !activeId) return
+    if (!activeId || !editor || editor.isDestroyed) return
+    const dom = editor.view.dom
     dom.setAttribute('aria-activedescendant', activeId)
     dom.ownerDocument
       .getElementById(activeId)
@@ -439,7 +440,8 @@ function useMentionItems(
     return {
       items,
       scoped: awaitsFunction,
-      note: awaitsFunction && items.length === 0 ? 'Loading functions…' : undefined,
+      note:
+        awaitsFunction && items.length === 0 ? 'Loading functions…' : undefined,
     }
   }
   const answer = results.get(scoped.provider.name)

@@ -9,7 +9,10 @@
  * split, the limit card, the resolution) are the spec's. Times follow the
  * browser: its zone, and 24-hour or 12-hour as its locale writes them.
  */
-import { formatDateTime } from '@iii-dev/console-ui/format'
+import {
+  type DateTimePreferences,
+  formatDateTime,
+} from '@iii-dev/console-ui/format'
 import type {
   AccountSplit,
   ClaudeAccount,
@@ -52,6 +55,7 @@ function plural(n: number, word: string): string {
 /** How the browser writes times: its zone (tests pass one), 24-hour or not. */
 export interface TimeStyle {
   now: number
+  preferences?: DateTimePreferences
   timeZone?: string
   hour24?: boolean
   locale?: string
@@ -99,16 +103,20 @@ export function daysBetween(at: number, style: TimeStyle): number {
 /** "14:00", or "2:00 PM" where the browser writes 12-hour times. */
 export function clock(ms: number, style: TimeStyle): string {
   const hour24 = style.hour24 ?? browserHour24(style.locale)
-  return formatDateTime(ms, {
-    locale: style.locale ?? 'en-US',
-    timeZone: style.timeZone,
-    date: false,
-    time: {
-      hour: hour24 ? '2-digit' : 'numeric',
-      minute: '2-digit',
-      hourCycle: hour24 ? 'h23' : 'h12',
+  return formatDateTime(
+    ms,
+    {
+      locale: style.locale ?? 'en-US',
+      timeZone: style.timeZone,
+      date: false,
+      time: {
+        hour: hour24 ? '2-digit' : 'numeric',
+        minute: '2-digit',
+        hourCycle: hour24 ? 'h23' : 'h12',
+      },
     },
-  })
+    style.preferences,
+  )
 }
 
 export function weekday(ms: number, style: TimeStyle): string {
@@ -119,12 +127,16 @@ export function weekday(ms: number, style: TimeStyle): string {
 }
 
 export function monthDay(ms: number, style: TimeStyle): string {
-  return formatDateTime(ms, {
-    locale: style.locale ?? 'en-US',
-    timeZone: style.timeZone,
-    time: false,
-    date: { month: 'short', day: 'numeric' },
-  })
+  return formatDateTime(
+    ms,
+    {
+      locale: style.locale ?? 'en-US',
+      timeZone: style.timeZone,
+      time: false,
+      date: { month: 'short', day: 'numeric' },
+    },
+    style.preferences,
+  )
 }
 
 /**

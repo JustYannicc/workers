@@ -8,6 +8,7 @@
  * starts underneath.
  */
 import { errorCode } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { useState } from 'react'
 import { readLimitWaitsAgain, useWordsNow } from '@/hooks/use-limit-waits'
 import { retryTurn } from '@/lib/backend/claude-accounts'
@@ -44,10 +45,11 @@ export function useLimitWaitEntry(
   ready?: () => Promise<void>,
 ): LimitWaitEntry | null {
   const now = useWordsNow(wait)
+  const preferences = useDateTimeFormat()
   /** The record a button was pressed on; a new one turns the buttons on. */
   const [pressed, setPressed] = useState<LimitWait | null>(null)
   const [failed, setFailed] = useState<{ on: LimitWait; text: string }>()
-  const words = wait && limitWaitWords(wait, { now })
+  const words = wait && limitWaitWords(wait, { now, preferences })
   if (!words) return null
 
   const press = async (action: LimitWaitAction) => {
