@@ -330,7 +330,7 @@ import { beginSend, openSends } from './open-sends'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
-import { isPersonQueuedRow } from './queued-strip'
+import { isTakenBackByStop } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
@@ -2085,7 +2085,7 @@ export function ChatView({
           (row) =>
             !row.held &&
             row.plain !== false &&
-            isPersonQueuedRow(row) &&
+            isTakenBackByStop(row) &&
             !seen.has(row.id),
         )
         .map(({ id, text, canHold }) => ({ id, text, canHold })),
@@ -4420,7 +4420,7 @@ export function ChatView({
         !row.held &&
         row.plain === false &&
         !(stopAndHold && row.canHold) &&
-        isPersonQueuedRow(row) &&
+        isTakenBackByStop(row) &&
         !own.has(row.id),
     )
     // Else the reading below finds it.
@@ -4484,7 +4484,7 @@ export function ChatView({
       const theirs = (rows ?? []).filter(
         (row) =>
           !row.held &&
-          isPersonQueuedRow(row) &&
+          isTakenBackByStop(row) &&
           !seen.has(row.id) &&
           !removals.has(row.id),
       )

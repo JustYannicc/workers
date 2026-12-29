@@ -16,8 +16,10 @@ import { IconButton } from '@/components/ui/IconButton'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { Markdown } from '@/lib/markdown'
+import type { ChatSender } from '@/lib/sessions/sender'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
+import { ChatName } from './chat-name/ChatName'
 import { ATTACHMENTS_ONLY } from './held-queue'
 import { SteerLabel } from './steer-mark'
 
@@ -34,6 +36,8 @@ export interface QueuedStripRow {
   editing?: boolean
   /** The running turn reads it, between two steps. */
   joins?: boolean
+  /** The chat that queued it, when it was not the person. */
+  sender?: ChatSender
 }
 
 export interface QueuedStripProps {
@@ -186,6 +190,14 @@ export function QueuedStrip({
             >
               {row.joins && !rows[index - 1]?.joins ? (
                 <SteerLabel state="waiting" />
+              ) : null}
+              {row.sender ? (
+                <span className="me-1 flex min-w-0 max-w-4/5 text-sm text-ink-faint">
+                  <ChatName
+                    sessionId={row.sender.sessionId}
+                    fallbackTitle={row.sender.title}
+                  />
+                </span>
               ) : null}
               <div className="chat-user-bubble-wrap">
                 <div

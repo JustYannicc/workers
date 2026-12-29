@@ -3,6 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  chatMentionViews,
+  publishLiveMentionViews,
+} from '@/lib/mentions/live-views'
 import { ATTACHMENTS_ONLY } from './held-queue'
 import { QueuedStrip, type QueuedStripProps } from './QueuedStrip'
 
@@ -70,6 +74,30 @@ it('says once which messages the running turn reads', async () => {
   )
   expect(marks[0]).toContain('Steer · waiting to be read')
   expect(marks.slice(1)).toEqual(['', ''])
+})
+
+it('names the chat that queued a message, and only on that one', async () => {
+  publishLiveMentionViews(
+    'session',
+    chatMentionViews([{ id: 's_1', title: 'Fix login bug' }]),
+  )
+  await show({
+    rows: [
+      { id: 'mine', text: 'Then deploy it' },
+      {
+        id: 'theirs',
+        text: 'Tests are green',
+        sender: { kind: 'session', sessionId: 's_1', title: 'Login' },
+      },
+    ],
+  })
+  const [mine, theirs] = host.querySelectorAll('li')
+  expect(mine.querySelector('[data-chat-name]')).toBeNull()
+  // Its title as it is now, not as it was.
+  expect(theirs.querySelector('[data-chat-name="s_1"]')?.textContent).toBe(
+    'Fix login bug',
+  )
+  publishLiveMentionViews('session', new Map())
 })
 
 it('says nothing of a pause when nothing is held', async () => {

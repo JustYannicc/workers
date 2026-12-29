@@ -64,6 +64,9 @@
   its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
   from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
   the queue, at its place: reload the page in the middle of it, and the message is there, paused.
+- **A queued message names the chat that queued it.** The name stands above it and opens that chat.
+  Stop leaves such a message in the queue: it is not your words, so it no longer lands in your
+  message box.
 - **You see which chat stopped a run.** "Stopped by Fix login bug", with the name to click, in
   place of the general notice.
 - **You see which chat sent a message.** One that another chat sent into this chat is folded to

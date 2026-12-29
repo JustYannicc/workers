@@ -26,3 +26,15 @@ export function isPersonQueuedRow(
     return false
   return !(row.id !== undefined && isNotificationEntryId(row.id))
 }
+
+/**
+ * Whether a Stop takes the row back into the message box: only what the person queued. A
+ * message another chat queued is not their words, so it stays in the queue, under that
+ * chat's name.
+ */
+export function isTakenBackByStop(
+  row: Parameters<typeof isPersonQueuedRow>[0] &
+    Partial<Pick<QueuedMessagePreview, 'sender'>>,
+): boolean {
+  return isPersonQueuedRow(row) && !row.sender
+}
