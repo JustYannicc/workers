@@ -173,7 +173,9 @@ impl Redact {
     fn new(steps: &[Action]) -> Self {
         let mut hide = Vec::new();
         for text in steps.iter().filter_map(|s| s.text.as_deref()) {
-            if text.is_empty() {
+            // Replacing a short entry like "5" across the page would also
+            // erase it from unrelated prices, dates and addresses.
+            if text.chars().count() < 4 {
                 continue;
             }
             hide.push(text.to_owned());
@@ -182,7 +184,7 @@ impl Redact {
             hide.push(encoded.replace('+', "%20"));
             hide.push(encoded);
         }
-        hide.retain(|s| !s.is_empty());
+        hide.retain(|s| s.chars().count() >= 4);
         hide.sort_by_key(|s| std::cmp::Reverse(s.len()));
         hide.dedup();
         Self(hide)
@@ -213,13 +215,15 @@ impl Redact {
         let mut left = 14_000usize;
         let mut keep = 0;
         for row in &mut page.elements {
-            // elements.js clips values before they reach us. A clipped
-            // password or code might no longer match the original text.
-            if !self.0.is_empty()
-                && row.operations.iter().any(|op| op == "type")
-                && row.value.is_some()
+            // elements.js already masks passwords. It also clips long field
+            // values, so they might no longer match the original text.
+            if let Some(value) = &mut row.value
+                && (row.input_type.as_deref() == Some("password")
+                    || (!self.0.is_empty()
+                        && row.operations.iter().any(|op| op == "type")
+                        && value.chars().count() >= 4))
             {
-                row.value = Some("(set)".into());
+                *value = "(set)".into();
             }
             row.label = self.clean(&row.label);
             row.role = self.clean(&row.role);
@@ -283,6 +287,31 @@ mod tests {
         ] {
             assert!(input(bad).is_err());
         }
+    }
+
+    #[test]
+    fn short_entries_stay_readable_but_passwords_are_always_hidden() {
+        let req = input(json!({"steps":[
+            {"action":"type","text":"5"},
+            {"action":"type","text":"café"},
+            {"action":"type","text":"été"}
+        ]}))
+        .unwrap();
+        let page = serde_json::from_value(json!({
+            "url":"https://example.org/5", "title":"5", "text":"5 été café",
+            "can_scroll_down":false, "can_scroll_up":false, "omitted":0,
+            "elements":[
+                {"ref":"n1","role":"textbox","label":"Season","operations":["type"],"value":"été"},
+                {"ref":"n2","role":"textbox","label":"PIN","operations":["type"],
+                 "input_type":"password","value":"5"}
+            ]
+        }))
+        .unwrap();
+        let page = Redact::new(&req.steps).page(page);
+        assert_eq!(page.text, "5 été …");
+        assert_eq!(page.url, "https://example.org/5");
+        assert_eq!(page.elements[0].value.as_deref(), Some("été"));
+        assert_eq!(page.elements[1].value.as_deref(), Some("(set)"));
     }
 
     #[test]

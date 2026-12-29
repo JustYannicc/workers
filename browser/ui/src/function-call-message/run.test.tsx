@@ -1,4 +1,8 @@
+// @vitest-environment jsdom
+
 import type { FunctionCallMessage, Host } from '@iii-dev/console-ui'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { createBrowserRenderer } from './index'
@@ -19,9 +23,10 @@ vi.mock('@iii-dev/console-ui', () => {
     Badge: ({ children, variant }: { children?: React.ReactNode; variant?: string }) => (
       <span data-variant={variant}>{children}</span>
     ),
+    Button: 'button',
     Chip: passthrough,
     EmptyState: () => null,
-    JsonHighlight: () => <pre>raw-json</pre>,
+    JsonHighlight: ({ code }: { code: string }) => <pre data-testid="raw-json">{code}</pre>,
     MetaRow: ({
       children,
       items,
@@ -143,15 +148,65 @@ describe('browser::steps row', () => {
     input,
   }
 
-  it('shows the full plan before approval and keeps text out of the raw pane and clipboard', () => {
-    const pending = { ...message, pendingApproval: true }
-    const html = renderToStaticMarkup(<>{stepsRenderer.tryRenderPreview?.(pending)}</>)
-    expect(html).toMatch(/b2.*type.*n1.*text hidden.*select.*n2.*Large.*click.*n3.*right.*press.*Enter/)
-    expect(html).not.toContain('private-4711')
+  it('reveals each value and the raw request only while waiting for approval', async () => {
+    const pending = { ...message, pendingApproval: true, running: false }
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const button = (name: string) => {
+      const found = [...container.querySelectorAll('button')].find(
+        (b) => (b.getAttribute('aria-label') ?? b.textContent) === name,
+      )
+      if (!found) throw new Error(`Missing button: ${name}`)
+      return found
+    }
+    try {
+      const plan = { ...input, steps: [...input.steps, { action: 'type', text: 'second value' }] }
+      const waiting = { ...pending, input: plan }
+      await act(async () => root.render(stepsRenderer.tryRenderPreview?.(waiting)))
+      expect(container.textContent).toMatch(/b2.*type.*n1.*12 characters.*select.*n2.*Large.*click.*n3.*right.*press.*Enter/)
+      expect(container.innerHTML).not.toContain('private-4711')
+      expect(button('Show text for step 1').type).toBe('button')
+      await act(async () => button('Show text for step 1').click())
+      expect(container.textContent).toContain('private-4711')
+      expect(container.innerHTML).not.toContain('second value')
+      await act(async () => button('Hide text for step 1').click())
+      expect(container.innerHTML).not.toContain('private-4711')
+      await act(async () => button('Show raw').click())
+      expect(container.querySelector('pre')?.textContent).toBe(JSON.stringify(plan, null, 2))
+      await act(async () => button('Copy request').click())
+      expect(writeText).toHaveBeenCalledWith(JSON.stringify(plan, null, 2))
+      await act(async () => button('Show text for step 5').click())
+
+      const done = { ...waiting, pendingApproval: false, output: { ok: true, completed: ['typed 12 chars'] } }
+      await act(async () => root.render(stepsRenderer.tryRender(done)))
+      expect(container.textContent).toContain('text hidden')
+      expect(container.innerHTML).not.toMatch(/private-4711|second value/)
+      expect(container.querySelector('button')).toBeNull()
+      for (const call of [
+        done,
+        { ...waiting, running: true },
+        { ...waiting, output: { error: 'denied' } },
+        { ...waiting, output: null },
+        { ...waiting, resultEntryId: 'stopped' },
+        message,
+      ]) {
+        expect(stepsRenderer.tryRenderPreview?.(call)).toBeNull()
+      }
+    } finally {
+      act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('redacts the shared raw pane, streaming arguments and clipboard outside the preview', () => {
     const raw = stepsRenderer.redactRaw?.({ ...input, _streaming: 'private-4711' })
     expect(JSON.stringify(raw)).not.toContain('private-4711')
+    expect(stepsRenderer.redactRaw?.(JSON.stringify(input))).toEqual(raw)
     expect(input.steps[0]?.text).toBe('private-4711')
-    expect(stepsRenderer.rowSummary?.(pending)?.subtitle).toBe('type → select → click → press')
+    expect(stepsRenderer.rowSummary?.(message)?.subtitle).toBe('type → select → click → press')
   })
 
   it('distinguishes a failed action from the ones never sent', () => {

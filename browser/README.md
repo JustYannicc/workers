@@ -616,8 +616,9 @@ site. The answer lists `completed` actions and, on failure, the one-based
 `failed_step` and `error`. Check `page` for the outcome, including after a
 failed step. It has the URL, title and a shortened `browser::elements`
 table. A person taking the tab stops further actions and withholds the
-page. The new function has its own permission and requires approval by
-default.
+page. `browser::steps` requires approval by default and needs its own
+permission rule. A rule that allows or forbids `browser::act` does not
+apply to `browser::steps`.
 
 The rest of the surface: `browser::elements` (visible controls as an
 indexed table with `n` refs, plus the visible text, from one read),
