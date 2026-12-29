@@ -49,6 +49,7 @@ import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { offeredWorktrees } from '@/lib/chat-worktree'
 import {
   configurationFormFamily,
   resolveConfigurationFamily,
@@ -329,16 +330,17 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
-  const nextPrompt =
-    parseNextPromptSetting(
-      useChatSettings(getDefaultBackend().id === 'real').settings,
-    ) !== null
+  const chatSettings = useChatSettings(getDefaultBackend().id === 'real')
+  const worktrees =
+    offeredWorktrees(chatSettings.worktrees, chatCaps.createWorktrees) !== null
+  const nextPrompt = parseNextPromptSetting(chatSettings.settings) !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
+      worktrees,
       nextPrompt,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
@@ -349,6 +351,7 @@ export function Configuration({
       chatCaps.setDescription,
       chatCaps.harnessRetry,
       skipPermissions,
+      worktrees,
       nextPrompt,
       chatCaps.autocompact,
       chatCaps.harnesses,
