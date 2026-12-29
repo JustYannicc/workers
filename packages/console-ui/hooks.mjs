@@ -190,7 +190,7 @@ const isHidden = () => typeof document !== 'undefined' && document.hidden
  * reads again too, and never shows another key's data. A refused read clears
  * what was kept and what is shown; one that reached nobody changes neither.
  */
-export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEvent }) {
+export function useWorkerLive({ iii, sources, fetch, handlerId, remember, keep, onEvent }) {
   const key = remember === undefined ? undefined : JSON.stringify(remember)
   const memory = key === undefined ? null : memoryOf(iii)
   // What an earlier read, of this visit or one before, left for this key.
@@ -236,6 +236,28 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
   }, [memory, key])
 
   useEffect(() => memory?.hold(), [memory])
+
+  const keepRef = useRef(keep)
+  keepRef.current = keep
+  // After a reload the tab's memory is empty: this browser's copy stands in
+  // until a read answers. It counts as older than every read.
+  const isKept = Boolean(keep)
+  useEffect(() => {
+    const copy = keepRef.current
+    if (!isKept || !copy || !memory || memory.recall(key)) return
+    let closed = false
+    copy.read(key).then(
+      (saved) => {
+        if (closed || !saved || memory.recall(key)) return
+        memory.settle(key, 0, { data: saved.value, order: 0, at: saved.savedAt })
+        setShows((n) => n + 1)
+      },
+      () => {},
+    )
+    return () => {
+      closed = true
+    }
+  }, [isKept, memory, key])
 
   const readsRef = useRef(null)
   /** Events put into the data while a read was on its way: its answer may be
@@ -344,6 +366,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
               memory?.settle(key, order, answer)
               if (!overtaken()) {
                 onScreen = n
+                if (memory) keepRef.current?.write(key, answer.data, answer.at)
                 if (same) {
                   asked.shown = answer
                   asked.own = true
@@ -355,7 +378,10 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
             },
             (err) => {
               const refused = memory !== null && !isUnanswered(err)
-              if (refused) memory.settle(key, order, null)
+              if (refused) {
+                memory.settle(key, order, null)
+                keepRef.current?.forget(key)
+              }
               const answered = isUnanswered(err) ? false : null
               if (n < onScreen) return answered
               // A refusal counts also when a newer read has begun: that one

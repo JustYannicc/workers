@@ -858,6 +858,13 @@ export interface MentionRendererRegistration {
     because that chat's composer is not mounted. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
+/** What a page showed last, by the key it was read under. It outlives a reload. */
+export interface PageCopy {
+  read(key: string): Promise<{ value: unknown; savedAt: number } | null>
+  write(key: string, value: unknown, savedAt: number): void
+  forget(key: string): void
+}
+
 export interface Host {
   iii: ExtensionIii
   components: ConsoleApi['components']
@@ -874,6 +881,11 @@ export interface Host {
    * Absent on older consoles; feature-detect.
    */
   importModule?<T = unknown>(path: string): Promise<T>
+  /**
+   * This browser's copy of what the page showed last: the `keep` of
+   * `useWorkerLive`. Absent on older consoles; pass it on as it is.
+   */
+  copy?: PageCopy
   workspace?: { recentDirectories(): string[] }
   /** Best-effort visible-screen lease for finite foreground work (e.g. dictation).
    * Release on completion/error/cancel; also auto-released on script dispose. */

@@ -28,8 +28,11 @@ export const SAVED_COPY_LIMITS = {
   /** The chats that were on screen last. */
   chats: 10,
   ageMs: 30 * 24 * 60 * 60_000,
-  /** What was said is kept for less long than the list. */
+  /** What was said, and what a page showed, is kept for less long. */
   chatAgeMs: 7 * 24 * 60 * 60_000,
+  /** One answer a worker's page showed, as JSON, and how many there are. */
+  pageLength: 64 * 1024,
+  pages: 40,
   /** Ids of deleted chats that are remembered. */
   deleted: 500,
 }
@@ -61,6 +64,11 @@ export interface SavedCopy {
    *  Another engine's copy is left alone, unless this one's id is not known
    *  yet (`''`). */
   deleteChats(sessionIds: readonly string[], at: number): Promise<void>
+  /** What a worker's page showed under `name`. */
+  readPage(name: string): Promise<Saved<unknown> | null>
+  /** One that is too long is not kept, nor is the one before it. */
+  writePage(name: string, value: unknown, savedAt: number): Promise<boolean>
+  deletePage(name: string): Promise<boolean>
 }
 
 export interface SavedRow {
@@ -72,6 +80,8 @@ const DELETED = 'deleted:'
 const deletedKey = (sessionId: string) => `${DELETED}${sessionId}`
 const CHAT = 'chat:'
 const chatKey = (sessionId: string) => `${CHAT}${sessionId}`
+const PAGE = 'page:'
+const pageKey = (name: string) => `${PAGE}${name}`
 
 function openDatabase(
   factory: IDBFactory,
@@ -267,6 +277,53 @@ export function openSavedCopy(
           } satisfies IndexRecord)
         }
       }),
+    readPage: (name) =>
+      run<Saved<unknown> | null>('readonly', null, async (stores) => {
+        if (!(await own(stores))) return null
+        const key = pageKey(name)
+        const [record, value] = await Promise.all([
+          answer<IndexRecord | undefined>(stores.index.get(key)),
+          answer<unknown>(stores.values.get(key)),
+        ])
+        if (!record || value === undefined || !current(record)) return null
+        return { value, savedAt: record.savedAt }
+      }),
+    writePage: (name, value, savedAt) =>
+      run('readwrite', false, async (stores) => {
+        await claim(stores)
+        const key = pageKey(name)
+        const pages = (
+          await answer<IndexRecord[]>(stores.index.getAll())
+        ).filter((record) => record.key.startsWith(PAGE))
+        const before = pages.find((record) => record.key === key)
+        if (before && current(before) && before.savedAt > savedAt) return true
+        const others = pages
+          .filter((record) => record.key !== key)
+          .sort((a, b) => b.savedAt - a.savedAt)
+        const isKept =
+          (JSON.stringify(value) ?? '').length <= SAVED_COPY_LIMITS.pageLength
+        if (isKept) {
+          stores.values.put(value, key)
+          stores.index.put({ key, savedAt } satisfies IndexRecord)
+        }
+        const gone = others
+          .filter(
+            (record, n) => !current(record) || n >= SAVED_COPY_LIMITS.pages - 1,
+          )
+          .map((record) => record.key)
+        for (const old of isKept ? gone : [...gone, key]) {
+          stores.values.delete(old)
+          stores.index.delete(old)
+        }
+        return true
+      }),
+    deletePage: (name) =>
+      run('readwrite', false, async (stores) => {
+        if (!(await own(stores))) return true
+        stores.values.delete(pageKey(name))
+        stores.index.delete(pageKey(name))
+        return true
+      }),
   }
 }
 
@@ -274,7 +331,8 @@ export function openSavedCopy(
 function current({ key, savedAt }: IndexRecord): boolean {
   const age = Date.now() - savedAt
   const { ageMs, chatAgeMs } = SAVED_COPY_LIMITS
-  return age >= 0 && age <= (key.startsWith(CHAT) ? chatAgeMs : ageMs)
+  const isShort = key.startsWith(CHAT) || key.startsWith(PAGE)
+  return age >= 0 && age <= (isShort ? chatAgeMs : ageMs)
 }
 
 /** The marks of deleted chats that stay: the newest, up to the limit. */

@@ -805,6 +805,13 @@ export interface MentionRendererRegistration {
   Preview: React.ComponentType<MentionRendererProps>
 }
 
+/** What a page showed last, by the key it was read under. It outlives a reload. */
+export interface PageCopy {
+  read(key: string): Promise<{ value: unknown; savedAt: number } | null>
+  write(key: string, value: unknown, savedAt: number): void
+  forget(key: string): void
+}
+
 export interface Host {
   iii: ExtensionIii
   /** The curated component record — same components as the named exports below. */
@@ -823,6 +830,11 @@ export interface Host {
    * Absent on older consoles; feature-detect.
    */
   importModule?<T = unknown>(path: string): Promise<T>
+  /**
+   * This browser's copy of what the page showed last: the `keep` of
+   * `useWorkerLive`. Absent on older consoles; pass it on as it is.
+   */
+  copy?: PageCopy
   pages: { register(page: PageRegistration): () => void }
   /**
    * The console's remembered working directories, most recent first — the

@@ -31,6 +31,7 @@ import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import { pageCopyOf } from '@/lib/saved-copy/page'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -231,6 +232,7 @@ function makeHost(
     importModule<T>(modulePath: string) {
       return importModule(modulePath) as Promise<T>
     },
+    copy: pageCopyOf(path),
     pages: {
       register(page) {
         const Body = page.render

@@ -304,3 +304,58 @@ describe('the saved list', () => {
     expect(back.status_reason).toBeUndefined()
   })
 })
+
+describe('what a page showed', () => {
+  const { pageLength, pages, chatAgeMs } = SAVED_COPY_LIMITS
+
+  it('comes back with its date, for the same engine only', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writePage('cron/page.js:list', ['daily'], NOW - 5)
+    expect(await copy.readPage('cron/page.js:list')).toEqual({
+      value: ['daily'],
+      savedAt: NOW - 5,
+    })
+    expect(await copy.readPage('kanban/page.js:list')).toBeNull()
+    expect(
+      await openSavedCopy('kitchen', factory).readPage('cron/page.js:list'),
+    ).toBeNull()
+  })
+
+  it('goes when it is refused, too old or too long', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writePage('a', 1, NOW)
+    await copy.deletePage('a')
+    expect(await copy.readPage('a')).toBeNull()
+
+    await copy.writePage('b', 1, NOW - chatAgeMs - 1)
+    expect(await copy.readPage('b')).toBeNull()
+
+    await copy.writePage('c', 1, NOW - 1)
+    await copy.writePage('c', 'x'.repeat(pageLength), NOW)
+    expect(await copy.readPage('c')).toBeNull()
+  })
+
+  it('takes no older answer over a newer one', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writePage('a', 'new', NOW)
+    await copy.writePage('a', 'old', NOW - 1)
+    expect((await copy.readPage('a'))?.value).toBe('new')
+  })
+
+  it('keeps the newest ones, and leaves the chats alone', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writeList([row('bean')], NOW - 900)
+    await copy.writeChat('bean', ['hello'], NOW - 900)
+    for (let n = 0; n <= pages; n++)
+      await copy.writePage(`page-${n}`, n, NOW - 500 + n)
+    expect(await copy.readPage('page-0')).toBeNull()
+    expect((await copy.readPage('page-1'))?.value).toBe(1)
+    expect((await copy.readChat('bean'))?.value).toEqual(['hello'])
+    await copy.writeList([row('bean')], NOW)
+    expect((await copy.readPage('page-1'))?.value).toBe(1)
+  })
+})

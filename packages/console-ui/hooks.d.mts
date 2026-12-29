@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import type { ExtensionIii, JsonValue, ObserveSource } from './index.js'
+import type { ExtensionIii, JsonValue, ObserveSource, PageCopy } from './index.js'
 
 /**
  * Container-driven narrow state: attach `ref` to the pane root; `narrow`
@@ -78,6 +78,16 @@ export interface WorkerLiveOptions<T> {
    * data until `fresh`.
    */
   remember?: readonly JsonValue[]
+  /**
+   * Pass `host.copy` to keep the answer in this browser too, so that it is
+   * there right after a reload (`fresh: false`, `readAt` says from when).
+   * Needs `remember`. For lists and overviews a person may see again: what
+   * must not go into the tab's memory must not go here either, nor what other
+   * people wrote in confidence. Gone after a week, when a read is refused, and
+   * when the person turns the copy off. Older consoles have no `host.copy`:
+   * then only the tab remembers.
+   */
+  keep?: PageCopy
   /**
    * Puts what an event tells into `data` without a read, for events that carry
    * the changed row. Return the new data, never `data` changed in place, or

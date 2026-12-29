@@ -348,6 +348,22 @@ const live = useWorkerLive({
 - Leave `remember` out for secrets, sign-in links and codes, and the state of
   a running sign-in: nothing is kept then.
 
+The tab's memory ends with a reload. `keep: host.copy` beside `remember` keeps
+the answer in this browser too, so the page has something to show before the
+engine has answered:
+
+```tsx
+remember: ['orders::list', { shop, status }],
+keep: host.copy,
+```
+
+It comes back like a remembered answer (`fresh: false`, `readAt` says from
+when) and never over one that was read. Secrets with a known shape are masked,
+but don't rely on it: keep only what may lie on this person's disk. An answer
+stays a week at most and up to 64 kB; the newest 40 of all pages are kept. It
+goes when a read is refused and when the person turns the copy off. A console
+without `host.copy` keeps nothing: pass it on as it is.
+
 Full authoring guide: `workers/docs/sops/injectable-console-ui.md`.
 
 ## Building a worker UI

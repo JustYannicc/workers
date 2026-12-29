@@ -4,7 +4,7 @@ import { useWorkerLive, type WorkerLive } from '@iii-dev/console-ui/hooks'
 import { Activity, act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ExtensionIii } from '@/types/injectable-ui'
+import type { ExtensionIii, PageCopy } from '@/types/injectable-ui'
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -12,6 +12,24 @@ import type { ExtensionIii } from '@/types/injectable-ui'
 
 const START = Date.parse('2026-01-05T09:00:00Z')
 const HOUR = 60 * 60 * 1000
+
+/** This browser's copy, which outlives the tab. */
+function browserCopy(saved: Record<string, string> = {}) {
+  const values = new Map(Object.entries(saved))
+  return {
+    values,
+    read: async (key: string) =>
+      values.has(key)
+        ? { value: values.get(key), savedAt: START - HOUR }
+        : null,
+    write: (key: string, value: unknown) => {
+      values.set(key, String(value))
+    },
+    forget: (key: string) => {
+      values.delete(key)
+    },
+  }
+}
 
 type Asked = {
   resolve: (value: string) => void
@@ -29,7 +47,7 @@ function tab() {
 
   async function open(
     remember: readonly unknown[] | null = ['orders::list'],
-    { strict = false } = {},
+    { strict = false, keep }: { strict?: boolean; keep?: PageCopy } = {},
   ) {
     const asked: Asked[] = []
     const seen: WorkerLive<string>[] = []
@@ -42,6 +60,7 @@ function tab() {
         handlerId: 'iii::orders-ui::events',
         fetch,
         remember: remember as never,
+        keep,
       })
       seen.push(live)
       return null
@@ -101,6 +120,68 @@ beforeEach(() => {
 afterEach(() => {
   for (const close of closing.splice(0)) close()
   vi.useRealTimers()
+})
+
+describe('useWorkerLive with keep', () => {
+  const key = JSON.stringify(['orders::list'])
+  const open = (keep: PageCopy, remember?: readonly unknown[] | null) =>
+    tab().open(remember, { keep })
+
+  it('shows what the browser kept after a reload, dated and not fresh, then the answer', async () => {
+    const keep = browserCopy()
+    const before = await open(keep)
+    await before.answer('two orders')
+    expect(keep.values.get(key)).toBe('two orders')
+
+    const after = await open(keep)
+    expect(after.now).toMatchObject({
+      data: 'two orders',
+      fresh: false,
+      readAt: START - HOUR,
+    })
+    await after.answer('three orders')
+    expect(after.now).toMatchObject({ data: 'three orders', fresh: true })
+    expect(keep.values.get(key)).toBe('three orders')
+  })
+
+  it('never puts the copy over an answer that was quicker', async () => {
+    let give = () => {}
+    const keep = {
+      ...browserCopy(),
+      read: () =>
+        new Promise<{ value: unknown; savedAt: number }>((resolve) => {
+          give = () => resolve({ value: 'old orders', savedAt: START - HOUR })
+        }),
+    }
+    const page = await open(keep)
+    await page.answer('new orders')
+    await act(async () => give())
+    expect(page.now).toMatchObject({ data: 'new orders', fresh: true })
+  })
+
+  it('drops the copy, and what is shown of it, when the read is refused', async () => {
+    const keep = browserCopy({ [key]: 'two orders' })
+    const page = await open(keep)
+    expect(page.now.data).toBe('two orders')
+    await page.fail({ code: 'forbidden', message: 'not yours' })
+    expect(page.now.data).toBeNull()
+    expect(keep.values.size).toBe(0)
+  })
+
+  it('leaves the copy on screen when nobody answers', async () => {
+    const keep = browserCopy({ [key]: 'two orders' })
+    const page = await open(keep)
+    await page.fail({ code: 'TIMEOUT', message: 'too slow' })
+    expect(page.now).toMatchObject({ data: 'two orders', fresh: false })
+    expect(keep.values.size).toBe(1)
+  })
+
+  it('keeps nothing for a read that is not to be remembered', async () => {
+    const keep = browserCopy()
+    const page = await open(keep, null)
+    await page.answer('two orders')
+    expect(keep.values.size).toBe(0)
+  })
 })
 
 describe('useWorkerLive with remember', () => {

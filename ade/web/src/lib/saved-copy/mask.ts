@@ -11,7 +11,7 @@
  * value itself, which is masked however long it is.
  */
 
-const MASK = '[masked]'
+export const MASK = '[masked]'
 
 /** By shape: group 1, when there is one, stays. */
 const SHAPES = [
