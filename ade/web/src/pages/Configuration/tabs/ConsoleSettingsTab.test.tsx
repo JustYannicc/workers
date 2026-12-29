@@ -72,15 +72,16 @@ afterEach(() => {
 })
 
 describe('Settings › Chat on a phone (390 px)', () => {
-  // The env-p3 acceptance: "Session descriptions" kept its switch label on
-  // one line beside a text column squeezed to a letter a line. The row
-  // stacks its control under a 30rem container, as the Auto-compact row
-  // beside it does.
-  it('stacks the Session descriptions control under 30rem', () => {
+  // The switch once had a label of its own that squeezed the text to a
+  // letter a line. Now it is the switch alone, so it fits on the line; a row
+  // with a button still stacks.
+  it('keeps the Session descriptions switch beside its text', () => {
     const row = document.getElementById(GENERAL_ANCHOR.sessionDescriptions)
     expect(row?.textContent).toContain('Session descriptions')
-    expect(row?.textContent).toContain('Agents keep descriptions up to date')
-    expect(row?.getAttribute('data-layout')).toBe('auto')
+    expect(
+      row?.querySelector('[role="switch"]')?.getAttribute('aria-label'),
+    ).toBe('Agents keep descriptions up to date')
+    expect(row?.getAttribute('data-layout')).toBe('inline')
     expect(
       document
         .getElementById(GENERAL_ANCHOR.autocompact)

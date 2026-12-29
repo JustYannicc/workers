@@ -23,11 +23,11 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
-import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
+import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import type { ThemePreference } from '@/hooks/use-theme'
 import {
@@ -121,7 +121,7 @@ const PERMISSION_MODE_OPTIONS: { value: PermissionMode; label: string }[] = [
 /* A row's dropdown: the shadcn trigger at Linear's width, white on the
  card so it reads as a control and not a chip. */
 const ROW_SELECT_TRIGGER =
-  'h-9 min-w-40 border-border bg-card text-sm hover:bg-surface-hover'
+  'h-8 min-w-40 border-input bg-background text-sm hover:bg-surface-hover dark:bg-input/30'
 
 interface ConsoleSettingsTabProps {
   theme: ThemePreference
@@ -153,6 +153,7 @@ export function ConsoleSettingsTab({
   // an engine that has them.
   const realBackend = getDefaultBackend().id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
+  const skipPermissions = useSkipPermissions(realBackend).visible
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
   const [projectDialog, setProjectDialog] = useState<{
@@ -309,7 +310,11 @@ export function ConsoleSettingsTab({
 
   return (
     <SettingsPageBody>
-      <SettingsSection id={GENERAL_ANCHOR.appearance} title="Appearance">
+      <SettingsSection
+        id={GENERAL_ANCHOR.appearance}
+        title="Interface"
+        page="appearance"
+      >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
@@ -383,6 +388,7 @@ export function ConsoleSettingsTab({
               <Button
                 type="button"
                 variant="outline"
+                size="sm"
                 onClick={() => void playCompletionBell('completed', true)}
               >
                 Test bell
@@ -394,7 +400,12 @@ export function ConsoleSettingsTab({
 
       <HarnessesSection onClose={onClose} />
 
-      <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
+      <SettingsSection
+        id={GENERAL_ANCHOR.projects}
+        title="Projects"
+        description="Group folders and the chats started in them."
+        page="projects"
+      >
         <ProjectDialog
           open={projectDialog !== null}
           onOpenChange={(open) => {
@@ -404,10 +415,86 @@ export function ConsoleSettingsTab({
           projects={chatProjects.projects}
           conversations={ctx?.conversations ?? []}
         />
-        <ClaudeAccountsDialog
-          open={claudeAccountsOpen}
-          onOpenChange={setClaudeAccountsOpen}
-        />
+        <SettingsList>
+          {chatProjects.projects.map((project) => (
+            <SettingsRow
+              key={project.id}
+              layout="inline"
+              label={
+                <span className="flex min-w-0 items-center gap-2">
+                  <ProjectDot color={project.color} />
+                  <span className="truncate">{project.name}</span>
+                </span>
+              }
+              description={project.folders.map(tildePath).join(', ')}
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Edit project ${project.name}`}
+                  onClick={() => setProjectDialog({ project })}
+                >
+                  Edit
+                </Button>
+              }
+            />
+          ))}
+          <SettingsRow
+            layout="inline"
+            label="New project"
+            description="Name it and pick its folders."
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!chatProjects.available}
+                onClick={() => setProjectDialog({ project: null })}
+              >
+                Add project
+              </Button>
+            }
+          />
+        </SettingsList>
+      </SettingsSection>
+
+      {chatCaps.harnessRetry || skipPermissions ? (
+        <SettingsSection title="Claude Code" page="agents">
+          <ClaudeAccountsDialog
+            open={claudeAccountsOpen}
+            onOpenChange={setClaudeAccountsOpen}
+          />
+          <SettingsList>
+            {chatCaps.harnessRetry ? (
+              <SettingsRow
+                id={GENERAL_ANCHOR.claudeAccounts}
+                label={SCREEN_TITLE}
+                description="Sign in, and pick an account per project."
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setClaudeAccountsOpen(true)}
+                  >
+                    Open
+                  </Button>
+                }
+              />
+            ) : null}
+            {/* Beside the accounts: Claude Code's other setting
+              (claude-code-skip-permissions §5). */}
+            <SkipPermissionsRow />
+          </SettingsList>
+        </SettingsSection>
+      ) : null}
+
+      <SettingsSection
+        id={GENERAL_ANCHOR.chat}
+        title="Conversations"
+        page="chat"
+      >
         {chatCaps.autocompact && chatCaps.chatSettings ? (
           <AutocompactDialog
             open={autocompactOpen}
@@ -415,63 +502,6 @@ export function ConsoleSettingsTab({
           />
         ) : null}
         <SettingsList>
-          {chatProjects.available ? (
-            <SettingsRow
-              id={GENERAL_ANCHOR.projects}
-              label="Projects"
-              description="Group folders and the chats started in them."
-              layout="stacked"
-              control={
-                <ul className="flex w-full flex-col gap-0.5">
-                  {chatProjects.projects.map((project) => (
-                    <li key={project.id}>
-                      <Pressable
-                        onClick={() => setProjectDialog({ project })}
-                        aria-label={`Edit project ${project.name}`}
-                        className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover"
-                      >
-                        <ProjectDot color={project.color} />
-                        <span className="shrink-0 text-sm font-medium text-ink">
-                          {project.name}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-faint">
-                          {project.folders.map(tildePath).join(', ')}
-                        </span>
-                      </Pressable>
-                    </li>
-                  ))}
-                  <li className="pt-1">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setProjectDialog({ project: null })}
-                    >
-                      New project
-                    </Button>
-                  </li>
-                </ul>
-              }
-            />
-          ) : null}
-          {chatCaps.harnessRetry ? (
-            <SettingsRow
-              id={GENERAL_ANCHOR.claudeAccounts}
-              label={SCREEN_TITLE}
-              description="Sign in, and pick an account per project."
-              action={
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setClaudeAccountsOpen(true)}
-                >
-                  Open
-                </Button>
-              }
-            />
-          ) : null}
-          {/* Beside the accounts: Claude Code's other setting
-              (claude-code-skip-permissions §5). */}
-          <SkipPermissionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}
@@ -483,6 +513,7 @@ export function ConsoleSettingsTab({
                 <Button
                   type="button"
                   variant="outline"
+                  size="sm"
                   onClick={() => setAutocompactOpen(true)}
                 >
                   Open
@@ -496,15 +527,11 @@ export function ConsoleSettingsTab({
               label="Session descriptions"
               description={
                 descriptionsError ??
-                'A one-line summary on each chat. Ones you edit stay yours.'
+                'Agents keep a one-line summary on each chat. Ones you edit stay yours.'
               }
+              layout="inline"
               control={
-                <span className="flex items-center gap-3 text-sm text-ink">
-                  <label
-                    htmlFor={`${GENERAL_ANCHOR.sessionDescriptions}-switch`}
-                  >
-                    Agents keep descriptions up to date
-                  </label>
+                <span className="flex items-center">
                   <Switch
                     id={`${GENERAL_ANCHOR.sessionDescriptions}-switch`}
                     aria-label="Agents keep descriptions up to date"
@@ -560,8 +587,8 @@ export function ConsoleSettingsTab({
       {approvalGateAvailable ? (
         <SettingsSection
           id={GENERAL_ANCHOR.permissions}
-          title="Permissions"
-          description="Applies to new chats."
+          title="New chats"
+          page="permissions"
         >
           <SettingsList>
             <SettingsRow
@@ -608,6 +635,7 @@ export function ConsoleSettingsTab({
                 <Button
                   type="button"
                   variant="outline"
+                  size="sm"
                   disabled={!loaded}
                   onClick={() => setAllowlistOpen(true)}
                 >
@@ -688,6 +716,7 @@ export function ConsoleSettingsTab({
             action={
               <Button
                 variant="outline"
+                size="sm"
                 nativeButton={false}
                 render={<a href={TAB_LIMIT_CONFIG_HASH} />}
               >
@@ -698,7 +727,7 @@ export function ConsoleSettingsTab({
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection id={GENERAL_ANCHOR.providers} title="Providers">
+      <SettingsSection id={GENERAL_ANCHOR.providers} title="Setup">
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.setup}
@@ -707,6 +736,7 @@ export function ConsoleSettingsTab({
             action={
               <Button
                 variant="outline"
+                size="sm"
                 onClick={() => {
                   onClose?.()
                   requestOnboardingWizard()
@@ -719,14 +749,15 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.modelProviders}
             label="Model providers"
-            description="API keys and endpoints live in LLM Router."
+            description="API keys, endpoints and routing."
             action={
               <Button
                 variant="outline"
+                size="sm"
                 nativeButton={false}
                 render={<a href={HARNESS_CONFIG_HASH} />}
               >
-                Open LLM Router
+                Open Providers
                 <ArrowUpRight data-icon="inline-end" />
               </Button>
             }
@@ -736,7 +767,8 @@ export function ConsoleSettingsTab({
 
       <SettingsSection
         id={GENERAL_ANCHOR.filesystem}
-        title="Filesystem access"
+        title="Folders"
+        page="permissions"
         description="Chats can always use their own folder. Other folders need access."
       >
         <SettingsList>
@@ -747,10 +779,11 @@ export function ConsoleSettingsTab({
             action={
               <Button
                 variant="outline"
+                size="sm"
                 nativeButton={false}
                 render={<a href={SHELL_CONFIG_HASH} />}
               >
-                Open IDE
+                Open Files &amp; editor
                 <ArrowUpRight data-icon="inline-end" />
               </Button>
             }

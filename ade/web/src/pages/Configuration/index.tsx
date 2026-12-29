@@ -36,7 +36,7 @@ import {
   Workflow,
 } from '@iii-workers/icons'
 import { MotionConfig } from 'motion/react'
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
@@ -59,13 +59,25 @@ import { cn } from '@/lib/utils'
 import { SettingsPageTransition } from './components/motion'
 import { SettingsPageHeader } from './components/primitives'
 import {
-  GENERAL_SEARCH_ID,
   type SettingsNavEntry,
+  type SettingsNavGroupView,
   SettingsNavigation,
 } from './components/SettingsNavigation'
+import {
+  SettingsCloseContext,
+  SettingsPageContext,
+} from './components/settings-frame'
 import { isOperatorConfiguration } from './lib/configuration-catalog'
 import { generalSearchFields } from './lib/general-settings-index'
 import { revealGeneralRow } from './lib/reveal-general-row'
+import {
+  hashForSettingsPage,
+  SETTINGS_NAV_GROUPS,
+  SETTINGS_PAGE_LABELS,
+  type SettingsPageId,
+  settingsPageFromHash,
+  settingsPageOfField,
+} from './lib/settings-pages'
 import {
   buildSettingsSearchIndex,
   type SettingsSearchDoc,
@@ -75,6 +87,7 @@ import {
   stripIdPrefix,
 } from './lib/settings-search'
 import { ConsoleSettingsTab } from './tabs/ConsoleSettingsTab'
+import { WorkersPage } from './tabs/WorkersPage'
 import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 import { EditorEmptyState } from './tabs/WorkersTab/EmptyState'
 import {
@@ -84,6 +97,35 @@ import {
 import { WorkerEditor } from './tabs/WorkersTab/WorkerEditor'
 
 const NARROW_BELOW = 720
+
+const PAGE_ICONS: Record<SettingsPageId, LucideIcon> = {
+  general: Settings2,
+  appearance: Palette,
+  chat: MessagesSquare,
+  agents: Bot,
+  permissions: ShieldCheck,
+  projects: FolderTree,
+  workers: Box,
+}
+
+const pageDocId = (page: SettingsPageId) => `page:${page}`
+
+const settingsPageNow = () =>
+  settingsPageFromHash(
+    typeof window === 'undefined' ? '' : window.location.hash,
+  )
+
+/** The open page of the ADE's own settings, from the address. */
+function useSettingsPage(): SettingsPageId {
+  return useSyncExternalStore(
+    (onChange) => {
+      window.addEventListener('hashchange', onChange)
+      return () => window.removeEventListener('hashchange', onChange)
+    },
+    settingsPageNow,
+    settingsPageNow,
+  )
+}
 
 const CONFIGURATION_ICONS: Record<string, LucideIcon> = {
   a2ui: LayoutTemplate,
@@ -286,14 +328,15 @@ export function Configuration({
   ])
   const [rootRef, narrow] = useContainerNarrow(NARROW_BELOW)
 
+  const page = useSettingsPage()
   const workerMenuOpen = route.open && route.configurationId === null
   const showNavigation = !narrow || workerMenuOpen
   const showContent = !narrow || !workerMenuOpen
 
-  const selectGeneral = () => {
-    if (!route.open) return
+  const selectPage = (next: SettingsPageId) => {
+    if (!route.open && next === page) return
     tryNavigate(() => {
-      window.location.hash = '#/configuration'
+      window.location.hash = hashForSettingsPage(next)
     })
   }
   const selectWorker = (configurationId: string) => {
@@ -304,15 +347,33 @@ export function Configuration({
     tryNavigate(() => navigateWorker(null))
   }
 
+  // Workers with an entry of their own in the sidebar, under its name. A
+  // family with several instances has none: they are all on Workers.
+  const topics = useMemo(() => {
+    const labels = new Map<string, string>()
+    for (const { targets } of SETTINGS_NAV_GROUPS)
+      for (const target of targets) {
+        if (target.kind !== 'worker') continue
+        const found = resolveConfigurationFamily(target.family, entries)
+        if (found.kind === 'resolved') labels.set(found.id, target.label)
+      }
+    return labels
+  }, [entries])
   const navEntries = useMemo<SettingsNavEntry[]>(
     () =>
       entries.map((entry) => ({
         id: entry.id,
-        label: configurationName(entry),
-        description: entry.description || entry.id,
+        label: topics.get(entry.id) ?? configurationName(entry),
+        // Two instances of one worker share a name: only then the id says which.
+        description:
+          entries.filter(
+            (other) => configurationName(other) === configurationName(entry),
+          ).length > 1
+            ? entry.id
+            : (entry.description ?? ''),
         icon: iconForConfiguration(entry),
       })),
-    [entries],
+    [entries, topics],
   )
 
   // Only index fields when a form can open them. General includes
@@ -346,21 +407,72 @@ export function Configuration({
       chatCaps.harnesses,
     ],
   )
+  // A page this engine has nothing for has no entry.
+  const hiddenPages = useMemo(() => {
+    const hidden = new Set<SettingsPageId>()
+    if (!chatSearch.projects) hidden.add('projects')
+    if (
+      !chatSearch.harnesses &&
+      !chatSearch.claudeAccounts &&
+      !chatSearch.skipPermissions
+    )
+      hidden.add('agents')
+    return hidden
+  }, [chatSearch])
+  const groups: SettingsNavGroupView[] = SETTINGS_NAV_GROUPS.map((group) => ({
+    heading: group.heading,
+    headingHidden: group.headingHidden,
+    items: group.targets.flatMap((target) => {
+      if (target.kind === 'worker')
+        return navEntries
+          .filter((entry) => topics.get(entry.id) === target.label)
+          .map(({ id, label, icon }) => ({
+            key: id,
+            label,
+            icon,
+            onSelect: () => selectWorker(id),
+          }))
+      const { page: id } = target
+      if (hiddenPages.has(id)) return []
+      return [
+        {
+          key: pageDocId(id),
+          label: SETTINGS_PAGE_LABELS[id],
+          icon: PAGE_ICONS[id],
+          onSelect: () => selectPage(id),
+        },
+      ]
+    }),
+  }))
+  // An old link to the bare workers route has no worker to show: the list.
+  const workersOpen = route.open
+    ? route.configurationId === null
+    : page === 'workers'
+  const selectedKey =
+    selectedId && topics.has(selectedId)
+      ? selectedId
+      : pageDocId(route.open ? 'workers' : page)
+  const otherWorkers = navEntries.filter((entry) => !topics.has(entry.id))
+
   const searchIndex = useMemo(() => {
     const prefixes = sharedIdPrefixes(entries.map((entry) => entry.id))
     const docs: SettingsSearchDoc[] = [
-      {
-        id: GENERAL_SEARCH_ID,
-        name: 'General',
-        aliases: ['preferences'],
-        description:
-          'ADE appearance, permissions, providers, and filesystem access.',
-        fields: generalSearchFields(approvalGateAvailable, chatSearch),
-      },
+      ...(Object.keys(SETTINGS_PAGE_LABELS) as SettingsPageId[])
+        .filter((id) => !hiddenPages.has(id))
+        .map((id) => ({
+          id: pageDocId(id),
+          name: SETTINGS_PAGE_LABELS[id],
+          aliases: id === 'general' ? ['preferences'] : [],
+          description: '',
+          fields: generalSearchFields(approvalGateAvailable, chatSearch).filter(
+            (field) => settingsPageOfField(field) === id,
+          ),
+        })),
       ...entries.map((entry) => ({
         id: entry.id,
-        name: configurationSearchName(entry),
+        name: topics.get(entry.id) ?? configurationName(entry),
         aliases: [
+          configurationName(entry),
           configurationFormFamily(entry),
           stripIdPrefix(entry.id, prefixes),
         ],
@@ -369,20 +481,21 @@ export function Configuration({
       })),
     ]
     return buildSettingsSearchIndex(docs)
-  }, [entries, hasForm, approvalGateAvailable, chatSearch])
+  }, [entries, hasForm, approvalGateAvailable, chatSearch, hiddenPages, topics])
 
   const selectSearchResult = useCallback(
     (docId: string, field?: SettingsSearchField) => {
-      if (docId === GENERAL_SEARCH_ID) {
+      if (docId.startsWith('page:')) {
+        const next = docId.slice('page:'.length) as SettingsPageId
         const anchors = [field?.anchor, field?.fallbackAnchor].filter(
           (anchor): anchor is string => Boolean(anchor),
         )
-        if (!route.open) {
+        if (!route.open && next === page) {
           revealGeneralRow(anchors)
           return
         }
         tryNavigate(() => {
-          window.location.hash = '#/configuration'
+          window.location.hash = hashForSettingsPage(next)
           revealGeneralRow(anchors)
         })
         return
@@ -396,130 +509,152 @@ export function Configuration({
       }
       tryNavigate(() => navigateWorker(docId, path))
     },
-    [route.open, route.configurationId, tryNavigate, navigateWorker],
+    [route.open, route.configurationId, page, tryNavigate, navigateWorker],
   )
 
-  const paneKey = !route.open
-    ? 'general'
-    : settingsLoading
-      ? 'loading'
-      : configurationsQuery.isError
-        ? 'error'
-        : (route.configurationId ?? 'none')
+  const paneKey = workersOpen
+    ? 'workers'
+    : !route.open
+      ? page
+      : settingsLoading
+        ? 'loading'
+        : configurationsQuery.isError
+          ? 'error'
+          : (route.configurationId ?? 'none')
 
   return (
     <MotionConfig reducedMotion="user">
-      <div
-        ref={rootRef}
-        className={cn(
-          NEUTRAL_SURFACE,
-          'configuration-surface flex min-h-0 min-w-0 flex-1 bg-card font-inter text-sm text-foreground antialiased',
-          // A neutral focus stroke: the console's light accent ring is burnt
-          // orange, which the neutral settings page has no other use for.
-        )}
-      >
-        {showNavigation ? (
-          <SettingsNavigation
-            entries={navEntries}
-            generalSelected={!route.open}
-            selectedId={route.configurationId}
-            onSelectGeneral={selectGeneral}
-            onSelectWorker={selectWorker}
-            searchIndex={searchIndex}
-            onSelectResult={selectSearchResult}
-            isLoading={settingsLoading}
-            isError={configurationsQuery.isError}
-            errorMessage={(configurationsQuery.error as Error | null)?.message}
-            narrow={narrow}
-            onClose={onClose}
-          />
-        ) : null}
-
-        {showContent ? (
-          <main
-            // The dialog parks its initial focus here, so opening settings
-            // paints no focus ring; Tab moves on to the first control.
-            data-settings-focus-root
-            tabIndex={-1}
-            className="@container flex min-h-0 min-w-0 flex-1 flex-col outline-none"
-            aria-label={
-              route.configurationId
-                ? `${route.configurationId} settings`
-                : 'General settings'
-            }
+      <SettingsCloseContext value={onClose}>
+        <SettingsPageContext value={page}>
+          <div
+            ref={rootRef}
+            className={cn(
+              NEUTRAL_SURFACE,
+              'configuration-surface flex min-h-0 min-w-0 flex-1 bg-background font-inter text-sm text-foreground antialiased',
+              // A neutral focus stroke: the console's light accent ring is burnt
+              // orange, which the neutral settings page has no other use for.
+            )}
           >
-            <SettingsPageTransition pageKey={paneKey}>
-              {!route.open ? (
-                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
-                  <SettingsPageHeader
-                    title="General"
-                    description="Appearance, chat, permissions and providers."
-                    onBack={narrow ? showMobileNavigation : undefined}
-                  />
-                  <ConsoleSettingsTab
-                    theme={theme}
-                    onThemeChange={onThemeChange}
-                    onClose={onClose}
-                  />
-                </div>
-              ) : settingsLoading ? (
-                <ConfigurationLoading
-                  onBack={narrow ? showMobileNavigation : undefined}
-                />
-              ) : configurationsQuery.isError ? (
-                <ConfigurationUnavailable
-                  onBack={narrow ? showMobileNavigation : undefined}
-                  headerTitle="Worker settings"
-                  title="Could not load worker settings"
-                  description={
-                    (configurationsQuery.error as Error | null)?.message ??
-                    'The configuration worker did not return the registered workers.'
-                  }
-                />
-              ) : selectedEntry && !hasForm(selectedEntry) ? (
-                <ConfigurationUnavailable
-                  onBack={narrow ? showMobileNavigation : undefined}
-                  headerTitle={configurationName(selectedEntry)}
-                  headerDescription={selectedEntry.description}
-                  title={
-                    uiAssetsStatus === 'unavailable'
-                      ? 'Worker interfaces unavailable'
-                      : 'No settings form'
-                  }
-                  description={
-                    uiAssetsStatus === 'unavailable'
-                      ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
-                      : 'This configuration is registered, but no form is available to edit it in Settings.'
-                  }
-                />
-              ) : selectedEntry ? (
-                <WorkerEditor
-                  key={selectedEntry.id}
-                  entry={selectedEntry}
-                  onDirtyChange={onDirtyChange}
-                  requestCloseSettings={hasWorkspace ? onClose : undefined}
-                  onBack={narrow ? showMobileNavigation : undefined}
-                />
-              ) : route.configurationId ? (
-                <ConfigurationUnavailable
-                  onBack={narrow ? showMobileNavigation : undefined}
-                  headerTitle={configurationName({
-                    id: route.configurationId,
-                    name: route.configurationId,
-                  })}
-                  title="Worker settings unavailable"
-                  description={`No configurable worker named “${route.configurationId}” is available. Start or enable its worker, then try again.`}
-                />
-              ) : (
-                <EditorEmptyState
-                  title="Select a worker"
-                  description="Choose a worker from the settings sidebar to view its configuration."
-                />
-              )}
-            </SettingsPageTransition>
-          </main>
-        ) : null}
-      </div>
+            {showNavigation ? (
+              <SettingsNavigation
+                entries={navEntries}
+                groups={groups}
+                selectedKey={selectedKey}
+                searchIndex={searchIndex}
+                onSelectResult={selectSearchResult}
+                isLoading={settingsLoading}
+                isError={configurationsQuery.isError}
+                errorMessage={
+                  (configurationsQuery.error as Error | null)?.message
+                }
+                narrow={narrow}
+                onClose={onClose}
+              />
+            ) : null}
+
+            {showContent ? (
+              <main
+                // The dialog parks its initial focus here, so opening settings
+                // paints no focus ring; Tab moves on to the first control.
+                data-settings-focus-root
+                tabIndex={-1}
+                className="@container flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+                aria-label={
+                  route.configurationId
+                    ? `${route.configurationId} settings`
+                    : `${SETTINGS_PAGE_LABELS[page]} settings`
+                }
+              >
+                <SettingsPageTransition pageKey={paneKey}>
+                  {workersOpen ? (
+                    <WorkersPage
+                      entries={otherWorkers}
+                      isLoading={settingsLoading}
+                      errorMessage={
+                        (configurationsQuery.error as Error | null)?.message
+                      }
+                      onOpen={selectWorker}
+                      onBack={narrow ? showMobileNavigation : undefined}
+                    />
+                  ) : !route.open ? (
+                    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+                      <SettingsPageHeader
+                        title={SETTINGS_PAGE_LABELS[page]}
+                        onBack={narrow ? showMobileNavigation : undefined}
+                      />
+                      <ConsoleSettingsTab
+                        theme={theme}
+                        onThemeChange={onThemeChange}
+                        onClose={onClose}
+                      />
+                    </div>
+                  ) : settingsLoading ? (
+                    <ConfigurationLoading
+                      onBack={narrow ? showMobileNavigation : undefined}
+                    />
+                  ) : configurationsQuery.isError ? (
+                    <ConfigurationUnavailable
+                      onBack={narrow ? showMobileNavigation : undefined}
+                      headerTitle="Worker settings"
+                      title="Could not load worker settings"
+                      description={
+                        (configurationsQuery.error as Error | null)?.message ??
+                        'The configuration worker did not return the registered workers.'
+                      }
+                    />
+                  ) : selectedEntry && !hasForm(selectedEntry) ? (
+                    <ConfigurationUnavailable
+                      onBack={narrow ? showMobileNavigation : undefined}
+                      headerTitle={configurationName(selectedEntry)}
+                      headerDescription={selectedEntry.description}
+                      title={
+                        uiAssetsStatus === 'unavailable'
+                          ? 'Worker interfaces unavailable'
+                          : 'No settings form'
+                      }
+                      description={
+                        uiAssetsStatus === 'unavailable'
+                          ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
+                          : 'This configuration is registered, but no form is available to edit it in Settings.'
+                      }
+                    />
+                  ) : selectedEntry ? (
+                    <WorkerEditor
+                      key={selectedEntry.id}
+                      entry={selectedEntry}
+                      title={
+                        topics.get(selectedEntry.id) ??
+                        configurationName(selectedEntry)
+                      }
+                      parent={
+                        topics.has(selectedEntry.id)
+                          ? undefined
+                          : {
+                              label: 'Workers',
+                              onOpen: () => selectPage('workers'),
+                            }
+                      }
+                      onDirtyChange={onDirtyChange}
+                      requestCloseSettings={hasWorkspace ? onClose : undefined}
+                      onBack={narrow ? showMobileNavigation : undefined}
+                    />
+                  ) : route.configurationId ? (
+                    <ConfigurationUnavailable
+                      onBack={narrow ? showMobileNavigation : undefined}
+                      headerTitle={configurationName({
+                        id: route.configurationId,
+                        name: route.configurationId,
+                      })}
+                      title="Worker settings unavailable"
+                      description={`No configurable worker named “${route.configurationId}” is available. Start or enable its worker, then try again.`}
+                    />
+                  ) : null}
+                </SettingsPageTransition>
+              </main>
+            ) : null}
+          </div>
+        </SettingsPageContext>
+      </SettingsCloseContext>
     </MotionConfig>
   )
 }
@@ -532,7 +667,7 @@ function ConfigurationLoading({ onBack }: { onBack?: () => void }) {
         description="Loading the registered configuration."
         onBack={onBack}
       />
-      <div className="flex w-full max-w-190 flex-col gap-4 px-5 pt-6 @3xl:px-14">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-5 pt-6 sm:px-6">
         <Skeleton className="h-5 w-40" />
         <Skeleton className="h-9 w-full" />
         <Skeleton className="h-9 w-full" />
@@ -572,21 +707,13 @@ function iconForConfiguration(
   return CONFIGURATION_ICONS[configurationFormFamily(entry)] ?? Box
 }
 
-/** The name search matches: the stable name, without the instance id. */
-function configurationSearchName(
-  entry: Pick<ConfigurationSchemaView, 'id' | 'name' | 'metadata'>,
-): string {
-  return (
-    CONFIGURATION_NAMES[configurationFormFamily(entry)] ??
-    (entry.name || entry.id)
-  )
-}
-
+/** The name people read, in the menu, the title and search: never the id. */
 function configurationName(
   entry: Pick<ConfigurationSchemaView, 'id' | 'name' | 'metadata'>,
 ): string {
-  const family = configurationFormFamily(entry)
-  const stableName = CONFIGURATION_NAMES[family]
-  if (!stableName) return entry.name || entry.id
-  return entry.id === family ? stableName : `${stableName} · ${entry.id}`
+  const stableName = CONFIGURATION_NAMES[configurationFormFamily(entry)]
+  if (stableName) return stableName
+  if (entry.name && entry.name !== entry.id) return entry.name
+  const words = entry.id.replace(/[-_]+/g, ' ').trim()
+  return words ? words[0].toUpperCase() + words.slice(1) : entry.id
 }

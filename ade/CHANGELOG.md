@@ -13,6 +13,12 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **Settings are sorted by topic, after T3 Code's.** The sidebar has General, Appearance, Chat,
+  Agents, Permissions and Projects instead of one long General page. A worker people know by its
+  topic stands there under that name (Voice, Providers, Skills, Memory, Browser, Files & editor,
+  Source control), every other one on Workers, and none with its technical name. A section is a
+  card of compact rows, a worker's own form reads the same, and settings open as a sheet over the
+  workspace. Old links keep working.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

@@ -1017,15 +1017,15 @@
   font-family: var(--font-inter);
   /* Read by worker forms (ade/ui styles.css) with their own values as
      fallbacks: rows here have no side padding, so nothing is inset. */
-  --settings-section-gap: 3rem;
-  --settings-row-inset: 0px;
+  --settings-section-gap: 2rem;
+  --settings-row-inset: 1rem;
   --settings-sublist-fill: transparent;
 }
 
 /* Injected worker forms keep the shared settings recipes. Inside the
-   settings page those recipes read on the redesign's scale: Inter, 16px
-   semibold section titles (one step above the medium labels), 14px for
-   everything else, and its neutral group. */
+   settings page those recipes read like the page's own rows
+   (Configuration/components/primitives.tsx): 16px semibold section titles
+   over one hairline card, 14px medium labels, 12px guidance. */
 .configuration-surface .iii-ui-settings-section__title {
   font-family: var(--font-inter);
   font-size: 1rem;
@@ -1033,10 +1033,27 @@
   line-height: 1.5rem;
 }
 
+.configuration-surface .iii-ui-settings-section__header {
+  min-height: 1.75rem;
+  padding-inline: 1rem;
+}
+
 .configuration-surface .iii-ui-settings-section__description,
-.configuration-surface .iii-ui-settings-row__label,
 .configuration-surface .iii-ui-settings-row__description,
-.configuration-surface .iii-ui-settings-row__meta,
+.configuration-surface .iii-ui-settings-row__meta {
+  margin-top: 0.25rem;
+  color: var(--muted-foreground);
+  font-family: var(--font-inter);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.configuration-surface .iii-ui-settings-row__description {
+  max-width: 42rem;
+  text-wrap: pretty;
+}
+
+.configuration-surface .iii-ui-settings-row__label,
 .configuration-surface .iii-ui-settings-row__control,
 .configuration-surface .iii-ui-segmented__item {
   font-family: var(--font-inter);
@@ -1044,38 +1061,27 @@
   line-height: 1.25rem;
 }
 
-/* Rhythm: 20px heading to list, 24px label to control, 4px label to
-   description (the scale is in ade/ui styles.css). */
 .configuration-surface .iii-ui-settings-section {
-  gap: 1.25rem;
+  gap: 0.625rem;
 }
 
-.configuration-surface .iii-ui-settings-list {
-  border-width: 1px 0;
-  border-color: var(--border);
-  border-radius: 0;
-  background: transparent;
+.configuration-surface .iii-ui-settings-list,
+[data-theme="dark"] .configuration-surface .iii-ui-settings-list {
+  overflow: visible;
+  border: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  border-radius: var(--radius-xl);
+  background: color-mix(in oklab, var(--card) 40%, transparent);
 }
 
 .configuration-surface .iii-ui-settings-row + .iii-ui-settings-row,
 .configuration-surface .iii-ui-settings-list[data-dividers="all"] > * + * {
-  border-top-color: var(--border);
+  border-top-color: color-mix(in oklab, var(--border) 50%, transparent);
 }
 
 .configuration-surface .iii-ui-settings-row__inner {
-  min-height: 4.5rem;
-  gap: 1.5rem;
-  padding: 1.25rem 0;
-}
-
-.configuration-surface .iii-ui-settings-row__description,
-.configuration-surface .iii-ui-settings-row__meta {
-  margin-top: 0.25rem;
-}
-
-.configuration-surface .iii-ui-settings-row__label {
-  font-size: 1rem;
-  line-height: 1.5rem;
+  min-height: 0;
+  gap: 2rem;
+  padding: 0.75rem 1rem;
 }
 
 .configuration-surface .iii-ui-segmented {
@@ -1099,23 +1105,6 @@
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.08),
     0 0 0 1px rgb(0 0 0 / 0.04);
-}
-
-[data-theme="dark"] .configuration-surface .iii-ui-settings-list {
-  border-color: var(--border);
-  background: transparent;
-}
-
-[data-theme="dark"]
-  .configuration-surface
-  .iii-ui-settings-row
-  + .iii-ui-settings-row,
-[data-theme="dark"]
-  .configuration-surface
-  .iii-ui-settings-list[data-dividers="all"]
-  > *
-  + * {
-  border-top-color: var(--border);
 }
 
 [data-theme="dark"] .configuration-surface .iii-ui-segmented {

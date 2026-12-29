@@ -114,6 +114,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     <SettingsSection
       id={GENERAL_ANCHOR.harnesses}
       title="Harnesses"
+      page="agents"
       description="What runs your chats. iii keeps the transcript and your approvals either way."
     >
       <SettingsList>
@@ -180,6 +181,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
                     aria-label={`Sign in to ${entry.name}`}
                     onClick={() => {
                       const target = { agent: agent.agent, name: entry.name }
@@ -193,6 +195,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
                     aria-label={
                       signingOut[agent.agent]
                         ? `Signing out of ${entry.name}…`
@@ -209,6 +212,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
                     onClick={() => {
                       onClose?.()
                       requestModelLibrary()

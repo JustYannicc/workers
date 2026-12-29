@@ -2081,7 +2081,9 @@ export function ConfigurationOverlay({
           document.querySelector<HTMLElement>('[data-settings-focus-root]') ??
           true
         }
-        className="fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none"
+        // T3 Code's app modal: the whole window on a phone, else a large
+        // sheet with the workspace still showing around it.
+        className="flex h-dvh max-h-none w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none bg-background p-0 ring-0 sm:h-[calc(100dvh-3rem)] sm:max-h-[60rem] sm:w-[calc(100vw-3rem)] sm:max-w-[80rem] sm:rounded-2xl sm:ring-1 lg:h-[calc(100dvh-5rem)] lg:w-[calc(100vw-5rem)]"
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">

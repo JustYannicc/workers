@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkersConfigurationRoute } from '@/hooks/use-hash-route'
 import type { UiAssetsStatus } from '@/lib/ui-slots'
 import { Configuration } from '.'
+import type { SettingsPageId } from './lib/settings-pages'
 import { searchSettings } from './lib/settings-search'
 import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 
@@ -30,6 +31,7 @@ const harness = vi.hoisted(() => ({
   } as WorkersConfigurationRoute,
   formIds: ['browser', 'database'],
   navigateWorker: vi.fn(),
+  page: 'general' as SettingsPageId,
 }))
 
 vi.mock('@/hooks/use-container-narrow', () => ({
@@ -53,6 +55,11 @@ vi.mock('@/lib/ui-slots', () => ({
 }))
 
 vi.mock('./lib/settings-search', { spy: true })
+
+vi.mock('./lib/settings-pages', async (original) => ({
+  ...(await original<typeof import('./lib/settings-pages')>()),
+  settingsPageFromHash: () => harness.page,
+}))
 
 vi.mock('./tabs/WorkersTab/hooks', () => ({
   useConfigurationsList: () => ({
@@ -171,14 +178,22 @@ describe('Configuration settings workspace', () => {
     }
     harness.formIds = ['browser', 'database']
     harness.navigateWorker.mockClear()
+    harness.page = 'general'
   })
 
-  it('shows General and the worker entries in the desktop sidebar', () => {
+  it('sorts the sidebar by topic and lists the other workers on their page', () => {
     const html = renderConfiguration()
 
     expect(html).toContain('data-testid="general-settings"')
     expect(html).toContain('Browser')
-    expect(html).toContain('Database')
+    expect(html).toContain('Workers')
+    expect(html).not.toContain('Database')
+
+    harness.page = 'workers'
+    const workers = renderConfiguration()
+    expect(workers).toContain('Database')
+    expect(workers).toContain('Database connections.')
+    expect(workers).not.toContain('Browser sessions and automation.')
     expect(html).toContain('aria-current="page"')
   })
 
@@ -188,6 +203,7 @@ describe('Configuration settings workspace', () => {
       type: 'object',
       properties: { pool_size: { type: 'integer', title: 'Pool size' } },
     }
+    harness.page = 'workers'
     const html = renderConfiguration()
     expect(html).toContain('Browser')
     expect(html).toContain('Database')
@@ -245,7 +261,7 @@ describe('Configuration settings workspace', () => {
     const html = renderConfiguration()
     expect(html).toContain('No settings form')
     expect(html).toContain('Speech to text.')
-    expect(html).toContain('>Settings</button>')
+    expect(html).toContain('aria-label="All settings"')
     expect(html).not.toContain('data-testid="worker-editor"')
   })
 
@@ -299,6 +315,30 @@ describe('Configuration settings workspace', () => {
 
     expect(html).not.toContain('data-testid="worker-editor"')
     expect(html).toContain('Worker settings unavailable')
+  })
+
+  it('shows the other workers for a link to the bare worker route', () => {
+    harness.route = { open: true, configurationId: null, fieldPath: [] }
+    expect(renderConfiguration()).toContain('Database connections.')
+  })
+
+  it('names a worker by its topic, and finds it by its own name too', () => {
+    harness.formIds = ['llm-router']
+    harness.entries = [
+      {
+        id: 'default-llm-router',
+        name: 'LLM Router',
+        description: 'Routing.',
+        schema: { type: 'object' },
+        metadata: { ui_form: 'llm-router' },
+      },
+    ]
+    const html = renderConfiguration()
+    expect(html).toContain('Providers')
+    expect(html).not.toContain('default-llm-router')
+    expect(html).not.toContain('LLM Router')
+    const [found] = searchSettings(sidebarIndex(), 'llm router')
+    expect(found.doc.name).toBe('Providers')
   })
 
   it('uses the worker root route as the narrow navigation landing page', () => {
@@ -356,9 +396,10 @@ describe('Configuration settings workspace', () => {
       },
     ]
 
+    harness.page = 'workers'
     const html = renderConfiguration()
 
-    expect(html).toContain('No worker settings are registered.')
+    expect(html).toContain('No other worker settings are registered.')
     expect(html).not.toContain('Coder tombstone')
     expect(html).not.toContain('Shell UI state')
     expect(searchSettings(sidebarIndex(), 'tombstone')).toEqual([])
@@ -373,28 +414,32 @@ describe('Configuration settings workspace', () => {
       schema: { type: 'object' },
     }))
 
+    harness.page = 'workers'
     const html = renderConfiguration()
 
-    expect(html).not.toContain('data-iii-icon="box"')
+    // The one box is the Workers page's own.
+    expect(html.match(/data-iii-icon="box"/g)).toHaveLength(1)
     expect(html).toContain('data-iii-icon="layout-template"')
     expect(html).toContain('data-iii-icon="workflow"')
   })
 
-  it('keeps the family identity while distinguishing named instances', () => {
-    harness.entries = [
-      {
-        id: 'browser-team-a',
-        name: 'Browser',
-        description: 'Team A browser sessions.',
-        schema: { type: 'object' },
-        metadata: { ui_form: 'browser' },
-      },
-    ]
+  it('shows a technical name only where two instances share a name', () => {
+    const teamA = {
+      id: 'browser-team-a',
+      name: 'Browser',
+      description: 'Team A browser sessions.',
+      schema: { type: 'object' },
+      metadata: { ui_form: 'browser' },
+    }
+    harness.page = 'workers'
+    harness.entries = [teamA]
+    const one = renderConfiguration()
+    expect(one).toContain('data-iii-icon="globe"')
+    expect(one).not.toContain('browser-team-a')
 
-    const html = renderConfiguration()
-
-    expect(html).toContain('Browser · browser-team-a')
-    expect(html).toContain('data-iii-icon="globe"')
-    expect(html).not.toContain('data-iii-icon="box"')
+    harness.entries = [teamA, { ...teamA, id: 'browser-team-b' }]
+    const two = renderConfiguration()
+    expect(two).toContain('browser-team-a')
+    expect(two).toContain('browser-team-b')
   })
 })

@@ -1,4 +1,4 @@
-import { hashForView } from '@/hooks/use-hash-route'
+import { hashForSettingsPage, settingsPageOfAnchors } from './settings-pages'
 
 /**
  * Scroll a General row into view and flash it, once it is mounted (the page
@@ -30,13 +30,13 @@ export function revealGeneralRow(anchors: string[]) {
 }
 
 /**
- * Open the General settings tab and scroll to one of `anchors`: the way a
+ * Open the settings page that has the row and scroll to one of `anchors`: the way a
  * control elsewhere in the ADE (the composer's Auto mode gear) links to the
  * row that configures it. Settings already open just scroll.
  */
 export function openGeneralSettingsRow(anchors: string[]) {
   if (typeof window === 'undefined') return
-  const target = hashForView('configuration')
+  const target = hashForSettingsPage(settingsPageOfAnchors(anchors))
   if (window.location.hash !== target) window.location.hash = target
   revealGeneralRow(anchors)
 }

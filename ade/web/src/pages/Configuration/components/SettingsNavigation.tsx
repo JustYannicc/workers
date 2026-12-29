@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   CornerDownLeft,
   type LucideIcon,
   Search,
@@ -39,15 +38,25 @@ export interface SettingsNavEntry {
   icon: LucideIcon
 }
 
-/** The search doc id of the General page. */
-export const GENERAL_SEARCH_ID = 'general'
+export interface SettingsNavItemView {
+  key: string
+  label: string
+  icon: LucideIcon
+  onSelect: () => void
+}
+
+export interface SettingsNavGroupView {
+  heading: string
+  headingHidden?: true
+  items: SettingsNavItemView[]
+}
 
 interface SettingsNavigationProps {
   entries: SettingsNavEntry[]
-  generalSelected: boolean
-  selectedId: string | null
-  onSelectGeneral: () => void
-  onSelectWorker: (configurationId: string) => void
+  /** The groups of the sidebar, resolved to what is registered. */
+  groups: SettingsNavGroupView[]
+  /** The nav entry the open page belongs to. */
+  selectedKey: string | null
   /** Every page and its fields; `searchIndex.docs` covers General too. */
   searchIndex: SettingsSearchIndex
   /** A search result was chosen: a page, or one field on it. */
@@ -84,10 +93,8 @@ type SearchOption =
  */
 export function SettingsNavigation({
   entries,
-  generalSelected,
-  selectedId,
-  onSelectGeneral,
-  onSelectWorker,
+  groups,
+  selectedKey,
   searchIndex,
   onSelectResult,
   isLoading,
@@ -127,10 +134,12 @@ export function SettingsNavigation({
     [results],
   )
   const icons = useMemo(() => {
-    const map = new Map<string, LucideIcon>([[GENERAL_SEARCH_ID, Settings2]])
+    const map = new Map<string, LucideIcon>()
     for (const entry of entries) map.set(entry.id, entry.icon)
+    for (const group of groups)
+      for (const item of group.items) map.set(item.key, item.icon)
     return map
-  }, [entries])
+  }, [entries, groups])
 
   const [active, setActive] = useState(0)
   // A new result set starts on its best match.
@@ -177,28 +186,29 @@ export function SettingsNavigation({
     <aside
       className={cn(
         'flex min-h-0 flex-col bg-sidebar',
-        narrow ? 'min-w-0 flex-1' : 'w-62.5 shrink-0 border-r border-border ',
+        narrow ? 'min-w-0 flex-1' : 'w-60 shrink-0 border-e border-border',
       )}
       aria-label="Settings navigation"
     >
-      <div className="shrink-0 px-3 pt-3">
-        {onClose ? (
-          <div className="flex justify-end">
-            <Button variant="quiet" onClick={onClose} className="max-w-full">
-              <ArrowLeft className="size-4 shrink-0" aria-hidden />
-              Back
-            </Button>
+      <div className="shrink-0 p-2 pb-0">
+        {narrow ? (
+          <div className="flex h-10 items-center ps-2 text-sm font-medium text-foreground">
+            <h1>Settings</h1>
+            {onClose ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={onClose}
+                className="ms-auto"
+                aria-label="Close settings"
+              >
+                <X aria-hidden />
+              </Button>
+            ) : null}
           </div>
-        ) : (
-          <h1 className="px-2 text-sm font-medium leading-8 text-foreground">
-            Settings
-          </h1>
-        )}
-        <div className="relative mt-3">
-          <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 size-4 shrink-0 -translate-y-1/2 text-ink-ghost"
-            aria-hidden
-          />
+        ) : null}
+        <div className="flex h-8 items-center gap-2 rounded-md px-2 text-sm font-medium text-muted-foreground hover:bg-surface-hover pointer-coarse:h-11">
+          <Search className="size-4 shrink-0" aria-hidden />
           <Input
             ref={searchRef}
             type="search"
@@ -214,12 +224,12 @@ export function SettingsNavigation({
             }
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder="Search settings"
+            placeholder="Search"
             aria-label="Search settings"
             aria-keyshortcuts="/"
             autoComplete="off"
             spellCheck={false}
-            className="h-9 rounded-md border-border bg-card pl-8 pr-8 text-sm shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
+            className="h-auto min-w-0 flex-1 rounded-none border-0 bg-transparent p-0 text-sm font-medium text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0 dark:bg-transparent [&::-webkit-search-cancel-button]:hidden"
             onKeyDown={(event) => {
               if (event.key === 'Escape' && query) {
                 // Clear first; a second Escape closes settings.
@@ -248,7 +258,7 @@ export function SettingsNavigation({
               tooltip={false}
               size="xs"
               onClick={clear}
-              className="absolute right-1 top-1/2 -translate-y-1/2"
+              className="relative shrink-0"
             >
               <span
                 className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
@@ -258,7 +268,7 @@ export function SettingsNavigation({
             </IconButton>
           ) : (
             <kbd
-              className="pointer-events-none absolute right-2 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-xs text-ink-ghost pointer-coarse:hidden"
+              className="pointer-events-none flex h-5 min-w-5 items-center justify-center rounded-sm bg-muted px-1 font-inter text-xs text-muted-foreground pointer-coarse:hidden"
               aria-hidden
             >
               /
@@ -268,7 +278,7 @@ export function SettingsNavigation({
       </div>
 
       <nav
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-5 pb-6"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
         aria-label={searching ? 'Settings search results' : 'Settings sections'}
       >
         {searching ? (
@@ -299,10 +309,7 @@ export function SettingsNavigation({
               {options.map((option, index) => {
                 const isActive = option === activeOption
                 const docId = option.result.doc.id
-                const current =
-                  docId === GENERAL_SEARCH_ID
-                    ? generalSelected
-                    : selectedId === docId
+                const current = selectedKey === docId
                 const more =
                   option.kind === 'page'
                     ? option.result.fields.length - FIELDS_PER_RESULT
@@ -383,49 +390,31 @@ export function SettingsNavigation({
             />
           )
         ) : (
-          <>
-            <NavGroup label="ADE">
-              <NavItem
-                icon={Settings2}
-                label="General"
-                selected={generalSelected}
-                onClick={onSelectGeneral}
-              />
-            </NavGroup>
-
-            <NavGroup
-              label="Workers"
-              aside={
-                !isLoading && !isError ? (
-                  <span className="tabular-nums text-ink-ghost">
-                    {entries.length}
-                  </span>
-                ) : null
-              }
-            >
-              {isLoading ? <NavigationLoading /> : null}
-              {isError ? (
-                <p className="px-2 py-2 text-sm leading-5 text-destructive">
-                  {errorMessage ?? 'Could not load worker settings.'}
-                </p>
-              ) : null}
-              {!isLoading && !isError && entries.length === 0 ? (
-                <p className="px-2 py-2 text-sm leading-5 text-muted-foreground">
-                  No worker settings are registered.
-                </p>
-              ) : null}
-              {entries.map((entry) => (
-                <NavItem
-                  key={entry.id}
-                  icon={entry.icon}
-                  label={entry.label}
-                  title={entry.description}
-                  selected={selectedId === entry.id}
-                  onClick={() => onSelectWorker(entry.id)}
-                />
-              ))}
-            </NavGroup>
-          </>
+          <div className="flex flex-col gap-4">
+            {groups.map((group) => (
+              <NavGroup
+                key={group.heading}
+                label={group.heading}
+                labelHidden={group.headingHidden}
+              >
+                {group.items.map((item) => (
+                  <NavItem
+                    key={item.key}
+                    icon={item.icon}
+                    label={item.label}
+                    selected={selectedKey === item.key}
+                    onClick={item.onSelect}
+                  />
+                ))}
+              </NavGroup>
+            ))}
+            {isLoading ? <NavigationLoading /> : null}
+            {isError ? (
+              <p className="px-2 text-xs leading-normal text-destructive">
+                {errorMessage ?? 'Could not load worker settings.'}
+              </p>
+            ) : null}
+          </div>
         )}
       </nav>
     </aside>
@@ -434,19 +423,27 @@ export function SettingsNavigation({
 
 function NavGroup({
   label,
+  labelHidden = false,
   aside,
   listbox,
   children,
 }: {
   label: string
+  /** Read out, but set apart on screen by space alone. */
+  labelHidden?: boolean
   aside?: ReactNode
   /** Render the rows as the search box's listbox instead of a list. */
   listbox?: { id: string; label: string }
   children: ReactNode
 }) {
   return (
-    <div className="mb-6">
-      <h2 className="flex items-baseline gap-2 px-2 pb-1 text-sm font-medium leading-5 text-muted-foreground">
+    <div className="flex flex-col gap-1">
+      <h2
+        className={cn(
+          'flex items-baseline gap-2 px-2 text-xs font-medium text-muted-foreground/80',
+          labelHidden && 'sr-only',
+        )}
+      >
         {label}
         {aside}
       </h2>
@@ -461,7 +458,7 @@ function NavGroup({
         </div>
       ) : (
         // biome-ignore lint/a11y/noRedundantRoles: list-none removes native list semantics in Safari/VoiceOver.
-        <ul role="list" className="flex list-none flex-col gap-0.5">
+        <ul role="list" className="flex list-none flex-col gap-1">
           {children}
         </ul>
       )}
@@ -478,7 +475,7 @@ interface NavItemProps {
 }
 
 /* The shared navigation row (nav-row.ts), with the settings' 15px labels. */
-const ROW_BASE = cn(navRowVariants(), 'gap-2.5 leading-5 select-none')
+const ROW_BASE = cn(navRowVariants(), 'gap-2 leading-5 select-none')
 
 function NavItem({
   icon: Icon,
@@ -494,7 +491,7 @@ function NavItem({
         title={title}
         aria-current={selected ? 'page' : undefined}
         data-active={selected || undefined}
-        className={cn(ROW_BASE, 'h-9 text-sm pointer-coarse:h-11')}
+        className={cn(ROW_BASE, 'h-8 font-medium text-sm pointer-coarse:h-11')}
       >
         <PageIcon icon={Icon} selected={selected} />
         <span className="min-w-0 flex-1 truncate">{label}</span>

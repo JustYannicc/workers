@@ -24,6 +24,10 @@ import { wt } from './typography'
 
 interface WorkerEditorProps {
   entry: ConfigurationSchemaView
+  /** The page's name in settings; the entry's own name when left out. */
+  title?: string
+  /** The page it was opened from. */
+  parent?: { label: string; onOpen: () => void }
   onDirtyChange: (dirty: boolean) => void
   requestCloseSettings?: () => void
   /**
@@ -63,6 +67,8 @@ interface WorkerEditorProps {
  */
 export function WorkerEditor({
   entry,
+  title,
+  parent,
   onDirtyChange,
   requestCloseSettings,
   onBack,
@@ -245,7 +251,13 @@ export function WorkerEditor({
         )}
       >
         {embedded ? null : (
-          <EditorHeader entry={entry} dirty={dirty} onBack={onBack} />
+          <EditorHeader
+            entry={entry}
+            title={title}
+            parent={parent}
+            dirty={dirty}
+            onBack={onBack}
+          />
         )}
         {valueQuery.isLoading ? <EditorLoading embedded={embedded} /> : null}
         {valueQuery.isError ? (
@@ -268,7 +280,7 @@ export function WorkerEditor({
                     ? 'flex flex-1 min-h-0 flex-col'
                     : embedded
                       ? 'px-4 pb-4'
-                      : cn(SETTINGS_COLUMN, 'px-5 pt-4 pb-16 @3xl:px-14'),
+                      : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 sm:px-6'),
                 )}
               >
                 <formOverride.component
@@ -329,32 +341,29 @@ export function WorkerEditor({
  */
 export function EditorHeader({
   entry,
+  title,
+  parent,
   dirty = false,
   onBack,
 }: {
   entry: ConfigurationSchemaView
+  title?: string
+  parent?: { label: string; onOpen: () => void }
   dirty?: boolean
   onBack?: () => void
 }) {
   return (
     <SettingsPageHeader
-      title={entry.name || entry.id}
+      title={title ?? (entry.name || entry.id)}
+      parent={parent}
       titleAside={
-        <>
-          {dirty ? (
-            <span
-              className="size-1.5 shrink-0 rounded-full bg-foreground"
-              title="unsaved changes"
-              aria-hidden
-            />
-          ) : null}
-          <p
-            data-keep-mono
-            className="truncate font-mono text-sm leading-5 text-ink-ghost"
-          >
-            {entry.id}
-          </p>
-        </>
+        dirty ? (
+          <span
+            className="size-1.5 shrink-0 rounded-full bg-foreground"
+            title="unsaved changes"
+            aria-hidden
+          />
+        ) : null
       }
       description={entry.description || undefined}
       onBack={onBack}
@@ -367,9 +376,7 @@ function EditorLoading({ embedded = false }: { embedded?: boolean }) {
     <div
       className={cn(
         'w-full space-y-4',
-        embedded
-          ? 'px-4 py-2'
-          : cn(SETTINGS_COLUMN, 'px-5 pt-4 pb-16 @3xl:px-14'),
+        embedded ? 'px-4 py-2' : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 sm:px-6'),
       )}
     >
       <Skeleton className="h-5 w-40" />
@@ -392,9 +399,7 @@ function EditorError({
     <div
       className={cn(
         'w-full',
-        embedded
-          ? 'px-4 py-2'
-          : cn(SETTINGS_COLUMN, 'px-5 pt-4 pb-16 @3xl:px-14'),
+        embedded ? 'px-4 py-2' : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 sm:px-6'),
       )}
     >
       <p className={cn(wt.bodySm, 'text-destructive')}>{message}</p>

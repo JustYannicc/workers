@@ -1,34 +1,37 @@
-import { ChevronLeft } from '@iii-workers/icons'
+import { ChevronLeft, X } from '@iii-workers/icons'
 import { type HTMLMotionProps, motion } from 'motion/react'
 import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
+import type { SettingsPageId } from '../lib/settings-pages'
+import { useSettingsClose, useSettingsPageId } from './settings-frame'
 
 function hasContent(value: React.ReactNode): boolean {
   return React.Children.toArray(value).length > 0
 }
 
-/* The settings page vocabulary, after Linear: a plain title at the top of a
- left-aligned column, sections with a medium-weight heading, and hairline
- divided rows inside one bordered group. Inter throughout; 18px for the
- page title, 16px for section headings, 14px for everything else, with the
- neutral ramp carrying the hierarchy. The column is a container, so the
- gutters widen with the pane rather than the viewport. */
+/* The settings page vocabulary, after T3 Code's settingsLayout (MIT,
+ Copyright (c) 2026 T3 Tools Inc.): a breadcrumb bar, one centred column,
+ and per section a small heading over one hairline card of rows. A row is
+ 14px medium over 12px muted, with its control on the right. */
 
-const GUTTER = 'px-5 @3xl:px-14'
+const GUTTER = 'px-5 sm:px-6'
 
-export const SETTINGS_COLUMN = 'w-full max-w-280'
+export const SETTINGS_COLUMN = 'mx-auto w-full max-w-4xl'
 
 /* A settings search result lands on its row and tints it for a moment
-   (`data-search-flash`, set by the search); the tint runs past the row's
- edges as a side-only shadow so the hairlines between rows stay put. */
+   (`data-search-flash`, set by the search). */
 const SEARCH_FLASH =
-  'transition-[background-color,box-shadow] duration-500 ease-out [--search-flash:var(--accent)]'
+  'transition-[background-color] duration-500 ease-out [--search-flash:var(--accent)]'
 
 interface SettingsPageHeaderProps {
   title: React.ReactNode
-  /** Sits after the title on the same line: an id crumb, a dirty dot. */
+  /** Sits after the title on the same line: a dirty dot. */
   titleAside?: React.ReactNode
+  /** Between "Settings" and the title. */
+  parent?: { label: string; onOpen: () => void }
+  /** Read out with the page, not drawn: the rows say what they do. */
   description?: React.ReactNode
   /** Narrow flow only: return to the settings list. */
   onBack?: () => void
@@ -38,41 +41,67 @@ interface SettingsPageHeaderProps {
 export function SettingsPageHeader({
   title,
   titleAside,
+  parent,
   description,
   onBack,
   className,
 }: SettingsPageHeaderProps) {
+  const onClose = useSettingsClose()
   return (
-    <div
+    <header
       className={cn(
-        SETTINGS_COLUMN,
-        GUTTER,
-        'shrink-0 pt-6 pb-2 @3xl:pt-12',
+        'sticky top-0 z-10 flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-background ps-5 pe-2 text-sm',
+        onBack && 'ps-2',
         className,
       )}
     >
       {onBack ? (
-        <Button variant="quiet" onClick={onBack} className="-ml-2.5 mb-3">
-          <ChevronLeft
-            data-icon="inline-start"
-            className="size-4"
-            aria-hidden
-          />
-          Settings
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onBack}
+          aria-label="All settings"
+        >
+          <ChevronLeft aria-hidden />
+        </Button>
+      ) : (
+        <>
+          <span className="text-muted-foreground">Settings</span>
+          <span className="px-1 text-muted-foreground/60" aria-hidden>
+            /
+          </span>
+        </>
+      )}
+      {parent ? (
+        <>
+          <Pressable
+            onClick={parent.onOpen}
+            className="shrink-0 rounded-sm text-muted-foreground hover:text-foreground"
+          >
+            {parent.label}
+          </Pressable>
+          <span className="px-1 text-muted-foreground/60" aria-hidden>
+            /
+          </span>
+        </>
+      ) : null}
+      <h1 className="truncate font-medium text-foreground">{title}</h1>
+      {titleAside}
+      {hasContent(description) ? (
+        <p className="sr-only">{description}</p>
+      ) : null}
+      {onClose ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="ms-auto"
+          onClick={onClose}
+          aria-label="Close settings"
+        >
+          <X aria-hidden />
         </Button>
       ) : null}
-      <div className="flex min-w-0 items-center gap-2.5">
-        <h1 className="truncate text-lg font-semibold leading-7 tracking-[-0.02em] text-foreground">
-          {title}
-        </h1>
-        {titleAside}
-      </div>
-      {hasContent(description) ? (
-        <p className="mt-1 text-pretty text-sm leading-5 text-muted-foreground">
-          {description}
-        </p>
-      ) : null}
-    </div>
+    </header>
   )
 }
 
@@ -85,7 +114,7 @@ export function SettingsPageBody({
       className={cn(
         SETTINGS_COLUMN,
         GUTTER,
-        'flex flex-col gap-12 pt-6 pb-24 @3xl:pt-8',
+        'flex flex-col gap-8 pt-6 pb-12',
         className,
       )}
       {...props}
@@ -97,11 +126,14 @@ export interface SettingsSectionProps
   extends Omit<React.HTMLAttributes<HTMLElement>, 'title'> {
   title: React.ReactNode
   description?: React.ReactNode
+  /** The page it is on. A section that names none is on General. */
+  page?: SettingsPageId
 }
 
 export function SettingsSection({
   title,
   description,
+  page = 'general',
   className,
   children,
   ...props
@@ -110,19 +142,22 @@ export function SettingsSection({
   const titleId = `${id}-title`
   const descriptionId = `${id}-description`
   const hasDescription = hasContent(description)
+  // Outside the settings pages (a story, a dialog) every section draws.
+  const openPage = useSettingsPageId()
+  if (openPage && openPage !== page) return null
   return (
     <section
       aria-labelledby={titleId}
       aria-describedby={hasDescription ? descriptionId : undefined}
-      className={cn('flex min-w-0 scroll-mt-6 flex-col', className)}
+      className={cn('flex min-w-0 scroll-mt-18 flex-col', className)}
       {...props}
     >
       <h2
         id={titleId}
         className={cn(
-          'rounded-sm text-base font-semibold leading-6 text-foreground',
+          'flex min-h-7 items-center rounded-sm px-3 text-base font-semibold text-foreground sm:px-4',
           SEARCH_FLASH,
-          '[[data-search-flash]>&]:bg-(--search-flash) [[data-search-flash]>&]:shadow-[-8px_0_0_var(--search-flash),8px_0_0_var(--search-flash)]',
+          '[[data-search-flash]>&]:bg-(--search-flash)',
         )}
       >
         {title}
@@ -130,12 +165,12 @@ export function SettingsSection({
       {hasDescription ? (
         <p
           id={descriptionId}
-          className="mt-1 text-pretty text-sm leading-5 text-muted-foreground"
+          className="px-3 text-pretty text-xs leading-normal text-muted-foreground sm:px-4"
         >
           {description}
         </p>
       ) : null}
-      <div className="mt-5 flex min-w-0 flex-col gap-4">{children}</div>
+      <div className="mt-2.5 flex min-w-0 flex-col gap-4">{children}</div>
     </section>
   )
 }
@@ -152,8 +187,8 @@ export function SettingsList({
     <ul
       role={role}
       className={cn(
-        'min-w-0 list-none border-y border-border',
-        '[&>*+*]:border-t [&>*+*]:border-border',
+        'min-w-0 list-none rounded-xl border border-border/60 bg-card/40 shadow-xs',
+        '[&>*+*]:border-t [&>*+*]:border-border/50',
         className,
       )}
       {...props}
@@ -173,7 +208,7 @@ export interface SettingsRowProps
   control?: React.ReactNode
   /** A secondary action composed after `control`. */
   action?: React.ReactNode
-  /** `auto` stacks the trailing slot when the row is narrower than 30rem. */
+  /** `auto` stacks the trailing slot when the row is narrower than 32rem. */
   layout?: SettingsRowLayout
 }
 
@@ -202,32 +237,32 @@ export function SettingsRow({
       className={cn(
         '@container min-w-0',
         SEARCH_FLASH,
-        'data-search-flash:bg-(--search-flash) data-search-flash:shadow-[-12px_0_0_var(--search-flash),12px_0_0_var(--search-flash)]',
+        'first:rounded-t-[inherit] last:rounded-b-[inherit] data-search-flash:bg-(--search-flash)',
         className,
       )}
       {...props}
     >
       <div
         className={cn(
-          'flex min-h-18 min-w-0 flex-col gap-4 py-5',
+          'flex min-w-0 flex-col gap-3 px-3 py-3 sm:px-4',
           twoColumns && layout === 'inline'
-            ? 'flex-row items-center justify-between gap-6'
+            ? 'flex-row items-center justify-between gap-8'
             : twoColumns
-              ? '@[30rem]:flex-row @[30rem]:items-center @[30rem]:justify-between @[30rem]:gap-6'
+              ? '@[32rem]:flex-row @[32rem]:items-center @[32rem]:justify-between @[32rem]:gap-8'
               : null,
         )}
       >
         <div className="min-w-0 flex-1">
-          <div className="text-base font-medium leading-6 text-foreground [overflow-wrap:anywhere]">
+          <div className="flex min-h-5 items-center text-sm font-medium text-foreground [overflow-wrap:anywhere]">
             {label}
           </div>
           {hasContent(description) ? (
-            <div className="mt-1 text-sm leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+            <div className="mt-1 max-w-2xl text-pretty text-xs leading-normal text-muted-foreground [overflow-wrap:anywhere]">
               {description}
             </div>
           ) : null}
           {hasContent(meta) ? (
-            <div className="mt-1 text-sm leading-5 tabular-nums text-ink-ghost">
+            <div className="mt-1 text-xs leading-normal tabular-nums text-muted-foreground">
               {meta}
             </div>
           ) : null}

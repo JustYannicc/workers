@@ -9,7 +9,7 @@ describe('openGeneralSettingsRow', () => {
     vi.restoreAllMocks()
   })
 
-  it('opens the General settings tab and scrolls to the first anchor that exists', () => {
+  it('opens the page that has the row and scrolls to the first anchor that exists', () => {
     const row = document.createElement('div')
     row.id = 'settings-general-allowlist'
     document.body.append(row)
@@ -22,7 +22,7 @@ describe('openGeneralSettingsRow', () => {
 
     openGeneralSettingsRow(['missing-row', 'settings-general-allowlist'])
 
-    expect(window.location.hash).toBe('#/configuration')
+    expect(window.location.hash).toBe('#/configuration/permissions')
     expect(scroll).toHaveBeenCalledWith(
       expect.objectContaining({ block: 'center' }),
     )
