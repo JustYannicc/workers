@@ -21,6 +21,8 @@ const CHOICES = [
   'thinkingLevel',
   'speed',
   'workingDir',
+  'keepFolder',
+  'ownWorktree',
   'noProject',
   'projectId',
   'harness',
@@ -206,19 +208,34 @@ function kept(id: string, write: () => void): boolean {
 }
 
 /**
+ * Another tab's words that this one has not heard of become a chat of their
+ * own, unless they are in `known`. After that they count as heard.
+ */
+function setAside(id: string, known: string): void {
+  const current = localStorage.getItem(KEY_PREFIX + id)
+  if (!seen.has(id) || current === seen.get(id)) return
+  const theirs = parseUnsentChat(current)
+  if (theirs?.text.trim() && !known.includes(theirs.text.trim()))
+    store({ ...theirs, id: newSessionId(), files: undefined })
+  seen.set(id, current)
+}
+
+/** The same for a chat that is sent, before its record is written or goes. */
+export function setTheirsAside(id: string, known: string): void {
+  try {
+    setAside(id, known)
+  } catch {
+    /* No room for one more: the other tab still shows its words. */
+  }
+}
+
+/**
  * Keep what the person wrote or attached here. Another tab's words that this
- * one has not heard of are never written over: they become a chat of their own.
+ * one has not heard of are never written over.
  */
 export function keepWritten(chat: UnsentChat): boolean {
   return kept(chat.id, () => {
-    const current = localStorage.getItem(KEY_PREFIX + chat.id)
-    const theirs = seen.has(chat.id) ? parseUnsentChat(current) : null
-    if (
-      theirs?.text.trim() &&
-      current !== seen.get(chat.id) &&
-      !chat.text.includes(theirs.text.trim())
-    )
-      store({ ...theirs, id: newSessionId(), files: undefined })
+    setAside(chat.id, chat.text)
     store(chat)
   })
 }

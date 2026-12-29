@@ -22,6 +22,7 @@
  * Each project shows its 3 newest roots, then "N more" (`capProjectRoots`).
  */
 
+import type { Conversation } from '@/types/chat'
 import type { ChatProject } from './backend/projects'
 import type { ChatGroup } from './chat-groups'
 import {
@@ -132,7 +133,7 @@ export function projectGroupKeyOf(
       ? CHAT_PROJECT_KEY_PREFIX + id
       : null
   }
-  const path = normalizeProjectPath(node.conversation.workingDir)
+  const path = listedFolder(node.conversation)
   return path ? `project:${path}` : null
 }
 
@@ -173,6 +174,18 @@ export function normalizeProjectPath(
   return trimmed.replace(/[/\\]+$/, '') || '/'
 }
 
+/**
+ * The folder a chat is listed under: its own, or for one in a worktree made for
+ * it (`<repo>.chat-<id>`, the IDE worker's name) the repository's.
+ */
+export function listedFolder(
+  chat: Pick<Conversation, 'workingDir' | 'keepFolder'>,
+): string | null {
+  const path = normalizeProjectPath(chat.workingDir)
+  if (!path || !chat.keepFolder) return path
+  return path.replace(/\.chat-[0-9a-f]{8}(?=[/\\]|$)/, '')
+}
+
 function segments(path: string): string[] {
   return path.split(/[/\\]+/).filter(Boolean)
 }
@@ -210,7 +223,7 @@ function groupByProject(roots: ConvNode[]): ConversationGroup[] {
   const byPath = new Map<string, ConvNode[]>()
   const unscoped: ConvNode[] = []
   for (const node of roots) {
-    const path = normalizeProjectPath(node.conversation.workingDir)
+    const path = listedFolder(node.conversation)
     if (!path) {
       unscoped.push(node)
       continue

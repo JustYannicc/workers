@@ -106,6 +106,8 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   ...row
 }: ListedConversationRowProps) {
   const { id } = conversation
+  // While it starts it has no session, which is what these three are kept with.
+  const begun = !conversation.draft
   const reorder = () =>
     reorderIn === undefined ? undefined : actions.reorder(reorderIn, id)
   return (
@@ -143,7 +145,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
           : undefined
       }
       snooze={
-        can.snooze && depth === 0 && !row.archived
+        can.snooze && depth === 0 && !row.archived && begun
           ? {
               asleep,
               hold: snoozeHold,
@@ -155,7 +157,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
           : undefined
       }
       settle={
-        can.settle && depth === 0 && !row.archived
+        can.settle && depth === 0 && !row.archived && begun
           ? {
               state: settleState,
               note: settleNote,
@@ -165,7 +167,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
           : undefined
       }
       group={
-        can.group && groupable
+        can.group && groupable && begun
           ? {
               grouped,
               onAsk: () => actions.askGroup(id),

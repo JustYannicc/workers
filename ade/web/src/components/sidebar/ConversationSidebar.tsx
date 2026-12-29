@@ -32,6 +32,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
+import { useListedRows } from '@/hooks/use-listed-rows'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
 import { savedState, useSavedState } from '@/hooks/use-saved-state'
@@ -675,13 +676,10 @@ export function ConversationSidebar({
   /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
+  const listed = useListedRows(conversations)
   const held = useMemo(
-    () => [
-      ...conversations.filter((c) => !c.draft),
-      ...inArchive,
-      ...belowArchived,
-    ],
-    [conversations, inArchive, belowArchived],
+    () => [...listed, ...inArchive, ...belowArchived],
+    [listed, inArchive, belowArchived],
   )
   // Archived chats too: nothing else says that words wait in one.
   const unsentText = useUnsentTexts(held, activeId)
