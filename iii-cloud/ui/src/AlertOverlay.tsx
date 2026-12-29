@@ -63,6 +63,8 @@ const subscribePhone = (l: () => void) => {
 export const usePhone = () => useSyncExternalStore(subscribePhone, onPhone, () => false)
 const onPhone = () => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches
 
+const RETRY_MS = 5_000
+
 /**
  * The book, as the worker holds it: the first read, then every push (a push wins over a read that came later).
  * `as` names another listener, for a second reader of the same book (the header's bell).
@@ -72,8 +74,13 @@ export function useAlerts(host: Host, as = ''): CloudAlert[] {
   const handler = as ? `${HANDLER}::${as}` : HANDLER
   useEffect(() => {
     let seq = 0
-    const off = host.iii.on<{ record?: Alerts }>(handler, (ev) => {
+    let newest = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const off = host.iii.on<{ record?: Alerts; rev?: number }>(handler, (ev) => {
       if (!ev?.record || !Array.isArray(ev.record.alerts)) return
+      // Each push goes out on its own: one from before a sign-out can come after it.
+      if (typeof ev.rev === 'number' && ev.rev <= newest) return
+      newest = ev.rev ?? newest
       seq += 1
       setAlerts(ev.record.alerts)
     })
@@ -83,8 +90,12 @@ export function useAlerts(host: Host, as = ''): CloudAlert[] {
     )
     const read = async () => {
       const mine = ++seq
+      clearTimeout(retry)
       const r = await host.iii.call<Alerts>('iii-cloud::alerts', {}).catch(() => null)
-      if (mine === seq && r && Array.isArray(r.alerts)) setAlerts(r.alerts)
+      if (mine !== seq) return
+      if (r && Array.isArray(r.alerts)) return setAlerts(r.alerts)
+      // What is shown may be another account's by now.
+      retry = setTimeout(read, RETRY_MS)
     }
     void read()
     const reconnect = host.iii.addConnectionStateListener?.((state) => {
@@ -92,6 +103,7 @@ export function useAlerts(host: Host, as = ''): CloudAlert[] {
     })
     return () => {
       seq += 1
+      clearTimeout(retry)
       reconnect?.()
       unobserve()
       off()

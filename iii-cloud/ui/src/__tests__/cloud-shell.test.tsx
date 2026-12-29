@@ -1,7 +1,7 @@
 // The cloud's frame around the worker's places: Home's tabs and their counts, an environment's tabs, Find, the bell,
 // the account menu (what the old top bar, sidebar and Home's Account panel offered, in one place).
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { alerts } from '../fixtures/alerts'
 import { routeFromContext } from '../route'
 import { board, btn, byText, click, ctx, el, flush, mount, place, tab, text, usePage, where } from './util'
@@ -132,10 +132,26 @@ describe('the bell and the account', () => {
     await act(async () => finish())
     expect(bell?.textContent).toBe(String(alerts.length))
 
+    // One that comes late says nothing about now.
+    const push = (rev: number, list: unknown[]) =>
+      act(() => {
+        void h.handlers.get(handler)?.({ kind: 'alerts', id: 'current', rev, record: { alerts: list } })
+      })
+    push(10, [])
+    push(9, alerts)
+    expect(bell?.getAttribute('aria-label')).toBe('Alerts: none')
+    push(11, alerts)
+
+    vi.useFakeTimers()
     answer = new Error('Offline')
     await reconnect()
     expect(bell?.textContent).toBe(String(alerts.length))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::alerts')).toHaveLength(4)
+    // Asked again until somebody answers.
+    answer = { alerts: [] }
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)))
+    expect(bell?.getAttribute('aria-label')).toBe('Alerts: none')
+    vi.useRealTimers()
   })
 
   it('the bell counts the alerts of the worker and lists them; the account menu has Sign out and Switch account', async () => {
