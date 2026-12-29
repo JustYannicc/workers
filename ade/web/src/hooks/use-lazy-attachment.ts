@@ -20,6 +20,7 @@ import {
   loadAttachment,
   peekAttachment,
 } from '@/lib/attachments/attachment-cache'
+import { errText } from '@/lib/errors'
 
 /** Retries a click may spend after the first fetch failed. */
 export const LAZY_ATTACHMENT_RETRIES = 1
@@ -69,6 +70,26 @@ export function observeFirstIntersection(
   return () => observer.disconnect()
 }
 
+/**
+ * Call `onVisible` each time `element` comes on screen, the first time
+ * included. Returns the disconnect; without an observer it runs once, now.
+ */
+export function observeIntersections(
+  element: Element,
+  onVisible: () => void,
+): () => void {
+  if (typeof globalThis.IntersectionObserver !== 'function') {
+    onVisible()
+    return () => {}
+  }
+  const observer = new IntersectionObserver((records) => {
+    // Several are one move each; the last one says where it is now.
+    if (records.at(-1)?.isIntersecting) onVisible()
+  })
+  observer.observe(element)
+  return () => observer.disconnect()
+}
+
 export function useLazyAttachment(
   sessionId: string | undefined,
   attachmentId: string | undefined,
@@ -112,7 +133,7 @@ export function useLazyAttachment(
         if (started.current !== key) return
         setState({
           phase: 'failed',
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errText(err),
           retryable: retries.current < LAZY_ATTACHMENT_RETRIES,
         })
       },

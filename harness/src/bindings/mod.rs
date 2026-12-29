@@ -14,11 +14,14 @@
 //! surviving binding's observer from this store. So does a harness away past
 //! the engine's grace period, once it is back ([`crate::observers`]).
 
+pub mod archive;
+pub mod brake;
 pub mod compose;
 pub mod expiry;
 pub mod gc;
 pub mod migrate;
 mod store;
+pub mod turn_ends;
 
 pub use store::{
     AttachOutcome, BindingStore, ClaimOutcome, MAX_BINDINGS_PER_SESSION, ReserveOutcome,
@@ -178,6 +181,7 @@ async fn dispose_engine_observer(deps: &Deps, binding_id: &str) -> bool {
         .await
     {
         Ok(_) => true,
+        Err(iii_sdk::Error::Remote { code, .. }) if code == "OBSERVER_NOT_FOUND" => true,
         Err(error) => {
             tracing::warn!(binding = %binding_id, %error, "engine observer dispose failed");
             false
@@ -246,6 +250,7 @@ pub fn is_active_observer(binding: &Binding, _now_ms: i64) -> bool {
     // `subagent_validation_failure` e2e: the suite finalized in that window
     // and the notice was lost with the teardown).
     binding.lifecycle.once
+        && binding.paused_at.is_none()
         && binding.target.function_id == crate::functions::SEND_ID
         // A failures-only child report is a conditional notice: the parent waits on its own observer.
         && crate::child_report::mode(binding) != Some(crate::child_report::Mode::Failures)
@@ -262,15 +267,19 @@ pub fn parks_turn(binding: &Binding, turn_created_at: i64, fired_observers: &[St
                 && !fired_observers.contains(&binding.id)))
 }
 
+/// The observer whose fire the message delivered as `entry_id` with `origin` is.
+pub fn fired_observer<'a>(entry_id: &str, origin: Option<&'a Value>) -> Option<&'a str> {
+    origin
+        .and_then(|o| o["binding"].as_str())
+        .filter(|_| entry_id.starts_with("e_fire_"))
+}
+
 /// Record on `turn` that it took the message delivered as `entry_id` with
 /// `origin`, when that message is an observer's notification: the turn consumes it whether
 /// or not the claimed record is gone yet (see [`parks_turn`]). True when the
 /// observer was new to the turn.
 pub fn note_fired_observer(turn: &mut TurnRecord, entry_id: &str, origin: Option<&Value>) -> bool {
-    let Some(binding) = origin
-        .and_then(|o| o["binding"].as_str())
-        .filter(|_| entry_id.starts_with("e_fire_"))
-    else {
+    let Some(binding) = fired_observer(entry_id, origin) else {
         return false;
     };
     if turn.fired_observers.iter().any(|id| id == binding) {
@@ -448,7 +457,38 @@ pub struct Binding {
     /// claimed observer against its session's turns, see [`parks_turn`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at: Option<i64>,
+    /// What a standing rule has counted against itself. Absent on every other
+    /// binding, and on a rule that never fired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake: Option<brake::Brake>,
+    /// Since when its conversation's archive pauses it (epoch ms): the record
+    /// stays, nothing observes for it, and it parks nobody. An unarchive
+    /// brings it back ([`archive`]).
+    ///
+    /// `observer_id` stays with it until the exchange that waited on it has
+    /// ended and the engine's observer is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
+    /// What its conversation still has to be told about events that may not
+    /// have reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<Gap>,
     pub created_at: i64,
+}
+
+/// Events that may not have reached a binding's conversation. It is told once
+/// ([`archive::settle`]), and then the record has none any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// When it began (epoch ms).
+    pub since: i64,
+    /// Events came and were kept for the conversation, in the memory of a
+    /// harness ([`archive`]). `false`: the observer was paused, so nobody knows
+    /// whether any came.
+    pub lost: bool,
+    /// How many of them did not fit; 0 when that is not known.
+    #[serde(default)]
+    pub dropped: u64,
 }
 
 impl Binding {
@@ -461,6 +501,43 @@ impl Binding {
             .and_then(|key| key.get("action"))
             .and_then(Value::as_str)
             .filter(|action| !action.trim().is_empty())
+    }
+
+    /// What the user asked for, as the agent passed it when it observed. Kept
+    /// in the canonical request like [`Self::event_action`].
+    pub fn rule(&self) -> Option<&str> {
+        self.dedup_key
+            .as_ref()
+            .and_then(|key| key.get("rule")?.get("text"))
+            .and_then(Value::as_str)
+            .filter(|rule| !rule.trim().is_empty())
+    }
+
+    /// Whether it collects what comes too fast ([`brake`]): an observer that
+    /// notifies again and again and either asked for it or carries a rule. A
+    /// call target costs no turn, and a clock ticks as often as it was told to.
+    pub fn has_brake(&self) -> bool {
+        let clock = self.source.as_ref().is_some_and(|source| {
+            matches!(
+                source.function_id.as_str(),
+                "cron::on-tick" | crate::timer::ON_TIMER_FN
+            )
+        });
+        let collect = self.dedup_key.as_ref().and_then(|key| key.get("collect"));
+        (self.rule().is_some() || collect == Some(&Value::Bool(true)))
+            && !clock
+            && !self.lifecycle.once
+            && self.target.function_id == crate::functions::SEND_ID
+    }
+
+    /// Whether the brake stopped it.
+    pub fn is_stopped(&self) -> bool {
+        self.brake.as_ref().is_some_and(|b| b.stopped.is_some())
+    }
+
+    /// What the agent settled for the rule when it observed.
+    pub fn rule_how(&self) -> Option<&str> {
+        self.dedup_key.as_ref()?.get("rule")?.get("how")?.as_str()
     }
 
     /// Whether the lifecycle is spent after `fires` deliveries.
@@ -561,6 +638,9 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            brake: None,
+            paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

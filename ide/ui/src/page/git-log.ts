@@ -5,6 +5,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { type GitComparisonEntry, type GitFileStatus, type NameStatusEntry, parseNameStatus, READ_ONLY } from './git'
+import { literal } from './git-actions'
 
 interface ExecResponse {
   exit_code: number | null
@@ -314,6 +315,8 @@ export async function gitDescribeChanges(
   root: string,
   entries: readonly Pick<GitComparisonEntry, 'path' | 'status' | 'renameFrom'>[],
   budget = 60_000,
+  /** Files whose content must not be in it. */
+  without: readonly string[] = [],
 ): Promise<string> {
   const tracked = entries.filter((entry) => entry.status !== 'untracked')
   const untracked = entries.filter((entry) => entry.status === 'untracked')
@@ -321,15 +324,21 @@ export async function gitDescribeChanges(
   if (tracked.length > 0) {
     const head = await git(host, root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     const base = head.exit_code === 0 ? 'HEAD' : EMPTY_TREE
-    const paths = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    // Names, not patterns: a file can be called `*.txt`. A changed file can
+    // also be a folder by now, so what is left out is named too.
+    const names = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    const paths = [
+      ...names.map((path) => `:(literal)${path}`),
+      ...without.map((path) => `:(exclude,literal)${path}`),
+    ]
     const [stat, patch] = await Promise.all([
       run(
         host,
         root,
-        ['diff', '--no-ext-diff', '--stat=100', '--find-renames', base, '--', ...paths],
+        ['diff', '--no-ext-diff', '--stat=100', '--find-renames', base, '--', ...literal(paths)],
         'git diff --stat',
       ),
-      run(host, root, ['diff', '--no-ext-diff', '--find-renames', '-U3', base, '--', ...paths], 'git diff'),
+      run(host, root, ['diff', '--no-ext-diff', '--find-renames', '-U3', base, '--', ...literal(paths)], 'git diff'),
     ])
     sections.push(stat.stdout.trimEnd(), patch.stdout.trimEnd())
   }

@@ -94,11 +94,21 @@ pub struct ShellConfig {
     pub turns: TurnsConfig,
 
     /// The Commit panel's "Generate" button (`shell::scm::commit-message`):
-    /// which model writes the message, how hard it thinks, and any repository
-    /// conventions to add to the prompt. Read live on every call, so an edit
-    /// applies without a restart.
+    /// repository conventions for the message, and a model of its own if the
+    /// `writing` worker's shouldn't write it. Read live on every call, so an
+    /// edit applies without a restart.
     #[serde(default)]
     pub commit_messages: CommitMessagesConfig,
+
+    /// Git worktrees made by `shell::worktree::create`. Read live on every
+    /// call.
+    #[serde(default)]
+    pub worktrees: WorktreesConfig,
+
+    /// Limits for `shell::repository::clone`, for clones that start after a
+    /// change. `worktrees.keep_free_mb` holds for them too.
+    #[serde(default)]
+    pub repositories: RepositoriesConfig,
 
     #[serde(default, skip)]
     #[schemars(skip)]
@@ -141,20 +151,77 @@ impl TurnsConfig {
     }
 }
 
+/// Settings for `shell::worktree::create`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default)]
+pub struct WorktreesConfig {
+    /// Keep up to three checkouts per repository, and let the files of a new
+    /// worktree share their disk space with one of them until they change
+    /// (APFS, Btrfs, XFS). Any other disk gets an ordinary checkout. Default
+    /// true.
+    pub fast_checkout: bool,
+    /// How much of the disk a new worktree has to leave free, in MB. One that
+    /// would leave less is refused before anything is fetched or written. `0`
+    /// turns this off. Default 10240 (10 GB).
+    pub keep_free_mb: u64,
+}
+
+impl Default for WorktreesConfig {
+    fn default() -> Self {
+        Self {
+            fast_checkout: true,
+            keep_free_mb: 10_240,
+        }
+    }
+}
+
+/// Settings for `shell::repository::clone`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default)]
+pub struct RepositoriesConfig {
+    /// The largest repository that is cloned, with its files, in MB. A clone
+    /// that gets larger is stopped and deleted. `0` turns this off. Default
+    /// 51200 (50 GB).
+    pub max_size_mb: u64,
+    /// The most files a repository may have. One with more is refused before
+    /// any of them is written. `0` turns this off. Default 1000000.
+    pub max_files: u64,
+    /// After so many seconds without any sign of progress a clone is stopped.
+    /// `0` turns this off. Default 600.
+    pub stall_secs: u64,
+    /// The longest a clone may take altogether, in seconds. `0` turns this
+    /// off. Default 86400 (a day).
+    pub max_secs: u64,
+}
+
+impl Default for RepositoriesConfig {
+    fn default() -> Self {
+        Self {
+            max_size_mb: 51_200,
+            max_files: 1_000_000,
+            stall_secs: 600,
+            max_secs: 86_400,
+        }
+    }
+}
+
 /// Settings for LLM-written commit messages (`shell::scm::commit-message`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(default)]
 pub struct CommitMessagesConfig {
     /// `llm-router` model that writes the message: `provider::model` or a bare
-    /// model id. `null` (the default) uses the model the caller passes as
-    /// `fallback_model`, which the Commit panel fills with the chat's default.
+    /// model id. `null` (the default) lets the `writing` worker write it with
+    /// its small model, in your style. Without that worker, the chat's model
+    /// writes.
     pub model: Option<String>,
     /// Reasoning effort sent to the model: `default` sends no reasoning
-    /// override (the model's own default); otherwise `minimal`, `low`
-    /// (the default), `medium`, `high` or `xhigh`.
+    /// override (the model's own default); otherwise one of the model's levels,
+    /// such as `low` (the default) or `max`. The `writing` worker has a
+    /// setting of its own for this.
     pub thinking: CommitThinking,
     /// Free text appended to the prompt, e.g. "Use Conventional Commits".
-    /// Takes precedence over the built-in style rules. Empty by default.
+    /// Takes precedence over the built-in style rules and over the settings of
+    /// the `writing` worker. Empty by default.
     pub instructions: String,
 }
 
@@ -168,32 +235,50 @@ impl CommitMessagesConfig {
     }
 }
 
-/// Reasoning effort for commit-message generation. Plain comments on the
-/// variants (not doc comments) keep the published schema a flat `enum`.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum CommitThinking {
-    // Send no `thinking_level`: the model's own default applies.
-    Default,
-    Minimal,
-    #[default]
-    Low,
-    Medium,
-    High,
-    Xhigh,
+/// Reasoning effort for commit-message generation: `default`, which leaves it
+/// to the model, or one of the model's own levels. Which there are is the
+/// model's to say, so only the form of the word is checked here.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(try_from = "String", into = "String")]
+pub struct CommitThinking(String);
+
+/// The words `router::complete` takes as `thinking_level`.
+const SHARED_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+
+impl Default for CommitThinking {
+    fn default() -> Self {
+        Self("low".to_string())
+    }
+}
+
+impl TryFrom<String> for CommitThinking {
+    type Error = String;
+
+    fn try_from(word: String) -> Result<Self, String> {
+        let level = word.trim().to_ascii_lowercase();
+        let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        if level.is_empty() || level.len() > 32 || !level.chars().all(letters) {
+            return Err(format!("{word:?} is not the name of a thinking level"));
+        }
+        Ok(Self(level))
+    }
+}
+
+impl From<CommitThinking> for String {
+    fn from(level: CommitThinking) -> Self {
+        level.0
+    }
 }
 
 impl CommitThinking {
-    /// The router `thinking_level` value, or `None` for `Default`.
-    pub fn level(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            Self::Minimal => Some("minimal"),
-            Self::Low => Some("low"),
-            Self::Medium => Some("medium"),
-            Self::High => Some("high"),
-            Self::Xhigh => Some("xhigh"),
-        }
+    /// The level to ask for, or `None` for `default`.
+    pub fn level(&self) -> Option<&str> {
+        Some(self.0.as_str()).filter(|level| *level != "default")
+    }
+
+    /// The router's `thinking_level`, where it has a word for the level.
+    pub fn shared(&self) -> Option<&str> {
+        self.level().filter(|level| SHARED_LEVELS.contains(level))
     }
 }
 
@@ -636,6 +721,8 @@ impl Default for ShellConfig {
             code: crate::code::config::CoderConfig::default(),
             turns: TurnsConfig::default(),
             commit_messages: CommitMessagesConfig::default(),
+            worktrees: WorktreesConfig::default(),
+            repositories: RepositoriesConfig::default(),
             compiled_denylist: Vec::new(),
         }
     }
@@ -1521,7 +1608,7 @@ sandbox:
     fn commit_messages_defaults_to_low_thinking_and_no_model() {
         let c = ShellConfig::default().commit_messages;
         assert_eq!(c.model, None);
-        assert_eq!(c.thinking, CommitThinking::Low);
+        assert_eq!(c.thinking, CommitThinking::default());
         assert_eq!(c.instructions, "");
         assert_eq!(ShellConfig::seed_default().commit_messages, c);
     }
@@ -1541,16 +1628,16 @@ sandbox:
             c.commit_messages.model.as_deref(),
             Some("anthropic::sonnet")
         );
-        assert_eq!(c.commit_messages.thinking, CommitThinking::Low);
+        assert_eq!(c.commit_messages.thinking, CommitThinking::default());
         assert_eq!(c.commit_messages.instructions, "");
     }
 
     #[test]
-    fn commit_messages_round_trips_and_rejects_unknown_thinking() {
+    fn commit_messages_round_trips_and_rejects_what_is_no_level() {
         let c = ShellConfig {
             commit_messages: CommitMessagesConfig {
                 model: Some(" openai::gpt-5 ".into()),
-                thinking: CommitThinking::Xhigh,
+                thinking: thinking("xhigh"),
                 instructions: "Use Conventional Commits".into(),
             },
             ..Default::default()
@@ -1559,9 +1646,9 @@ sandbox:
         assert_eq!(back.commit_messages, c.commit_messages);
         assert_eq!(back.commit_messages.model_id(), Some("openai::gpt-5"));
 
-        let err = ShellConfig::from_yaml("commit_messages:\n  thinking: extreme\n")
-            .expect_err("unknown effort rejects");
-        assert!(err.contains("extreme"), "{err}");
+        let err = ShellConfig::from_yaml("commit_messages:\n  thinking: very high\n")
+            .expect_err("what is no word is refused");
+        assert!(err.contains("very high"), "{err}");
         let blank = CommitMessagesConfig {
             model: Some("   ".into()),
             ..Default::default()
@@ -1569,31 +1656,26 @@ sandbox:
         assert_eq!(blank.model_id(), None);
     }
 
-    /// The `thinking` values the router understands, and the schema the
-    /// console renders as a dropdown.
+    /// `warp` is a level nobody knows. Prevents: a list of levels here, which
+    /// refuses each new one until a release.
     #[test]
-    fn commit_thinking_schema_is_an_enum_matching_the_wire_values() {
-        let all = [
-            (CommitThinking::Default, "default", None),
-            (CommitThinking::Minimal, "minimal", Some("minimal")),
-            (CommitThinking::Low, "low", Some("low")),
-            (CommitThinking::Medium, "medium", Some("medium")),
-            (CommitThinking::High, "high", Some("high")),
-            (CommitThinking::Xhigh, "xhigh", Some("xhigh")),
-        ];
-        let schema = ShellConfig::json_schema();
-        let values: Vec<&str> = schema["definitions"]["CommitThinking"]["enum"]
-            .as_array()
-            .expect("CommitThinking publishes an enum")
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
-        assert_eq!(values, all.map(|(_, name, _)| name));
-        for (variant, name, level) in all {
-            assert_eq!(serde_json::to_value(variant).unwrap(), name);
-            assert_eq!(variant.level(), level);
+    fn commit_thinking_takes_any_level_and_shares_the_words_the_router_has() {
+        for (word, level, shared) in [
+            ("default", None, None),
+            ("off", Some("off"), Some("off")),
+            ("XHigh", Some("xhigh"), Some("xhigh")),
+            ("max", Some("max"), None),
+            ("warp", Some("warp"), None),
+        ] {
+            let thinking = thinking(word);
+            assert_eq!((thinking.level(), thinking.shared()), (level, shared));
         }
+        let schema = ShellConfig::json_schema();
         assert!(schema["properties"]["commit_messages"].is_object());
+    }
+
+    fn thinking(word: &str) -> CommitThinking {
+        CommitThinking::try_from(word.to_string()).unwrap()
     }
 
     #[test]

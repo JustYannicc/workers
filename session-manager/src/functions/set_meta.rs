@@ -15,9 +15,9 @@ pub struct SetMetaRequest {
     /// New description (omit to keep the current one).
     pub description: Option<String>,
     /// New metadata object — **replaces** the stored one wholesale, except
-    /// `archived_at`: only `session::archive` / `session::unarchive` change
-    /// it, so the stored value (or its absence) is kept whatever this map
-    /// holds.
+    /// `archived_at`, `settled`, `snoozed`, `chat_group`, `read_at` and `pinned`: only their own
+    /// functions change those, so the stored values (or their absence) are
+    /// kept whatever this map holds.
     pub metadata: Option<JsonMap>,
 }
 
@@ -27,7 +27,8 @@ pub struct SetMetaResponse {
 }
 
 pub async fn handle(deps: &Deps, req: SetMetaRequest) -> Result<SetMetaResponse, SessionError> {
-    let (resp, events) = deps.service.set_meta(req).await?;
+    let (mut resp, events) = deps.service.set_meta(req).await?;
     deps.sink.publish_all(&events).await;
+    resp.meta = deps.told(resp.meta);
     Ok(resp)
 }

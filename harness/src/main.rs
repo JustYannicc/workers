@@ -11,14 +11,16 @@
 //!      events + the hook points), each with its observer hooks set by id
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
-//!      events, and restore the Needs-you index's revision (required).
+//!      events, restore the Needs-you index's revision and hold the messages
+//!      queued before the restart (both required).
 //!   6. Register the `harness::*` functions and `harness::on-timer`.
 //!      Registering `harness::turn` allows restored queue deliveries to run,
 //!      but is not external readiness.
 //!   7. Ensure the dedicated `harness-turn` queue exists (required; bounded
 //!      retries cover queue-worker registration during stack startup).
 //!   8. Observe `cron::on-tick` for the pending-call sweep (retain its handle
-//!      for a live replacement) and `session::on-deleted`.
+//!      for a live replacement), `session::on-deleted` and
+//!      `session::on-meta-updated`.
 //!   9. LAST: observe `configuration::on-updated` so its handler closes over
 //!      the fully-built snapshot cell + the sweep observer.
 //!  10. Call `harness::on-ready`, run the boot recovery passes, observe the
@@ -119,6 +121,8 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("registering harness configuration schema")?;
+    // The engine answered, so the SDK's tracer provider is in place.
+    harness::quiet_traces::install();
     let cfg = configuration::fetch_config(&iii)
         .await
         .map_err(anyhow::Error::msg)
@@ -149,11 +153,12 @@ async fn main() -> Result<()> {
     // The queue worker may already have restored the harness-turn consumer
     // from durable configuration. Seed discovery before registering
     // harness::turn, because target registration is what releases any held
-    // delivery waiting for this worker to come back.
-    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms).await;
+    // delivery waiting for this worker to come back. Changes are observed
+    // first, the skills' too: one that comes while a seed reads is read after it.
     discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms).await;
+    harness::skills::observe_skill_changes(&iii, skills_cell.clone(), cfg.dispatch_timeout_ms);
     harness::skills::seed(&iii, &skills_cell, cfg.dispatch_timeout_ms).await;
-    harness::skills::observe_skill_changes(&iii, skills_cell, cfg.dispatch_timeout_ms);
 
     // Before anything serves or changes the Needs-you index
     // (`harness::needs-you::list`, the ask writers, recovery): its revision
@@ -162,10 +167,24 @@ async fn main() -> Result<()> {
     harness::needs_you::restore_revision_at_boot(&deps)
         .await
         .context("restoring the Needs-you index's revision")?;
+    // Claim the private state namespace before its first read (the next line), so
+    // that read never misses the not-yet-registered `harness::state::*`.
+    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // Before `harness::turn` is there to go on with a turn the person stopped.
+    let cut_stops = harness::functions::stop::flag_cut_at_boot(&deps).await;
+    // Before `harness::turn` is there to read the queue.
+    let mut held = harness::held_queue::hold_at_boot(&deps)
+        .await
+        .context("holding the messages queued before the restart")?;
+    // Before a Stop or a status asks for them, and before `harness::turn` is there
+    // to end or start a turn of theirs.
+    held.extend(harness::limit_wait::recover(&deps).await);
     functions::register_all(&iii, &deps);
+    harness::app_picture::servers::watch(deps.clone());
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
     functions::harnesses::observe_router_changes(&iii);
+    functions::harnesses::announce_changes(&iii, functions_cell);
 
     // Injectable console UI: content function + one `ade::ui::asset`
     // observer per asset. Ordering doesn't matter for the console side (an
@@ -191,14 +210,19 @@ async fn main() -> Result<()> {
     let handles = Arc::new(LifecycleObservers::new(
         configuration::observe_sweep(&iii, &cfg),
         configuration::observe_session_deleted(&iii),
+        configuration::observe_session_settled(&iii),
+        configuration::observe_session_archived(&iii),
     ));
 
-    // LAST: observe configuration changes.
-    let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
+    let _meta_observer = configuration::observe_session_meta(&iii);
+    // What the agents' calls create is linked to their chats.
+    harness::linked_items::created::register(&deps);
 
-    // Claim the private state namespace before its first read (recover), so
-    // that read never misses the not-yet-registered `harness::state::*`.
-    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // LAST: observe configuration changes.
+    let _config_observer =
+        configuration::observe_config_changes(&iii, cell, handles, functions_cell);
+
+    harness::started_in::begin(&deps).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
@@ -211,10 +235,17 @@ async fn main() -> Result<()> {
     harness::needs_you::rebuild_asks_at_boot(&deps)
         .await
         .context("rebuilding the Needs-you index's cards")?;
+    harness::functions::waiting::start_needs_person(&deps);
     deps.events.emit_ready().await;
+    harness::held_queue::announce(&deps, &held).await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );
+
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::functions::stop::finish_cut(&deps, cut_stops).await });
+    }
 
     // Cards of the iii model the person already answered by a message, left
     // open by a harness that did not settle them then (or a settle a restart
@@ -223,6 +254,14 @@ async fn main() -> Result<()> {
     {
         let deps = deps.clone();
         tokio::spawn(async move { harness::ask_store::heal_answered_at_boot(&deps).await });
+    }
+
+    // Goals of chats that ran when the last harness ended: paused, and the
+    // chat says so. Non-blocking: until this is through, no turn's end goes on
+    // with one of them either.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::goal::recover_at_boot(&deps).await });
     }
 
     // Background GC of durable bindings orphaned across restarts (their owner
@@ -263,15 +302,24 @@ async fn main() -> Result<()> {
     // or observes its stop instead of wedging the session. One pass after
     // boot, then one per engine worker change plus known-due follow-ups.
     tokio::spawn(harness::inflight::run(deps.clone()));
+    // Chats that wait for their usage limit carry on when it is back, those
+    // whose time came while the harness was down now.
+    tokio::spawn(harness::limit_wait::run(deps.clone()));
     // Compose observers whose operation finished inside their activation window.
     harness::bindings::compose::observe_terminal_operations(&deps);
     // The engine's worker connect/disconnect/announce events: kick the
     // binding pass, the orphaned-turn pass, and (on announce) the catalog
     // refresh.
     harness::engine_events::register(&deps);
+    // What the person is told of all that, before the gate is asked for its
+    // held calls.
+    harness::notices::register(&deps);
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
+    // The clones that projects wait for: the ide worker's events, and how they
+    // stand at boot and on each engine worker change.
+    harness::projects::clones::register(&deps);
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");

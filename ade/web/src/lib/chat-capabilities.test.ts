@@ -1,15 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
+import { AGENT_OPTIONS_SUFFIXES } from './backend/acp-options'
 import {
   CAPABILITY_FUNCTIONS,
+  CAPABILITY_QUESTIONS,
   capabilitiesFromCatalog,
   getChatCapabilities,
   refreshChatCapabilities,
   setChatCapabilitiesForTests,
 } from './chat-capabilities'
+import { resetEngineFunctionsForTests } from './engine-functions'
 
-const mocks = vi.hoisted(() => ({ call: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  call: vi.fn(),
+  on: vi.fn(),
+  observe: vi.fn(),
+}))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+  getIiiClient: () => Promise.resolve({ ...mocks, browserId: 'tab' }),
 }))
 
 /** The engine of chat-projects D37: the control plane is internal. */
@@ -18,6 +26,7 @@ const DEFAULT_LIST = [
   'harness::set-description',
   'harness::projects::on-changed',
   'harness::chat-settings::on-changed',
+  'harness::link',
 ]
 const INTERNAL = [
   'harness::folders::list',
@@ -29,16 +38,36 @@ const INTERNAL = [
   'harness::chat-settings::set',
   'session::patch-meta',
   'harness::side-chat::open',
+  'harness::stop_and_hold',
+  'harness::go-back',
 ]
-function engineList(payload: { include_internal?: boolean } = {}) {
-  const ids = payload.include_internal
-    ? [...DEFAULT_LIST, ...INTERNAL]
-    : DEFAULT_LIST
-  return { functions: ids.map((function_id) => ({ function_id })) }
+/** What the engine answers: its filters narrow, together. */
+function answer(ids: string[], { prefix = '', search = '' } = {}) {
+  return {
+    functions: ids
+      .filter((id) => id.startsWith(prefix) && id.includes(search))
+      .map((function_id) => ({ function_id })),
+  }
+}
+function engineList(
+  payload: {
+    include_internal?: boolean
+    prefix?: string
+    search?: string
+  } = {},
+) {
+  return answer(
+    payload.include_internal ? [...DEFAULT_LIST, ...INTERNAL] : DEFAULT_LIST,
+    payload,
+  )
 }
 
 describe('chat capabilities (spec §0.2)', () => {
-  afterEach(() => setChatCapabilitiesForTests(null))
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    // Each test has an engine of its own.
+    resetEngineFunctionsForTests()
+  })
 
   it('reads the catalogue with internal functions, where the control plane is (D37)', async () => {
     mocks.call.mockReset()
@@ -46,19 +75,46 @@ describe('chat capabilities (spec §0.2)', () => {
       Promise.resolve(engineList(payload)),
     )
     const caps = await refreshChatCapabilities()
-    expect(mocks.call).toHaveBeenCalledWith('engine::functions::list', {
-      include_internal: true,
-    })
+    for (const [fn, payload] of mocks.call.mock.calls) {
+      expect(fn).toBe('engine::functions::list')
+      expect(payload.include_internal).toBe(true)
+      // Never the whole list: it is megabytes with many workers.
+      expect(payload.prefix || payload.search).toBeTruthy()
+    }
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      goBack: true,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
       folders: true,
       projects: true,
+      cloneProjects: false,
+      createNewProjects: false,
+      cloneRepositories: false,
+      cloneWithAccount: false,
+      createRepositories: false,
       setDescription: true,
       contextItems: true,
+      links: true,
       chatSettings: true,
       sideChats: true,
+      mergeFork: false,
+      fork: false,
+      waiting: false,
+      namesCommands: false,
+      stopAndHold: true,
+      sendQueued: false,
+      holdQueued: false,
+      resume: false,
       harnessRetry: false,
+      accounts: false,
+      limits: false,
       tmuxAccounts: false,
       tmuxCredential: false,
       claudeAccounts: false,
@@ -67,11 +123,81 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      servers: false,
+      browser: false,
+      accountUsage: false,
+      projectIcons: false,
+      projectFiles: false,
+      pullRequestItem: false,
+      pullRequestWatch: false,
+      failedLog: false,
+      agentRegistry: false,
+      regenerateTitle: false,
+      notices: false,
+      notifications: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      appPictures: false,
+      appTools: [],
+      repositorySources: [],
     })
+  })
+
+  it('asks for every function it looks for, in a few questions', async () => {
+    expect(CAPABILITY_QUESTIONS).toHaveLength(10)
+    const ids = [
+      ...Object.values(CAPABILITY_FUNCTIONS),
+      'one::harness::adopt',
+      'two::harness::sessions',
+      ...Object.values(BACKGROUND_FUNCTION_SUFFIXES).map((s) => `three${s}`),
+      ...Object.values(AGENT_OPTIONS_SUFFIXES).map((s) => `four${s}`),
+    ]
+    mocks.call.mockReset()
+    mocks.call.mockImplementation(async (_id: string, payload: object) =>
+      answer([...ids, 'other::function'], payload),
+    )
+    const caps = await refreshChatCapabilities()
+    expect(caps).toEqual(
+      capabilitiesFromCatalog({
+        functions: ids.map((function_id) => ({ function_id })),
+      }),
+    )
+    const { adoptHarnesses, sessionHarnesses, ...rest } = caps
+    expect(adoptHarnesses).toEqual(['one'])
+    expect(sessionHarnesses).toEqual(['two'])
+    expect(rest.backgroundHarnesses).toEqual(['three'])
+    expect(rest.optionHarnesses).toEqual(['four'])
+    expect(Object.values(rest)).not.toContain(false)
+  })
+
+  it('takes the first answer though a second read has begun, and no older one after it', async () => {
+    const answers: ((ids: string[]) => void)[] = []
+    mocks.call.mockReset()
+    mocks.call.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          answers.push((ids) =>
+            resolve({ functions: ids.map((id) => ({ function_id: id })) }),
+          ),
+        ),
+    )
+    const reads = [1, 2, 3].map(() => {
+      resetEngineFunctionsForTests()
+      return refreshChatCapabilities()
+    })
+    const size = CAPABILITY_QUESTIONS.length
+    await vi.waitFor(() => expect(answers).toHaveLength(3 * size))
+    const reply = (index: number, ids: string[]) => {
+      for (const give of answers.slice(index * size, (index + 1) * size)) give(ids)
+    }
+    reply(0, ['session::archive'])
+    expect(await reads[0]).toMatchObject({ loaded: true, archive: true })
+    reply(2, ['session::archive', 'session::patch-meta'])
+    expect(await reads[2]).toMatchObject({ patchMeta: true })
+    reply(1, [])
+    expect(await reads[1]).toMatchObject({ archive: true, patchMeta: true })
   })
 
   it('turns each feature on only when its function is in the catalogue', () => {
@@ -87,13 +213,37 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
       folders: false,
       projects: true,
+      cloneProjects: false,
+      createNewProjects: false,
+      cloneRepositories: false,
+      cloneWithAccount: false,
+      createRepositories: false,
       setDescription: false,
       contextItems: true,
+      links: false,
       chatSettings: false,
       sideChats: true,
+      mergeFork: false,
+      fork: false,
+      waiting: false,
+      namesCommands: false,
+      stopAndHold: false,
+      sendQueued: false,
+      holdQueued: false,
+      resume: false,
+      goBack: false,
       harnessRetry: false,
+      accounts: false,
+      limits: false,
       tmuxAccounts: false,
       tmuxCredential: false,
       claudeAccounts: false,
@@ -102,11 +252,67 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      servers: false,
+      browser: false,
+      accountUsage: false,
+      projectIcons: false,
+      projectFiles: false,
+      pullRequestItem: false,
+      pullRequestWatch: false,
+      failedLog: false,
+      agentRegistry: false,
+      regenerateTitle: false,
+      notices: false,
+      notifications: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      appPictures: false,
+      appTools: [],
+      repositorySources: [],
     })
+  })
+
+  it('finds the services by what their workers can do', () => {
+    const caps = capabilitiesFromCatalog({
+      functions: [
+        'harness::projects::clone',
+        'shell::repository::clone',
+        'shell::repository::clone-with-account',
+        'github::repo::view',
+        'github::repo::list',
+        'github::search::repos',
+        'forge::repo::view',
+        'other::repo::list',
+      ].map((function_id) => ({ function_id })),
+    })
+    expect(caps).toMatchObject({
+      cloneProjects: true,
+      createNewProjects: false,
+      cloneRepositories: true,
+      cloneWithAccount: true,
+      createRepositories: false,
+      repositorySources: [
+        { worker: 'forge', canList: false, canSearch: false },
+        { worker: 'github', canList: true, canSearch: true },
+      ],
+    })
+  })
+
+  it('turns the waiting row on with harness::waiting::list', () => {
+    const functions = [{ function_id: 'harness::waiting::list' }]
+    expect(capabilitiesFromCatalog({ functions }).waiting).toBe(true)
+  })
+
+  it('turns Send now on with harness::send_queued', () => {
+    const functions = [{ function_id: 'harness::send_queued' }]
+    expect(capabilitiesFromCatalog({ functions }).sendQueued).toBe(true)
+  })
+
+  it('turns Resume on with harness::resume', () => {
+    const functions = [{ function_id: 'harness::resume' }]
+    expect(capabilitiesFromCatalog({ functions }).resume).toBe(true)
   })
 
   it('turns the listed sessions preview on with acp-client::sessions::preview', () => {
@@ -120,6 +326,29 @@ describe('chat capabilities (spec §0.2)', () => {
         functions: [{ function_id: 'acp-opencode::harness::sessions' }],
       }).sessionPreview,
     ).toBe(false)
+  })
+
+  it('turns the icons in the repositories on with shell::workspace::icon', () => {
+    const projectIcons = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).projectIcons
+    expect(projectIcons('shell::workspace::icon')).toBe(true)
+    // An older ide.
+    expect(projectIcons('shell::workspace::validate')).toBe(false)
+  })
+
+  it("reads a repository's own file with shell::workspace::project-file", () => {
+    const projectFiles = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).projectFiles
+    expect(projectFiles('shell::workspace::project-file')).toBe(true)
+    // An older ide.
+    expect(projectFiles('shell::workspace::icon')).toBe(false)
+  })
+
+  it('has notices only where the harness can list them', () => {
+    const having = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).notices
+    expect(having('harness::notices::list')).toBe(true)
+    expect(having('harness::needs-you::list')).toBe(false)
   })
 
   it('turns the ACP sign-in buttons on with acp-client::sign_in::start', () => {
@@ -240,11 +469,18 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessRetry: true,
       tmuxCredential: true,
       patchMeta: true,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
     })
     expect(getChatCapabilities().claudeAccounts).toBe(true)
   })
 
-  it('turns the harness chip and the harness model list on with their functions (chat harnesses M2)', () => {
+  it('turns the harnesses and their model lists on with their functions (chat harnesses M2)', () => {
     expect(CAPABILITY_FUNCTIONS.harnesses).toBe('harness::harnesses::list')
     expect(CAPABILITY_FUNCTIONS.harnessModels).toBe(
       'harness::harnesses::models',
@@ -293,6 +529,13 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       projects: true,
       patchMeta: false,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
     })
   })
 })

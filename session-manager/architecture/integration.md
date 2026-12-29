@@ -27,7 +27,7 @@ Integration is always some subset of the same triangle:
 
 1. **Write** through `session::*` mutations (create/ensure, append, update,
    set_status, ...).
-2. **Render** by observing the six event functions with your handlers and
+2. **Render** by observing the seven event functions with your handlers and
    reconciling by `revision` + parent chain.
 3. **Read back** (`messages`, `get`, `list`) for initial load, recovery, or
    non-streaming consumers.
@@ -52,8 +52,9 @@ Integration is always some subset of the same triangle:
   cursor used with a different `order` is rejected (`session/invalid_cursor`).
 - **Agent exposure is deny-by-default.** An in-run agent that can write here
   can rewrite its own transcript. Deny every mutation, all of
-  `session::store::*`, and the internal `session::on-config-change` reload
-  hook, and expose reads only in single-tenant deployments.
+  `session::store::*`, `session::tool-output::*`, and the internal
+  `session::on-config-change` reload hook, and expose reads only in
+  single-tenant deployments.
 
 ## 3. Data types
 
@@ -89,22 +90,44 @@ type AgentMessage =
 
 type SessionEntry =                       // what get_message returns
   | { kind: "message"; id: string; parent_id: string | null; timestamp: number;
-      revision: number; origin?: Record<string, unknown>; message: AgentMessage }
+      revision: number; origin?: Record<string, unknown>; sender?: MessageSender;
+      from?: SentFrom; message: AgentMessage }
   | { kind: "custom";  id: string; parent_id: string | null; timestamp: number;
       revision: number; origin?: Record<string, unknown>; custom_type: string; data: unknown };
+
+// Who sent a message that no person at this chat did. Ignore an unknown kind.
+type MessageSender =
+  | { kind: "session"; session_id: string; title?: string }   // a chat's agent
+  | { kind: "worker" | "schedule" | "workflow"; worker: string; name?: string; id?: string };
+      // a worker by itself; name and id are its own words
+
+// The device and app a person wrote a message on, as their client said.
+type SentFrom = { device?: { name?: string; form?: string }; system?: string; app?: string };
 
 type SessionKind = "user" | "automation" | "e2e";
 
 type SessionMeta = {
   session_id: string; title: string; description: string;
   status: SessionStatus; status_reason?: string;
+  status_failure?: { code: string; resets_at_ms?: number };
+                                          // why the last turn failed, on "error" only:
+                                          // "llm.usage_limit" with the limit's reset
+  status_since?: number;                  // when the status last changed (ms); not moved by a
+                                          // new reason, a rename or a message
   kind: SessionKind;                      // who the session is for; fixed at creation
                                           // ("user" for records written before it existed)
   harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
                                           // creation, changed only by session::set-harness;
                                           // absent = metadata.agent, else "iii"
+  earlier_harnesses?: { harness: string; message_count: number }[];
+                                          // the harnesses that ran it before a set-harness, each once,
+                                          // last run last, at most 8; may name the current one
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
+  fork_point?: {                          // the entry fork cut at, under both ids: what follows
+    source_entry_id: string;              // entry_id on the fork's path was added in the fork.
+    entry_id: string;                     // Absent on forks made before the field existed
+  };
   draft?: string;                         // unsent composer input (set-draft only)
   created_at: number; updated_at: number;
   message_count: number;                  // kind:"message" entries only
@@ -119,6 +142,31 @@ Two different "custom" things — don't conflate them:
   conversation (e.g. the harness's compaction record); it is invisible to
   `session::messages` unless `include_custom` is set, never counted in
   `message_count`, and never matches a `roles` filter.
+
+### A result without its output
+
+A `function_result` can lose its output to save disk space, while the nightly
+clean-up is switched on (see the [README](../README.md)). No event is called for
+it, and neither the entry's `revision` nor the chat's `updated_at` changes. A
+chat that waits for a person is left alone. The clean-up asks the harness for
+its questions and the approval gate for its held calls. The gate leaves out a
+held call it cannot read and does not say so; then the chat's status `working`
+usually still keeps it. The result keeps every other field; `content` is one text block, such as
+`[Output of shell::exec removed to save disk space: was 182 KB]`, and
+`details` is
+
+```typescript
+{ output_removed: {
+    original_bytes: number; at: number;   // epoch ms
+    exit_code?: 0;                        // a command that ended well
+    pull_requests?: string[];             // the GitHub links in the output
+    accounts?: string[];                  // the ids and addresses it named
+} }
+```
+
+Check for `output_removed` before you read `details` as the function's own
+return, and show the note. The output is gone: only calling the function
+again gets one like it.
 
 ## 4. Function catalog
 
@@ -143,11 +191,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::list — pagination + filters.
 { limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
-  archived?, include_size?, include_totals? }
+  archived?, settled?, snoozed?, grouped?, pinned?, include_size?, include_totals? }
   -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
 //            unarchived last) | "size_desc" (tree size largest first, then id)
+//          | "snoozed_asc" (own metadata.snoozed, the first to wake first, then without a time,
+//            then the others; then id)
+//          | "settled_desc" (own metadata.settled newest first, then as archived_desc)
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
 //   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing
@@ -156,6 +207,12 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archived: "exclude" | "only" | "any" (default); a session counts as archived when it or an
 //             ancestor (parent_session_id, else side_chat_of; cycles end the walk) has
 //             metadata.archived_at
+//   snoozed: "exclude" | "only" | "any" (default); a session is asleep when it or an ancestor has
+//            metadata.snoozed whose until lies ahead of now or is absent
+//   settled: "exclude" | "only" | "any" (default); a session is settled when it or an ancestor has
+//            metadata.settled and nothing in that conversation has the status "working"
+//   grouped: true keeps sessions with metadata.chat_group
+//   pinned: true keeps sessions with metadata.pinned (order them by its position)
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
 //                 plus attachment files); only the page's trees are read unless size_desc or
 //                 include_totals needs every tree
@@ -166,7 +223,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
+// metadata.archived_at, .settled, .snoozed, .chat_group, .read_at and .pinned, which keep their stored values (only
+// their own functions write them; create, ensure, patch-meta and set-harness refuse them).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
@@ -181,15 +239,95 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session/invalid_request; unknown is session/not_found. Archive keeps the first date.
 // Calls session::on-meta-updated only when changed; its timestamp is read under the
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
+// The harness pauses the conversation's notifying observers 60 s after an archive; an
+// unarchive brings them back, however late.
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
+
+// session::changes — what a client missed: sessions changed since `cursor`, as they are now, and
+// deleted ids. reset: it can't tell (no or an old cursor, a restart, more than `limit`): keep the
+// cursor, then session::list. No cursor at all: a bridge whose main is older.
+{ since?: string, limit?: number } -> { cursor?: string, reset: boolean, sessions: SessionMeta[], deleted: string[] }
+// session::settle / session::reopen — set or remove a ROOT conversation's
+// metadata.settled = { at, by? } (epoch ms), as archive does: write lock, updated_at kept, a child is
+// session/invalid_request, and so is settling an archived one. Settled: done, still there; no
+// file is touched. The mark also goes with a user message without an origin, with a status that
+// goes to "working" or "error", with snooze and with unarchive; settle ends a snooze.
+// by: "person" | "agent" (the conversation's own) | "other_agent" | "rule", as the caller says;
+// it decides nothing here. Calls session::on-meta-updated only when changed, and
+// session::on-settled-changed when what session::list counts changes.
+{ session_id, by? } -> { meta, changed: boolean }     // reopen: { session_id }
+
+// session::snooze / session::unsnooze — set or remove a ROOT conversation's
+// metadata.snoozed = { at, until?, woke_at? } (epoch ms), as archive does: write lock, updated_at kept,
+// the only functions that write the key, a child is session/invalid_request. until lies after now;
+// omitted: no end. An archived conversation is refused. unsnooze's since (epoch ms) leaves a
+// snooze alone that began later. Once until has come and somebody observes it, session::on-meta-updated
+// is called once more with snoozed.woke_at set (after a restart too); who asks compares until with now.
+{ session_id, until? } -> { meta }
+{ session_id, since? } -> { meta, changed: boolean }
+
+// session::mark-read / session::mark-unread — how far the person has seen a ROOT conversation,
+// metadata.read_at (epoch ms), written as archive writes its key: write lock, updated_at kept,
+// a child is session/invalid_request. Unread = status done, status_reason not "stopped", and
+// status_since > read_at; no read_at = read (set-status writes it with the first result).
+// mark-read only moves it forward, to `at` (the status_since the client showed) or now.
+// mark-unread puts it 1 ms before status_since; without a result it is refused.
+{ session_id, at? } -> { meta, changed: boolean }     // mark-unread: { session_id }
+
+// session::groups::* — chat groups. Every member carries the group whole
+// (metadata.chat_group = ChatGroup), so a group ends with its last member.
+// ChatGroup = { id, name, icon?, color?, position, revision }
+// save: a new group (no group_id, or one nobody carries) needs a session; omitted icon/color
+// are none; a taken name (any case) is session/invalid_request, another revision
+// session/conflict. delete answers with what save needs to bring the group back: send no
+// old revision, and at most 500 ids in one call. A call that fails halfway has told of each
+// session it wrote; called again, delete answers only with the rest.
+// A sub-agent or a side chat is in no group: a write that makes a session one takes it out.
+// Each calls session::on-meta-updated for every session it changed.
+session::groups::list   {} -> { groups: (ChatGroup & { session_ids: string[] })[] }
+session::groups::save   { group_id?, name, icon?, color?, position?, revision?, session_ids? }
+                          -> { group: ChatGroup, missing: string[] }
+session::groups::assign { session_ids, group_id? } -> { moved: string[], missing: string[] }
+session::groups::delete { group_id } -> { group: ChatGroup, session_ids: string[] }
+// session::archived — whether sessions count as archived, since when and through which root
+// (at most 500 ids). null: active, or unknown. Left out: it or a parent could not be read.
+{ session_ids: string[] } -> { sessions: { [session_id]: null | { session_id, archived_at } } }
+
+// session::pin / session::unpin — set or remove a ROOT conversation's metadata.pinned
+// { at (epoch ms), position (number, the lowest on top) }, as archive does. The only writers
+// of pinned; every other writer refuses it or keeps the stored value. Without a neighbour a
+// new pin goes on top and a pinned one stays; one that is not pinned any more is ignored.
+{ session_id, above?, below? } -> { meta, changed: boolean }     // unpin: { session_id }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
 // stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
 { session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
 
+// session::tool-output::report — internal, operators only. Reports what cutting old tool
+// output would free and changes nothing; no function deletes it, because agents may call
+// every function by default. deletion_on: whether the nightly clean-up, which does, is
+// switched on; last_deletion: its last pass, `stopped` being why it did nothing or ended
+// early. A chat whose file has a line that is no JSON is counted by the rest of it, but
+// the clean-up leaves it alone. Reads every chat's whole file: minutes to hours, so pass a long
+// timeout. One at a time; refused on a bridged instance.
+// Amount = { results, bytes }
+{} -> { checked, skipped: { working, awaiting_answer, parent_busy, e2e, unreadable, gone },
+    transcript_bytes, large_enough: boolean, output: Amount,
+    by_rule: { compacted: Amount, idle: Amount }, by_function: { [function_id]: Amount },
+    unlisted: Amount, unlisted_by_function: { [function_id]: Amount },   // the ten largest
+    image_bytes, dead_bytes, deletion_on: boolean,
+    last_deletion?: { at, chats, results, bytes, stopped?: string },
+    largest: { session_id, transcript_bytes, dead_bytes, output: Amount, skipped?: string }[] }
+
+// session::tool-output::on-night — internal, the target of the worker's own nightly observer
+// of cron::on-tick. It acts only on a delivery of that observer; a call does nothing.
+{} -> { started: false }
+
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
 // `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+// Records the harness it replaces in earlier_harnesses when messages were added since the last
+// recorded move.
 { session_id, harness, unset? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
@@ -199,9 +337,9 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 { session_id, draft? } -> { draft: string | null }
 
 // session::set-status — calls session::on-status-changed; same status AND reason
-// is a no-op, while a reason-only change re-emits. reason is retained with
-// working/done/error and cleared with idle.
-{ session_id, status, reason? } -> { status, previous_status }
+// (and failure) is a no-op, while a reason-only change re-emits. reason is retained with
+// working/done/error and cleared with idle; failure is kept with error only.
+{ session_id, status, reason?, failure?: { code, resets_at_ms? } } -> { status, previous_status, failure_problem? }
 
 // session::delete — removes meta + entries + leaf. Calls session::on-deleted.
 // Unknown id => { deleted: false }, no event. Forks of this session survive.
@@ -216,8 +354,9 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // new entry (also with an explicit parent_id — that starts a branch).
 // IDEMPOTENT on entry_id: an existing id returns the existing entry, fires
 // nothing, moves nothing. Calls session::on-message-added.
+// sender: who sent `message` when no person at this chat did.
 { session_id, message?: AgentMessage, custom?: { custom_type, data },
-  parent_id?, entry_id?, origin? }
+  parent_id?, entry_id?, origin?, sender?: MessageSender, from?: SentFrom }
   -> { entry_id, parent_id: string | null, timestamp }
 
 // session::append-many — ordered batch, chained; one session::on-message-added
@@ -229,14 +368,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // Each success increments revision (echoed on the event). With
 // expected_revision set, a mismatch writes nothing, fires nothing, and
 // returns { updated: false, revision: current }. details only for
-// function_result / custom roles. usage and stop_reason only for
-// assistant; stop_reason (the final write of a streamed reply) also clears
+// function_result / custom roles. usage, stop_reason and error_message (why the
+// reply failed) only for assistant; stop_reason (the final write of a streamed reply) also clears
 // the message's `streaming` flag, and streaming: true (the other writes of a
 // stream) sets it again. A `streaming` message whose turn is no longer
 // running was abandoned mid-stream. Message entries only; entry timestamp
 // never changes (it stays the append time). timestamp, when set, replaces
 // message.timestamp (the final write of a streamed reply stamps its end).
-{ session_id, entry_id, content: ContentBlock[], details?, usage?, stop_reason?, streaming?, timestamp?, expected_revision?, origin? }
+{ session_id, entry_id, content: ContentBlock[], details?, usage?, stop_reason?, error_message?, streaming?, timestamp?, expected_revision?, origin? }
   -> { updated: boolean, revision }
 
 // session::messages — the active path, oldest first (the parent chain IS
@@ -248,7 +387,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // data of image blocks that carry an attachment_id (see Attachments).
 // content: "usage" (default "full") keeps each message's shape but not its
 // bulk: assistant content is only its function_call blocks (arguments: null),
-// other roles' content is [] and details null, origin is left out — what
+// other roles' content is [] and details null, origin, sender and from are left out — what
 // harness::metrics reads. kind:"custom" entries come back as stored.
 // start_at opens the first page at the latest / first entry of a custom
 // type (none on the path: the root) or at an entry (off the path: the
@@ -260,7 +399,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
   custom_types?, include_image_data?, content?: "full" | "usage",
   start_at?: { latest_custom_type } | { first_custom_type } | { entry_id } }
   -> { messages: [{ entry_id, message?: AgentMessage,
-                    custom?: { custom_type, data } }], next_cursor?, start_offset? }
+                    custom?: { custom_type, data }, origin?, sender?, from? }],
+       next_cursor?, start_offset? }
 
 // session::get-message — null when session or entry is unknown.
 // include_image_data as for session::messages.
@@ -289,7 +429,7 @@ result, or half of what the UI collapses as one group.
 ```typescript
 // One item of either reader: session::messages' item shape plus `elided`.
 type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data },
-                  origin?, elided?: true };
+                  origin?, sender?, from?, elided?: true, brief?: { bytes, content, details }, revision?: number };
 
 // session::messages-tail — the newest page, then backwards. `limit` counts
 // BLOCKS (default 50, clamped). before_entry_id = the oldest entry the caller
@@ -303,16 +443,28 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
 // id + function_id with arguments: {} (the harness's agent_call wrapper keeps
 // its string function + description label, payload dropped), function_result keeps
 // function_call_id + is_error with content: [] and details: null.
-{ session_id, limit?, before_entry_id?, until_entry_id?, include_custom?, include_image_data? }
+//
+// brief_results names functions whose long results the caller can do without.
+// Such a result, when it is over 2 kB, did not fail and is at most half as
+// long that way, is `elided` too where it would have come whole, with a
+// `brief`: its content and details with texts cut to their first and last
+// line, lists at their length with the first 20 items and failed ones, images
+// without data. It is what a one-line row reads an exit code or a count from;
+// `bytes` is the size of the whole result. With brief_results, also an empty
+// one, every function result says its `revision`: a reader that holds an
+// output sees whether it is still the current one.
+{ session_id, limit?, before_entry_id?, until_entry_id?, include_custom?, include_image_data?,
+  brief_results?: string[] }
   -> { messages: TailItem[] /* oldest first */, has_more, oldest_entry_id? }
 
-// session::messages-range — whole entries (never elided) for a span of the
-// active path or a list of ids, in path order, paged by `limit` entries.
+// session::messages-range — whole entries (elided only where brief_results
+// asks for it) for a span of the active path or a list of ids, in path order,
+// paged by `limit` entries.
 // Exactly one selector. An id nobody wrote => session/entry_not_found; one
 // on another branch => session/invalid_cursor; a reversed span or no/both
 // selectors => session/invalid_request.
-{ session_id, from_entry_id, to_entry_id, limit?, cursor?, include_image_data? }
-| { session_id, entry_ids: string[], limit?, cursor?, include_image_data? }
+{ session_id, from_entry_id, to_entry_id, limit?, cursor?, include_image_data?, brief_results? }
+| { session_id, entry_ids: string[], limit?, cursor?, include_image_data?, brief_results? }
   -> { messages: TailItem[], next_cursor? }
 ```
 
@@ -322,23 +474,65 @@ scroll, `messages-tail { limit: 25, before_entry_id: oldest_entry_id }` while
 group's first..last entry ids and replace the placeholders in place (same
 entry ids, same call ids); for a call a renderer must draw even while
 collapsed, `messages-range { entry_ids }`. Live `session::on-message-added`
-events keep appending at the tail.
+events keep appending at the tail. A reader that asks with
+`brief_results` takes the same functions' live results from
+`session::on-result-brief` (README § Long results in brief).
 
 ### Branching
 
 ```typescript
 // session::fork — copy-on-fork: copies the root -> entry_id path (custom
 // entries included) into a NEW session with fresh entry ids, structure
-// preserved, revisions reset to 0, source metadata and kind copied, forked_from set,
+// preserved, revisions reset to 0, source metadata and kind copied, forked_from and fork_point set,
 // active leaf = the copy of entry_id. The compaction record's
 // tail_start_entry_id and a message_order record's after/moved ids are
 // rewritten to the copied entries' ids. Fully independent
 // afterwards. Calls session::on-created (with forked_from). title defaults to the source's.
-{ session_id, entry_id, title? } -> { session_id, meta }
+// draft: words the copy starts with, unsent. new_session_id: the copy's id
+// (default: a fresh one); refused when a session has it.
+{ session_id, entry_id, title?, draft?, new_session_id? } -> { session_id, meta }
+
+// session::export — the whole session as lines of JSON, one record each, about
+// 4 MiB a call (one larger entry comes alone): { record: "chat" }, every entry of every branch
+// with its parent before it, each attachment an entry points at ("file", then
+// "file_bytes"), { record: "end" } with the counts. Entries are verbatim: id,
+// parent_id, timestamp, revision, origin. The draft and all metadata but
+// title_by and title_manual stay behind. end.missing_files names attachments
+// the store no longer has, end.missing_entries counts entries whose parent is.
+// Written to meanwhile => session/changed: begin again without a cursor.
+{ session_id, cursor? } -> { lines, next_cursor? }
+
+// session::import — a new session from those lines, cut into parts anywhere.
+// part counts from 0; title, harness and metadata count in part 0 only and go
+// over the chat's own. No list and no event shows the session before its end
+// record is in; then session::on-created. created_at is the chat's, updated_at is
+// now. The same import_id never makes a second session: a later part taken
+// before is answered again, part 0 begins again, a finished import answers its
+// meta. A refused part ends
+// the import and removes what it wrote; after that, or after a restart,
+// session/import_not_started asks for part 0. An attachment id another file on
+// the engine has => session/invalid_request; a file above both
+// max_upload_bytes and max_attachment_bytes => session/attachment_too_large. A
+// file over 8 MiB is staged like an upload; with as many uploads open as there
+// may be it is held in memory, and one above max_attachment_bytes =>
+// session/too_many_uploads.
+// last: true refuses a chat whose end record has not come.
+{ import_id, part, lines, last?, title?, harness?, metadata?, cancel? }
+  -> { session_id, next_part?, meta? }
 
 // session::set-active-leaf — branch switch: the active path now ends here;
 // subsequent appends chain from it. No event (the spec'd exception).
 { session_id, entry_id } -> { active_leaf }
+
+// session::go-back — the active path ends before a message of a person, and what
+// came after stays: a `went_back` entry becomes the new end, with
+// data { leaf, messages, brought_back, timestamp }. `leaf` is the last entry of
+// the way that was left; null in a fork, which doesn't get that way. Give a
+// `went_back` entry of the active path as marker_id to go to what it left; its
+// new end gets such an entry too, so nothing is ever out of reach. Calls
+// session::on-message-added with the entry (custom): a client that sees one
+// reads the path again. entry_id makes the call idempotent.
+{ session_id, before_entry_id | marker_id, entry_id? } -> { entry_id, messages }
 ```
 
 ### Attachments
@@ -474,7 +668,8 @@ The composer's unsent chips ride on the draft: `session::set-draft` takes
 unknown id = `session/invalid_request`) and the resolved metadata reads back
 as `SessionMeta.draft_attachments`, so a reload rebuilds the chips and
 fetches the bytes with `session::get-attachment`. Forks never inherit the
-draft or its attachments.
+draft or its attachments. A call made for an agent is told of neither: see "A
+draft stays a draft" in the README.
 
 Images are the one kind of attachment that also travels inline: the model
 needs an `image` block, so the writer sends one AND stores the original with
@@ -490,7 +685,7 @@ copies its original and `delete-attachment` refuses it.
 
 ## 5. Reactive integration
 
-### The six event functions
+### The seven event functions
 
 Every mutation calls the event function for what changed. Each one is
 private (only session-manager calls it) and its handler returns the event it
@@ -519,11 +714,12 @@ match.
 
 | Function | Called when | Filter on | Event |
 |---|---|---|---|
-| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
-| `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
+| `session::on-created` | create / ensure-created / fork / import | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
+| `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, from?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
-| `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-status-changed` | status (or its reason or failure) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, status_failure?, status_since?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
+| `session::on-settled-changed` | a conversation counts as settled (marked, and nothing in it works), or as open again | `input.session_id`, `input.settled`, `input.session_metadata.<key>` | `{ session_id, settled, by?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):
@@ -576,6 +772,9 @@ Filters (iii's filter language; every clause must hold):
 | `session/too_many_uploads` | 32 uploads open in the session, or 128 in all. |
 | `session/uploads_unavailable` | A bridged instance whose main is older than uploads in parts. |
 | `session/invalid_request` | Shape violations beyond serde (e.g. both/neither of `message`/`custom`; empty `ensure` id; an `upload-start` whose `client_key` is another file's). |
+| `session/conflict` | `groups::save` with a `revision` that is not the group's: it changed meanwhile, read it again. |
+| `session/changed` | The session was written to while `export` read it. Begin again without a cursor. |
+| `session/import_not_started` | A later `import` part, but no such import is under way. Begin again with part 0. |
 | `session/storage` | Backend failure (disk error; bridge main unreachable). Retryable. |
 
 Not errors: `get` / `get_message` return `null` for unknown ids;
@@ -608,7 +807,9 @@ sequenceDiagram
 ```
 
 The consumer renders the growing assistant message from
-`session::on-message-updated` snapshots (highest revision wins) and drives
+`session::on-message-updated` snapshots (highest revision wins), or from the
+new text alone (`session::on-message-streamed`, README § A reply while it
+streams), and drives
 its spinner purely from `session::on-status-changed`.
 
 ### Surviving redelivery (durable writers)
@@ -733,6 +934,7 @@ The integration the spec was designed around:
   with a filter on `input.session_metadata.parent_session_id`.
 - **Status is yours**: only the driver flips it; same-status calls are
   no-ops, so blind `set_status working` at turn start is safe.
-- **Agent exposure**: deny all mutations, `session::store::*`, and the
+- **Agent exposure**: deny all mutations, `session::store::*`,
+  `session::tool-output::*`, and the
   internal `session::on-config-change` hook to in-run agents; reads are
   tenancy-sensitive (see the spec's Agent exposure table).

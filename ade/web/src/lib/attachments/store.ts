@@ -19,6 +19,7 @@
  * as it did before this module existed.
  */
 
+import { askTwice } from '@/lib/engine-return'
 import { putAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
 import { isOffset, type PlacedFileBlock } from './placement'
@@ -76,8 +77,11 @@ export interface UploadedAttachments {
    * chip's place in the words when it has one (see `placement.ts`).
    */
   blocks: PlacedFileBlock[]
-  /** Chip id → server id, so the local message's chips can be patched. */
-  uploaded: Array<{ id: string; attachmentId: string }>
+  /**
+   * Chip id → server id and the name the store keeps the file under, so the
+   * local message's chips can be patched.
+   */
+  uploaded: Array<{ id: string; attachmentId: string; name: string }>
   /** Everything that could not be stored, for the notices above the composer. */
   failures: AttachmentFailure[]
 }
@@ -91,11 +95,12 @@ export const EMPTY_UPLOAD: UploadedAttachments = {
 /**
  * `true` when a send has something for the store: bytes to upload, or a
  * reference to bytes already stored (a draft chip parked before the send, or
- * restored after a refresh). A conversation reloaded from history carries
- * chips with neither, and answers `false`.
+ * restored after a refresh), or a file the session has lost, which has to be
+ * said. A conversation reloaded from history carries chips with none of these,
+ * and answers `false`.
  */
 export function hasStorableAttachments(attachments: Attachment[]): boolean {
-  return attachments.some((a) => a.file || a.attachmentId)
+  return attachments.some((a) => a.file || a.attachmentId || a.notInDraft)
 }
 
 /**
@@ -116,8 +121,8 @@ export function fileBlockFromAttachment(
 }
 
 /**
- * The chips with the ids the store just gave them, for the expansion that
- * follows an upload. `expandAttachments` stamps a picture's inline image
+ * The chips with the ids and names the store just gave them, for the expansion
+ * that follows an upload. `expandAttachments` stamps a picture's inline image
  * block with `attachment.attachmentId`, and a chip fresh from the composer
  * has none until `uploadAttachments` answers — so the two run in that order
  * and this joins them. A chip the store refused keeps no id, and its image
@@ -128,11 +133,11 @@ export function linkStoredAttachments(
   uploaded: UploadedAttachments['uploaded'],
 ): Attachment[] {
   if (uploaded.length === 0) return attachments
-  const byId = new Map(uploaded.map((u) => [u.id, u.attachmentId]))
+  const byId = new Map(uploaded.map((u) => [u.id, u]))
   return attachments.map((a) => {
-    const attachmentId = byId.get(a.id)
-    return attachmentId && a.attachmentId !== attachmentId
-      ? { ...a, attachmentId }
+    const stored = byId.get(a.id)
+    return stored && a.attachmentId !== stored.attachmentId
+      ? { ...a, attachmentId: stored.attachmentId, name: stored.name }
       : a
   })
 }
@@ -144,7 +149,8 @@ export function linkStoredAttachments(
  * original, and a `.heic` no model decodes or a format the console cannot
  * read into a message is exactly the file worth keeping intact. Attachments
  * without their `File` are skipped — a conversation reloaded from history
- * carries chips, not bytes, and those were stored when they were sent.
+ * carries chips, not bytes, and those were stored when they were sent. Only a
+ * file the session has lost is a failure: the message goes without it.
  *
  * A chip that already carries an `attachmentId` was stored while the draft
  * was being composed (or restored from a parked draft): its block is
@@ -169,7 +175,13 @@ export async function uploadAttachments(
   onProgress?: (progress: { done: number; total: number; id?: string }) => void,
 ): Promise<UploadedAttachments> {
   const storable = attachments.filter((a) => a.file || a.attachmentId)
-  if (storable.length === 0) return EMPTY_UPLOAD
+  const failures: AttachmentFailure[] = attachments.flatMap((a) =>
+    a.notInDraft && !a.file && !a.attachmentId
+      ? [{ name: a.name, reason: a.notInDraft }]
+      : [],
+  )
+  if (storable.length === 0)
+    return failures.length > 0 ? { ...EMPTY_UPLOAD, failures } : EMPTY_UPLOAD
   const total = storable.filter((a) => !a.attachmentId).length
   let done = 0
 
@@ -178,8 +190,7 @@ export async function uploadAttachments(
     isOffset(attachment.offset)
       ? { ...block, offset: attachment.offset }
       : block
-  const uploaded: Array<{ id: string; attachmentId: string }> = []
-  const failures: AttachmentFailure[] = []
+  const uploaded: UploadedAttachments['uploaded'] = []
 
   for (const attachment of storable) {
     if (attachment.attachmentId) {
@@ -194,6 +205,7 @@ export async function uploadAttachments(
       uploaded.push({
         id: attachment.id,
         attachmentId: attachment.attachmentId,
+        name: attachment.name,
       })
       continue
     }
@@ -209,12 +221,15 @@ export async function uploadAttachments(
         mime: attachment.type || 'application/octet-stream',
         data,
       }
-      const response = invoke
-        ? ((await invoke(PUT_ATTACHMENT_FUNCTION_ID, request)) as
-            | PutAttachmentResponse
-            | null
-            | undefined)
-        : await putAttachment(request)
+      // Stored twice does less harm than a message without its file.
+      const response = await askTwice(async () =>
+        invoke
+          ? ((await invoke(PUT_ATTACHMENT_FUNCTION_ID, request)) as
+              | PutAttachmentResponse
+              | null
+              | undefined)
+          : await putAttachment(request),
+      )
       if (!response?.block?.attachment_id) {
         throw new Error('the store returned no attachment reference')
       }
@@ -222,6 +237,7 @@ export async function uploadAttachments(
       uploaded.push({
         id: attachment.id,
         attachmentId: response.block.attachment_id,
+        name: response.block.name,
       })
     } catch (err) {
       failures.push({

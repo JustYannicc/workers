@@ -1,7 +1,7 @@
 //! llm-router entry schema composition (spec § router::provider::register).
 use std::collections::BTreeMap;
 
-use crate::settings::MAX_RETRY_MAX;
+use crate::settings::{MAX_RETRY_MAX, MODEL_MANIFEST_URL, MODELS_REFRESH_S};
 use crate::types::errors::{RouterCode, RouterError};
 use serde_json::{Value, json};
 
@@ -12,6 +12,12 @@ pub const API_KEY_DESCRIPTION: &str = "API key or a secret://NAME reference. \
 /// Shown beside the default slice's `max_tokens` field.
 pub const MAX_TOKENS_DESCRIPTION: &str =
     "Output tokens per request. Empty uses the model's maximum.";
+
+/// Shown beside the default slice's `relay_urls` field.
+pub const RELAY_URLS_DESCRIPTION: &str = "Addresses that pass requests on to the vendor \
+     unchanged, each written like the endpoint above. When the endpoint is one of them, it \
+     can be sent what the vendor takes at its own address, such as recordings, and never \
+     counts as local. Empty by default.";
 
 pub fn default_provider_schema(defaults: &Value) -> Value {
     let mut api_url = json!({ "type": "string" });
@@ -35,6 +41,11 @@ pub fn default_provider_schema(defaults: &Value) -> Value {
             },
             "api_url": api_url,
             "max_tokens": max_tokens,
+            "relay_urls": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": RELAY_URLS_DESCRIPTION,
+            },
         }
     })
 }
@@ -58,7 +69,7 @@ pub fn validate_custom_schema(schema: &Value) -> Result<(), RouterError> {
 }
 
 /// Build one provider's config slice schema: its custom `config_schema` or
-/// the default `{api_key, api_url, max_tokens}`.
+/// the default `{api_key, api_url, max_tokens, relay_urls}`.
 pub fn provider_entry_schema(config_schema: Option<&Value>, defaults: &Value) -> Value {
     config_schema
         .cloned()
@@ -97,6 +108,17 @@ pub fn compose_entry_schema(provider_schemas: &BTreeMap<String, Value>) -> Value
                         "type": ["integer", "null"],
                         "minimum": 0,
                         "description": "Caps output tokens for every model. Empty means no cap."
+                    },
+                    "model_manifest_url": {
+                        "type": ["string", "null"],
+                        "default": MODEL_MANIFEST_URL,
+                        "description": "Where the model file is downloaded from every hour. An empty text turns the download off."
+                    },
+                    "models_refresh_s": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": MODELS_REFRESH_S,
+                        "description": "How often each provider is asked for its models again, in seconds. 0 turns it off."
                     }
                 }
             },
@@ -122,6 +144,8 @@ mod tests {
                 .contains("secret://NAME")
         );
         assert_eq!(s["properties"]["api_url"]["default"], "https://x");
+        assert_eq!(s["properties"]["relay_urls"]["type"], "array");
+        assert!(s["properties"]["relay_urls"].get("default").is_none());
     }
 
     /// chat-ux W1.8: a declared `max_tokens` is no schema default; empty

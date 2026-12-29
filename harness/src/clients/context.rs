@@ -54,10 +54,29 @@ pub struct AssembleCompaction {
     /// `budget` (the harness's `compaction_budget`) or `usable` (the model's
     /// own limit).
     pub trigger: String,
-    /// `compacted`, `failed`, `busy` or `skipped`.
+    /// `compacted`, `failed`, `busy`, `skipped` or `deferred`; `refused` when
+    /// a `pre_compact` hook stopped the deferred one (the harness's own).
     pub status: String,
     #[serde(default)]
     pub failure: Option<CompactFailure>,
+    /// The calls to the model it took. None from an older context-manager.
+    #[serde(default)]
+    pub calls: Vec<ModelCall>,
+}
+
+/// One call to a model that a summary took.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ModelCall {
+    #[serde(default)]
+    pub provider: Option<String>,
+    pub model: String,
+    /// Absent when the provider reported none, or nobody waited for it.
+    #[serde(default)]
+    pub usage: Option<crate::types::event::Usage>,
+    /// The harness's own: a hook refused a summary at the budget first, and
+    /// this one had to be made at the model's limit after all.
+    #[serde(skip)]
+    pub after_refusal: bool,
 }
 
 impl AssembleCompaction {
@@ -68,7 +87,12 @@ impl AssembleCompaction {
 
     /// An attempt that should not be repeated in this turn.
     pub fn failed_or_busy(&self) -> bool {
-        matches!(self.status.as_str(), "failed" | "busy")
+        matches!(self.status.as_str(), "failed" | "busy" | "refused") || self.after_refusal
+    }
+
+    /// Context-manager stopped before the summary (`defer_compaction`).
+    pub fn deferred(&self) -> bool {
+        self.status == "deferred"
     }
 }
 
@@ -162,6 +186,7 @@ pub struct Applied {
     pub summarized_head_tokens: Option<u64>,
 }
 
+#[derive(Clone)]
 pub struct AssembleParams {
     pub messages: Vec<Value>,
     pub model_id: String,
@@ -179,6 +204,8 @@ pub struct AssembleParams {
     /// `false` keeps earlier function results as they were sent (no aged
     /// pruning); `None` leaves context-manager's default.
     pub allow_prune: Option<bool>,
+    /// Stop before a summary, so a hook can decide about it first.
+    pub defer_compaction: bool,
     /// Ask for `input_indices` / `summary_origin`: the generation capture
     /// witness only, never a production assembly.
     pub provenance: bool,
@@ -230,6 +257,12 @@ pub struct CompactParams {
     /// A context-manager that doesn't know the option may open the tail at
     /// one, as before.
     pub notice_indices: Vec<usize>,
+    /// The conversation's last request ([`ChatParams::cached_part`]), to ask
+    /// for the summary inside it. A context-manager without the option
+    /// ignores it.
+    ///
+    /// [`ChatParams::cached_part`]: crate::clients::router::ChatParams
+    pub chat_request: Option<Value>,
 }
 
 /// `context::compact`'s response, discriminated on `status`.
@@ -245,6 +278,12 @@ pub enum CompactOutput {
         tokens_before: u64,
         #[serde(default)]
         tokens_after: Option<u64>,
+        /// The calls to the model it took. None from an older context-manager.
+        #[serde(default)]
+        calls: Vec<ModelCall>,
+        /// The summary was written inside `options.chat_request`.
+        #[serde(default)]
+        used_chat_request: bool,
     },
     Busy,
     Empty,
@@ -252,6 +291,8 @@ pub enum CompactOutput {
     Overflow {
         #[serde(default)]
         failure: Option<CompactFailure>,
+        #[serde(default)]
+        calls: Vec<ModelCall>,
     },
 }
 
@@ -312,6 +353,9 @@ impl ContextClient {
         }
         if !params.notice_indices.is_empty() {
             options["notice_indices"] = json!(params.notice_indices);
+        }
+        if let Some(request) = params.chat_request {
+            options["chat_request"] = request;
         }
         let resp = self
             .iii
@@ -391,6 +435,9 @@ fn assemble_payload(params: AssembleParams) -> Value {
     if let Some(allow) = params.allow_prune {
         options["allow_prune"] = json!(allow);
     }
+    if params.defer_compaction {
+        options["defer_compaction"] = json!(true);
+    }
     if params.provenance {
         options["provenance"] = json!(true);
     }
@@ -441,6 +488,7 @@ mod tests {
             tools: vec![],
             request_overhead_tokens: 0,
             allow_prune: None,
+            defer_compaction: false,
             provenance: false,
             compaction_budget: None,
             compaction_instructions: None,
@@ -486,6 +534,7 @@ mod tests {
             tools: vec![],
             request_overhead_tokens: 0,
             allow_prune: None,
+            defer_compaction: false,
             provenance: false,
             compaction_budget: Some(180_000),
             compaction_instructions: Some("Keep the PR numbers.".into()),
@@ -539,13 +588,17 @@ mod tests {
     #[test]
     fn an_overflow_carries_its_failure_when_there_is_one() {
         let old: CompactOutput = serde_json::from_value(json!({ "status": "overflow" })).unwrap();
-        assert!(matches!(old, CompactOutput::Overflow { failure: None }));
+        assert!(matches!(
+            old,
+            CompactOutput::Overflow { failure: None, calls } if calls.is_empty()
+        ));
         let new: CompactOutput = serde_json::from_value(json!({
             "status": "overflow", "failure": { "kind": "input_too_large", "message": "too big" }
         }))
         .unwrap();
         let CompactOutput::Overflow {
             failure: Some(failure),
+            ..
         } = new
         else {
             panic!("a failure")

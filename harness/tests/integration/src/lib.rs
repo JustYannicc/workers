@@ -5,6 +5,7 @@
 //! stack, replaces only the `router::*` boundary with a strict scripted
 //! worker, and verifies structured public evidence.
 
+pub mod acp_agent;
 pub mod canonical;
 pub mod evidence_data;
 pub mod expand;
@@ -24,4 +25,5 @@ pub(crate) mod process;
 pub(crate) mod runtime;
 pub(crate) mod scripted_router;
 pub(crate) mod services;
+pub(crate) mod stand_in_harness;
 pub(crate) mod trace_evidence;

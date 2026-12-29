@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 
 use crate::client::DEFAULT_CALL_TIMEOUT_MS;
 use crate::deadline::Deadline;
+use crate::discovery;
 use crate::probe::latest_terminal_observation;
 use crate::runtime::{RunError, RunPhase};
 use crate::services::RunServices;
+use crate::stack::Stack;
 
 use super::super::runner::ScenarioRunner;
 use super::super::state::ActiveTurn;
@@ -16,6 +18,8 @@ const FINAL_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 impl ScenarioRunner<'_> {
     pub(in crate::scenario) async fn r#await(
         &mut self,
+        // `None` in a playground, whose processes are not the scenario's to kill.
+        mut stack: Option<&mut Stack>,
         services: &RunServices,
         active: &mut ActiveTurn,
     ) -> Result<(), RunError> {
@@ -42,7 +46,7 @@ impl ScenarioRunner<'_> {
         if !self.fixture.probe_actions.is_empty() {
             let mut actions = self.fixture.probe_actions.clone();
             actions.sort_by_key(|a| a.after_turns);
-            for action in actions {
+            for (place, action) in actions.iter().enumerate() {
                 let boundary = match action.after_parked {
                     Some(parked) => {
                         services
@@ -89,7 +93,44 @@ impl ScenarioRunner<'_> {
                         error,
                     ));
                 }
-                self.fire_probe_action(services, &action, deadline).await?;
+                if action.function_id == crate::fixtures::RESTART_HARNESS_ACTION {
+                    let stack = stack.as_deref_mut().ok_or_else(|| {
+                        let error = anyhow::anyhow!("the scenario restarts the harness");
+                        RunError::runner(phase, "a playground keeps its harness", error)
+                    })?;
+                    let down_ms = action.payload["down_ms"].as_u64().unwrap_or_default();
+                    // A turn tells of its end before its step is over: killed in
+                    // between, the step never says in the traces how it ended.
+                    crate::trace_evidence::collect_for_sessions(
+                        services.client(),
+                        services.probe(),
+                        std::slice::from_ref(&self.session_id),
+                        action.after_turns,
+                        action.after_turns,
+                        active.trace_generation,
+                        None,
+                        deadline,
+                    )
+                    .await
+                    .map_err(|error| {
+                        RunError::runner(phase, "wait for the end of the last step", error)
+                    })?;
+                    self.restart_harness(stack, services, active, down_ms)
+                        .await?;
+                    // It registers its functions one by one.
+                    let next: Vec<&str> = actions[place + 1..]
+                        .iter()
+                        .map(|action| action.function_id.as_str())
+                        .filter(|id| id.starts_with("harness::"))
+                        .collect();
+                    discovery::wait_for_functions(services.client(), &next, deadline)
+                        .await
+                        .map_err(|error| {
+                            RunError::runner(phase, "wait for the restarted harness", error)
+                        })?;
+                    continue;
+                }
+                self.fire_probe_action(services, action, deadline).await?;
             }
         }
 
@@ -280,13 +321,34 @@ impl ScenarioRunner<'_> {
         if action.function_id == crate::fixtures::SIDE_CHAT_ACTION {
             return side_chat_probe_action(services, &self.session_id, &payload, deadline).await;
         }
+        if action.function_id == crate::fixtures::ACP_SIDE_CHAT_ACTION {
+            return super::acp_side_chat::run(services, &payload, deadline).await;
+        }
+        if action.function_id == crate::fixtures::FORK_ACTION {
+            return super::fork::run(services, &self.session_id, &payload, deadline).await;
+        }
+        if action.function_id == crate::fixtures::SEND_FILE_ACTION {
+            return send_file_probe_action(services, &self.session_id, &payload, deadline).await;
+        }
+        if action.function_id == crate::fixtures::WAITING_LIST_ACTION {
+            return super::waiting_list::run(services, &self.session_id, deadline).await;
+        }
         if action.function_id == crate::fixtures::GATE_ACTION {
             return gate_probe_action(services, &payload, deadline).await;
         }
         if action.function_id == crate::fixtures::CALL_WHEN_PARKED_ACTION {
             return call_when_parked_probe_action(services, &payload, deadline).await;
         }
-        let output = if action.function_id == crate::fixtures::ANSWER_RACE_ACTION {
+        let output = if action.function_id == crate::fixtures::MERGE_FORK_ACTION {
+            super::merge_fork::fork_and_merge(
+                services.client(),
+                &self.session_id,
+                &payload,
+                deadline,
+            )
+            .await
+            .map_err(|error| RunError::runner(RunPhase::Await, "fork and merge", error))?
+        } else if action.function_id == crate::fixtures::ANSWER_RACE_ACTION {
             let (first, second) = tokio::join!(
                 services.client().call_until_deadline(
                     "harness::ask::answer",
@@ -402,31 +464,90 @@ async fn side_chat_probe_action(
         )
         .await
         .map_err(|error| failed("harness::send in the side chat", error))?;
+    wait_until_terminal(services, &side_chat, deadline)
+        .await
+        .map_err(|error| failed("side chat turn", error))
+        .map(drop)
+}
+
+/// The status of a session the run's observers don't follow, once its turn
+/// has ended.
+pub(super) async fn wait_until_terminal(
+    services: &RunServices,
+    session_id: &str,
+    deadline: Deadline,
+) -> Result<Value, String> {
     loop {
         let status = services
             .client()
             .call_with_deadline(
                 "harness::status",
-                json!({ "session_id": side_chat }),
+                json!({ "session_id": session_id }),
                 deadline,
                 DEFAULT_CALL_TIMEOUT_MS,
             )
             .await
-            .map_err(|error| failed("harness::status of the side chat", error))?;
+            .map_err(|error| format!("harness::status: {error}"))?;
         if matches!(
             status["status"].as_str(),
             Some("completed" | "failed" | "cancelled")
         ) {
-            return Ok(());
+            return Ok(status);
         }
         if deadline.is_expired() {
-            return Err(failed(
-                "side chat turn",
-                format!("not terminal before the deadline: {status}"),
-            ));
+            return Err(format!("not terminal before the deadline: {status}"));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Store the payload's file in `session_id` and send its `text` with the block
+/// that names it ([`crate::fixtures::SEND_FILE_ACTION`]).
+async fn send_file_probe_action(
+    services: &RunServices,
+    session_id: &str,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let failed = |error: String| {
+        RunError::runner(
+            RunPhase::Await,
+            "send-file probe action",
+            anyhow::anyhow!(error),
+        )
+    };
+    let stored = services
+        .client()
+        .call_until_deadline(
+            "session::put-attachment",
+            json!({
+                "session_id": session_id,
+                "name": payload["name"],
+                "mime": payload["mime"],
+                "data": payload["data"],
+            }),
+            deadline,
+        )
+        .await
+        .map_err(failed)?;
+    let message = json!({ "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": payload["text"] },
+        stored["block"],
+    ] });
+    services
+        .client()
+        .call_until_deadline(
+            "harness::send",
+            json!({
+                "session_id": session_id,
+                "message": message,
+                "idempotency_key": payload["idempotency_key"],
+            }),
+            deadline,
+        )
+        .await
+        .map(drop)
+        .map_err(failed)
 }
 
 /// Wait for a generation at the payload's `gate`, make its optional `call`,
@@ -535,7 +656,7 @@ fn answer_race_output(
 /// Create the observer an [`crate::fixtures::OBSERVE_ACTION`] describes and
 /// wait until it is active. The probe keeps no handle: the observer lives
 /// with the probe connection for the rest of the run.
-async fn observe_probe_action(
+pub(super) async fn observe_probe_action(
     services: &RunServices,
     payload: &Value,
     deadline: Deadline,

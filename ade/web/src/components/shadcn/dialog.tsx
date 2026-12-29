@@ -1,18 +1,91 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { XIcon } from '@iii-workers/icons'
-import type * as React from 'react'
+import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { useLayerCloseOnBack } from '@/hooks/use-close-on-back'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import {
+  TypedTextProvider,
+  useTypedText,
+  useTypedTextArea,
+} from '@/lib/typed-text'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+/** The ways to close a dialog that happen by accident. */
+const STRAY_CLOSE: ReadonlySet<string> = new Set([
+  'outside-press',
+  'escape-key',
+  'focus-out',
+])
+
+/**
+ * Once somebody changed a text field in it, a click beside the dialog and
+ * Escape no longer close it: what they typed would be gone. The X, Cancel
+ * and whatever the dialog closes by itself always do. Search fields don't
+ * count (`lib/typed-text.tsx`).
+ *
+ * `closesWithTypedText` is for a dialog that loses nothing by closing (it
+ * keeps the draft, or saves while one types) or that asks by itself.
+ */
+function Dialog({
+  closeOnBack = true,
+  closesWithTypedText = false,
+  onOpenChange,
+  children,
+  ...props
+}: DialogPrimitive.Root.Props & {
+  /** Off for a dialog with a route: Back already steps through its history. */
+  closeOnBack?: boolean
+  closesWithTypedText?: boolean
+}) {
+  const typedText = useTypedText()
+  const { open } = props
+  React.useEffect(() => {
+    if (open === false) typedText.clear()
+  }, [open, typedText])
+  const back = useLayerCloseOnBack(
+    {
+      ...props,
+      onOpenChange: (
+        next: boolean,
+        details: DialogPrimitive.Root.ChangeEventDetails,
+      ) => {
+        if (
+          !next &&
+          !closesWithTypedText &&
+          STRAY_CLOSE.has(details.reason) &&
+          typedText.has()
+        ) {
+          // Spoken for: nothing behind the dialog reacts to this Escape.
+          if (details.reason === 'escape-key') details.event.preventDefault()
+          details.cancel()
+          return
+        }
+        if (next) typedText.clear()
+        onOpenChange?.(next, details)
+      },
+    },
+    closeOnBack,
+  )
+  return (
+    <DialogPrimitive.Root data-slot="dialog" {...props} {...back}>
+      {typeof children === 'function' ? (
+        (payload) => (
+          <TypedTextProvider value={typedText}>
+            {children(payload)}
+          </TypedTextProvider>
+        )
+      ) : (
+        <TypedTextProvider value={typedText}>{children}</TypedTextProvider>
+      )}
+    </DialogPrimitive.Root>
+  )
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
@@ -67,6 +140,12 @@ const DIALOG_VARIANT = {
    *  so a height set for a phone's keyboard keeps it at the top. */
   screen:
     'm-0 flex h-full max-h-none max-w-none min-w-0 flex-col overflow-hidden rounded-none sm:max-w-none',
+  /** `page`: covers the window at once, without the dialog's entrance, for a
+   *  page that is a dialog only to keep what is behind it (Settings). */
+  page: 'fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none',
+  /** `sections`: a head, a body that may scroll and a foot, each from edge to
+   *  edge with a line between them. Head and foot take `section`. */
+  sections: 'flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0',
 } as const
 
 function DialogContent({
@@ -74,11 +153,14 @@ function DialogContent({
   children,
   showCloseButton = true,
   variant = 'default',
+  onFocus,
+  onInput,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
   variant?: keyof typeof DIALOG_VARIANT
 }) {
+  const typedText = useTypedTextArea()
   return (
     <DialogPortal>
       {/* A worker's dialog stays under its `[data-iii-ui]` CSS scope. */}
@@ -92,6 +174,14 @@ function DialogContent({
             DIALOG_VARIANT[variant],
             className,
           )}
+          onFocus={(event) => {
+            typedText.onFocus(event)
+            onFocus?.(event)
+          }}
+          onInput={(event) => {
+            typedText.onInput(event)
+            onInput?.(event)
+          }}
           {...props}
         >
           {children}
@@ -123,11 +213,24 @@ function DialogContent({
   )
 }
 
-function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
+function DialogHeader({
+  className,
+  section = false,
+  ...props
+}: React.ComponentProps<'div'> & {
+  /** The head of a `sections` dialog: an icon beside the words, clear of the X. */
+  section?: boolean
+}) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn('flex flex-col gap-2', className)}
+      className={cn(
+        'flex',
+        section
+          ? 'shrink-0 items-start gap-3 border-b border-border py-4 pr-14 pl-5'
+          : 'flex-col gap-2',
+        className,
+      )}
       {...props}
     />
   )
@@ -136,16 +239,22 @@ function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
 function DialogFooter({
   className,
   showCloseButton = false,
+  section = false,
   children,
   ...props
 }: React.ComponentProps<'div'> & {
   showCloseButton?: boolean
+  /** The foot of a `sections` dialog: a word at the start, the buttons at the end. */
+  section?: boolean
 }) {
   return (
     <div
       data-slot="dialog-footer"
       className={cn(
-        '-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t p-4 sm:flex-row sm:justify-end',
+        'flex border-t',
+        section
+          ? 'shrink-0 flex-wrap items-center justify-between gap-3 border-border px-5 py-3'
+          : '-mx-4 -mb-4 flex-col-reverse gap-2 rounded-b-xl p-4 sm:flex-row sm:justify-end',
         className,
       )}
       {...props}

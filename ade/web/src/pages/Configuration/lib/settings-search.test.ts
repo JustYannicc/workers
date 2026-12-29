@@ -104,8 +104,16 @@ describe('searchSettings', () => {
 
   it('finds General rows by label, synonym and enum value', () => {
     expect(ids_('theme')).toEqual(['general'])
-    expect(fieldLabels('theme', 'general')).toEqual(['Interface theme'])
-    expect(fieldLabels('dark', 'general')).toEqual(['Interface theme'])
+    expect(fieldLabels('theme', 'general')?.sort()).toEqual([
+      'Dark theme',
+      'Interface theme',
+      'Light theme',
+      'Your themes',
+    ])
+    expect(fieldLabels('dark', 'general')?.sort()).toEqual([
+      'Dark theme',
+      'Interface theme',
+    ])
     expect(fieldLabels('bell', 'general')).toContain('Completion bell')
     expect(fieldLabels('dd.mm.yyyy', 'general')).toContain('Date format')
     expect(fieldLabels('24-hour', 'general')).toContain('Time format')
@@ -259,5 +267,55 @@ describe('the Skip permission prompts row', () => {
     expect(labels(false, 'dangerously')).not.toContain(
       'Skip permission prompts',
     )
+  })
+})
+
+// Settings › Chat › Skills and servers is searchable where the row renders (a
+// harness that says it can switch them).
+describe('the Skills and servers row', () => {
+  const labels = (tools: boolean, query: string) =>
+    searchSettings(
+      buildSettingsSearchIndex([
+        {
+          id: 'general',
+          name: 'General',
+          aliases: [],
+          description: 'ADE appearance.',
+          fields: generalSearchFields(true, { tools }),
+        },
+      ]),
+      query,
+    ).flatMap((r) => r.fields.map((hit) => hit.field.label))
+
+  it('is found when it renders, and absent without it', () => {
+    expect(labels(true, 'skills')).toContain('Skills and servers')
+    expect(labels(true, 'mcp')).toContain('Skills and servers')
+    expect(labels(false, 'skills')).not.toContain('Skills and servers')
+  })
+})
+
+describe('the lists of the approval gate', () => {
+  const labels = (approvalGate: boolean, query: string) =>
+    searchSettings(
+      buildSettingsSearchIndex([
+        {
+          id: 'general',
+          name: 'General',
+          aliases: [],
+          description: 'ADE appearance.',
+          fields: generalSearchFields(approvalGate),
+        },
+      ]),
+      query,
+    ).flatMap((r) => r.fields.map((hit) => hit.field.label))
+
+  it('are found by their names and by the names of their fields', () => {
+    expect(labels(true, 'always ask')).toContain('Always ask me')
+    expect(labels(true, 'always_ask')).toContain('Always ask me')
+    expect(labels(true, 'needs_no_human')).toContain("Ignore a worker's mark")
+  })
+
+  it('are absent without the approval gate', () => {
+    expect(labels(false, 'always ask')).not.toContain('Always ask me')
   })
 })

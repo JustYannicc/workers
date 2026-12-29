@@ -1,7 +1,7 @@
 //! The agents the worker runs: the configuration as loaded, each agent's
 //! cached probe, the probes themselves, and the per-agent functions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -15,16 +15,22 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
+use crate::before::Before;
+use crate::builtin::{
+    Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter, shares_name,
+};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
-use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
+use crate::config::{AgentEntry, AutoAllow, Issue, Origin, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
-use crate::options::Records;
+use crate::options::{Records, follows_new_chats};
 use crate::probe::{ProbeTimings, probe};
 use crate::process::find_on_agent_path;
 use crate::reconcile::Registry;
+use crate::registry::install::Installs;
+use crate::registry::record::Record;
+use crate::registry::shelf::{Place, Shelf};
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
 
@@ -34,6 +40,22 @@ const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often the recheck runs, unless `ManagerOptions.recheck_every` says otherwise.
 pub const RECHECK_EVERY: Duration = Duration::from_secs(300);
+/// How old a ready agent's lists may be before someone who reads them has the
+/// agent asked again, unless `ManagerOptions.lists_fresh` says otherwise.
+pub const LISTS_FRESH: Duration = Duration::from_secs(600);
+
+/// Why an agent is probed.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// A person asked for it: its result is stored even when a turn stored a
+    /// newer one.
+    Asked,
+    /// The worker needs to know what state the agent is in.
+    State,
+    /// Its lists may have changed. It worked, so a failure is not stored: that
+    /// would take a working agent out of the picker.
+    Lists,
+}
 
 pub(crate) const STOPPING: &str = "acp-client is stopping.";
 
@@ -57,8 +79,17 @@ pub struct AgentRow {
     pub builtin: bool,
     /// Signed out, and its last `initialize` listed a method the app can run.
     pub can_sign_in: bool,
-    /// Ready, and the agent can sign out over ACP.
+    /// Ready, and iii can sign the agent out.
     pub can_sign_out: bool,
+    /// Its sign-in is a key that iii keeps for it, and nothing outside iii has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept_key: bool,
+    /// Why such an agent needs a sign-in, without how to do it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Only in the answer to a sign-out: what the person should know after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -84,12 +115,16 @@ pub struct ManagerOptions {
     /// How often the timer of `start_rechecks` runs a recheck; `None` is
     /// [`RECHECK_EVERY`].
     pub recheck_every: Option<Duration>,
+    /// How old a ready agent's lists may be; `None` is [`LISTS_FRESH`].
+    pub lists_fresh: Option<Duration>,
     /// How long an apply waits for the built-ins' detection; `None` is 5 s.
     pub detect_timeout: Option<Duration>,
     /// The cache folder the files of a person's message are written under
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
     pub sign_in: SignInTimings,
+    /// Where agents a person installs come from and go to.
+    pub registry: Place,
     /// Where Codex keeps the person's own command rules (`rules.rs`). The
     /// default names no folder, so a test never reads the person's.
     pub codex: crate::rules::Folders,
@@ -119,6 +154,9 @@ struct Inner {
     /// turn's `initialize` and `session/new` found. A probe started before
     /// the latest one is older than it.
     outcomes: HashMap<String, u64>,
+    /// The agents whose app server could not run their last start, so their
+    /// command did.
+    no_app_server: HashSet<String>,
 }
 
 /// The login shell's PATH and its one read at a time.
@@ -171,6 +209,11 @@ pub struct Manager {
     /// Set first by `shutdown`: no apply, probe or timer runs after it.
     closing: AtomicBool,
     pub(crate) sign_ins: SignIns,
+    /// The public list of ACP agents.
+    pub(crate) shelf: Shelf,
+    /// The agents of it a person installed.
+    pub(crate) installed: Record,
+    pub(crate) installs: Installs,
     /// The options each chat picked.
     pub(crate) records: Records,
     /// The order of each conversation's `account_in_use` writes.
@@ -192,6 +235,7 @@ impl Manager {
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
                 outcomes: HashMap::new(),
+                no_app_server: HashSet::new(),
             }),
             applying: tokio::sync::Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
@@ -201,6 +245,9 @@ impl Manager {
             rechecks: Mutex::new(None),
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
+            shelf: Shelf::default(),
+            installed: Record::default(),
+            installs: Installs::default(),
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
             names: crate::names::Names::default(),
@@ -278,6 +325,10 @@ impl Manager {
             &old,
             &keep,
         );
+        self.clone().add_installed(&mut new, &raw).await;
+        if self.is_closing() {
+            return vec![];
+        }
         if !new.protocol_v2 {
             new.agents.values_mut().for_each(|e| e.protocol = 1);
         }
@@ -293,7 +344,7 @@ impl Manager {
             }
         }
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
-        let (fresh, gone, shell) = {
+        let (fresh, gone, shell, level_changed) = {
             let mut inner = self.lock();
             let old = &inner.settings;
             // Removed, disabled or now invalid, with the text its running
@@ -308,13 +359,7 @@ impl Manager {
                 .agents
                 .values()
                 .filter(|e| !e.disabled)
-                // A built-in and an entry of the person's can run the same
-                // launch (the bare `codex-acp`): neither keeps the other's state.
-                .filter(|e| {
-                    enabled(old, &e.key).is_none_or(|o| {
-                        o.fingerprint() != e.fingerprint() || o.builtin != e.builtin
-                    })
-                })
+                .filter(|e| enabled(old, &e.key).is_none_or(|o| !o.runs_the_same(e)))
                 .cloned()
                 .collect();
             for key in gone
@@ -324,6 +369,7 @@ impl Manager {
             {
                 inner.caches.remove(key);
             }
+            let level_changed = inner.settings.auto_allow != new.auto_allow;
             inner.settings = new;
             let Inner {
                 settings,
@@ -332,8 +378,11 @@ impl Manager {
             } = &mut *inner;
             failed_files.retain(|key, _| enabled(settings, key).is_some_and(|e| e.builtin));
             let shell = self.claim_shell_read(&mut inner);
-            (fresh, gone, shell)
+            (fresh, gone, shell, level_changed)
         };
+        if level_changed {
+            self.tell_level();
+        }
         for (key, _) in &gone {
             self.end_sign_ins(key, None);
         }
@@ -349,15 +398,17 @@ impl Manager {
         for entry in fresh {
             self.load_cache(&entry).await;
             let manager = self.clone();
-            tokio::spawn(async move { manager.run_probe(&entry.key, false).await });
+            tokio::spawn(async move {
+                let hidden = manager.is_hidden(&entry);
+                manager.run_probe(&entry.key, false).await;
+                manager.show_answered(&entry, hidden).await;
+            });
         }
         let wanted = {
             let inner = self.lock();
-            inner
-                .settings
-                .agents
-                .values()
-                .filter(|e| !e.disabled)
+            let agents = inner.settings.agents.values();
+            agents
+                .filter(|e| !e.disabled && !self.hides(&inner, e))
                 .flat_map(|e| agent_functions(self, e))
                 .collect()
         };
@@ -512,6 +563,26 @@ impl Manager {
         }
     }
 
+    /// Whether `entry` is a built-in that may be another program under its
+    /// command's name, as it has not answered as an agent yet: it is not
+    /// listed and is no harness.
+    fn hides(&self, inner: &Inner, entry: &AgentEntry) -> bool {
+        let answered = inner.caches.get(&entry.key).is_some_and(|c| c.answered);
+        shares_name(self.options.builtins, entry) && !answered
+    }
+
+    fn is_hidden(&self, entry: &AgentEntry) -> bool {
+        self.hides(&self.lock(), entry)
+    }
+
+    /// Registers the functions of `entry`, `hidden` before its probe, once
+    /// that found an agent.
+    async fn show_answered(self: &Arc<Self>, entry: &AgentEntry, hidden: bool) {
+        if hidden && !self.is_hidden(entry) {
+            self.reapply().await;
+        }
+    }
+
     /// The lock that keeps the probes of `key` one at a time.
     pub(crate) fn probe_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
@@ -527,13 +598,13 @@ impl Manager {
     async fn run_probe(&self, key: &str, asked: bool) -> bool {
         let one = self.probe_lock(key);
         let _one = one.lock().await;
-        self.probe_held(key, asked).await
+        let why = if asked { Why::Asked } else { Why::State };
+        self.probe_held(key, why).await
     }
 
-    /// The probe of `key`; the caller holds its probe lock. `asked`: a person
-    /// asked for it, so its result is stored even when a turn stored a newer
-    /// one. True when it found the agent ready, stored or not.
-    async fn probe_held(&self, key: &str, asked: bool) -> bool {
+    /// The probe of `key`; the caller holds its probe lock. True when it found
+    /// the agent ready, stored or not.
+    async fn probe_held(&self, key: &str, why: Why) -> bool {
         if self.is_closing() {
             return false;
         }
@@ -555,6 +626,7 @@ impl Manager {
             },
             None => {
                 probe(
+                    self.host().as_ref(),
                     &entry,
                     engine_url.as_deref(),
                     iii_cli_env(self.options.builtins, &entry),
@@ -570,14 +642,21 @@ impl Manager {
             let mut inner = self.lock();
             // The entry changed while it ran: its own probe follows this one.
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
-            if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
+            if current.is_none_or(|e| !e.runs_the_same(&entry)) {
                 return false;
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
             // turn takes no probe lock): what that turn found is newer than
             // this probe's start. A live session's option or mode update is not.
-            if !asked && inner.outcomes.get(key).copied() != before {
+            if why != Why::Asked && inner.outcomes.get(key).copied() != before {
                 return ready;
+            }
+            if why == Why::Lists && !ready {
+                if let Some(old) = inner.caches.get_mut(key) {
+                    // Asked again when these are as old once more.
+                    old.probed_at_ms = cache.probed_at_ms;
+                }
+                return false;
             }
             *inner.outcomes.entry(key.to_string()).or_default() += 1;
             // Only an answer to the probe's offer of 2 tells about v2: a probe
@@ -600,6 +679,26 @@ impl Manager {
                     .filter(|old| old.fingerprint == cache.fingerprint)
                     .and_then(|old| old.available_commands.clone());
             }
+            // Not `Install`: a script whose interpreter is gone is that too.
+            cache.answered = matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
+                || (inner.caches.get(key))
+                    .is_some_and(|old| old.answered && old.fingerprint == cache.fingerprint);
+            // The probe opened one model: what turns learned of the others stands.
+            if let Some(old) = inner.caches.get(key)
+                && old.fingerprint == cache.fingerprint
+            {
+                cache.keep_model_lists(old);
+            }
+            // So may its window, which is that of its current model.
+            if cache.context_size.is_none() {
+                let current = |cache: &AgentCache| cache.model().and_then(|model| model.current);
+                cache.context_size = inner
+                    .caches
+                    .get(key)
+                    .filter(|old| old.fingerprint == cache.fingerprint)
+                    .filter(|old| current(old) == current(&cache))
+                    .and_then(|old| old.context_size);
+            }
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
                 Some(file) => inner.failed_files.insert(key.to_string(), file),
@@ -608,6 +707,46 @@ impl Manager {
         }
         self.persist(key, &cache).await;
         ready
+    }
+
+    /// Adds the agents the person installed from the public list. An entry of
+    /// their own under the same key wins, also one that fails a check. Until
+    /// the record was read once, each apply waits up to 5 s for it, and the
+    /// person's own agents with it.
+    async fn add_installed(self: Arc<Self>, settings: &mut Settings, raw: &RawConfig) {
+        let Some(agents) = &self.options.registry.folder else {
+            return;
+        };
+        let read = self
+            .installed
+            .entries(self.host.as_ref(), agents, self.options.registry.own);
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let entries = match read.unwrap_or_else(|_| Err("no answer in time".into())) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "could not read which agents are installed; trying again");
+                let first = self.options.registry.retry;
+                let first = first.unwrap_or(Duration::from_secs(5));
+                let Some(wait) = self.installed.try_again(first) else {
+                    return;
+                };
+                let manager = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    manager.installed.tries_now();
+                    if !manager.installed.is_read() && !manager.is_closing() {
+                        manager.reapply().await;
+                    }
+                });
+                return;
+            }
+        };
+        let own = raw.0.get("agents").and_then(Value::as_object);
+        for entry in entries {
+            if !own.is_some_and(|own| own.contains_key(&entry.key)) {
+                settings.agents.insert(entry.key.clone(), entry);
+            }
+        }
     }
 
     /// The timed pass: the built-ins follow the agent PATH (the stored entry
@@ -631,7 +770,12 @@ impl Manager {
                 continue;
             }
             tracing::debug!(agent = %key, "the recheck probes the agent again");
-            self.probe_held(&key, false).await;
+            let entry = self.entry(&key).await;
+            let hidden = entry.as_ref().is_some_and(|e| self.is_hidden(e));
+            self.probe_held(&key, Why::State).await;
+            if let Some(entry) = entry {
+                self.show_answered(&entry, hidden).await;
+            }
         }
         true
     }
@@ -700,11 +844,19 @@ impl Manager {
         Ok((entry, inner.caches.get(key).cloned()))
     }
 
+    /// The version the agent gave when it last ran.
+    pub(crate) fn agent_version(&self, key: &str) -> Option<String> {
+        let inner = self.lock();
+        inner.caches.get(key)?.agent_info.as_ref()?.version.clone()
+    }
+
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         let mut said = describe::describe(&entry, cache.as_ref());
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
+        // Here, as it hangs on the settings and the last start too.
+        said["capabilities"]["tools_off"] = json!(self.leaves_out(&entry));
         // A command of its that calls iii is asked about (`limits.rs`), unless
         // a rule of the person's lets it past. Read in Codex's own folder: an
         // added account has a link to it, and one with other rules, or a
@@ -716,6 +868,16 @@ impl Manager {
                 said["limits_detail"] = json!(why);
             }
         }
+        // Left out where it isn't so: a harness that doesn't know the field
+        // ignores it, and one that does takes no answer for a no.
+        if follows_new_chats(&entry, cache.as_ref(), self.auto_allow()) {
+            said["capabilities"]["mode_follows"] = Value::Bool(true);
+        }
+        let mut before = Before::of(self.options.builtins, &entry);
+        // With every request allowed it runs in any chat, and where they are
+        // asked for whatever the chat says, Full doesn't help.
+        before.full_only &= self.auto_allow() == AutoAllow::Chat;
+        before.tell(&mut said);
         Ok(said)
     }
 
@@ -728,9 +890,35 @@ impl Manager {
             && find_on_agent_path("iii", &entry.env, path.as_deref(), Path::new("/")).is_ok()
     }
 
-    pub async fn models(&self, key: &str) -> Result<Value, String> {
+    /// What is known, at once. Lists that are old are asked for behind it, so
+    /// that a model or an effort the agent got meanwhile shows the next time.
+    pub async fn models(self: &Arc<Self>, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
+        if cache
+            .as_ref()
+            .is_some_and(|cache| self.lists_are_old(cache))
+        {
+            let (manager, key) = (self.clone(), key.to_string());
+            tokio::spawn(async move {
+                let lock = manager.probe_lock(&key);
+                // One already running tells what this one would.
+                if let Ok(_probing) = lock.try_lock() {
+                    manager.probe_held(&key, Why::Lists).await;
+                }
+            });
+        }
         Ok(describe::models(&entry, cache.as_ref()))
+    }
+
+    /// Only for an agent that deletes the session a probe opens: in the history
+    /// of any other each look would leave an empty one. Those tell their lists
+    /// with the next chat.
+    fn lists_are_old(&self, cache: &AgentCache) -> bool {
+        let fresh = self.options.lists_fresh.unwrap_or(LISTS_FRESH);
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_millis() as u64);
+        let age = Duration::from_millis(now.saturating_sub(cache.probed_at_ms));
+        cache.status == ProbeStatus::Ready && cache.caps.delete && age >= fresh
     }
 
     pub async fn commands(&self, key: &str) -> Result<Value, String> {
@@ -744,6 +932,7 @@ impl Manager {
             .settings
             .agents
             .values()
+            .filter(|e| !self.hides(&inner, e))
             .map(|e| row(e, inner.caches.get(&e.key), self.runs.live_sessions(&e.key)))
             .collect();
         AgentsList {
@@ -754,10 +943,15 @@ impl Manager {
 
     /// Probes the agent now, after any probe already running for it.
     pub async fn probe(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
-        self.snapshot(key)?;
+        let (entry, _) = self.snapshot(key)?;
+        let hidden = self.is_hidden(&entry);
         let one = self.probe_lock(key);
-        let _one = one.lock().await;
-        self.probe_row(key).await
+        let row = {
+            let _one = one.lock().await;
+            self.probe_row(key).await
+        };
+        self.show_answered(&entry, hidden).await;
+        row
     }
 
     /// A probe no person asked for, after any already running for the agent:
@@ -769,13 +963,20 @@ impl Manager {
 
     /// The probe of `key` and its row after it; the caller holds its probe lock.
     pub(crate) async fn probe_row(&self, key: &str) -> Result<AgentRow, String> {
-        self.probe_held(key, true).await;
+        self.probe_held(key, Why::Asked).await;
         // The probe did not run: the row would be from before.
         if self.is_closing() {
             return Err(STOPPING.into());
         }
         let (entry, cache) = self.snapshot(key)?;
         Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
+    }
+
+    /// The keys of all enabled entries: the agents that are here.
+    pub(crate) fn entry_keys(&self) -> Vec<String> {
+        let inner = self.lock();
+        let enabled = inner.settings.agents.values().filter(|e| !e.disabled);
+        enabled.map(|e| e.key.clone()).collect()
     }
 
     /// The enabled entry of `key`.
@@ -788,28 +989,23 @@ impl Manager {
     }
 
     /// Applies `f` to the agent's cache, a new one when none is cached, and
-    /// stores it. Does nothing for a key with no enabled entry. `since`: the
-    /// sign-in count the sending process started under; a process from before
-    /// a sign-in or sign-out writes nothing. For a live session's partial
-    /// update: a probe running meanwhile still stores its result.
-    pub async fn update_cache(
-        &self,
-        key: &str,
-        since: u64,
-        f: impl FnOnce(&mut AgentCache) + Send,
-    ) {
-        self.write_cache(key, since, false, f).await;
+    /// stores it. Does nothing for a key with no enabled entry. `from`: the
+    /// process that says it; one from before a sign-in or sign-out, or of
+    /// what the entry was before a change or an update, writes nothing. For a
+    /// live session's partial update: a probe running meanwhile still stores
+    /// its result.
+    pub async fn update_cache(&self, from: &Origin, f: impl FnOnce(&mut AgentCache) + Send) {
+        self.write_cache(from, false, f).await;
     }
 
     /// `update_cache` with what a turn's `initialize` or `session/new` found:
     /// newer than any probe already running, which then stores nothing.
     pub(crate) async fn record_outcome(
         &self,
-        key: &str,
-        since: u64,
+        from: &Origin,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
-        self.write_cache(key, since, true, f).await;
+        self.write_cache(from, true, f).await;
     }
 
     /// Whether the agent's turns, lists and history loads offer ACP v1.
@@ -845,30 +1041,23 @@ impl Manager {
     /// `outcome`: a turn's outcome, which a probe running meanwhile then does not overwrite.
     async fn write_cache(
         &self,
-        key: &str,
-        since: u64,
+        from: &Origin,
         outcome: bool,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
+        let key = from.key.as_str();
         let _write = self.writes.lock().await;
         let cache = {
             let mut inner = self.lock();
-            if since != self.sign_in_count(key) {
+            let now = inner.settings.agents.get(key).filter(|e| !e.disabled);
+            let now = now.map(|e| Origin::of(e, self.sign_in_count(key)));
+            if now.as_ref() != Some(from) {
                 return;
             }
-            let Some(fingerprint) = inner
-                .settings
-                .agents
-                .get(key)
-                .filter(|e| !e.disabled)
-                .map(AgentEntry::fingerprint)
-            else {
-                return;
-            };
             let cache = inner
                 .caches
                 .entry(key.to_string())
-                .or_insert_with(|| AgentCache::new(&fingerprint));
+                .or_insert_with(|| AgentCache::new(&from.fingerprint));
             f(cache);
             let cache = cache.clone();
             if outcome {
@@ -890,6 +1079,28 @@ impl Manager {
             inner.settings.idle_timeout,
             inner.settings.turn_idle_timeout,
         )
+    }
+
+    /// The program that runs `entry`'s turns in place of its command: Codex's
+    /// own app server, while the setting is on.
+    pub(crate) fn app_server_of(&self, entry: &AgentEntry) -> Option<&'static str> {
+        let on = self.lock().settings.codex_app_server;
+        crate::builtin::app_server(self.options.builtins, entry).filter(|_| on)
+    }
+
+    /// Whether the app server of `key` ran its last start.
+    pub(crate) fn app_server_ran(&self, key: &str, ran: bool) {
+        let mut inner = self.lock();
+        match ran {
+            true => inner.no_app_server.remove(key),
+            false => inner.no_app_server.insert(key.to_string()),
+        };
+    }
+
+    /// Whether `entry`'s turns leave out the skills and servers a person
+    /// switched off: ACP has no way to say so, only Codex's app server has.
+    pub(crate) fn leaves_out(&self, entry: &AgentEntry) -> bool {
+        self.app_server_of(entry).is_some() && !self.lock().no_app_server.contains(&entry.key)
     }
 
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
@@ -942,9 +1153,10 @@ impl Manager {
 
     /// Fails closed when the entry could not be re-read. Waits for an apply
     /// in flight, so an older read cannot turn the switch back on after it.
-    pub(crate) async fn turn_auto_allow_off(&self) {
+    pub(crate) async fn turn_auto_allow_off(self: &Arc<Self>) {
         let _applying = self.applying.lock().await;
-        self.lock().settings.auto_allow = AutoAllow::Off;
+        self.lock().settings.auto_allow = AutoAllow::Unread;
+        self.tell_level();
     }
 
     /// True while `key` has an enabled entry.
@@ -985,14 +1197,24 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
     };
     let info = cache.and_then(|c| c.agent_info.as_ref());
     // Only a terminal method is checked as the sign-in would: the stored methods come from a process not told that links can be shown, so the sign-in may offer more.
+    // One whose key iii keeps always can: it may not have started once.
+    let kept_key = entry.kept_key().is_some();
     let can_sign_in = state == "sign_in"
-        && cache.is_some_and(|c| {
-            c.auth_methods.iter().any(|m| {
-                m["type"] != "terminal"
-                    || !crate::sign_in::usable(std::slice::from_ref(m), &[]).is_empty()
-            })
-        });
-    let can_sign_out = state == "ready" && cache.is_some_and(crate::sign_in::signs_out);
+        && (kept_key
+            || cache.is_some_and(|c| {
+                c.auth_methods.iter().any(|m| {
+                    m["type"] != "terminal"
+                        || !crate::sign_in::usable(std::slice::from_ref(m), &[]).is_empty()
+                })
+            }));
+    let why = detail.as_deref().filter(|_| kept_key && state == "sign_in");
+    let why = why.map(|detail| {
+        let how = cache.map(|c| c.sign_in_detail(&entry.command, &entry.args));
+        let said = how.and_then(|how| detail.strip_suffix(&how));
+        said.unwrap_or(detail).trim().to_string()
+    });
+    let signs_out = kept_key || cache.is_some_and(crate::sign_in::signs_out);
+    let can_sign_out = state == "ready" && signs_out;
     AgentRow {
         agent: entry.key.clone(),
         harness: entry.harness_id(),
@@ -1006,6 +1228,9 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         builtin: entry.builtin,
         can_sign_in,
         can_sign_out,
+        kept_key,
+        why: why.filter(|why| !why.is_empty()),
+        note: None,
     }
 }
 
@@ -1027,7 +1252,10 @@ fn gone_reason(gone: &AgentEntry, new: &Settings) -> String {
             "{name} was removed: the acp-client settings run its command under another agent id, or it is no longer installed."
         )
     } else {
-        format!("{name} was removed from the acp-client settings.")
+        match gone.installed {
+            Some(_) => format!("{name} was removed."),
+            None => format!("{name} was removed from the acp-client settings."),
+        }
     }
 }
 

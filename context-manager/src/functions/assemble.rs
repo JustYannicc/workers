@@ -32,14 +32,14 @@ use crate::core::lease;
 use crate::core::prune::{
     PruneParams, cap_results_with_sizes, emergency_reduce_with_sizes, prune_with_sizes,
 };
-use crate::core::selection::select;
+use crate::core::selection::{Selection, select};
 use crate::core::summary::{RenderedSummary, render_system_prompt, render_system_prompt_with_span};
 use crate::error::ContextError;
 use crate::functions::resolve_model;
 use crate::ports::{Deps, TurnKnobs};
 use crate::types::{
-    AgentFunction, AgentMessage, ByRoleTokens, ContentBlock, EstimatorName, Failure, ModelInput,
-    ProviderOptions, Role, ThinkingLevel,
+    AgentFunction, AgentMessage, ByRoleTokens, ContentBlock, EstimatorName, Failure, ModelCall,
+    ModelInput, ProviderOptions, Role, ThinkingLevel,
 };
 
 const TEXT_ONLY_IMAGE_OMITTED: &str = "[image omitted: model does not support vision]";
@@ -165,6 +165,14 @@ pub struct AssembleOptions {
     /// Default true.
     #[serde(default)]
     pub allow_compaction: Option<bool>,
+    /// Stop where the call would summarise the head, so the caller can decide
+    /// about it first: `compaction.status` is `deferred`, nothing is
+    /// summarised or reduced, and `token_count` may be over `usable`. The
+    /// caller then calls again without this option, with
+    /// `allow_compaction: false` or with other `compaction_instructions`.
+    /// A call that would not summarise is answered as without the option.
+    #[serde(default)]
+    pub defer_compaction: bool,
     /// Default true.
     #[serde(default)]
     pub allow_prune: Option<bool>,
@@ -252,7 +260,6 @@ pub struct AssembleRequest {
 pub enum ModelResolvedWire {
     Inline,
     Router,
-    Remembered,
     Fallback,
 }
 
@@ -344,6 +351,8 @@ pub enum CompactionStatus {
     Busy,
     /// Nothing could be summarised without taking the whole request.
     Skipped,
+    /// `options.defer_compaction` stopped the call before the summary.
+    Deferred,
 }
 
 /// The inline compaction this call tried.
@@ -354,6 +363,9 @@ pub struct CompactionReport {
     /// Present when `status` is `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// The calls to the model it took, as `context::compact`'s `calls`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<ModelCall>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -370,7 +382,8 @@ pub struct AssembleResponse {
     /// Budgeted, ready to send to llm-router.
     pub messages: Vec<AgentMessage>,
     /// Estimated tokens of the returned context, including the system
-    /// prompt, tools, and request overhead. Always at most `usable`.
+    /// prompt, tools, and request overhead. Always at most `usable`, except
+    /// when `compaction.status` is `deferred`.
     pub token_count: u64,
     /// The budget the context was fit into.
     pub usable: u64,
@@ -386,6 +399,11 @@ pub struct AssembleResponse {
     /// router-resolved request limit, not the model catalog ceiling.
     pub effective_max_output_tokens: u64,
     pub model_resolved: ModelResolvedWire,
+    /// Present and `true` when the router has no limits for the model now and
+    /// the ones it gave before stand in; `model_resolved` is `"fallback"` then,
+    /// since the model may also be gone from the catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limits_remembered: bool,
     pub applied: Applied,
     pub breakdown: AssembleBreakdown,
 }
@@ -587,6 +605,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
     // Step 2: compact the head, past the soft threshold.
     let mut compaction = None;
     let mut compaction_failure = None;
+    let mut deferred = false;
     if !options.preview_only
         && token_count > soft_budget
         && options.allow_compaction.unwrap_or(true)
@@ -610,27 +629,27 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             .collect();
         // What the prompt, the tools and the overhead leave of the budget.
         let room = soft_budget.saturating_sub(token_count.saturating_sub(sizes.iter().sum()));
-        let attempt = try_compact(
-            deps,
-            &req.model,
-            &working,
-            &sizes,
-            InlineCompaction {
-                lease_key: &lease_key,
-                tail_turns: options.tail_turns.unwrap_or(config.tail_turns),
-                tail_budget: soft_budget,
-                tail_ceiling: room / 2,
-                notices: &notices,
-                input_budget: gate_budget,
-                max_result_tokens,
-                steering: PromptSteering {
-                    previous_summary: options.previous_summary.as_deref(),
-                    instructions: options.compaction_instructions.as_deref(),
-                },
-                provider_options: options.provider_options.as_ref(),
+        let plan = InlineCompaction {
+            lease_key: &lease_key,
+            tail_turns: options.tail_turns.unwrap_or(config.tail_turns),
+            tail_budget: soft_budget,
+            tail_ceiling: room / 2,
+            notices: &notices,
+            input_budget: gate_budget,
+            max_result_tokens,
+            steering: PromptSteering {
+                previous_summary: options.previous_summary.as_deref(),
+                instructions: options.compaction_instructions.as_deref(),
+                chat_request: None,
             },
-        )
-        .await;
+            provider_options: options.provider_options.as_ref(),
+        };
+        deferred = options.defer_compaction && inline_head(&working, &sizes, &plan).is_some();
+        let (attempt, calls) = if deferred {
+            (CompactAttempt::Deferred, Vec::new())
+        } else {
+            try_compact(deps, &req.model, &working, &sizes, plan).await
+        };
         let (status, failure) = match attempt {
             CompactAttempt::Compacted(compaction) => {
                 (system_prompt, summary_span) = render(Some(&compaction.summary));
@@ -652,6 +671,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             }
             CompactAttempt::Busy => (CompactionStatus::Busy, None),
             CompactAttempt::Skipped => (CompactionStatus::Skipped, None),
+            CompactAttempt::Deferred => (CompactionStatus::Deferred, None),
             CompactAttempt::Failed(failure) => {
                 compaction_failure = Some(failure.clone());
                 (CompactionStatus::Failed, Some(failure))
@@ -661,13 +681,18 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             trigger,
             status,
             failure,
+            calls,
         });
     }
+
+    // The caller has not decided yet, so nothing is reduced to fit and the
+    // request may be over budget.
+    let fit = !options.preview_only && !deferred;
 
     // Step 3: enforce the budget by reducing complete function-result
     // messages, including latest/protected results and their details.
     // This pass is intentionally independent of all normal-prune knobs.
-    if !options.preview_only && token_count > gate_budget {
+    if fit && token_count > gate_budget {
         let excess = token_count.saturating_sub(gate_budget);
         reduce_results(&mut working, &mut sizes, excess, estimator, &mut applied);
         token_count = total(&sizes, prompt_tokens);
@@ -680,7 +705,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
     // window, take the excess off in estimate units. Once it fits, the
     // estimate decides against `usable` again: content the emergency pass
     // cannot reduce (long prose prompts) may never reach the tight budget.
-    if !options.preview_only && gate_budget < usable_budget && token_count < gated_estimate {
+    if fit && gate_budget < usable_budget && token_count < gated_estimate {
         for round in 0..=MAX_RECOUNTS {
             let Ok(counted) = deps
                 .resolver
@@ -735,7 +760,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         "size memo drifted from a from-scratch recount"
     );
 
-    if !options.preview_only && token_count > gate_budget {
+    if fit && token_count > gate_budget {
         return Err(ContextError::Overflow {
             token_count,
             usable: gate_budget,
@@ -770,9 +795,10 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         model_resolved: match resolved.resolved {
             crate::core::budget::ModelResolved::Inline => ModelResolvedWire::Inline,
             crate::core::budget::ModelResolved::Router => ModelResolvedWire::Router,
-            crate::core::budget::ModelResolved::Remembered => ModelResolvedWire::Remembered,
-            crate::core::budget::ModelResolved::Fallback => ModelResolvedWire::Fallback,
+            crate::core::budget::ModelResolved::Remembered
+            | crate::core::budget::ModelResolved::Fallback => ModelResolvedWire::Fallback,
         },
+        limits_remembered: resolved.resolved == crate::core::budget::ModelResolved::Remembered,
         applied,
         breakdown: AssembleBreakdown {
             system_prompt_tokens: prompt_tokens,
@@ -912,6 +938,7 @@ enum CompactAttempt {
     Compacted(CompactionOutcome),
     Busy,
     Skipped,
+    Deferred,
     Failed(Failure),
 }
 
@@ -933,6 +960,35 @@ struct InlineCompaction<'a> {
     provider_options: Option<&'a ProviderOptions>,
 }
 
+/// What an assembly would summarise; `None` when that is nothing, or
+/// everything.
+///
+/// Never compact the ENTIRE working set during assembly: an empty verbatim
+/// tail assembles into an empty messages array, which providers hard-reject
+/// ("messages: at least one message is required") and the harness turns into
+/// a terminal context_overflow. select() legally returns a whole-head
+/// selection for tail_turns == 0 or a view with no user turn (e.g. a harness
+/// candidate window opened at a prior compaction's assistant-boundary
+/// tail_start); skip compaction and let emergency reduction do the shrinking.
+fn inline_head(
+    working: &[AgentMessage],
+    sizes: &[u64],
+    plan: &InlineCompaction<'_>,
+) -> Option<Selection> {
+    let budget = preserve_recent_budget(plan.tail_budget, None);
+    let selection = select(
+        working,
+        sizes,
+        budget,
+        plan.tail_turns,
+        plan.notices,
+        plan.tail_ceiling,
+    );
+    (1..working.len())
+        .contains(&selection.head_len)
+        .then_some(selection)
+}
+
 /// Inline compaction under the lease. Anything short of `Compacted` —
 /// lease busy, nothing to summarise, or summariser failure — leaves the
 /// request as it was, and assemble continues to emergency reduction and
@@ -943,44 +999,24 @@ async fn try_compact(
     working: &[AgentMessage],
     sizes: &[u64],
     plan: InlineCompaction<'_>,
-) -> CompactAttempt {
+) -> (CompactAttempt, Vec<ModelCall>) {
     let config = deps.config().await;
     let leases = deps.leases().await;
     let ttl_ms = (config.lease_ttl_secs * 1_000) as i64;
     let Some(nonce) =
         lease::acquire(leases.as_ref(), deps.clock.as_ref(), plan.lease_key, ttl_ms).await
     else {
-        return CompactAttempt::Busy;
+        return (CompactAttempt::Busy, Vec::new());
     };
 
     let outcome = async {
-        let budget = preserve_recent_budget(plan.tail_budget, None);
-        let selection = select(
-            working,
-            sizes,
-            budget,
-            plan.tail_turns,
-            plan.notices,
-            plan.tail_ceiling,
-        );
-        // Never compact the ENTIRE working set during assembly: an empty
-        // verbatim tail assembles into an empty messages array, which
-        // providers hard-reject ("messages: at least one message is
-        // required") and the harness turns into a terminal context_overflow.
-        // select() legally returns a whole-head selection for tail_turns == 0
-        // or a view with no user turn (e.g. a harness candidate window opened
-        // at a prior compaction's assistant-boundary tail_start); skip
-        // compaction and let emergency reduction do the shrinking.
-        if selection.head_len >= working.len() {
-            return CompactAttempt::Skipped;
-        }
+        let Some(selection) = inline_head(working, sizes, &plan) else {
+            return (CompactAttempt::Skipped, Vec::new());
+        };
         let head = &working[..selection.head_len];
-        if head.is_empty() {
-            return CompactAttempt::Skipped;
-        }
 
         let tokens_before: u64 = sizes[..selection.head_len].iter().sum();
-        match summarize_head(
+        let (summary, calls) = summarize_head(
             deps,
             model,
             head,
@@ -989,10 +1025,10 @@ async fn try_compact(
             plan.steering,
             plan.provider_options,
         )
-        .await
-        {
+        .await;
+        let attempt = match summary {
             Ok(summary) => CompactAttempt::Compacted(CompactionOutcome {
-                summary,
+                summary: summary.text,
                 head_len: selection.head_len,
                 tail_start_view: selection.tail_start_index,
                 tokens_before,
@@ -1004,7 +1040,8 @@ async fn try_compact(
                 tracing::warn!(error = %err, "assemble: compaction skipped");
                 CompactAttempt::Failed(err.failure())
             }
-        }
+        };
+        (attempt, calls)
     }
     .await;
 

@@ -16,10 +16,11 @@ returns the actual `url`). It renders the
 chat (on the `harness` turn loop), the OpenTelemetry trace explorer, the worker
 catalog, and a tabbed workspace of floating panels the operator arranges. It is
 also the delivery host for **injectable UI**: any worker observes
-`ade::ui::asset` with args `{ kind: 'script' | 'style', path }` naming an
+`ade::ui::asset` with args `{ kind: 'script' | 'style' | 'module' | 'form', path }` naming an
 asset and its content function as the target that serves the bytes, and every
-open tab imports the module, calls its `setup(host)`, and hot-reloads it when
-the asset changes. No console rebuild, no iframe.
+open tab imports a script, calls its `setup(host)`, and hot-reloads it when
+the asset changes; a form is imported when its worker's settings open, a module
+when a script asks for it. No console rebuild, no iframe.
 
 Reach for this worker in two situations. First, when a worker needs a face in
 the console — a page, a function-call or observer-activity renderer, a settings
@@ -42,6 +43,8 @@ stack; traces need the engine's OpenTelemetry export.
   composer autocomplete, pills with a hover preview, agents receiving the
   record resolved): read `ade/mentions` — two functions and a metadata
   descriptor, no console change.
+- A worker should have a command in the chat's `/` menu (`/standup`): read
+  `ade/commands` — one function and a metadata descriptor.
 - You changed a worker's UI and must prove it is loadable: read
   `ade::ui-manifest` and require an empty `warnings` array.
 - The user should watch something in the console: `ade::workspace::open`
@@ -99,9 +102,9 @@ Snapshots persist in `<data_dir>/context-tracking.json`, with atomic writes.
 
 - `ade::status` — runtime knobs: `url`, `http_port`, `engine_url`, `version`; use for liveness and readiness, and open ADE pages on this machine (browser sessions, curl) at `url` (`<url>/#/worker/<scope>/<page-id>`) instead of assuming port 3113. `url` is loopback when the ADE worker listens on every interface: to show the operator a page, use `ade::workspace::open`, not a pasted link.
 - `ade::ui-manifest` — every injected asset currently loadable, with path, kind, content hash, and style-lint warnings; the authoritative check after registering UI.
-- `ade::workspace::list` — the operator's workspace: tabs, columns, screens, column widths, and the active tab.
-- `ade::workspace::open` — show a screen next to the conversation (`ext:<page>`, `workers`, `traces`, or a pinned `chat` by `session_id`). It lands right of the chat panel; `relative_to` names another mounted screen to sit beside and `direction` (`right`/`left`) picks the side. `sizes` sets the tab's column widths in the same write — read `workspace::list` first for the widths that are up.
-- `ade::workspace::close` — remove a screen wherever it is shown; idempotent.
+- `ade::workspace::list` — the operator's workspace in the console window used last: tabs, columns, screens, column widths, and the active tab. Every window has its own; `chat_panels` are your own chat's, beside it only.
+- `ade::workspace::open` — show a screen next to the conversation, in the console window used last (with none open, the next one shows it) (`ext:<page>`, `workers`, `traces`, or a pinned `chat` by `session_id`). It lands right of the chat panel; `relative_to` names another mounted screen to sit beside and `direction` (`right`/`left`) picks the side. `sizes` sets the tab's column widths in the same write — read `workspace::list` first for the widths that are up.
+- `ade::workspace::close` — remove a screen from that same window, wherever it is shown there, and your own chat's panel of it (other chats keep theirs; a call from no chat closes it in all); idempotent.
 - `ade::working-directory::propose` — ask the operator to move the session (chat and paired shell) to a directory created or cloned elsewhere.
 - `ade::ui-content` — the ADE worker's own content function for its injected catalog pages; internal.
 - `ade::on-config-change`, `ade::working-directory::inject-guidance`, `ade::working-directory::stamp-session` — internal wiring; never call directly.
@@ -114,7 +117,7 @@ injectable-UI contract a worker observes to ship UI; one is tab-internal; two
 report changes.
 
 - `ade::ui::asset` — one asset per observer. Args
-  `{ kind: 'script' | 'style' | 'module', path }`; `path` is the identity
+  `{ kind: 'script' | 'style' | 'module' | 'form', path }`; `path` is the identity
   (`<worker>/page.js`, at most 512 bytes) and the observer's target is the
   worker's content function, returning `{ content, content_type? }` for
   `{ path }`. Once the observer is active the ADE worker calls the function

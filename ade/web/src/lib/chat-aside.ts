@@ -1,8 +1,23 @@
-import { unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { createContext, type RefObject, useEffect } from 'react'
+import { errorCode, unwrapEnvelope } from '@iii-dev/console-ui/format'
+import {
+  createContext,
+  type RefObject,
+  useEffect,
+  useSyncExternalStore,
+} from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
+import { selectedText } from '@/lib/math/selection'
+import { markedReply } from '@/lib/marked-reply'
 import { findMentions } from '@/lib/mentions/token'
+import {
+  type CheckBucket,
+  type CheckCounts,
+  type ChecksState,
+  checksState,
+  countChecks,
+} from '@/lib/pull-request-checks'
+import type { MergeFacts } from '@/lib/pull-request-button'
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type {
   Attachment,
@@ -10,6 +25,7 @@ import type {
   FunctionCallMessage,
   Message,
 } from '@/types/chat'
+import type { SelectionActionProps } from '@/types/injectable-ui'
 
 /**
  * Data behind the chat's side panel: which sessions are side chats, the
@@ -36,15 +52,11 @@ export interface SideChatQuote {
 }
 
 /**
- * Set by a chat that has a side panel: asks about a quote in its side chat,
- * and names the messages the side chat holds quotes of. Messages read it to
- * offer "Ask in side chat" and to mark themselves; absent, they do neither.
+ * Set by a chat that has a side panel: the messages its side chats hold
+ * quotes of or were forked at, which mark themselves.
  */
-export const AskInSideChatContext = createContext<{
-  ask: (quote: SideChatQuote) => void
+export const SideChatMarksContext = createContext<{
   quotedIds: ReadonlySet<string>
-  /** "Side chat" on a reply: fork at its entry (engine side chats). */
-  fork?: (entryId: string) => void
   /** The side chats forked at each message, by message id: the marks. */
   marks?: ReadonlyMap<string, readonly SideChatMark[]>
   /** Open a side chat from its mark. */
@@ -140,7 +152,8 @@ export function splitQuotedMessage(
 
 /**
  * The range of `text` inside `root`'s rendered text, ignoring whitespace (a
- * selection joins blocks with newlines the DOM does not have), or null.
+ * selection joins blocks with newlines the DOM does not have) and the checks
+ * behind a link, which change and are in no selection. Or null.
  */
 export function findTextRange(root: Node, text: string): Range | null {
   const wanted = text.replace(/\s+/g, '')
@@ -150,6 +163,10 @@ export function findTextRange(root: Node, text: string): Range | null {
   const walker = root.ownerDocument?.createTreeWalker(
     root,
     NodeFilter.SHOW_TEXT,
+    (node) =>
+      node.parentElement?.closest('.chat-link-checks')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
   )
   for (let node = walker?.nextNode(); node; node = walker?.nextNode()) {
     const value = (node as Text).data
@@ -276,6 +293,7 @@ export function endSideChat(
 
 /** How many of this tab's chat panels show each conversation. */
 const displayedHere = new Map<string, number>()
+const displayedListeners = new Set<() => void>()
 /** Release of the shared lock that tells other tabs this one shows an id. */
 const shownLocks = new Map<string, () => void>()
 const SHOWN_LOCK = 'iii-ade-shown:'
@@ -288,6 +306,7 @@ const SHOWN_LOCK = 'iii-ade-shown:'
  */
 export function markDisplayed(id: string): () => void {
   displayedHere.set(id, (displayedHere.get(id) ?? 0) + 1)
+  for (const listener of [...displayedListeners]) listener()
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
   if (locks && !shownLocks.has(id)) {
     let release: () => void = () => {}
@@ -312,6 +331,7 @@ export function markDisplayed(id: string): () => void {
     displayedHere.delete(id)
     shownLocks.get(id)?.()
     shownLocks.delete(id)
+    for (const listener of [...displayedListeners]) listener()
   }
 }
 
@@ -334,6 +354,17 @@ export function isDisplayedHere(id: string): boolean {
   return displayedHere.has(id)
 }
 
+/** `isDisplayedHere`, kept current while panels open and close. */
+export function useDisplayedHere(id: string | null): boolean {
+  const read = () => id !== null && isDisplayedHere(id)
+  return useSyncExternalStore(subscribeDisplayed, read, read)
+}
+
+function subscribeDisplayed(listener: () => void): () => void {
+  displayedListeners.add(listener)
+  return () => displayedListeners.delete(listener)
+}
+
 /**
  * Keys the harness writes on a spawned session. A fork copies them, and a
  * side chat must not keep them: deleting it would then notify the parent
@@ -347,6 +378,7 @@ const SPAWN_LINK_KEYS = [
   'depth',
   'spawned_by',
   'root_session_id',
+  'started_by',
 ]
 
 /** Session metadata key naming the fork's copy of the entry it was cut at. */
@@ -417,18 +449,21 @@ export function hideSideChats<T extends Conversation>(
  * The text selected inside one transcript row under `root`, as a side chat
  * quote with where it sits on screen; null for no selection, a selection
  * spanning rows, or one outside the transcript (the composer, a dialog).
+ * `reply` is there when all of it lies in one finished text of the agent.
  */
 export function selectionQuote(
   root: HTMLElement | null,
   messages: readonly Message[],
   agentName?: string,
-): { quote: SideChatQuote; rect: DOMRect } | null {
+): {
+  quote: SideChatQuote
+  rect: DOMRect
+  reply?: SelectionActionProps
+} | null {
   const selection = root?.ownerDocument.getSelection()
   if (!root || !selection || selection.isCollapsed || !selection.rangeCount) {
     return null
   }
-  const text = selection.toString()
-  if (!text.trim()) return null
   const range = selection.getRangeAt(0)
   const rowOf = (node: Node) =>
     (node instanceof Element ? node : node.parentElement)?.closest(
@@ -438,6 +473,9 @@ export function selectionQuote(
   if (!row || row !== rowOf(range.endContainer) || !root.contains(row)) {
     return null
   }
+  // Only now: with a formula in it, reading a selection takes a layout.
+  const text = selectedText(selection)
+  if (!text.trim()) return null
   // A row that took in a notification names both: `"<message> <notice>"`.
   const ids = (row.getAttribute('data-message-row') ?? '').split(/\s+/)
   const source = messages.find((message) => ids.includes(message.id))
@@ -450,6 +488,7 @@ export function selectionQuote(
         source?.role === 'assistant' ? source.agent || agentName : undefined,
     },
     rect: range.getBoundingClientRect(),
+    reply: markedReply(range, messages),
   }
 }
 
@@ -521,7 +560,7 @@ export function findSideChat(
   mainId: string,
 ): Conversation[] {
   // A decision side chat (`side_chat_question`) belongs to its decision,
-  // not to the conversation's Sidechats.
+  // not to the conversation.
   return conversations
     .filter(
       (conversation) =>
@@ -631,7 +670,7 @@ export function appendToDraft(
   return kept.trim() ? `${kept}\n\n${block}` : block
 }
 
-/** One row of the pane's Sidechats section. */
+/** One side chat of the conversation, as a row of the pane. */
 export interface SideChatRow {
   id: string
   title: string
@@ -656,7 +695,7 @@ export interface SideChatItem {
 }
 
 /**
- * The Sidechats section's rows: the engine's list, kept live by the session
+ * The conversation's side chats: the engine's list, kept live by the session
  * list this tab holds (title, a running turn, the last activity), plus the
  * ones the list has that the engine has not listed yet (just opened). A
  * side chat kept as a conversation, or being deleted (`hidden`), is left
@@ -706,17 +745,6 @@ export function sideChatRows(
     })
   }
   return [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)
-}
-
-/** "6 messages · 10m": what was said in the side chat, and when last. */
-export function sideChatRowMeta(
-  row: Pick<SideChatRow, 'messageCount' | 'updatedAt'>,
-  age: (at: number) => string,
-): string {
-  const when = age(row.updatedAt)
-  if (row.messageCount === null) return when
-  const count = `${row.messageCount} ${row.messageCount === 1 ? 'message' : 'messages'}`
-  return `${count} · ${when}`
 }
 
 /**
@@ -829,10 +857,11 @@ function messageText(message: Message): string {
   // A PR the agent opened is in the call's result, not in its prose.
   if (
     message.role === 'function-call' &&
-    message.functionId === 'github::pr::create'
+    (message.functionId === 'github::pr::create' ||
+      message.functionId === 'github::pr::create-any')
   ) {
     try {
-      return JSON.stringify(message.output ?? '')
+      return JSON.stringify(message.output ?? message.brief ?? '')
     } catch {
       return ''
     }
@@ -1003,6 +1032,23 @@ interface ExecResult {
 
 type Call = IiiClient['call']
 
+/** `owner/name` of the folder's repository on GitHub. The `ide` worker says
+ *  which it is, so the page never has the remote's own address; an older one
+ *  can't, and then no repository is shown. */
+export async function githubRepository(
+  call: Call,
+  cwd: string,
+  upstream = false,
+): Promise<string | null> {
+  const origin = await call<{
+    repository: string | null
+    host?: string | null
+  }>('shell::scm::repository', { path: cwd, ...(upstream ? { upstream } : {}) }, { timeoutMs: 5_000 })
+  return origin.host === 'github.com'
+    ? (origin.repository?.toLowerCase() ?? null)
+    : null
+}
+
 /** One read of the folder's git state; `null` when it is not a repository. */
 export async function readGitSummary(
   call: Call,
@@ -1016,12 +1062,12 @@ export async function readGitSummary(
       cwd,
       timeout_ms: 15_000,
     })
-  const [status, diff, remote, top] = await Promise.allSettled([
+  const [status, diff, repo, top] = await Promise.allSettled([
     // Files one by one, as the IDE's Source control (where the row leads)
     // counts them.
     git(['status', '--porcelain=v1', '--branch', '--untracked-files=all']),
     git(['diff', 'HEAD', '--numstat']),
-    git(['remote', 'get-url', 'origin']),
+    githubRepository(call, cwd),
     git(['rev-parse', ...CHECKOUT_FLAGS]),
   ])
   if (status.status !== 'fulfilled' || status.value.exit_code !== 0) return null
@@ -1043,10 +1089,7 @@ export async function readGitSummary(
     ahead,
     changed: lines.length - (header ? 1 : 0),
     ...lineCounts,
-    repo:
-      remote.status === 'fulfilled' && remote.value.exit_code === 0
-        ? parseGithubRemote(remote.value.stdout)
-        : null,
+    repo: repo.status === 'fulfilled' ? repo.value : null,
     ...parseCheckout(
       top.status === 'fulfilled' && top.value?.exit_code === 0
         ? top.value.stdout
@@ -1057,19 +1100,33 @@ export async function readGitSummary(
 }
 
 export type PullRequestState = 'open' | 'draft' | 'merged' | 'closed'
-export type ChecksState = 'pass' | 'fail' | 'pending'
 
 export interface PullRequestRow extends PullRequestRef {
   title: string
   state: PullRequestState
   checks: ChecksState | null
-  /** How many checks fail; 0 when they were not read. */
-  failing: number
+  /** How many checks run, passed and failed; null when they were not read. */
+  counts: CheckCounts | null
+  /** False when this read asked for the checks and got no answer. */
+  checksRead?: false
+  /** Nobody answers for the checks any more: these are the last known. */
+  checksOld?: true
+  /** Which read of the list this is from, and a later one without an answer
+   * (`use-read-on-open` counts them). */
+  readAt?: number
+  failedAt?: number
+  /** A newer read is under way or got no answer, and then why. */
+  isOld?: true
+  problem?: string
   additions: number | null
   deletions: number | null
   /** GitHub merges it once its checks pass. */
   autoMerge: boolean
   headRefName: string | null
+  /** Its branch is in another repository, a fork, whatever its name. */
+  isFork?: true
+  /** How it stands for a merge; absent when nobody read it. */
+  merge?: MergeFacts
   /** Named in the conversation rather than found by the branch. */
   mentioned: boolean
 }
@@ -1084,6 +1141,12 @@ export interface GhPullRequest {
   additions?: number
   deletions?: number
   autoMergeRequest?: unknown
+  mergeable?: string
+  mergeStateStatus?: string
+  reviewDecision?: string
+  baseRefName?: string
+  headRefOid?: string
+  isCrossRepository?: boolean
 }
 
 /**
@@ -1097,24 +1160,20 @@ export function isDefaultBranch(branch: string): boolean {
   return DEFAULT_BRANCHES.has(branch)
 }
 
-function prState(pr: GhPullRequest): PullRequestState {
+export function prState(
+  pr: Pick<GhPullRequest, 'state' | 'isDraft'>,
+): PullRequestState {
   const state = pr.state.toUpperCase()
   if (state === 'MERGED') return 'merged'
   if (state === 'CLOSED') return 'closed'
   return pr.isDraft ? 'draft' : 'open'
 }
 
-const failed = (check: { bucket?: string }) =>
-  check.bucket === 'fail' || check.bucket === 'cancel'
-
 /** One word for a PR's checks, from `gh pr checks`' buckets. */
 export function summarizeChecks(
-  checks: readonly { bucket?: string }[],
+  checks: readonly CheckBucket[],
 ): ChecksState | null {
-  if (checks.length === 0) return null
-  if (checks.some(failed)) return 'fail'
-  if (checks.some((c) => c.bucket === 'pending')) return 'pending'
-  return 'pass'
+  return checks.length === 0 ? null : checksState(countChecks(checks))
 }
 
 const MENTIONED_PR_LIMIT = 3
@@ -1130,13 +1189,27 @@ interface GhOutcome {
   stderr?: string
 }
 
+/**
+ * What a failed call to run `gh` came to. Where the function or `gh` itself
+ * isn't there, nothing ran. Any other failure, the SDK's timeout above all, can
+ * come after GitHub has done it: that is cut off, not refused.
+ */
+const failedCall = (
+  error: unknown,
+): (GhOutcome & { value?: undefined }) | null =>
+  ['function_not_found', 'gh_not_found'].includes(
+    errorCode(error)?.toLowerCase() ?? '',
+  )
+    ? null
+    : { exit_code: null }
+
 /** `gh` through the optional `github` worker (`github::exec`). */
 export function githubWorkerGh(call: Call): GhRunner {
   return async (args) => {
     const out = await call<GhOutcome & { value?: GhOutcome }>('github::exec', {
       args,
       timeout_ms: 20_000,
-    }).catch(() => null)
+    }).catch(failedCall)
     const outcome = out?.value ?? out
     return outcome
       ? {
@@ -1159,7 +1232,7 @@ export function folderGh(call: Call, cwd: string): GhRunner {
       args,
       cwd,
       timeout_ms: 20_000,
-    }).catch(() => null)
+    }).catch(failedCall)
     return out
       ? {
           exitCode: out.exit_code ?? null,
@@ -1174,19 +1247,18 @@ export function folderGh(call: Call, cwd: string): GhRunner {
 export interface PullRequestSource {
   list(repo: string, branch: string): Promise<GhPullRequest[] | null>
   view(repo: string, number: number): Promise<GhPullRequest | null>
-  checks(repo: string, number: number): Promise<{ bucket?: string }[] | null>
+  checks(repo: string, number: number): Promise<CheckBucket[] | null>
 }
 
 const PR_FIELDS =
-  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest'
+  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid,isCrossRepository'
 
 /**
  * Pull requests read with `gh`, through either runner. A failure (no `gh`,
  * no login) reads as no pull requests.
  */
 export function ghSource(gh: GhRunner): PullRequestSource {
-  const json = async <T>(args: string[]): Promise<T | null> => {
-    const out = await gh(args)
+  const parsed = <T>(out: Awaited<ReturnType<GhRunner>>): T | null => {
     // `gh pr checks` exits 1 or 8 on failing or pending checks: the JSON on
     // stdout is the answer either way.
     if (!out?.stdout.trim()) return null
@@ -1196,6 +1268,7 @@ export function ghSource(gh: GhRunner): PullRequestSource {
       return null
     }
   }
+  const json = async <T>(args: string[]) => parsed<T>(await gh(args))
   return {
     list: (repo, branch) =>
       json<GhPullRequest[]>([
@@ -1222,8 +1295,8 @@ export function ghSource(gh: GhRunner): PullRequestSource {
         '--json',
         PR_FIELDS,
       ]),
-    checks: (repo, number) =>
-      json<{ bucket?: string }[]>([
+    checks: async (repo, number) => {
+      const out = await gh([
         'pr',
         'checks',
         String(number),
@@ -1231,28 +1304,24 @@ export function ghSource(gh: GhRunner): PullRequestSource {
         repo,
         '--json',
         'bucket',
-      ]),
+      ])
+      // Without any check `gh` fails and says so: that is an answer.
+      if (/no checks reported/i.test(out?.stderr ?? '')) return []
+      return parsed<CheckBucket[]>(out)
+    },
   }
 }
 
-export type PullRequestAction =
-  | 'merge-when-ready'
-  | 'cancel-merge-when-ready'
-  | 'draft'
-  | 'ready'
+/** Actions that ask nothing first. Merging does: `lib/merge-when-ready`. */
+export type PullRequestAction = 'cancel-merge-when-ready' | 'draft' | 'ready'
 
-/**
- * The `gh` argv of an action on a PR. ponytail: merge when ready squashes,
- * as these repositories do; one that forbids squash says so in the error.
- */
+/** The `gh` argv of an action on a PR. */
 export function pullRequestCommand(
   pr: PullRequestRef,
   action: PullRequestAction,
 ): string[] {
   const target = [String(pr.number), '-R', pr.repo]
   switch (action) {
-    case 'merge-when-ready':
-      return ['pr', 'merge', ...target, '--auto', '--squash']
     case 'cancel-merge-when-ready':
       return ['pr', 'merge', ...target, '--disable-auto']
     case 'draft':
@@ -1263,15 +1332,80 @@ export function pullRequestCommand(
 }
 
 /** Run an action on a PR; its error text, or null when it went through. */
-export async function runPullRequestAction(
+export const runPullRequestAction = (
   gh: GhRunner,
   pr: PullRequestRef,
   action: PullRequestAction,
+): Promise<string | null> => runGh(gh, pullRequestCommand(pr, action))
+
+/** `gh` was cut off before it was done: nobody refused anything. */
+export const NO_ANSWER =
+  "GitHub didn't answer in time. It may have gone through."
+
+/** GitHub took a merge, and the pull request is still open. */
+export const NOT_YET =
+  'GitHub took it, but it is still open. It may be waiting in a merge queue: look on GitHub.'
+
+/** Run `gh` for its effect; its error text, or null when it went through. */
+export async function runGh(
+  gh: GhRunner,
+  args: string[],
 ): Promise<string | null> {
-  const out = await gh(pullRequestCommand(pr, action))
+  const out = await gh(args)
   if (!out) return 'gh could not run.'
   if (out.exitCode === 0) return null
+  if (out.exitCode === null) return NO_ANSWER
   return out.stderr.trim() || out.stdout.trim() || 'gh failed.'
+}
+
+/** What a merge needs to know of a pull request. */
+export type PullRequestStanding = Pick<
+  PullRequestRow,
+  'state' | 'autoMerge' | 'headRefName' | 'isFork' | 'merge'
+>
+
+function standing(pr: GhPullRequest): PullRequestStanding {
+  return {
+    state: prState(pr),
+    autoMerge: Boolean(pr.autoMergeRequest),
+    headRefName: pr.headRefName ?? null,
+    ...(pr.isCrossRepository ? { isFork: true } : {}),
+    ...(pr.mergeable && pr.headRefOid
+      ? {
+          merge: {
+            mergeable: pr.mergeable,
+            status: pr.mergeStateStatus ?? '',
+            review: pr.reviewDecision ?? '',
+            base: pr.baseRefName ?? '',
+            head: pr.headRefOid,
+          },
+        }
+      : {}),
+  }
+}
+
+/** One pull request as GitHub has it now, or why nobody can say. */
+export async function readPullRequest(
+  gh: GhRunner,
+  pr: PullRequestRef,
+): Promise<PullRequestStanding | { problem: string }> {
+  const out = await gh([
+    'pr',
+    'view',
+    String(pr.number),
+    '-R',
+    pr.repo,
+    '--json',
+    PR_FIELDS,
+  ])
+  try {
+    const now = JSON.parse(out?.stdout ?? '') as GhPullRequest
+    if (now.state) return standing(now)
+  } catch {
+    // `gh` says why, in its own words.
+  }
+  const why = out ? out.stderr.trim().split('\n')[0] : 'gh could not run.'
+  return { problem: why || 'GitHub gave no answer.' }
 }
 
 /** Session metadata key: the PRs this chat's panel no longer lists. */
@@ -1299,6 +1433,118 @@ export function createPullRequestPrompt(opts: {
   return `Commit the changes in ${opts.folder} on \`${opts.branch}\`, push the branch to ${opts.repo} and open a pull request for it. Write the title and the description from what changed.`
 }
 
+function openFirst(rows: readonly PullRequestRow[]): PullRequestRow[] {
+  const rank = ({ state }: PullRequestRow) =>
+    state === 'open' || state === 'draft' ? 0 : 1
+  return [...rows].sort((a, b) => rank(a) - rank(b))
+}
+
+export const isOver = ({ state }: Pick<PullRequestRow, 'state'>) =>
+  state === 'merged' || state === 'closed'
+
+/** What one that is over no longer has. */
+export const OVER = {
+  autoMerge: false,
+  checks: null,
+  counts: null,
+  checksRead: undefined,
+  checksOld: undefined,
+} as const
+
+/** A row whose read got no answer. One that is over stays over. */
+export const keptRow = (row: PullRequestRow, failedAt: number) =>
+  isOver(row) ? row : { ...row, checksRead: false as const, failedAt }
+
+/**
+ * The rows, with what the engine knows: a merge is final, and one it saw
+ * closed counts where the last read got no answer. `at` numbers this like a
+ * read. The engine forgets it when it can't read either, so it is kept here.
+ */
+export function overByNow(
+  rows: PullRequestRow[],
+  engine: readonly PullRequestRow[],
+  at: number,
+): PullRequestRow[] {
+  const states = new Map(engine.map((row) => [pullRequestKey(row), row.state]))
+  const next = rows.map((row) => {
+    const state = states.get(pullRequestKey(row))
+    // One that was closed can be reopened and merged; a merge is the end.
+    if (row.state === 'merged') return row
+    return state === 'merged' ||
+      (state === 'closed' && !isOver(row) && row.failedAt)
+      ? { ...row, ...OVER, state, failedAt: at }
+      : row
+  })
+  return next.some((row, index) => row !== rows[index]) ? next : rows
+}
+
+/**
+ * A new read of the pull requests over the rows shown: one that was asked for
+ * and not answered (no network, GitHub's limit) stays as it was, and so do
+ * checks that could not be read.
+ */
+export function keepUnread(
+  read: Awaited<ReturnType<typeof readPullRequests>>,
+  shown: readonly PullRequestRow[],
+  sameBranch: boolean,
+  /** The number of this read. */
+  at: number,
+): PullRequestRow[] {
+  const before = new Map(shown.map((row) => [pullRequestKey(row), row]))
+  const rows = read.rows.map((row) => {
+    const old = before.get(pullRequestKey(row))
+    before.delete(pullRequestKey(row))
+    return row.checksRead === false && old
+      ? {
+          ...row,
+          readAt: at,
+          checks: old.checks,
+          counts: old.counts,
+          checksOld: old.checksOld,
+        }
+      : { ...row, readAt: at }
+  })
+  const kept = [...before].filter(
+    ([key, row]) =>
+      read.unread.has(key) ||
+      (!row.mentioned && read.branchUnread && sameBranch),
+  )
+  return openFirst([...rows, ...kept.map(([, row]) => keptRow(row, at))])
+}
+
+/** Without an answer for a row's checks here, those the engine read count. */
+export function withEngineChecks(
+  rows: readonly PullRequestRow[],
+  engineRows: readonly PullRequestRow[],
+): PullRequestRow[] {
+  const engine = new Map(engineRows.map((row) => [pullRequestKey(row), row]))
+  return rows.map((row) => {
+    const known = engine.get(pullRequestKey(row))
+    return row.checksRead === false && !row.checks && known
+      ? { ...row, checks: known.checks, counts: known.counts }
+      : row
+  })
+}
+
+/** The rows with the counts a later read of their checks brought. */
+export function withCounts(
+  rows: PullRequestRow[],
+  counts: Readonly<Record<string, CheckCounts | null | 'old'>>,
+): PullRequestRow[] {
+  return rows.map((row) => {
+    const fresh = counts[pullRequestKey(row)]
+    if (fresh === undefined) return row
+    if (fresh === 'old') return { ...row, checksOld: true }
+    return {
+      ...row,
+      counts: fresh,
+      checks: fresh && checksState(fresh),
+      checksRead: undefined,
+      checksOld: undefined,
+    }
+  })
+}
+
 /**
  * The branch's pull requests and up to three the conversation names, open
  * ones first, each with its checks while open.
@@ -1309,14 +1555,22 @@ export async function readPullRequests(
     repo: string | null
     branch: string | null
     mentioned: readonly PullRequestRef[]
+    /** How many of `mentioned` are linked: they come first and are all read. */
+    linked?: number
   },
 ): Promise<{
   rows: PullRequestRow[]
   /** The branch's own PRs were read: none found means it has none. */
   branchListed: boolean
+  /** The branch's own PRs were asked for and not answered. */
+  branchUnread: boolean
+  /** The mentioned ones that were asked for and not answered. */
+  unread: ReadonlySet<string>
 }> {
   const rows: PullRequestRow[] = []
   let branchListed = false
+  let branchUnread = false
+  const unread = new Set<string>()
   const add = (repo: string, pr: GhPullRequest, mentioned: boolean) => {
     if (rows.some((row) => row.repo === repo && row.number === pr.number))
       return
@@ -1325,13 +1579,11 @@ export async function readPullRequests(
       number: pr.number,
       url: pr.url,
       title: pr.title,
-      state: prState(pr),
+      ...standing(pr),
       checks: null,
-      failing: 0,
+      counts: null,
       additions: typeof pr.additions === 'number' ? pr.additions : null,
       deletions: typeof pr.deletions === 'number' ? pr.deletions : null,
-      autoMerge: Boolean(pr.autoMergeRequest),
-      headRefName: pr.headRefName ?? null,
       mentioned,
     })
   }
@@ -1339,6 +1591,7 @@ export async function readPullRequests(
   if (opts.repo && branch && !DEFAULT_BRANCHES.has(branch)) {
     const listed = await source.list(opts.repo, branch)
     branchListed = Array.isArray(listed)
+    branchUnread = !branchListed
     // Keep the branch's own PRs only.
     for (const pr of listed ?? []) {
       if (pr.headRefName === undefined || pr.headRefName === branch) {
@@ -1351,25 +1604,31 @@ export async function readPullRequests(
       (ref) =>
         !rows.some((row) => row.repo === ref.repo && row.number === ref.number),
     )
-    .slice(0, MENTIONED_PR_LIMIT)
+    .slice(0, Math.max(MENTIONED_PR_LIMIT, opts.linked ?? 0))
   const viewed = await Promise.all(
     mentioned.map((ref) => source.view(ref.repo, ref.number)),
   )
   viewed.forEach((view, index) => {
     if (view) add(mentioned[index].repo, view, true)
+    else unread.add(pullRequestKey(mentioned[index]))
   })
   await Promise.all(
     rows
       .filter((row) => row.state === 'open' || row.state === 'draft')
       .map(async (row) => {
         const checks = await source.checks(row.repo, row.number)
-        row.checks = Array.isArray(checks) ? summarizeChecks(checks) : null
-        row.failing = Array.isArray(checks) ? checks.filter(failed).length : 0
+        if (!Array.isArray(checks)) row.checksRead = false
+        if (!Array.isArray(checks) || checks.length === 0) return
+        row.checks = summarizeChecks(checks)
+        row.counts = countChecks(checks)
       }),
   )
-  const rank = (row: PullRequestRow) =>
-    row.state === 'open' || row.state === 'draft' ? 0 : 1
-  return { rows: rows.sort((a, b) => rank(a) - rank(b)), branchListed }
+  return {
+    rows: openFirst(rows),
+    branchListed,
+    branchUnread,
+    unread,
+  }
 }
 
 /** Images found in one message, cached by message like its links. */
@@ -1451,7 +1710,8 @@ export interface ChatImageSource {
   image: Attachment
   /** The transcript row that holds it, for "Show in conversation". */
   messageId: string
-  /** Sent with a user message, or received from a function or the agent. */
+  /** Sent with the person's message, or received from a function, the agent
+   *  or another chat. */
   direction: 'sent' | 'received'
 }
 
@@ -1470,7 +1730,8 @@ export function collectChatImageSources(
       out.push({
         image,
         messageId: message.id,
-        direction: message.role === 'user' ? 'sent' : 'received',
+        direction:
+          message.role === 'user' && !message.sender ? 'sent' : 'received',
       })
     }
   }

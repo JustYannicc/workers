@@ -744,6 +744,21 @@
 [data-iii-ui="mcp-client"] .mcp-ui-input-error {
   color: var(--color-alert-strong);
 }
+/* ── column 3, Forms: a card per tool call that waits for a person ── */
+[data-iii-ui="mcp-client"] .mcp-ui-forms {
+  gap: 16px;
+}
+[data-iii-ui="mcp-client"] .mcp-ui-form-message {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+[data-iii-ui="mcp-client"] .mcp-ui-form-actions {
+  flex-wrap: wrap;
+}
 /* As tall as the Form / JSON switch in the Input card's head, so both heads line up. */
 [data-iii-ui="mcp-client"] .mcp-ui-result-status {
   display: flex;
@@ -1167,6 +1182,34 @@
 
 /* ── column 3, sign-in and the stdio process ───────────────────────── */
 
+/* In a chat, under a call that failed for want of a sign-in. */
+[data-iii-ui="mcp-client"] .mcp-ui-call {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+[data-iii-ui="mcp-client"] .mcp-ui-call-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+/* The waiting sign-in takes the row and no more: a chat can be narrow. */
+[data-iii-ui="mcp-client"] .mcp-ui-call-actions > div {
+  min-width: 0;
+  max-width: 100%;
+}
+[data-iii-ui="mcp-client"] .mcp-ui-call .mcp-ui-signin {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+[data-iii-ui="mcp-client"] .mcp-ui-call .mcp-ui-run {
+  flex-wrap: wrap;
+}
 [data-iii-ui="mcp-client"] .mcp-ui-signin {
   display: flex;
   flex-direction: column;
@@ -1597,4 +1640,12 @@
     flex-direction: column-reverse;
     align-items: stretch;
   }
+}
+
+/* Whose apps show: the choice, and a changed server's own button beside it. */
+[data-iii-ui="mcp-client"] .mcp-ui-apps-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }

@@ -16,21 +16,25 @@
 //! A future SQL/blob backend can implement the same interface.
 
 mod bridge;
+mod changes;
 #[cfg(test)]
 pub(crate) mod counting;
 mod fs;
 mod uploads;
 
 pub use bridge::{BridgeStore, request_scope};
-pub use fs::{DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id};
+pub use fs::{
+    ApartSession, DEFAULT_INDEX_CACHE_BYTES, FsStore, Rewrite, decode_session_id, encode_session_id,
+};
 #[cfg(test)]
 pub(crate) use uploads::{MAX_OPEN, MAX_OPEN_IN_SESSION};
 
 use async_trait::async_trait;
 
 use crate::error::SessionError;
+use crate::functions::changes::ChangesResponse;
 use crate::names::unique_name;
-use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
+use crate::types::{AgentMessage, AttachmentMeta, Role, SessionEntry, SessionMeta};
 
 /// What the transcript readers need of an entry without its body: the
 /// parent link the path walk follows, and what `session::messages` filters
@@ -244,14 +248,44 @@ async fn add_by_listing<S: SessionStore + ?Sized>(
     Ok(meta.name)
 }
 
+/// A change of a stored meta; `false`: leave it as it is.
+pub type MetaChange<'a> = dyn Fn(&mut SessionMeta) -> bool + Sync + 'a;
+
 /// Persistence interface for sessions.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     async fn get_meta(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError>;
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError>;
+    /// Write what `change` makes of the stored meta, unless it answers no.
+    /// `None`: nothing was written. The storage owner lets no other write in
+    /// between, a bridged instance's neither.
+    async fn change_meta(
+        &self,
+        session_id: &str,
+        change: &MetaChange<'_>,
+    ) -> Result<Option<SessionMeta>, StoreError> {
+        let Some(mut meta) = self.get_meta(session_id).await? else {
+            return Ok(None);
+        };
+        if !change(&mut meta) {
+            return Ok(None);
+        }
+        self.put_meta(&meta).await?;
+        Ok(Some(meta))
+    }
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError>;
     /// All session metas (metas carry `session_id` inline).
     async fn list_metas(&self) -> Result<Vec<SessionMeta>, StoreError>;
+    /// The sessions written after `since`, at most `limit` (see
+    /// `session::changes`). A store that keeps no log of them always answers
+    /// `reset`.
+    async fn changes(
+        &self,
+        _since: Option<&str>,
+        _limit: usize,
+    ) -> Result<ChangesResponse, StoreError> {
+        Ok(ChangesResponse::cannot_tell())
+    }
 
     async fn get_entry(
         &self,
@@ -295,6 +329,42 @@ pub trait SessionStore: Send + Sync {
     /// to the main instance).
     fn entry_read_chunk_bytes(&self) -> u64 {
         u64::MAX
+    }
+    /// Whether this store holds the sessions' files itself. A bridged
+    /// instance's do not: its main does.
+    fn holds_files(&self) -> bool {
+        false
+    }
+    /// Whether work on the files that can wait has to stop: the folder is
+    /// left, or the process ends.
+    fn is_retired(&self) -> bool {
+        false
+    }
+    /// Read a session apart from the cache (see [`ApartSession`]); `None` for
+    /// one there is no file of, and always where [`Self::holds_files`] is
+    /// false.
+    async fn open_apart(&self, _session_id: &str) -> Result<Option<ApartSession>, StoreError> {
+        Ok(None)
+    }
+    /// Write the file of `chat`, as it was opened, anew with the messages in
+    /// `cut` in the place of those of the entries they name. Nothing changes
+    /// before [`Rewrite::put_in_place`]. Only a store that
+    /// [`Self::holds_files`] can, and only for a file whose every line was
+    /// read.
+    async fn rewrite(
+        &self,
+        session_id: &str,
+        _chat: ApartSession,
+        _cut: std::collections::HashMap<String, AgentMessage>,
+    ) -> Result<Rewrite, StoreError> {
+        Err(StoreError(format!(
+            "rewrite {session_id}: this store holds no files"
+        )))
+    }
+    /// [`Self::get_meta`], but a cached session does not count as used for
+    /// it: a pass over every session must not decide which one goes next.
+    async fn get_meta_apart(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
+        self.get_meta(session_id).await
     }
     /// Keep the session's cached state (an index) cached until the
     /// matching [`Self::unpin_session`], even past the cache's cap: a pass
@@ -449,27 +519,36 @@ pub trait SessionStore: Send + Sync {
     /// SAME id, so one id can live (byte-identical) in several sessions.
     ///
     /// The default walks every session (`list_metas` + `list_attachments`,
-    /// oldest session first): O(sessions), what a bridged instance pays per
-    /// lookup. [`FsStore`] answers from an index built by one walk of its
-    /// attachment folders and kept by put/delete.
+    /// oldest session first): O(sessions). [`FsStore`] answers from an index
+    /// built by one walk of its attachment folders and kept by put/delete;
+    /// [`BridgeStore`] asks its main, and walks only when that one is from
+    /// before `session::store::attachment-owners`.
     async fn attachment_owners(&self, attachment_id: &str) -> Result<Vec<String>, StoreError> {
-        let mut metas = self.list_metas().await?;
-        metas.sort_by(|a, b| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.session_id.cmp(&b.session_id))
-        });
-        let mut owners = Vec::new();
-        for meta in metas {
-            let held = self
-                .list_attachments(&meta.session_id)
-                .await?
-                .iter()
-                .any(|a| a.attachment_id == attachment_id);
-            if held {
-                owners.push(meta.session_id);
-            }
-        }
-        Ok(owners)
+        scan_attachment_owners(self, attachment_id).await
     }
+}
+
+/// [`SessionStore::attachment_owners`] by a look at every session.
+pub(crate) async fn scan_attachment_owners<S: SessionStore + ?Sized>(
+    store: &S,
+    attachment_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    let mut metas = store.list_metas().await?;
+    metas.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    let mut owners = Vec::new();
+    for meta in metas {
+        let held = store
+            .list_attachments(&meta.session_id)
+            .await?
+            .iter()
+            .any(|a| a.attachment_id == attachment_id);
+        if held {
+            owners.push(meta.session_id);
+        }
+    }
+    Ok(owners)
 }

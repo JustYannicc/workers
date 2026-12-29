@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { Activity, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 
-const mocks = vi.hoisted(() => ({ useConversationsCtx: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  useConversationsCtx: vi.fn(),
+  phone: false,
+}))
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
@@ -15,10 +18,19 @@ vi.mock('@/hooks/use-container-narrow', () => ({
 }))
 vi.mock('@/hooks/use-media-query', () => ({
   DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
-  useMediaQuery: () => false,
+  useMediaQuery: () => mocks.phone,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: () => <div data-sidebar />,
+  ConversationSidebar: (props: {
+    seenFailures?: ReadonlySet<string>
+    finishedUnseen?: ReadonlySet<string>
+  }) => (
+    <div
+      data-sidebar
+      data-seen={[...(props.seenFailures ?? [])].join()}
+      data-finished={[...(props.finishedUnseen ?? [])].join()}
+    />
+  ),
 }))
 vi.mock('./ChatView', () => ({
   ChatView: ({
@@ -41,9 +53,11 @@ import { requestChatShown } from '@/lib/chat-requests'
 import { ChatPanel } from './ChatPanel'
 
 // A fresh element each time, so a re-render reads the mocked context again.
-const panel = () => (
+const panel = (mode: 'visible' | 'hidden' = 'visible') => (
   <TooltipProvider>
-    <ChatPanel density="dock" />
+    <Activity mode={mode}>
+      <ChatPanel density="dock" />
+    </Activity>
   </TooltipProvider>
 )
 
@@ -63,6 +77,7 @@ function ctx(ids: string[], activeId: string | null) {
   const conversations = ids.map(conversation)
   return {
     conversations,
+    archivedConversations: { chats: [], below: [] },
     activeId,
     active: conversations.find((c) => c.id === activeId) ?? null,
     watchConversation: vi.fn(() => vi.fn()),
@@ -149,4 +164,52 @@ describe('ChatPanel in a narrow desktop pane', () => {
     await rerender(['older'], 'older')
     expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
   })
+
+  it('counts neither a failure nor a reply as seen while the list covers the chat', async () => {
+    localStorage.clear()
+    const status = async (value: Conversation['status']) => {
+      const context = ctx(['current'], 'current')
+      context.conversations[0].status = value
+      mocks.useConversationsCtx.mockReturnValue(context)
+      await act(async () => root?.render(panel()))
+      return host.querySelector<HTMLElement>('[data-sidebar]')?.dataset
+    }
+    await onTheList(['current'], 'current')
+    await status('working')
+    expect((await status('error'))?.seen).toBe('')
+    await status('working')
+    expect((await status('done'))?.finished).toBe('current')
+  })
+
+  it('shows a failure from while the connection was gone, once it is read', async () => {
+    localStorage.setItem('iii-chat-seen-failures', '{"failed":10}')
+    const seen = async (
+      updatedAt: number,
+      connection: Record<string, unknown>,
+    ) => {
+      const context = { ...ctx(['open', 'failed'], 'open'), ...connection }
+      Object.assign(context.conversations[1], { status: 'error', updatedAt })
+      mocks.useConversationsCtx.mockReturnValue(context)
+      await act(async () => root?.render(panel()))
+      return host.querySelector<HTMLElement>('[data-sidebar]')?.dataset.seen
+    }
+    await onTheList(['open'], 'open')
+    expect(await seen(10, {})).toBe('failed')
+    expect(await seen(10, { connectionState: 'reconnecting' })).toBe('failed')
+    // Connected again, and the old list stands until it was read.
+    expect(await seen(10, { conversationsLoading: true })).toBe('failed')
+    expect(await seen(500, { conversationsLoading: false })).toBe('')
+  })
+})
+
+it('is still on the list when a phone comes back to its workspace', async () => {
+  mocks.phone = true
+  try {
+    await onTheList(['older', 'current'], 'current')
+    for (const mode of ['hidden', 'visible'] as const)
+      await act(async () => root?.render(panel(mode)))
+    expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
+  } finally {
+    mocks.phone = false
+  }
 })

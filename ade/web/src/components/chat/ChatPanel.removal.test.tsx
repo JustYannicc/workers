@@ -10,11 +10,17 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   getRemovalPreview: vi.fn(),
   watchConversation: vi.fn(() => vi.fn()),
+  call: vi.fn(),
   /** The id the mocked sidebar asks to remove. */
   target: 'child2',
+  /** Every "remove" the sidebar was given: a new one draws all its rows. */
+  onRemove: new Set<(id: string) => void>(),
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: () => Promise.resolve({ call: mocks.call }),
 }))
 vi.mock('@/lib/sessions/removal-preview', () => ({
   getRemovalPreview: mocks.getRemovalPreview,
@@ -27,14 +33,29 @@ vi.mock('@/hooks/use-media-query', () => ({
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: ({ onRemove }: { onRemove: (id: string) => void }) => (
-    <button type="button" onClick={() => onRemove(mocks.target)}>
-      Request removal
-    </button>
-  ),
+  ConversationSidebar: ({
+    onRemove,
+    onArchived,
+  }: {
+    onRemove: (id: string) => void
+    onArchived: (id: string) => void
+  }) => {
+    mocks.onRemove.add(onRemove)
+    return (
+    <>
+      <button type="button" onClick={() => onRemove(mocks.target)}>
+        Request removal
+      </button>
+      <button type="button" onClick={() => onArchived(mocks.target)}>
+        Archive
+      </button>
+    </>
+    )
+  },
 }))
 vi.mock('./ChatView', () => ({ ChatView: () => <div>Chat</div> }))
 
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string, parentId?: string): Conversation {
@@ -97,6 +118,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
   mocks.target = 'child2'
+  mocks.onRemove.clear()
   mocks.remove.mockResolvedValue(undefined)
   mocks.getRemovalPreview.mockReset().mockResolvedValue({
     id: 'child2',
@@ -106,13 +128,15 @@ beforeEach(async () => {
     hasRunningWork: true,
     empty: false,
   })
+  const conversations = [
+    parent,
+    conversation('child1', 'parent'),
+    child,
+    conversation('grandchild1', 'child2'),
+  ]
   mocks.useConversationsCtx.mockReturnValue({
-    conversations: [
-      parent,
-      conversation('child1', 'parent'),
-      child,
-      conversation('grandchild1', 'child2'),
-    ],
+    conversations,
+    archivedConversations: { chats: [conversation('filed')], below: [] },
     activeId: parent.id,
     active: parent,
     watchConversation: mocks.watchConversation,
@@ -141,7 +165,313 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
+})
+
+it('hands the list the same remove on every word of a reply', async () => {
+  const ctx = mocks.useConversationsCtx()
+  const only = conversation('child3', 'parent')
+  mocks.useConversationsCtx.mockReturnValue({ ...ctx, conversations: [only] })
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatPanel density="dock" />
+      </TooltipProvider>,
+    ),
+  )
+  await click('Request removal')
+  expect(mocks.getRemovalPreview).not.toHaveBeenCalled()
+  mocks.target = 'child3'
+  await click('Request removal')
+  expect(mocks.getRemovalPreview).toHaveBeenCalledExactlyOnceWith(only)
+  expect(mocks.onRemove.size).toBe(1)
+})
+
+describe('servers a chat leaves behind', () => {
+  const server = (port: number, session_id: string, extra = {}) => ({
+    id: `s-${port}`,
+    port,
+    host: '127.0.0.1',
+    url: `http://localhost:${port}`,
+    name: 'vite',
+    session_id,
+    can_stop: true,
+    ...extra,
+  })
+  let servers: ReturnType<typeof server>[]
+  let refuse: boolean
+  /** As the worker: one it doesn't know by that id is `gone`. */
+  const stop = (id: string) => {
+    if (refuse) return Promise.reject(new Error('it did not end'))
+    const state = servers.some((it) => it.id === id) ? 'stopped' : 'gone'
+    servers = servers.filter((it) => it.id !== id)
+    return Promise.resolve({ state })
+  }
+  const stopped = () =>
+    mocks.call.mock.calls
+      .filter(([fn]) => fn === 'shell::servers::stop')
+      .map(([, payload]) => payload)
+
+  beforeEach(async () => {
+    refuse = false
+    // Its own, its sub-agent's, and another chat's.
+    servers = [server(5173, 'child2'), server(6000, 'child1')]
+    mocks.call.mockImplementation((fn: string, { id }: { id: string }) => {
+      if (fn === 'shell::servers::list')
+        return Promise.resolve({ servers, supported: true, read_at_ms: 1 })
+      if (fn === 'shell::servers::stop') return stop(id)
+      return Promise.reject(new Error(fn))
+    })
+    await act(async () => setChatCapabilitiesForTests({ servers: true }))
+  })
+
+  it('says so when a chat is archived, and stops them there', async () => {
+    servers.push(server(5174, 'grandchild1'))
+    await click('Archive')
+    const text = () => host.textContent ?? ''
+    expect(text()).toContain('2 servers still run')
+    expect(text()).toContain(
+      'vite on 5173, vite on 5174, from “Selected child”',
+    )
+    expect(text()).not.toContain('6000')
+    expect(stopped()).toEqual([])
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }, { id: 's-5174' }])
+    expect(text()).not.toContain('still run')
+  })
+
+  it('says nothing about a chat without servers', async () => {
+    servers = [server(6000, 'child1')]
+    await click('Archive')
+    expect(host.textContent).not.toContain('still run')
+  })
+
+  it('stops them with the chat, unless the tick is taken away', async () => {
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('1 server still runs: vite on 5173')
+    const tick = () => dialog()?.querySelector('input')
+    expect(tick()?.checked).toBe(true)
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledOnce()
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+
+    mocks.call.mockClear()
+    servers = [server(5173, 'child2')]
+    await click('Request removal')
+    await act(async () => tick()?.click())
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledTimes(2)
+    expect(stopped()).toEqual([])
+  })
+
+  it('says so when they were read only after the chat was deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    await click('Request removal')
+    expect(dialog()?.textContent).not.toContain('still run')
+    await click('Stop and delete')
+    await act(async () => answer())
+    // Nobody was asked, so nothing is stopped.
+    expect(stopped()).toEqual([])
+    expect(host.textContent).toContain('1 server still runs')
+    expect(host.textContent).toContain('which was deleted')
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+  })
+
+  const fails = () => Promise.reject(new Error('Invocation timeout'))
+  it.each([
+    ['fails', fails, 'Invocation timeout'],
+    ['answers nothing', () => Promise.resolve(null), 'gave no list'],
+  ])(
+    'says that they could not be checked when the list %s',
+    async (_, list, why) => {
+      const said = 'Running servers could not be checked'
+      mocks.call.mockImplementationOnce(list)
+      await click('Archive')
+      expect(host.textContent).toContain(said)
+      expect(host.textContent).toContain('“Selected child”')
+      expect(host.textContent).toContain(why)
+      await click('Dismiss')
+      expect(host.textContent).not.toContain(said)
+
+      mocks.call.mockImplementationOnce(list)
+      await click('Request removal')
+      expect(dialog()?.textContent).toContain(said)
+      expect(dialog()?.textContent).toContain(why)
+      expect(dialog()?.querySelector('input')).toBeNull()
+      await click('Stop and delete')
+      // The chat goes all the same, and the question has said it already.
+      expect(mocks.remove).toHaveBeenCalledOnce()
+      expect(stopped()).toEqual([])
+      expect(host.textContent).not.toContain(said)
+    },
+  )
+
+  it('says it afterwards when it fails only once the delete is confirmed', async () => {
+    let fail = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error('Invocation timeout'))
+        }),
+    )
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => fail())
+    expect(host.textContent).toContain('Running servers could not be checked')
+    expect(host.textContent).toContain('after it was deleted')
+  })
+
+  it.each([
+    ['is not installed', async () => setChatCapabilitiesForTests({})],
+    [
+      'has left meanwhile',
+      async () => {
+        mocks.call.mockRejectedValue({
+          code: 'function_not_found',
+          message: 'Function shell::servers::list not found',
+        })
+      },
+    ],
+    [
+      "can't read ports there",
+      async () => {
+        mocks.call.mockResolvedValue({
+          servers: [],
+          supported: false,
+          read_at_ms: 1,
+        })
+      },
+    ],
+  ])('says nothing where the IDE worker %s', async (_, prepare) => {
+    await act(prepare)
+    await click('Archive')
+    await click('Request removal')
+    expect(dialog()?.textContent).not.toContain('servers')
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledOnce()
+    expect(host.textContent).not.toContain('servers')
+  })
+
+  it('stops nothing it asked about only while the chat was deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => answer())
+    // No tick for something that isn't going to happen.
+    expect(dialog()?.textContent).not.toContain('still run')
+    expect(dialog()?.querySelector('input')).toBeNull()
+    await act(async () => deletion.resolve())
+    expect(stopped()).toEqual([])
+    expect(host.textContent).toContain('1 server still runs')
+    expect(host.textContent).toContain('which was deleted')
+  })
+
+  it('asks about them after all when the chat was not deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => answer())
+    await act(async () => deletion.reject(new Error('no')))
+    expect(dialog()?.textContent).toContain('1 server still runs: vite on 5173')
+    expect(dialog()?.querySelector('input')?.checked).toBe(true)
+    expect(stopped()).toEqual([])
+  })
+
+  it('names what a stop ends besides the servers of the chat', async () => {
+    servers = [server(5173, 'child2', { also_ends: [6000] })]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain(
+      'vite on 5173 (a stop ends 6000 too)',
+    )
+  })
+
+  it('stops one that started again since, under its new id', async () => {
+    await click('Archive')
+    servers = [{ ...server(5173, 'child2'), id: 's-new' }]
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-new' }])
+    expect(host.textContent).not.toContain('still run')
+  })
+
+  it('says so when one starts again as it is stopped', async () => {
+    await click('Archive')
+    mocks.call.mockImplementationOnce((fn: string) => {
+      expect(fn).toBe('shell::servers::list')
+      const answer = { servers, supported: true, read_at_ms: 1 }
+      // Its program restarts itself between the list and the stop.
+      servers = [{ ...server(5173, 'child2'), id: 's-new' }]
+      return Promise.resolve(answer)
+    })
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+    const alert = host.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('1 server still runs')
+    expect(alert?.textContent).toContain('vite on 5173 started again.')
+  })
+
+  it('keeps a notice for each chat', async () => {
+    await click('Archive')
+    mocks.target = 'child1'
+    await click('Archive')
+    expect(host.textContent).toContain('from “Selected child”')
+    expect(host.textContent).toContain('vite on 6000')
+    const stopFirst = [...host.querySelectorAll('button')].find(
+      (el) => el.textContent === 'Stop',
+    )
+    await act(async () => stopFirst?.click())
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+    expect(host.textContent).not.toContain('from “Selected child”')
+    expect(host.textContent).toContain('vite on 6000')
+  })
+
+  it('leaves them alone when the chat could not be deleted', async () => {
+    mocks.remove.mockRejectedValueOnce(new Error('no'))
+    await click('Request removal')
+    await click('Stop and delete')
+    expect(stopped()).toEqual([])
+  })
+
+  it('keeps one in sight that could not be stopped', async () => {
+    refuse = true
+    await click('Request removal')
+    await click('Stop and delete')
+    const alert = host.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('1 server still runs')
+    expect(alert?.textContent).toContain('it did not end')
+  })
+
+  it('offers no tick for one that needs a question of its own', async () => {
+    servers = [server(5173, 'child2', { ask_first: true })]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('1 server still runs')
+    expect(dialog()?.querySelector('input')).toBeNull()
+    await click('Stop and delete')
+    expect(stopped()).toEqual([])
+  })
 })
 
 describe('ChatPanel contextual delete confirmation', () => {
@@ -186,9 +516,8 @@ describe('ChatPanel contextual delete confirmation', () => {
     await click('Request removal')
     expect(dialog()).toBeNull()
     expect(mocks.remove).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('[role="status"]')?.textContent).toBe(
-      'Deleting…',
-    )
+    const said = [...document.querySelectorAll('[role="status"]')]
+    expect(said.map((status) => status.textContent)).toContain('Deleting…')
     await act(async () => pending.resolve())
     expect(dialog()).toBeNull()
   })
@@ -437,4 +766,13 @@ describe('ChatPanel contextual delete confirmation', () => {
     await act(async () => pending.resolve())
     expect(mocks.remove).toHaveBeenCalledTimes(1)
   })
+})
+
+it('asks about an archived chat like about any other', async () => {
+  mocks.target = 'filed'
+  await click('Request removal')
+  expect(mocks.getRemovalPreview).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'filed' }),
+  )
+  expect(dialog()).not.toBeNull()
 })

@@ -169,6 +169,40 @@ pub struct ChatParams {
     pub cache_intent: Option<Value>,
 }
 
+impl ChatParams {
+    /// What a provider's prompt cache depends on, for `context::compact`'s
+    /// `chat_request`: the fields as [`RouterClient::chat`] sends them.
+    pub(crate) fn cached_part(&self) -> Value {
+        self.cached_fields(self.messages.clone())
+    }
+
+    fn cached_fields(&self, mut messages: Vec<Value>) -> Value {
+        // Last line of defense: the model never receives a raw `file`
+        // attachment reference, only its `<attachment>` block (assembly
+        // already rewrote the transcript; hook appends and future callers
+        // are covered here).
+        strip_file_blocks(&mut messages, Some(&self.session_id));
+        let mut request = json!({
+            "session_id": self.session_id,
+            "messages": messages,
+            "tools": self.tools,
+        });
+        if let Some(prompt) = &self.system_prompt {
+            request["system_prompt"] = json!(prompt);
+        }
+        if let Some(sections) = &self.system_sections {
+            request["system_sections"] = sections.clone();
+        }
+        if let Some(intent) = &self.cache_intent {
+            request["cache_intent"] = intent.clone();
+        }
+        if let Some(level) = &self.thinking_level {
+            request["thinking_level"] = json!(level);
+        }
+        request
+    }
+}
+
 /// Structured failure returned by `router::chat`.
 ///
 /// `message` is safe public copy. `detail` retains provider/transport context
@@ -262,7 +296,13 @@ impl ChatOutcome {
     /// (a stream past its time limit, which the provider may have run) carry
     /// other codes and are not refusals.
     pub fn refused_as_invalid(&self) -> bool {
-        self.failed_with_nothing_produced()
+        !self.streamed && self.rejected_by_provider()
+    }
+
+    /// As [`Self::refused_as_invalid`], also after a keepalive: a provider
+    /// that takes a while over a large request pings before it refuses.
+    pub fn rejected_by_provider(&self) -> bool {
+        self.produced_nothing()
             && self.error.as_ref().is_some_and(|error| {
                 error.kind == Some(ErrorKind::Permanent)
                     && matches!(
@@ -273,8 +313,11 @@ impl ChatOutcome {
     }
 
     fn failed_with_nothing_produced(&self) -> bool {
+        !self.streamed && self.produced_nothing()
+    }
+
+    fn produced_nothing(&self) -> bool {
         !self.ok
-            && !self.streamed
             && self.retried_usage.is_none()
             && self
                 .message
@@ -448,6 +491,52 @@ fn settle_outcome(
     (failed, message, error)
 }
 
+/// How reading an answer's stream ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StreamEnd {
+    /// The writer closed it.
+    Closed,
+    /// A read failed: what was read may not be all of it.
+    Failed(String),
+    /// The harness stopped reading: a cancel, or no last frame in time.
+    Stopped,
+}
+
+impl std::fmt::Display for StreamEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Closed => f.write_str("closed by the router"),
+            Self::Failed(error) => write!(f, "read failed: {error}"),
+            Self::Stopped => f.write_str("the harness stopped reading"),
+        }
+    }
+}
+
+/// Forwards the text frames of an answer's stream to `tx` until it ends, and
+/// tells how it ended. Returning drops `tx`, which ends the consumer.
+async fn pump_frames(
+    mut frames: impl futures_util::Stream<Item = Result<ChannelItem, iii_sdk::errors::Error>> + Unpin,
+    tx: mpsc::UnboundedSender<String>,
+    cancel: &Notify,
+) -> StreamEnd {
+    use futures_util::StreamExt;
+    loop {
+        tokio::select! {
+            frame = frames.next() => match frame {
+                Some(Ok(ChannelItem::Text(text))) => {
+                    if tx.send(text).is_err() {
+                        return StreamEnd::Stopped;
+                    }
+                }
+                Some(Ok(ChannelItem::Binary(_))) => {}
+                Some(Err(error)) => return StreamEnd::Failed(error.to_string()),
+                None => return StreamEnd::Closed,
+            },
+            _ = cancel.notified() => return StreamEnd::Stopped,
+        }
+    }
+}
+
 fn fallback_chat_message(kind: Option<ErrorKind>) -> &'static str {
     match kind {
         Some(ErrorKind::AuthExpired) => "The provider needs to be configured again.",
@@ -509,6 +598,30 @@ fn rows_serving(models: &[Value], id: &str) -> ModelLookup {
         1 => ModelLookup::Found(Box::new(rows.remove(0))),
         _ => ModelLookup::Shared(rows),
     }
+}
+
+/// Takes out the models of providers that a `router::provider::list` answer
+/// says are not available, or lack the key they need. One it doesn't name
+/// stays, and so does one that signs in by itself.
+fn drop_unavailable(models: &mut Vec<Value>, providers: &Value) {
+    let unavailable: Vec<&str> = providers
+        .get("providers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            let is_not = |field: &str| p.get(field).and_then(Value::as_bool) == Some(false);
+            let takes_a_key = p.get("credential_env_var").is_some_and(|v| !v.is_null());
+            is_not("available") || (is_not("configured") && takes_a_key)
+        })
+        .filter_map(|p| p.get("id").and_then(Value::as_str))
+        .collect();
+    models.retain(|model| {
+        model
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_none_or(|provider| !unavailable.contains(&provider))
+    });
 }
 
 /// Whether a `router::models::list` page holds `id`, bare or as
@@ -580,7 +693,7 @@ impl RouterClient {
 
     async fn chat_dispatch(
         &self,
-        params: ChatParams,
+        mut params: ChatParams,
         sink: &dyn StreamSink,
         mut abort_rx: watch::Receiver<bool>,
         mut generation: Option<&mut generation_capture::GenerationEvent>,
@@ -601,62 +714,28 @@ impl RouterClient {
         let cancel = Arc::new(Notify::new());
         let cancel_pump = cancel.clone();
         let pump = tokio::spawn(async move {
-            use futures_util::StreamExt;
-            let mut frames = input.frames();
-            loop {
-                tokio::select! {
-                    frame = frames.next() => match frame {
-                        Some(Ok(ChannelItem::Text(text))) => {
-                            if tx.send(text).is_err() {
-                                break;
-                            }
-                        }
-                        Some(Ok(ChannelItem::Binary(_))) => {}
-                        _ => break,
-                    },
-                    _ = cancel_pump.notified() => {
-                        input.cancel().await;
-                        break;
-                    }
-                }
+            let end = pump_frames(input.frames(), tx, &cancel_pump).await;
+            if end == StreamEnd::Stopped {
+                input.cancel().await;
             }
+            end
         });
+        let channel_id = writer_ref["channel_id"].as_str().map(str::to_string);
 
         let request_id = params.request_id.clone();
-        // Last line of defense: the model never receives a raw `file`
-        // attachment reference, only its `<attachment>` block (assembly
-        // already rewrote the transcript; hook appends and future callers
-        // are covered here).
-        let mut messages = params.messages;
-        strip_file_blocks(&mut messages, Some(&params.session_id));
-        let mut payload = json!({
-            "writer_ref": writer_ref,
-            "request_id": params.request_id,
-            "session_id": params.session_id,
-            "model": params.model,
-            "messages": messages,
-            "tools": params.tools,
-        });
+        let messages = std::mem::take(&mut params.messages);
+        let mut payload = params.cached_fields(messages);
+        payload["writer_ref"] = writer_ref;
+        payload["request_id"] = json!(params.request_id);
+        payload["model"] = json!(params.model);
         if let Some(p) = &params.provider {
             payload["provider"] = json!(p);
-        }
-        if let Some(sp) = &params.system_prompt {
-            payload["system_prompt"] = json!(sp);
-        }
-        if let Some(sections) = &params.system_sections {
-            payload["system_sections"] = sections.clone();
-        }
-        if let Some(intent) = &params.cache_intent {
-            payload["cache_intent"] = intent.clone();
         }
         if let Some(rf) = &params.response_format {
             payload["response_format"] = rf.clone();
         }
         if let Some(max_output_tokens) = params.max_output_tokens {
             payload["max_output_tokens"] = json!(max_output_tokens);
-        }
-        if let Some(tl) = &params.thinking_level {
-            payload["thinking_level"] = serde_json::to_value(tl).unwrap_or(Value::Null);
         }
         if let Some(options) = &params.provider_options {
             payload["provider_options"] = options.clone();
@@ -709,6 +788,7 @@ impl RouterClient {
         let mut final_message: Option<AssistantMessage> = None;
         let mut terminal_error: Option<String> = None;
         let mut streamed = false;
+        let mut frames_read = 0_u64;
         // Incremental tool-call arguments per call id. Block snapshots keep a
         // replay-safe placeholder until FunctioncallEnd; llm-router adds a
         // bounded identity preview so even an open `function`/`description`
@@ -818,6 +898,7 @@ impl RouterClient {
                 }
             };
             let Some(frame) = frame else { break };
+            frames_read += 1;
             let Ok(event) = serde_json::from_str::<AssistantMessageEvent>(&frame) else {
                 continue;
             };
@@ -885,13 +966,33 @@ impl RouterClient {
         // Stream drained; stop the pump and collect the call ack.
         // notify_one: latched — safe even if the pump task hasn't polled yet.
         cancel.notify_one();
-        let _ = pump.await;
+        let stream_end = pump
+            .await
+            .unwrap_or_else(|e| StreamEnd::Failed(format!("the reading task ended: {e}")));
         let response = match response {
             Some(r) => r,
             None => chat_call
                 .await
                 .map_err(|e| HarnessError::Internal(format!("router::chat task: {e}")))?,
         };
+        // Every relayed answer has a last frame, a stopped one too: without it, it got
+        // lost on the way here.
+        let router_ok = response
+            .as_ref()
+            .is_ok_and(|v| v.get("ok").and_then(Value::as_bool).unwrap_or(true));
+        if final_message.is_none() && (router_ok || matches!(stream_end, StreamEnd::Failed(_))) {
+            tracing::warn!(
+                request_id,
+                session_id = %params.session_id,
+                turn_id = %params.turn_id,
+                step = params.step,
+                channel_id = channel_id.as_deref(),
+                router_ok,
+                %stream_end,
+                frames_read,
+                "an answer's stream ended before its last frame"
+            );
+        }
 
         let (failed, message, error) = settle_outcome(
             final_message,
@@ -1056,6 +1157,38 @@ impl RouterClient {
             Some(models) => rows_serving(models, id),
             None => ModelLookup::Failed("router::models::list answered no models".into()),
         }
+    }
+
+    /// The chat models of every provider that isn't known to be unavailable,
+    /// as `router::models::list` rows.
+    pub async fn offered_models(&self) -> Result<Vec<Value>, String> {
+        let (models, providers) = tokio::join!(
+            self.catalog_request("router::models::list", json!({})),
+            // Says only what to leave out: the models don't wait for a slow one.
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                self.catalog_request("router::provider::list", json!({})),
+            ),
+        );
+        let mut models = match models?.get_mut("models").map(Value::take) {
+            Some(Value::Array(models)) => models,
+            _ => return Err("router::models::list answered no models".into()),
+        };
+        let providers = providers.ok().and_then(Result::ok).unwrap_or_default();
+        drop_unavailable(&mut models, &providers);
+        Ok(models)
+    }
+
+    /// One `router::models::get` row, by `provider::model` or a bare id that
+    /// one provider serves; `None` when the router has no such model.
+    pub async fn model_row(&self, id: &str) -> Result<Option<Value>, String> {
+        let mut found = self
+            .catalog_request("router::models::get", json!({ "id": id }))
+            .await?;
+        Ok(found
+            .get_mut("model")
+            .map(Value::take)
+            .filter(|model| !model.is_null()))
     }
 
     async fn catalog_call(&self, function_id: &str, payload: Value) -> Option<Value> {
@@ -1659,6 +1792,43 @@ mod error_contract_tests {
     use super::*;
     use iii_sdk::errors::Error;
     use serde_json::json;
+
+    /// What `pump_frames` handed on of `frames`, and how it says they ended.
+    async fn pumped(frames: Vec<Result<ChannelItem, Error>>) -> (Vec<String>, StreamEnd) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let frames = futures_util::stream::iter(frames);
+        let end = pump_frames(frames, tx, &Notify::new()).await;
+        let mut read = Vec::new();
+        while let Some(text) = rx.recv().await {
+            read.push(text);
+        }
+        (read, end)
+    }
+
+    #[tokio::test]
+    async fn a_broken_stream_is_not_taken_for_a_finished_one() {
+        let text = |text: &str| Ok(ChannelItem::Text(text.to_string()));
+        let broken = Error::StreamAborted {
+            reason: "connection lost: reset".into(),
+        };
+        let (read, end) = pumped(vec![text("a"), text("b"), Err(broken)]).await;
+        assert_eq!(read, ["a", "b"], "what came before the failure is kept");
+        let why = "stream aborted: connection lost: reset";
+        assert_eq!(end, StreamEnd::Failed(why.into()));
+
+        let (read, end) = pumped(vec![text("a")]).await;
+        assert_eq!(read, ["a"]);
+        assert_eq!(end, StreamEnd::Closed);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_stream_ends_as_stopped() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cancel = Notify::new();
+        cancel.notify_one();
+        let end = pump_frames(futures_util::stream::pending(), tx, &cancel).await;
+        assert_eq!(end, StreamEnd::Stopped);
+    }
 
     #[test]
     fn response_error_preserves_the_extended_router_contract() {
@@ -2343,6 +2513,24 @@ mod streaming_args_tests {
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+
+    #[test]
+    fn models_of_an_unavailable_provider_are_not_offered() {
+        let row = |provider: &str| json!({ "id": "m", "provider": provider });
+        let mut models = ["on", "off", "keyless", "signs-in", "unnamed"]
+            .map(row)
+            .to_vec();
+        let providers = json!({ "providers": [
+            { "id": "on", "available": true, "configured": true, "credential_env_var": "KEY" },
+            { "id": "off", "available": false },
+            { "id": "keyless", "available": true, "configured": false, "credential_env_var": "KEY" },
+            { "id": "signs-in", "available": true, "configured": false },
+        ] });
+        drop_unavailable(&mut models, &providers);
+        assert_eq!(models, ["on", "signs-in", "unnamed"].map(row));
+        drop_unavailable(&mut models, &Value::Null);
+        assert_eq!(models.len(), 3, "no answer hides nothing");
+    }
 
     /// Prevents: a provider-less id that two providers serve (`models::get`
     /// answers `null`) reported as absent from the catalog.

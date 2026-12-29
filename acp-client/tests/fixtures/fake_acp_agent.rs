@@ -9,6 +9,12 @@
 //!
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
+//! - `extension` (default true): it writes the file `$III_PI_ASKS.loaded`, as
+//!   pi does through the extension it is started with.
+//! - `prints`: `{"<arguments>": "<text>"}`: started with those arguments, joined
+//!   by a space, it writes the text to stdout and exits; `null` never ends.
+//! - `prints_given`: the same in place of `prints` where the environment has
+//!   `OPENCODE_CONFIG_CONTENT`.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
 //!   never answers, `exit` exits with that code without answering. A list of
@@ -36,7 +42,7 @@
 //!   that method and its `params` instead, `sessionId` set to the prompt's
 //!   session when `params` has none, still as `perm-<n>` and waited for (an
 //!   entry's `id` key, a number say, is sent as the request id instead); then
-//!   `then`: `end` (the default: answers `error` if set, else
+//!   the updates `answered`; then `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
@@ -56,6 +62,10 @@
 //! - `delete` (default false): the default `initialize` answer advertises
 //!   `sessionCapabilities.delete` (v2: `capabilities.session.delete`), and
 //!   `session/delete` is answered `{}`; without it, it is not found.
+//! - `fork` (default false): the default `initialize` answer advertises
+//!   `sessionCapabilities.fork` (v2: `capabilities.session.fork`), and
+//!   `session/fork` opens `<the session>-copy`, whose updates `before` names;
+//!   without it, it is not found.
 //! - `protocol`: `2` makes the agent speak ACP v2 when an `initialize`
 //!   offers 2 (`protocolVersion` 2 or more); a v1 offer is answered as
 //!   without it. On v2 the default `initialize` answer is v2-shaped (`info`,
@@ -195,6 +205,24 @@ fn main() {
     }
     if let Some(code) = script["exit_on_start"].as_i64() {
         std::process::exit(code as i32);
+    }
+    if let Ok(asks) = std::env::var("III_PI_ASKS")
+        && script["extension"] != json!(false)
+    {
+        std::fs::write(format!("{asks}.loaded"), "").expect("the extension's folder is there");
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let given = std::env::var_os("OPENCODE_CONFIG_CONTENT").is_some();
+    let prints = script.get("prints_given").filter(|_| given);
+    match prints.unwrap_or(&script["prints"]).get(args.join(" ")) {
+        Some(Value::String(text)) => {
+            println!("{text}");
+            return;
+        }
+        Some(_) => loop {
+            std::thread::park();
+        },
+        None => {}
     }
     let agent = Arc::new(Agent {
         script,
@@ -367,11 +395,11 @@ impl Agent {
     }
 
     fn request(&self, id: &Value, method: &str, params: &Value) {
-        self.updates(
-            &params["sessionId"],
-            &self.script["before"][method],
-            Duration::ZERO,
-        );
+        let session = match (method, params["sessionId"].as_str()) {
+            ("session/fork", Some(from)) => json!(format!("{from}-copy")),
+            _ => params["sessionId"].clone(),
+        };
+        self.updates(&session, &self.script["before"][method], Duration::ZERO);
         let scripted = match self.script["answers"].get(method) {
             Some(Value::Array(list)) => {
                 let mut calls = self.calls.lock().unwrap();
@@ -390,6 +418,7 @@ impl Agent {
             Some(scripted) => scripted.clone(),
             None => self.default_answer(method, params),
         };
+        let answer = self.begun(method, answer);
         // A v2 resume ends with the session's current state.
         if method == "session/resume"
             && self.v2.load(Ordering::SeqCst)
@@ -403,6 +432,19 @@ impl Agent {
             new => new,
         };
         self.updates(session, &self.script["after"][method], Duration::ZERO);
+    }
+
+    /// As fx does it: a session it opens is in the mode of its variable.
+    fn begun(&self, method: &str, mut answer: Value) -> Value {
+        let opens = matches!(method, "session/new" | "session/load" | "session/resume");
+        let options = answer.pointer_mut("/result/configOptions");
+        if let (true, Ok(mode)) = (opens, std::env::var("FX_PERMISSION_MODE")) {
+            let options = options.and_then(Value::as_array_mut).into_iter().flatten();
+            for option in options.filter(|option| option["id"] == "mode") {
+                option["currentValue"] = json!(mode);
+            }
+        }
+        answer
     }
 
     fn default_answer(&self, method: &str, params: &Value) -> Value {
@@ -485,6 +527,10 @@ impl Agent {
             | "session/set_config_option"
             | "session/set_model"
             | "session/set_mode" => json!({}),
+            "session/fork" if self.script["fork"] == json!(true) => {
+                let from = params["sessionId"].as_str().unwrap_or_default();
+                json!({"sessionId": format!("{from}-copy"), "configOptions": config_options(v2)})
+            }
             "session/delete" if self.script["delete"] == json!(true) => json!({}),
             _ => {
                 let message = format!("Method not found: {method}");
@@ -508,6 +554,9 @@ impl Agent {
         }
         if self.script["delete"] == json!(true) {
             session["delete"] = json!({});
+        }
+        if self.script["fork"] == json!(true) {
+            session["fork"] = json!({});
         }
         let mut auth = json!({});
         if self.script["auth_status"] == json!(true) {
@@ -551,6 +600,9 @@ impl Agent {
         }
         if self.script["delete"] == json!(true) {
             caps["delete"] = json!({});
+        }
+        if self.script["fork"] == json!(true) {
+            caps["fork"] = json!({});
         }
         caps
     }
@@ -644,6 +696,7 @@ impl Agent {
             Some(permission) => ask(permission),
             None => {}
         }
+        self.updates(session, &step["answered"], delay);
         // v1 ends the turn with the prompt's answer, v2 with an idle state.
         let end = |stop_reason: &str, error: Option<&Value>| {
             if !v2 {

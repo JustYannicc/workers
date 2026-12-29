@@ -275,6 +275,11 @@
               "null"
             ]
           },
+          "defer_compaction": {
+            "default": false,
+            "description": "Stop where the call would summarise the head, so the caller can decide about it first: `compaction.status` is `deferred`, nothing is summarised or reduced, and `token_count` may be over `usable`. The caller then calls again without this option, with `allow_compaction: false` or with other `compaction_instructions`. A call that would not summarise is answered as without the option.",
+            "type": "boolean"
+          },
           "lease_key": {
             "default": null,
             "description": "Compaction mutual-exclusion key (e.g. a session id); default: hash of the message set.",
@@ -1185,6 +1190,13 @@
       "CompactionReport": {
         "description": "The inline compaction this call tried.",
         "properties": {
+          "calls": {
+            "description": "The calls to the model it took, as `context::compact`'s `calls`.",
+            "items": {
+              "$ref": "#/definitions/ModelCall"
+            },
+            "type": "array"
+          },
           "failure": {
             "anyOf": [
               {
@@ -1237,6 +1249,13 @@
             "description": "Nothing could be summarised without taking the whole request.",
             "enum": [
               "skipped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`options.defer_compaction` stopped the call before the summary.",
+            "enum": [
+              "deferred"
             ],
             "type": "string"
           }
@@ -1556,12 +1575,41 @@
           }
         ]
       },
+      "ModelCall": {
+        "description": "One call to a model that a summary took.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "Absent when neither the caller nor the router named one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the provider reported. Absent when it reported nothing, or the call was given up before it answered: spent, but not known."
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
       "ModelResolvedWire": {
         "description": "How the model limits were resolved.",
         "enum": [
           "inline",
           "router",
-          "remembered",
           "fallback"
         ],
         "type": "string"
@@ -1712,6 +1760,10 @@
           "null"
         ]
       },
+      "limits_remembered": {
+        "description": "Present and `true` when the router has no limits for the model now and the ones it gave before stand in; `model_resolved` is `\"fallback\"` then, since the model may also be gone from the catalog.",
+        "type": "boolean"
+      },
       "messages": {
         "description": "Budgeted, ready to send to llm-router.",
         "items": {
@@ -1737,7 +1789,7 @@
         "type": "string"
       },
       "token_count": {
-        "description": "Estimated tokens of the returned context, including the system prompt, tools, and request overhead. Always at most `usable`.",
+        "description": "Estimated tokens of the returned context, including the system prompt, tools, and request overhead. Always at most `usable`, except when `compaction.status` is `deferred`.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

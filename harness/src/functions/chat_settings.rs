@@ -1,8 +1,8 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
-//! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
-//! "harness"}`), `default_model` and `claude_code` in its chat entry (`{id:
-//! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
+//! `autocompact` in its own (`configuration::get|set {id: "harness"}`),
+//! `default_model`, `claude_code`, `next_prompt`, `tools`, `worktrees`, `projects_folder`, `compaction`, `tell_device`, `limits`, `notices`, `new_chats` and `repositories` in its chat
+//! entry (`{id: "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
 //! whole harness configuration. The configuration change then reaches every
@@ -14,39 +14,88 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::{
-    AutocompactConfig, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, WorkerConfig,
+    AutocompactConfig, ChatEntry, ClaudeCodeConfig, CompactionConfig, DefaultModel, IdleCompaction,
+    LimitsConfig, NextPromptConfig, TIDY_DAYS, WorkerConfig, WorktreesConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::new_chats::setting::{self as new_chats, NewChats};
+use crate::notices::NoticesSettings;
+use crate::repositories::RepositoriesConfig;
+use crate::tool_switches::{ToolSwitches, ToolsPatch};
 
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions } \
-     }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, next_prompt: { enabled }, \
+     tools: { skills, servers }, worktrees: { new_chats, from_remote, tidy_after_days }, projects_folder: \"<folder>\" | null, compaction: { idle, background }, tell_device, limits: { carry_on }, \
+     notices: { phone: \"off\" | \"needs-you\" | \"all\", quiet_hours: { from, to, time_zone } | null, \
+     phone_available }, new_chats: { default }, \
+     repositories: { remove_agent_credits: true | false, merge_method: \"merge\" | \"squash\" | \"rebase\" | null } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
-     harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
-     or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
+     harness names a new conversation from its first message (`title_by: \"harness\"`) unless the person \
+     or the agent named it, and replaces a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     `tools` holds the skills and MCP servers that are off, by name ({ skills: { <name>: false } }), in \
+     every project whose own tools do not switch them on. \
+     `worktrees.new_chats` (false by default) gives a new chat a git worktree of its own in every \
+     project that inherits it, from the remote's newest commit unless `from_remote` is false. \
+     `worktrees.tidy_after_days` (null by default: never) removes worktrees made for chats that nobody \
+     used for that many days, when nothing gets lost with them. \
+     `compaction.idle` says what happens with a conversation over 200,000 tokens its provider no longer has \
+     cached: \"on_return\" (the default) lets clients compact it before the next message \
+     and a schedule that wakes it do so itself, \
+     \"before_cache_expires\" does too and has the summary written while the conversation is still cached, \
+     its tokens spent even when it is not used, \"never\" does neither. It is always there on a harness that has it. \
+     `compaction.background` (false by default) writes a conversation's summary beside the turn, before it \
+     is due; its tokens are spent even when the summary is not used. \
+     `tell_device` (true by default) tells agents which device and app a message was written on, when the \
+     client says so (`options.from` of harness::send). \
+     `limits.carry_on` (false by default) makes a conversation that hit its provider's usage limit \
+     carry on by itself when the limit is back; `limits` is always there on a harness that has it. \
+     `notices.phone` is what goes to the person's phone, `quiet_hours` the hours in which only what \
+     needs them does, and `phone_available` whether a way there is configured and running: without one \
+     neither does anything. \
+     `new_chats` { default } is what a person picked for new chats, { harness, model, options } or \
+     null: harness::send starts on it when a send names no model. \
+     `projects_folder` is where harness::projects::clone and create-new put new projects; null is the \
+     home folder. \
+     `repositories.remove_agent_credits` (true by default) takes the lines agents put about themselves out \
+     of merge messages. `repositories.merge_method` is what a merge in the console starts with, null for the one last chosen \
+     on the device; a project's own overrides it. \
+     `next_prompt.enabled` (true by default) lets an open chat suggest the person's next message \
+     with the small writing model, whose provider then gets the end of the chat; it is always there on a \
+     harness that has `harness::next-prompt`. \
+     `descriptions.agent_writes` is always false, kept for older apps.";
 pub const SET_ID: &str = "harness::chat-settings::set";
-pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
-     { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
+pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { \
+     autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
+     | null, claude_code: { skip_permissions: true | false | null }, next_prompt: { enabled: true | false | null }, tools: { skills: { <name>: true | \
+     false | null }, servers: { <name>: true | false | null } }, \
+     worktrees: { new_chats, from_remote, tidy_after_days }, projects_folder: \"<folder>\" | null, compaction: { idle: \"on_return\" | \"before_cache_expires\" | \"never\" | null, background: true | false | null }, tell_device: true | false | null, limits: { carry_on: true | false | null }, \
+     notices: { phone, quiet_hours: { from: \"HH:MM\", to: \"HH:MM\", time_zone } | null }, new_chats: { default: { \
+     harness, model, options: [{ id, value }] } | null }, repositories: { remove_agent_credits: true | false, merge_method: \"merge\" | \"squash\" | \"rebase\" | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
+     whole, null clears it; skip_permissions and carry_on set to null are false again, idle null to \"on_return\", background null to false, tell_device null to true; tools changes only the names it holds, \
+     and true or null takes one off the list; projects_folder null is the home folder). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     that is not an object, holds another key or a skip_permissions that is not a boolean; \
+     or limits that is not an object, holds another key or a value that is not a boolean, or tools of \
+     another shape, or notices that hold anything else, or a compaction that is not an object, holds another key or a value it does not take, or a projects_folder that is not an absolute path or one from `~`, or a repositories with another key or value; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
-     characters). Answers { settings }.";
+     characters). An older app's `descriptions: { agent_writes }` is accepted and changes nothing. \
+     tidy_after_days is 1 to 365, or null for never (`bad_setting` otherwise); only \
+     the person's own apps set a number (`person_only`). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
 pub const ON_CHANGED_DESC: &str =
     "The Chat settings changed (from any device, or the harness configuration): { settings }.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatSettings {
+    /// Always `{ agent_writes: false }`: agents no longer write conversation
+    /// descriptions. Still answered because older apps read it.
     pub descriptions: DescriptionsSettings,
     /// The global autocompact setting (chat-projects phase 3): `off` (the
     /// default) or `tokens`; `tokens` and `instructions` stay while off.
@@ -56,7 +105,7 @@ pub struct ChatSettings {
     /// W1.7). Always present: `null` when unset.
     #[schemars(required, schema_with = "Option::<DefaultModel>::json_schema")]
     pub default_model: Option<DefaultModel>,
-    /// Who names a new conversation after its first turn (chat-ux W3.3):
+    /// Who names a new conversation from its first message (chat-ux W3.3):
     /// always `"harness"` on this harness, not settable. The apps' probe.
     /// Always in the answer; an older harness's answer without it reads as
     /// the default.
@@ -68,34 +117,101 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// The skills and MCP servers that are off in general, by name. Always in
+    /// the answer: a harness whose answer has no `tools` has no switches.
+    #[serde(default)]
+    pub tools: ToolSwitches,
+    /// Whether new chats get a git worktree of their own, for the projects
+    /// that inherit it. Always in the answer: clients hide its controls on a
+    /// harness whose answer has no `worktrees`.
+    #[serde(default)]
+    pub worktrees: WorktreesConfig,
+    /// When conversations are compacted besides their size: `idle`,
+    /// `on_return` by default. Always in the answer: on a harness whose
+    /// answer has no `compaction` clients neither show the setting nor offer
+    /// to compact, since it would not know `options.compact_first`.
+    #[serde(default)]
+    pub compaction: CompactionConfig,
+    /// Agents are told which device and app a message was written on, when
+    /// the client says so (`options.from` of `harness::send`): true by default.
+    /// An older harness's answer has no such key: clients hide the switch.
+    #[serde(default = "on")]
+    pub tell_device: bool,
+    /// What a conversation does at its provider's usage limit: `carry_on`,
+    /// false by default. Always in the answer: clients hide its control on a
+    /// harness whose answer has no `limits`, which reads here as the default.
+    #[serde(default)]
+    pub limits: LimitsConfig,
+    /// What of the notices goes to the person's phone, for all their devices.
+    /// Always in the answer; an older harness has no notices.
+    #[serde(default)]
+    pub notices: NoticesSettings,
+    /// The model new chats start with, `{ default }`, `null` until somebody
+    /// picks one. Always in the answer: clients hide its rows
+    /// on a harness whose answer has no `new_chats`.
+    #[serde(default)]
+    pub new_chats: NewChats,
+    /// Where new projects go, from an address or from nothing: an absolute
+    /// folder, or one that starts with `~`. Always present: `null` is the
+    /// home folder.
+    #[schemars(required, schema_with = "Option::<String>::json_schema")]
+    pub projects_folder: Option<String>,
+    /// What a merge from the console starts with (`crate::repositories`), for
+    /// every project that says nothing else. Always in the answer: clients
+    /// hide its controls on a harness without it.
+    #[serde(default)]
+    pub repositories: RepositoriesConfig,
+    /// Whether an open chat suggests the person's next message
+    /// (`harness::next-prompt`), on by default. Always in the answer: clients
+    /// ask for none, and hide the switch, where it is missing.
+    #[serde(default = "no_next_prompt")]
+    pub next_prompt: NextPromptConfig,
+}
+
+fn on() -> bool {
+    true
+}
+
+/// An older harness's answer has no such key, and no function to ask.
+fn no_next_prompt() -> NextPromptConfig {
+    NextPromptConfig { enabled: false }
 }
 
 /// [`ChatSettings::titles`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Titles {
-    /// The harness writes the title after the first turn (`title_by: "harness"`).
+    /// The harness writes the title from the first message (`title_by: "harness"`).
     #[default]
     Harness,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// [`ChatSettings::descriptions`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DescriptionsSettings {
-    /// Agents keep conversation descriptions up to date
-    /// (`harness::set-description` is offered to the model).
+    /// Always `false`, for older apps. `set` accepts a boolean and changes
+    /// nothing.
     pub agent_writes: bool,
 }
 
 impl ChatSettings {
     pub fn of(cfg: &WorkerConfig) -> Self {
         Self {
-            descriptions: DescriptionsSettings {
-                agent_writes: cfg.descriptions.agent_writes,
-            },
+            descriptions: DescriptionsSettings::default(),
             autocompact: cfg.autocompact.clone(),
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            tools: cfg.tools.clone(),
+            worktrees: cfg.worktrees.clone(),
+            compaction: cfg.compaction.clone(),
+            tell_device: cfg.tell_device,
+            limits: cfg.limits.clone(),
+            notices: NoticesSettings::of(&cfg.notices),
+            new_chats: cfg.new_chats.clone(),
+            projects_folder: cfg.projects_folder.clone(),
+            repositories: cfg.repositories.clone(),
+            next_prompt: cfg.next_prompt.clone(),
         }
     }
 
@@ -165,21 +281,25 @@ pub async fn get(
     deps: &Deps,
     _request: ChatSettingsGetRequest,
 ) -> Result<ChatSettings, HarnessError> {
-    Ok(ChatSettings::of(&*deps.cfg().await))
+    let cfg = deps.cfg().await;
+    let mut settings = ChatSettings::of(&cfg);
+    settings.notices.phone_available =
+        crate::notices::phone_available(&cfg, &*deps.functions().await);
+    Ok(settings)
 }
 
 /// The two stored entries the Chat settings live in, as written (raw, so
 /// `${VAR}` placeholders stay); `null` when nothing is stored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredSettings {
-    /// The harness entry: `descriptions`, `autocompact`.
+    /// The harness entry: `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`.
+    /// The chat entry: `default_model`, `claude_code`, `next_prompt`, `tools`, `worktrees`, `projects_folder`, `compaction`, `tell_device`, `limits`, `notices`, `new_chats`, `repositories`.
     pub chat: Value,
 }
 
-/// A `bad_setting` refusal of the `claude_code` setting at `field`.
-fn bad_claude_code(field: &str, message: &str, value: &Value) -> HarnessError {
+/// A `bad_setting` refusal of the setting at `field`.
+fn bad_setting(field: &str, message: &str, value: &Value) -> HarnessError {
     HarnessError::rejected(
         "bad_setting",
         message,
@@ -194,7 +314,7 @@ fn bad_claude_code(field: &str, message: &str, value: &Value) -> HarnessError {
 /// harness stored there stays.
 fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
     let changes = value.as_object().ok_or_else(|| {
-        bad_claude_code(
+        bad_setting(
             "claude_code",
             "The Claude Code settings are an object, { skip_permissions }.",
             value,
@@ -214,14 +334,14 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
                 claude_code.remove(field);
             }
             ("skip_permissions", _) => {
-                return Err(bad_claude_code(
+                return Err(bad_setting(
                     "claude_code.skip_permissions",
                     "Skip permission prompts is true or false.",
                     value,
                 ));
             }
             (other, _) => {
-                return Err(bad_claude_code(
+                return Err(bad_setting(
                     &format!("claude_code.{other}"),
                     &format!("Unknown Claude Code setting `{other}`."),
                     value,
@@ -233,6 +353,199 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
         chat.remove("claude_code");
     } else {
         chat.insert("claude_code".into(), Value::Object(claude_code));
+    }
+    Ok(())
+}
+
+/// Merge a `worktrees` patch into the chat entry: `new_chats` and
+/// `from_remote` take a boolean, `tidy_after_days` a number of [`TIDY_DAYS`];
+/// `null` resets one, any other key is refused.
+/// The default is left out of the entry; a later harness's key stays.
+fn merge_worktrees(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = || {
+        HarnessError::rejected(
+            "bad_setting",
+            "The worktree settings are { new_chats, from_remote }, each true or false, and \
+             tidy_after_days, a whole number from 1 to 365 or null.",
+            json!({ "field": "worktrees", "value": value }),
+        )
+    };
+    let changes = value.as_object().ok_or_else(refuse)?;
+    let mut worktrees = chat
+        .get("worktrees")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (field, value) in changes {
+        let days = || u16::try_from(value.as_u64()?).ok();
+        let is_default = match (field.as_str(), value) {
+            ("new_chats" | "from_remote" | "tidy_after_days", Value::Null) => true,
+            ("new_chats", Value::Bool(on)) => !on,
+            ("from_remote", Value::Bool(on)) => *on,
+            ("tidy_after_days", _) if days().is_some_and(|n| TIDY_DAYS.contains(&n)) => false,
+            _ => return Err(refuse()),
+        };
+        if is_default {
+            worktrees.remove(field);
+        } else {
+            worktrees.insert(field.clone(), value.clone());
+        }
+    }
+    if worktrees.is_empty() {
+        chat.remove("worktrees");
+    } else {
+        chat.insert("worktrees".into(), Value::Object(worktrees));
+    }
+    Ok(())
+}
+
+/// Merge a `compaction` patch into the chat entry, as [`merge_claude_code`]
+/// does its own.
+fn merge_compaction(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = |field: &str, message: &str, value: &Value| {
+        HarnessError::rejected(
+            "bad_setting",
+            message,
+            json!({ "field": field, "value": value }),
+        )
+    };
+    let Some(changes) = value.as_object() else {
+        let message = "The compaction settings are an object, { idle, background }.";
+        return Err(refuse("compaction", message, value));
+    };
+    let mut compaction = chat
+        .get("compaction")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (field, value) in changes {
+        if field == "background" {
+            match value {
+                Value::Bool(true) => {
+                    compaction.insert(field.clone(), Value::Bool(true));
+                }
+                Value::Bool(false) | Value::Null => {
+                    compaction.remove(field);
+                }
+                _ => {
+                    let message = "Write the summary in the background: true or false.";
+                    return Err(refuse("compaction.background", message, value));
+                }
+            }
+            continue;
+        }
+        if field != "idle" {
+            let message = format!("Unknown compaction setting `{field}`.");
+            return Err(refuse(&format!("compaction.{field}"), &message, value));
+        }
+        let mode = match value {
+            Value::Null => IdleCompaction::default(),
+            mode => serde_json::from_value(mode.clone()).map_err(|_| {
+                let message =
+                    "Compact idle chats: when you return, before the cache expires, or never.";
+                refuse("compaction.idle", message, value)
+            })?,
+        };
+        // The default is not stored.
+        if mode == IdleCompaction::default() {
+            compaction.remove(field);
+        } else {
+            compaction.insert(field.clone(), json!(mode));
+        }
+    }
+    if compaction.is_empty() {
+        chat.remove("compaction");
+    } else {
+        chat.insert("compaction".into(), Value::Object(compaction));
+    }
+    Ok(())
+}
+
+/// Merge a `limits` patch into the chat entry, as [`merge_claude_code`] does
+/// its own: `carry_on` takes a boolean, `null` resets it to off, and off is
+/// left out of the entry.
+fn merge_limits(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let changes = value.as_object().ok_or_else(|| {
+        bad_setting(
+            "limits",
+            "The usage limit settings are an object, { carry_on }.",
+            value,
+        )
+    })?;
+    let stored = chat.get("limits").and_then(Value::as_object);
+    let mut limits = stored.cloned().unwrap_or_default();
+    for (field, value) in changes {
+        match (field.as_str(), value) {
+            ("carry_on", Value::Bool(true)) => {
+                limits.insert(field.clone(), Value::Bool(true));
+            }
+            ("carry_on", Value::Bool(false) | Value::Null) => {
+                limits.remove(field);
+            }
+            ("carry_on", _) => {
+                return Err(bad_setting(
+                    "limits.carry_on",
+                    "Carry on after a usage limit is true or false.",
+                    value,
+                ));
+            }
+            (other, _) => {
+                return Err(bad_setting(
+                    &format!("limits.{other}"),
+                    &format!("Unknown usage limit setting `{other}`."),
+                    value,
+                ));
+            }
+        }
+    }
+    if limits.is_empty() {
+        chat.remove("limits");
+    } else {
+        chat.insert("limits".into(), Value::Object(limits));
+    }
+    Ok(())
+}
+
+/// A `projects_folder` patch value, checked and as it is stored: an absolute
+/// folder, or one from the home folder, which stays written `~`. Whether it is
+/// there is not looked at: it is made when it is needed.
+fn validate_projects_folder(value: &Value) -> Result<String, HarnessError> {
+    let folder = value.as_str().map(str::trim);
+    folder
+        .filter(|folder| !folder.contains(char::is_control))
+        // Any home will do: only the shape is checked.
+        .filter(|folder| crate::projects::normalize_folder(folder, Some("/home")).is_ok())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            HarnessError::rejected(
+                "bad_setting",
+                "Choose a folder by its whole path, or one that starts with ~.",
+                json!({ "field": "projects_folder", "value": value }),
+            )
+        })
+}
+
+/// Merge a `next_prompt` patch into the chat entry: `enabled` takes a boolean,
+/// `null` resets it to on. On is the default and is left out of the entry.
+fn merge_next_prompt(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = |field: &str| {
+        HarnessError::rejected(
+            "bad_setting",
+            "Suggest the next prompt is { enabled: true or false }.",
+            json!({ "field": field, "value": value }),
+        )
+    };
+    let changes = value.as_object().ok_or_else(|| refuse("next_prompt"))?;
+    for (field, value) in changes {
+        match (field.as_str(), value) {
+            ("enabled", Value::Bool(false)) => {
+                chat.insert("next_prompt".into(), json!({ "enabled": false }));
+            }
+            ("enabled", Value::Bool(true) | Value::Null) => {
+                chat.remove("next_prompt");
+            }
+            (other, _) => return Err(refuse(&format!("next_prompt.{other}"))),
+        }
     }
     Ok(())
 }
@@ -257,20 +570,14 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
     let mut chat = stored_map(&stored.chat, "harness chat")?;
     for (key, value) in patch {
         match key.as_str() {
+            // An older app's switch: checked as before, nothing is stored.
             "descriptions" => {
                 let changes = value.as_object().ok_or_else(|| {
                     HarnessError::InvalidRequest("descriptions must be an object".into())
                 })?;
-                let mut descriptions = merged
-                    .get("descriptions")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
                 for (field, value) in changes {
                     match field.as_str() {
-                        "agent_writes" if value.is_boolean() => {
-                            descriptions.insert(field.clone(), value.clone());
-                        }
+                        "agent_writes" if value.is_boolean() => {}
                         "agent_writes" => {
                             return Err(HarnessError::InvalidRequest(
                                 "descriptions.agent_writes must be true or false".into(),
@@ -283,7 +590,6 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                         }
                     }
                 }
-                merged.insert("descriptions".into(), Value::Object(descriptions));
             }
             "autocompact" => {
                 let changes = value.as_object().ok_or_else(|| {
@@ -328,10 +634,51 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "repositories" => {
+                let stored = chat.get("repositories").unwrap_or(&Value::Null);
+                match crate::repositories::merged(stored, value)? {
+                    Value::Null => chat.remove("repositories"),
+                    settings => chat.insert("repositories".into(), settings),
+                };
+            }
+            "tools" => {
+                let stored = chat.remove("tools").unwrap_or_default();
+                let tools = ToolsPatch::parse(value)?.general().merge_into(&stored);
+                if !tools.is_null() {
+                    chat.insert("tools".into(), tools);
+                }
+            }
+            "worktrees" => merge_worktrees(&mut chat, value)?,
+            "compaction" => merge_compaction(&mut chat, value)?,
+            // On is the default, and left out of the entry.
+            "tell_device" if value.is_null() || *value == json!(true) => {
+                chat.remove("tell_device");
+            }
+            "tell_device" if *value == json!(false) => {
+                chat.insert("tell_device".into(), json!(false));
+            }
+            "tell_device" => {
+                return Err(HarnessError::rejected(
+                    "bad_setting",
+                    "Telling agents the device is true or false.",
+                    json!({ "field": "tell_device", "value": value }),
+                ));
+            }
+            "limits" => merge_limits(&mut chat, value)?,
+            "notices" => crate::notices::merge(&mut chat, value)?,
+            new_chats::FIELD => new_chats::merge(&mut chat, value)?,
+            "projects_folder" if value.is_null() => {
+                chat.remove("projects_folder");
+            }
+            "projects_folder" => {
+                let folder = validate_projects_folder(value)?;
+                chat.insert("projects_folder".into(), Value::String(folder));
+            }
+            "next_prompt" => merge_next_prompt(&mut chat, value)?,
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
-                    "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                    "unknown chat setting `{other}`; this harness has: autocompact, \
+                     default_model, claude_code, next_prompt, tools, worktrees, projects_folder, compaction, tell_device, limits, notices, new_chats, repositories"
                 )));
             }
         }
@@ -351,6 +698,13 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
     })
 }
 
+/// Whether a patch turns the clean-up of worktrees on, or changes its days.
+/// Off is off, whoever asks for it.
+fn sets_tidy_days(patch: &Value) -> bool {
+    let days = patch.pointer("/worktrees/tidy_after_days");
+    days.is_some_and(|days| !days.is_null())
+}
+
 /// One `set` at a time in this process: read, merge and write the entries.
 static SET_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -358,6 +712,16 @@ pub async fn set(
     deps: &Deps,
     request: ChatSettingsSetRequest,
 ) -> Result<ChatSettingsSetResponse, HarnessError> {
+    let client = crate::persons_client::name();
+    if client.is_none() && sets_tidy_days(&request.patch) {
+        return Err(HarnessError::rejected(
+            "person_only",
+            "Only a person sets after how many days unused worktrees are removed: this call comes \
+             from an agent's turn, a program or a command. It is in the console, under Settings, \
+             Chat.",
+            json!({ "field": "worktrees.tidy_after_days" }),
+        ));
+    }
     let _gate = SET_GATE.lock().await;
     let stored = StoredSettings {
         harness: crate::configuration::read_stored(&deps.iii)
@@ -368,14 +732,6 @@ pub async fn set(
             .map_err(HarnessError::Dependency)?,
     };
     let merged = merge_patch(&stored, &request.patch)?;
-    let descriptions: DescriptionsConfig = serde_json::from_value(
-        merged
-            .harness
-            .get("descriptions")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-    )
-    .map_err(|error| HarnessError::InvalidRequest(format!("descriptions: {error}")))?;
     let autocompact: AutocompactConfig = match merged.harness.get("autocompact") {
         Some(value) => crate::autocompact::validate_global(value)?,
         None => AutocompactConfig::default(),
@@ -384,7 +740,23 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let ChatEntry {
+        tools,
+        worktrees,
+        compaction,
+        tell_device,
+        limits,
+        new_chats,
+        projects_folder,
+        repositories,
+        ..
+    } = ChatEntry::from_stored(&merged.chat);
+    let carried_on = ChatEntry::from_stored(&stored.chat).limits.carry_on;
+    let chat = crate::config::ChatEntry::from_raw(&merged.chat);
+    let mut notices = NoticesSettings::of(&chat.notices);
+    if let Some(id) = &chat.notices.phone_function {
+        notices.phone_available = !deps.function_known_absent(id).await;
+    }
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -395,15 +767,38 @@ pub async fn set(
             .await
             .map_err(HarnessError::Dependency)?;
     }
+    // Also when it was so already: a set that failed here is sent again.
+    if limits.carry_on != carried_on || request.patch.get("limits").is_some() {
+        crate::limit_wait::setting_changed(deps, limits.carry_on)
+            .await
+            .map_err(|error| {
+                HarnessError::Dependency(format!(
+                    "limits.carry_on is saved, but not every waiting conversation has it yet; \
+                     set it again: {error}"
+                ))
+            })?;
+    }
+    if let Some(days) = request.patch.pointer("/worktrees/tidy_after_days") {
+        let client = client.as_deref().unwrap_or("no client of the person's");
+        tracing::info!(%client, %days, "the days until unused worktrees are removed were set");
+    }
     Ok(ChatSettingsSetResponse {
         settings: ChatSettings {
-            descriptions: DescriptionsSettings {
-                agent_writes: descriptions.agent_writes,
-            },
+            descriptions: DescriptionsSettings::default(),
             autocompact,
             default_model,
             titles: Titles::Harness,
-            claude_code,
+            claude_code: chat.claude_code,
+            notices,
+            compaction,
+            projects_folder,
+            worktrees,
+            tools,
+            tell_device,
+            limits,
+            new_chats,
+            repositories,
+            next_prompt: chat.next_prompt,
         },
     })
 }
@@ -411,7 +806,6 @@ pub async fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ChatEntry;
 
     /// The harness entry after `patch`, nothing stored in the chat entry.
     fn merge_harness(stored: &Value, patch: &Value) -> Result<Value, HarnessError> {
@@ -446,16 +840,136 @@ mod tests {
     }
 
     #[test]
-    fn the_default_lets_agents_write_descriptions() {
-        let settings = ChatSettings::of(&WorkerConfig::default());
+    fn agents_never_write_descriptions_whatever_is_stored() {
+        for stored in [
+            json!({}),
+            json!({ "descriptions": { "agent_writes": true } }),
+            json!({ "descriptions": { "agent_writes": false } }),
+        ] {
+            let settings = ChatSettings::of(&WorkerConfig::from_json(&stored).unwrap());
+            assert_eq!(
+                serde_json::to_value(settings).unwrap(),
+                json!({ "descriptions": { "agent_writes": false }, "autocompact": { "mode": "off" },
+                        "default_model": null, "titles": "harness",
+                        "claude_code": { "skip_permissions": false },
+                        "next_prompt": { "enabled": true },
+                        "tools": { "skills": {}, "servers": {} },
+                        "worktrees": { "new_chats": false, "from_remote": true, "tidy_after_days": null },
+                        "compaction": { "idle": "on_return", "background": false },
+                        "tell_device": true,
+                        "limits": { "carry_on": false },
+                        "notices": { "phone": "off", "quiet_hours": null, "phone_available": false },
+                        "new_chats": { "default": null },
+                        "projects_folder": null,
+                        "repositories": { "remove_agent_credits": true, "merge_method": null } }),
+                "{stored}"
+            );
+        }
+    }
+
+    /// An older app's switch is accepted, changes nothing and stores nothing;
+    /// a stored key stays as written, beside another setting too.
+    #[test]
+    fn set_accepts_a_descriptions_patch_and_stores_nothing() {
+        for stored in [
+            Value::Null,
+            json!({ "default_max_turns": 9 }),
+            json!({ "descriptions": { "agent_writes": true } }),
+            json!({ "descriptions": { "agent_writes": false } }),
+        ] {
+            for descriptions in [
+                json!({ "agent_writes": true }),
+                json!({ "agent_writes": false }),
+                json!({}),
+            ] {
+                let patch = json!({ "descriptions": descriptions });
+                assert_eq!(merge_harness(&stored, &patch).unwrap(), stored, "{patch}");
+            }
+        }
+        let merged = merge_harness(
+            &json!({ "descriptions": { "agent_writes": true } }),
+            &json!({ "descriptions": { "agent_writes": false }, "autocompact": { "mode": "tokens", "tokens": 160_000 } }),
+        )
+        .unwrap();
         assert_eq!(
-            serde_json::to_value(settings).unwrap(),
-            json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
-                    "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false } })
+            merged,
+            json!({ "descriptions": { "agent_writes": true },
+                    "autocompact": { "mode": "tokens", "tokens": 160_000 } })
         );
-        let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
-        assert!(stored.descriptions.agent_writes);
+    }
+
+    #[test]
+    fn set_merges_the_worktree_settings_into_the_chat_entry() {
+        let on = merge_chat(&Value::Null, &json!({ "worktrees": { "new_chats": true } })).unwrap();
+        assert_eq!(on, json!({ "worktrees": { "new_chats": true } }));
+        let read = with_chat(&on).worktrees;
+        assert!(read.new_chats && read.from_remote);
+        let local = merge_chat(&on, &json!({ "worktrees": { "from_remote": false } })).unwrap();
+        assert!(!with_chat(&local).worktrees.from_remote);
+        let reset = json!({ "worktrees": { "new_chats": false, "from_remote": null } });
+        assert_eq!(merge_chat(&local, &reset).unwrap(), json!({}));
+        for bad in [
+            json!(true),
+            json!({ "new_chats": "yes" }),
+            json!({ "branch": true }),
+            json!({ "tidy_after_days": 0 }),
+            json!({ "tidy_after_days": 366 }),
+            json!({ "tidy_after_days": 7.5 }),
+            json!({ "tidy_after_days": "7" }),
+            json!({ "tidy_after_days": true }),
+            json!({ "new_chats": 7 }),
+        ] {
+            let error = merge_chat(&on, &json!({ "worktrees": bad })).unwrap_err();
+            assert_eq!(
+                error.rejected_code().as_deref(),
+                Some("bad_setting"),
+                "{bad}"
+            );
+        }
+    }
+
+    // Prevents: worktrees that go because an agent, a worker or a command turned
+    // that on in the person's place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_person_says_after_how_many_days_worktrees_go() {
+        use crate::persons_client::tests::{PAGE, call_by};
+        let stack = crate::functions::ext_turn::tests::Stack::new().await;
+        let code = async |who: &str, stamp: Option<Value>, worktrees: Value| {
+            let request = ChatSettingsSetRequest {
+                patch: json!({ "worktrees": worktrees }),
+            };
+            let answer = iii_sdk::scope(call_by(Some(who), stamp), set(&stack.deps, request)).await;
+            answer.err().and_then(|error| error.rejected_code())
+        };
+        let person_only = Some("person_only".to_string());
+        let days = || json!({ "tidy_after_days": 1 });
+        let turn = Some(crate::clients::engine::session_stamp("s1"));
+        assert_eq!(code(PAGE, turn, days()).await, person_only);
+        for other in ["iii-cli:call", "some-worker"] {
+            assert_eq!(code(other, None, days()).await, person_only, "{other}");
+            // Off is off, and the rest is as before.
+            for free in [
+                json!({ "tidy_after_days": null }),
+                json!({ "new_chats": true }),
+            ] {
+                assert_ne!(code(other, None, free).await, person_only, "{other}");
+            }
+        }
+        assert_ne!(code(PAGE, None, days()).await, person_only);
+    }
+
+    #[test]
+    fn set_says_after_how_many_days_old_worktrees_go() {
+        let days = |n: Value| json!({ "worktrees": { "tidy_after_days": n } });
+        let on = merge_chat(&Value::Null, &days(json!(365))).unwrap();
+        assert_eq!(on, days(json!(365)));
+        assert_eq!(with_chat(&on).worktrees.tidy_after_days, Some(365));
+        assert_eq!(merge_chat(&on, &days(Value::Null)).unwrap(), json!({}));
+        // Written by hand: as with its neighbours, the default counts.
+        for unreadable in [json!(0), json!(400), json!("soon")] {
+            let read = with_chat(&days(unreadable)).worktrees;
+            assert_eq!(read, WorktreesConfig::default());
+        }
     }
 
     /// The merge happens on the server: every other key of the entry stays,
@@ -469,7 +983,7 @@ mod tests {
         });
         let merged = merge_harness(
             &stored,
-            &json!({ "descriptions": { "agent_writes": false } }),
+            &json!({ "autocompact": { "mode": "tokens", "tokens": 160_000 } }),
         )
         .unwrap();
         assert_eq!(
@@ -477,16 +991,9 @@ mod tests {
             json!({
                 "default_max_turns": 9,
                 "folders_file_path": "${III_DATA}/folders.json",
-                "descriptions": { "agent_writes": false },
+                "descriptions": { "agent_writes": true },
+                "autocompact": { "mode": "tokens", "tokens": 160_000 },
             })
-        );
-        assert_eq!(
-            merge_harness(
-                &Value::Null,
-                &json!({ "descriptions": { "agent_writes": false } })
-            )
-            .unwrap(),
-            json!({ "descriptions": { "agent_writes": false } })
         );
         assert_eq!(merge_harness(&stored, &json!({})).unwrap(), stored);
         for bad in [
@@ -499,9 +1006,8 @@ mod tests {
             assert!(merge_harness(&stored, &bad).is_err(), "{bad}");
         }
         // The merged value still parses as the harness configuration.
-        let parsed =
-            WorkerConfig::from_json(&json!({ "descriptions": { "agent_writes": false } })).unwrap();
-        assert!(!parsed.descriptions.agent_writes);
+        let parsed = WorkerConfig::from_json(&merged).unwrap();
+        assert_eq!(parsed.autocompact.tokens, Some(160_000));
     }
 
     /// The global autocompact setting merges field by field, `null` removes
@@ -687,13 +1193,13 @@ mod tests {
     #[test]
     fn what_set_writes_to_the_harness_entry_boots_harness_1_14() {
         let stored = StoredSettings {
-            harness: json!({ "default_max_turns": 9 }),
+            harness: json!({ "default_max_turns": 9, "descriptions": { "agent_writes": false } }),
             chat: Value::Null,
         };
         let merged = merge_patch(
             &stored,
             &json!({
-                "descriptions": { "agent_writes": false },
+                "descriptions": { "agent_writes": true },
                 "autocompact": { "mode": "tokens", "tokens": 160_000 },
                 "default_model": haiku_low(),
             }),
@@ -702,7 +1208,10 @@ mod tests {
         assert_eq!(merged.chat, json!({ "default_model": haiku_low() }));
         let old = crate::config::v1_14::WorkerConfig::from_json(&merged.harness)
             .expect("harness 1.14 boots on the harness entry");
-        assert!(!old.descriptions.agent_writes);
+        assert!(
+            !old.descriptions.agent_writes,
+            "the stored choice counts for 1.14 again"
+        );
         assert_eq!(old.autocompact.tokens, Some(160_000));
     }
 
@@ -904,6 +1413,54 @@ mod tests {
     }
 
     #[test]
+    fn idle_compaction_is_stored_when_it_is_not_the_default() {
+        let stored = json!({ "claude_code": { "skip_permissions": true } });
+        let patch = |idle: Value| json!({ "compaction": { "idle": idle } });
+        let never = merge_chat(&stored, &patch(json!("never"))).unwrap();
+        assert_eq!(never["compaction"], json!({ "idle": "never" }));
+        assert_eq!(never["claude_code"], stored["claude_code"]);
+        let settings = ChatSettings::of(&with_chat(&never));
+        assert_eq!(settings.compaction.idle, IdleCompaction::Never);
+        // The two stand beside each other.
+        let ahead = |on: Value| json!({ "compaction": { "background": on } });
+        let two = merge_chat(&never, &ahead(json!(true))).unwrap();
+        assert_eq!(
+            two["compaction"],
+            json!({ "idle": "never", "background": true })
+        );
+        assert!(ChatSettings::of(&with_chat(&two)).compaction.background);
+        for off in [json!(false), Value::Null] {
+            assert_eq!(merge_chat(&two, &ahead(off)).unwrap(), never);
+        }
+        let before = merge_chat(&stored, &patch(json!("before_cache_expires"))).unwrap();
+        assert_eq!(
+            before["compaction"],
+            json!({ "idle": "before_cache_expires" })
+        );
+        let settings = ChatSettings::of(&with_chat(&before)).compaction;
+        assert!(settings.writes_ahead() && !settings.background);
+        for back in [json!("on_return"), Value::Null] {
+            assert_eq!(merge_chat(&never, &patch(back)).unwrap(), stored);
+        }
+        for (patch, field) in [
+            (patch(json!("sometimes")), "compaction.idle"),
+            (
+                json!({ "compaction": { "background": "yes" } }),
+                "compaction.background",
+            ),
+            (
+                json!({ "compaction": { "later": true } }),
+                "compaction.later",
+            ),
+            (json!({ "compaction": true }), "compaction"),
+        ] {
+            let error = merge_chat(&stored, &patch).unwrap_err();
+            assert_eq!(error.rejected_code().as_deref(), Some("bad_setting"));
+            assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
+        }
+    }
+
+    #[test]
     fn skip_permissions_refusals_name_the_field() {
         for (patch, field) in [
             (
@@ -934,6 +1491,60 @@ mod tests {
             );
             assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
         }
+    }
+
+    /// Prevents: a general switch written beside the settings it lives with,
+    /// one client's taking away another's, and an on that is kept for good.
+    #[test]
+    fn the_general_switches_hold_only_what_is_off() {
+        let stored = json!({ "default_model": haiku_low(),
+            "tools": { "skills": { "review": false } } });
+        let both = merge_chat(
+            &stored,
+            &json!({ "tools": { "servers": { "linear": false }, "skills": { "release": true } } }),
+        )
+        .unwrap();
+        let tools = json!({ "skills": { "review": false }, "servers": { "linear": false } });
+        assert_eq!(both["tools"], tools);
+        assert_eq!(both["default_model"], haiku_low());
+        let on = with_chat(&both);
+        let event = ChatSettings::changed(&WorkerConfig::default(), &on).expect("announced");
+        assert_eq!(event["settings"]["tools"], tools);
+        assert_eq!(ChatEntry::of(&on).to_json()["tools"], tools);
+        assert!(
+            on.to_json().get("tools").is_none(),
+            "never in the harness entry"
+        );
+
+        let none =
+            json!({ "tools": { "servers": { "Linear": null }, "skills": { "review": true } } });
+        assert_eq!(
+            merge_chat(&both, &none).unwrap(),
+            json!({ "default_model": haiku_low() })
+        );
+        let error = merge_chat(&stored, &json!({ "tools": { "skills": { "review": 1 } } }));
+        let error = error.unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("bad_setting"));
+        assert_eq!(refused_field(&error).as_deref(), Some("tools"));
+    }
+
+    /// On is the default and never stored, so an entry nobody touched stays
+    /// as it is; anything but a boolean is refused.
+    #[test]
+    fn telling_the_device_is_on_until_somebody_turns_it_off() {
+        let off = merge_chat(&Value::Null, &json!({ "tell_device": false })).unwrap();
+        assert_eq!(off, json!({ "tell_device": false }));
+        assert!(!ChatSettings::of(&with_chat(&off)).tell_device);
+        for on in [json!(true), Value::Null] {
+            let on = merge_chat(&off, &json!({ "tell_device": on })).unwrap();
+            assert!(ChatSettings::of(&with_chat(&on)).tell_device);
+            assert_eq!(on, json!({}));
+        }
+        let refused = merge_chat(&off, &json!({ "tell_device": "no" })).unwrap_err();
+        assert!(format!("{refused:?}").contains("bad_setting"), "{refused}");
+        let odd = with_chat(&json!({ "tell_device": "no" }));
+        assert!(!odd.tell_device, "unreadable says less, not more");
+        assert!(with_chat(&Value::Null).tell_device);
     }
 
     /// D8's probe: `get` and `on-changed` always carry `claude_code`, the
@@ -971,13 +1582,167 @@ mod tests {
         assert!(!old.claude_code.skip_permissions);
     }
 
+    /// The switch is stored in the chat entry while on, announced, and off
+    /// (by `false` or `null`) leaves the entry as it was before.
+    #[test]
+    fn carry_on_after_a_usage_limit_round_trip() {
+        let stored = json!({ "default_model": haiku_low() });
+        let on = merge_chat(&stored, &json!({ "limits": { "carry_on": true } })).unwrap();
+        assert_eq!(
+            on,
+            json!({ "default_model": haiku_low(), "limits": { "carry_on": true } })
+        );
+        let event = ChatSettings::changed(&with_chat(&stored), &with_chat(&on)).unwrap();
+        assert_eq!(event["settings"]["limits"], json!({ "carry_on": true }));
+        for off in [json!(false), Value::Null] {
+            let merged = merge_chat(&on, &json!({ "limits": { "carry_on": off } })).unwrap();
+            assert_eq!(merged, stored, "{off}: the default is left out");
+        }
+        for (patch, field) in [
+            (json!({ "limits": { "carry_on": 1 } }), "limits.carry_on"),
+            (json!({ "limits": { "wait": true } }), "limits.wait"),
+            (json!({ "limits": true }), "limits"),
+            (json!({ "limits": null }), "limits"),
+        ] {
+            let error = merge_chat(&Value::Null, &patch).unwrap_err();
+            assert_eq!(error.rejected_code().as_deref(), Some("bad_setting"));
+            assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
+        }
+    }
+
+    /// N29, N30: the phone's settings are the same on every device, and
+    /// nothing is promised without a phone.
+    #[tokio::test]
+    async fn the_notices_settings_round_trip() {
+        let patch = json!({ "notices": { "phone": "all" } });
+        let stored = merge_chat(&Value::Null, &patch).unwrap();
+        assert_eq!(stored, json!({ "notices": { "phone": "all" } }));
+        let without = with_chat(&stored);
+        let settings = ChatSettings::of(&without).notices;
+        assert_eq!(settings.phone, crate::notices::PhoneChoice::All);
+        assert!(!settings.phone_available);
+
+        let with = with_chat(&json!({ "notices": { "phone_function": "phone::notice" } }));
+        let event = ChatSettings::changed(&WorkerConfig::default(), &with).unwrap();
+        assert_eq!(event["settings"]["notices"]["phone_available"], true);
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        *deps.config.write().await = std::sync::Arc::new(with);
+        let available = || async {
+            let got = get(&deps, ChatSettingsGetRequest {}).await.unwrap();
+            got.notices.phone_available
+        };
+        assert!(available().await, "the catalogue was not read yet");
+        // A catalogue that was read, with the function in it or not.
+        let read = |internal: &str| {
+            let some = crate::clients::engine::FunctionDescriptor {
+                function_id: "state::get".into(),
+                namespace: "default".into(),
+                description: None,
+                parameters: None,
+            };
+            let internal = std::collections::BTreeSet::from([internal.to_string()]);
+            crate::discovery::apply_with_internal(&deps.functions, vec![some], Some(internal))
+        };
+        read("state::get").await;
+        assert!(!available().await, "its worker is gone");
+        read("phone::notice").await;
+        assert!(available().await);
+    }
+
+    /// Where new projects go: kept as written in the chat entry, always in the
+    /// answer and the event, `null` for the home folder.
+    #[test]
+    fn the_projects_folder_round_trips_and_null_is_the_home_folder() {
+        for (sent, kept) in [
+            ("~/Projects", "~/Projects"),
+            (" /srv/work ", "/srv/work"),
+            ("~", "~"),
+        ] {
+            let merged = merge_chat(&Value::Null, &json!({ "projects_folder": sent })).unwrap();
+            assert_eq!(merged, json!({ "projects_folder": kept }));
+            let after = with_chat(&merged);
+            assert_eq!(after.projects_folder.as_deref(), Some(kept));
+            assert_eq!(ChatEntry::of(&after).to_json(), merged);
+            assert!(after.to_json().get("projects_folder").is_none());
+            let event = ChatSettings::changed(&WorkerConfig::default(), &after).unwrap();
+            assert_eq!(event["settings"]["projects_folder"], kept);
+            let cleared = merge_chat(&merged, &json!({ "projects_folder": null })).unwrap();
+            assert_eq!(cleared, json!({}));
+            assert_eq!(with_chat(&cleared).projects_folder, None);
+        }
+        let unset = json!(ChatSettings::of(&WorkerConfig::default()));
+        assert_eq!(unset.get("projects_folder"), Some(&Value::Null));
+        for bad in [
+            json!("work"),
+            json!(""),
+            json!("~other/x"),
+            json!(3),
+            json!(["/w"]),
+        ] {
+            let error = merge_chat(&Value::Null, &json!({ "projects_folder": bad })).unwrap_err();
+            assert_eq!(
+                error.rejected_code().as_deref(),
+                Some("bad_setting"),
+                "{bad}"
+            );
+            assert_eq!(refused_field(&error).as_deref(), Some("projects_folder"));
+        }
+        // Stored by hand or by a later harness.
+        assert_eq!(
+            with_chat(&json!({ "projects_folder": 3 })).projects_folder,
+            None
+        );
+        let old: ChatSettings = serde_json::from_value(json!({
+            "descriptions": { "agent_writes": true }, "default_model": null }))
+        .unwrap();
+        assert_eq!(old.projects_folder, None);
+    }
+
+    /// Off is stored, on is the default and isn't; an older harness's answer
+    /// reads as off, because it has no function to ask.
+    #[test]
+    fn the_next_prompt_is_turned_off_and_on() {
+        let off = merge_chat(
+            &Value::Null,
+            &json!({ "next_prompt": { "enabled": false } }),
+        )
+        .unwrap();
+        assert_eq!(off, json!({ "next_prompt": { "enabled": false } }));
+        assert!(!ChatSettings::of(&with_chat(&off)).next_prompt.enabled);
+        for on in [json!(true), Value::Null] {
+            let patch = json!({ "next_prompt": { "enabled": on } });
+            assert_eq!(merge_chat(&off, &patch).unwrap(), json!({}));
+        }
+        for bad in [
+            json!({ "next_prompt": { "enabled": "no" } }),
+            json!({ "next_prompt": { "model": "x" } }),
+            json!({ "next_prompt": false }),
+        ] {
+            let refused = merge_chat(&off, &bad).unwrap_err();
+            assert!(
+                refused.to_string().contains("Suggest the next prompt"),
+                "{refused}"
+            );
+        }
+        let event = ChatSettings::changed(&WorkerConfig::default(), &with_chat(&off));
+        let event = event.expect("announced");
+        assert_eq!(
+            event["settings"]["next_prompt"],
+            json!({ "enabled": false })
+        );
+        let old: ChatSettings = serde_json::from_value(json!({
+            "descriptions": { "agent_writes": false }, "default_model": null }))
+        .unwrap();
+        assert!(!old.next_prompt.enabled);
+    }
+
     #[test]
     fn on_changed_carries_default_model() {
         let before = WorkerConfig::default();
         let after = with_chat(&json!({ "default_model": haiku_low() }));
         let event = ChatSettings::changed(&before, &after).expect("a change is announced");
         assert_eq!(event["settings"]["default_model"], haiku_low());
-        assert_eq!(event["settings"]["descriptions"]["agent_writes"], true);
+        assert_eq!(event["settings"]["descriptions"]["agent_writes"], false);
         // Cleared: announced with the key, null.
         let event = ChatSettings::changed(&after, &before).unwrap();
         assert_eq!(event["settings"].get("default_model"), Some(&Value::Null));
@@ -987,5 +1752,21 @@ mod tests {
             ..after.clone()
         };
         assert_eq!(ChatSettings::changed(&after, &other), None);
+    }
+
+    #[test]
+    fn the_merge_method_round_trips_in_the_chat_entry() {
+        let squash = json!({ "repositories": { "merge_method": "squash" } });
+        let set = merge_chat(&Value::Null, &squash).unwrap();
+        assert_eq!(set, squash);
+        let settings = ChatSettings::of(&with_chat(&set));
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["repositories"],
+            json!({ "remove_agent_credits": true, "merge_method": "squash" })
+        );
+        assert!(ChatSettings::changed(&WorkerConfig::default(), &with_chat(&set)).is_some());
+        let clear = json!({ "repositories": { "merge_method": null } });
+        assert_eq!(merge_chat(&set, &clear).unwrap(), json!({}));
+        assert!(merge_chat(&set, &json!({ "repositories": null })).is_err());
     }
 }

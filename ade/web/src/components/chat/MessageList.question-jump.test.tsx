@@ -3,6 +3,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { questionCardsIn } from '@/lib/chat-activity'
 import type { Message } from '@/types/chat'
 import { MessageList } from './MessageList'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -109,6 +110,17 @@ describe('waiting question cards out of view', () => {
     expect(card?.contains(document.activeElement)).toBe(true)
   })
 
+  it('jumps to a card for a secret as to a question', async () => {
+    layout(-900)
+    const secret = { ...ask, functionId: 'harness::ask::secret' } as Message
+    const [card] = questionCardsIn([secret, reply])
+    await render([card.messageId], [secret, reply])
+    expect(reported?.count).toBe(1)
+    await act(() => reported?.jumps.next())
+    const row = container.querySelector('[data-message-id="fc_ask"]')
+    expect(row?.contains(document.activeElement)).toBe(true)
+  })
+
   it('reports nothing once the card scrolls into view', async () => {
     layout(-900)
     await render(['fc_ask'])
@@ -143,6 +155,8 @@ describe('waiting question cards out of view', () => {
     const view = (awaitingQuestionIds: readonly string[]) => (
       <MessageList
         messages={[ask, later, reply]}
+        // Once the turn is over a question stays in sight, answered or not.
+        turnVisualPhase="answering"
         awaitingQuestionIds={awaitingQuestionIds}
       />
     )
@@ -194,5 +208,32 @@ describe('waiting question cards out of view', () => {
     await act(() => reported?.jumps.jumpTo('fc_ask3'))
     await wait(50)
     expect(reported?.target).toBe('fc_ask1')
+  })
+
+  it('in a chat that fits its pane, the jump goes on following', async () => {
+    layout(100)
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    const view = (focusMessageId: string | null) =>
+      act(() =>
+        root.render(
+          <MessageList
+            messages={[ask, reply]}
+            awaitingQuestionIds={['fc_ask']}
+            focusMessageId={focusMessageId}
+            onQuestionsOffscreen={(offscreen, jumps) => {
+              reported = { ...offscreen, jumps }
+            }}
+          />,
+        ),
+      )
+    await view(null)
+    await wait(300)
+    await view('a1')
+    const tail = () =>
+      container.querySelector<HTMLElement>('[data-message-list]')?.dataset
+        .tailScroll
+    expect(tail()).toBe('paused')
+    await act(() => reported?.jumps.jumpTo('fc_ask'))
+    expect(tail()).toBe('following')
   })
 })

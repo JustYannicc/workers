@@ -26,17 +26,19 @@ import { ChangesTree } from './ChangesTree'
 import { CommitBox } from './CommitBox'
 import { useContextMenu } from './ContextMenu'
 import { type ChangeGroup, changeRows, changeSummary, expandableKeys } from './commit-tree'
-import type { GitComparisonEntry } from './git'
+import { type GitComparisonEntry, isConflicted } from './git'
 import { basename } from './paths'
 import { RepoSetup } from './RepoSetup'
 import { gitRemotes } from './repo-setup'
 import { RollbackDialog } from './RollbackDialog'
+import { downloadBlob } from './save-file'
 import { sameFolder, scmCleanCopy } from './scm-clean'
 import { changeMenu } from './scm-menus'
 import { readScmShowUnversioned, readScmViewMode, writeScmShowUnversioned, writeScmViewMode } from './scm-view'
 import { TextDialog } from './TextDialog'
 import type { SourceControlState } from './use-source-control'
 import { useSpin } from './use-spin'
+import { writeStashMessage } from './written-texts'
 
 interface CommitViewProps {
   host: Host
@@ -84,17 +86,6 @@ function writePublishDismissed(root: string): void {
   }
 }
 
-/** Hands `text` to the browser as a file download. */
-function download(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/x-patch' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = name
-  link.click()
-  // Some browsers read the blob after click() returns: free it later.
-  setTimeout(() => URL.revokeObjectURL(url), 30_000)
-}
-
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
@@ -129,7 +120,8 @@ export function CommitView({
 
   const groups = useMemo<ChangeGroup[]>(
     () => [
-      { id: 'changes', label: 'Changes', entries: scm.changes },
+      { id: 'conflicts', label: 'Conflicts', entries: scm.changes.filter(isConflicted) },
+      { id: 'changes', label: 'Changes', entries: scm.changes.filter((entry) => !isConflicted(entry)) },
       ...(showUnversioned
         ? [{ id: 'unversioned' as const, label: 'Unversioned files', entries: scm.unversioned }]
         : []),
@@ -307,7 +299,7 @@ export function CommitView({
               <span className="shui-repo-publish-title">Not on GitHub yet</span>
               <span className="shui-repo-publish-detail">Publish it to back it up and share it.</span>
             </span>
-            <Button type="button" variant="secondary" size="sm" onClick={() => root && setSetup({ root, start: 'publish' })}>
+            <Button risky={false} type="button" variant="secondary" size="sm" onClick={() => root && setSetup({ root, start: 'publish' })}>
               Publish
             </Button>
             <IconButton
@@ -388,7 +380,7 @@ export function CommitView({
                     ignore: (paths) => void scm.ignore(paths),
                     savePatch: (entries) =>
                       void scm.patch(entries, async (patch) => {
-                        download('changes.patch', patch)
+                        downloadBlob('changes.patch', new Blob([patch], { type: 'text/x-patch' }))
                         return `saved ${changeSummary(entries)} as changes.patch`
                       }),
                     copyPatch: (entries) =>
@@ -461,6 +453,11 @@ export function CommitView({
           label="Message"
           placeholder="WIP: login form"
           allowEmpty
+          write={
+            stashEntries === null || root === null
+              ? undefined
+              : (revision) => writeStashMessage(host, root, stashEntries, revision)
+          }
           confirmLabel="Stash"
           onCancel={() => setStashEntries(null)}
           onConfirm={(message) => {

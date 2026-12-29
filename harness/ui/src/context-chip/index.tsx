@@ -41,7 +41,6 @@ import {
   DialogTrigger,
   type Host,
   IconButton,
-  KeyCombo,
   type LiveAnnouncement,
   ListItem,
   LiveRegion,
@@ -94,13 +93,10 @@ import {
   parseMetrics,
   type SessionUsage,
   type SubAgentGroup,
-  type SummedKey,
   sortGroups,
   subAgentGroups,
   sumUsage,
   treeTotals,
-  type UsageCounters,
-  type UsageTotals,
 } from '../lib/metrics'
 import { TONE_COLOR, type Tone, toneFor } from '../lib/tone'
 
@@ -301,7 +297,6 @@ function useContextHistory(host: Host, sessionId: string, open: boolean, turnId:
 const clock = (ms: number) =>
   ms > 0 ? new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : ''
 
-const tokensOrDash = (n: number | undefined) => (n == null ? '—' : formatTokens(n))
 const costOrDash = (n: number | undefined) => (n == null ? '—' : formatCost(n))
 /** Grouped the English way, whatever the browser locale: the copy is English. */
 const num = (n: number) => n.toLocaleString('en-US')
@@ -754,7 +749,10 @@ function WindowCard({
           <LegendRow key={row.key} row={row} usable={usable} />
         ))}
       </div>
-      <StepBars history={history} usable={usable} current={snapshot.total} />
+      {/* Another harness's message says what its whole turn used, not how full the window was. */}
+      {snapshot.estimator === 'agent' ? null : (
+        <StepBars history={history} usable={usable} current={snapshot.total} />
+      )}
       <StatTiles snapshot={snapshot} state={state} tree={tree} liveCost={liveCost} />
       {unreported && tree ? (
         <p className="harness-ui-note harness-ui-footnote">
@@ -1278,8 +1276,6 @@ function SubAgentsPage({
     </div>
   )
 }
-
-const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
 
 /** The session id's copy button, for the card's footer: the label names
     the id, the flash says it copied, the live region says so aloud. */

@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const capture = vi.fn()
 const init = vi.fn()
-vi.mock('posthog-js', () => ({ default: { capture, init } }))
+const loaded = vi.fn()
+vi.mock('posthog-js', () => {
+  loaded()
+  return { default: { capture, init } }
+})
 
 const MIN = 60_000
 
@@ -46,6 +50,7 @@ const usage = () => capture.mock.calls.filter(([name]) => name === 'ade_usage')
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('localStorage', memoryStorage())
+  loaded.mockClear()
   capture.mockClear()
   init.mockClear()
 })
@@ -103,6 +108,7 @@ describe('telemetry', () => {
     t.trackScreens(['chat'])
     t.trackCommand({ id: 'action:setup', kind: 'action' })
     vi.advanceTimersByTime(3 * 60 * MIN)
+    expect(loaded).not.toHaveBeenCalled()
     expect(init).not.toHaveBeenCalled()
     expect(capture).not.toHaveBeenCalled()
   })
@@ -114,6 +120,23 @@ describe('telemetry', () => {
       mask_personal_data_properties: true,
       save_referrer: false,
     })
+  })
+
+  it('masks the words in an attribute of a session replay, and nothing else', async () => {
+    await load()
+    const { maskAttributeFn } = init.mock.calls[0][1].session_recording
+    const mask = (name: string, value: string, localName = 'button') =>
+      maskAttributeFn(name, value, { localName })
+    expect(mask('data-agent-confirm', 'Delete notes.md?')).toBe(
+      '****** *********',
+    )
+    expect(mask('data-file-path', 'a/b.md')).toBe('******')
+    expect(mask('href', 'https://a.b', 'a')).toBe('***********')
+    expect(mask('href', '/app.css', 'link')).toBe('/app.css')
+    expect(mask('aria-label', 'Trip')).toBe('****')
+    expect(mask('title', 'Trip')).toBe('****')
+    expect(mask('class', 'flex gap-2')).toBe('flex gap-2')
+    expect(mask('data-state', 'open')).toBe('open')
   })
 
   it('loads no per-click capture and no surveys', async () => {
@@ -275,6 +298,16 @@ describe('scrubEvent', () => {
       'http://127.0.0.1:3113/',
     )
     expect(event?.properties.screens).toEqual(['chat'])
+  })
+
+  it('leaves out the page’s title, which can name a chat', async () => {
+    const { scrubEvent } = await import('./telemetry')
+    const event = scrubEvent({
+      uuid: 'u',
+      event: '$pageview',
+      properties: { title: 'Fix the login page', screens: ['chat'] },
+    })
+    expect(event?.properties).toEqual({ screens: ['chat'] })
   })
 
   it('drops the query string from URLs nested in web vitals', async () => {

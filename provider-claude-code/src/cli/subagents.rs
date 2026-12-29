@@ -799,6 +799,7 @@ impl Worker {
             return;
         }
         let Some((first, agent)) = self.with(cid, |c| {
+            c.cut.stays();
             let first = !c.seeded;
             c.seeded = true;
             (first, c.agent_id.clone().unwrap_or_default())
@@ -1027,6 +1028,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         let worker = Worker::new(iii, config);
         worker

@@ -36,6 +36,7 @@ approval::list-pending  never
 approval::on-pending-created  never
 approval::on-pending-resolved  never
 approval::on-session-deleted  never
+approval::on-settings-changed  never
 approval::on-turn-completed  never
 approval::remove-always-allow  never
 approval::resolve  never
@@ -164,6 +165,7 @@ claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
 claude-code::harness::describe  asks
 claude-code::harness::models  asks
+claude-code::harness::release  asks
 claude-code::harness::steer  asks
 claude-code::harness::turn  asks
 claude-code::inbox::get  asks
@@ -245,6 +247,16 @@ github::api  each time
 github::branch::create  each time
 github::commit::create  each time
 github::exec  each time
+github::gist::comment  each time
+github::gist::comment::delete  each time
+github::gist::comment::edit  each time
+github::gist::comments  asks
+github::gist::create  each time
+github::gist::delete  each time
+github::gist::edit  each time
+github::gist::list  asks
+github::gist::revisions  asks
+github::gist::view  asks
 github::info  read
 github::issue::close  each time
 github::issue::comment  each time
@@ -254,6 +266,8 @@ github::issue::list  read
 github::issue::reopen  each time
 github::issue::view  read
 github::item  read
+github::linked-items::find  asks
+github::linked-items::read  asks
 github::pending  read
 github::pr::artifact  read
 github::pr::artifact-media  asks
@@ -330,6 +344,9 @@ harness::autocompact::models  asks
 harness::budget::delete  each time
 harness::budget::get  asks
 harness::budget::raise  each time
+harness::chat-key::check  asks
+harness::chat-key::register  asks
+harness::chat-key::revoke  asks
 harness::chat-settings::get  asks
 harness::chat-settings::set  never
 harness::compact  each time
@@ -340,28 +357,57 @@ harness::delete-session-tree-status  each time
 harness::folders::delete  each time
 harness::folders::list  asks
 harness::folders::upsert  asks
+harness::fork  asks
 harness::function::call  asks
 harness::function::resolve  asks
+harness::go-back  asks
 harness::handoff::render  asks
 harness::harnesses::commands  asks
 harness::harnesses::list  asks
 harness::harnesses::models  asks
+harness::harnesses::on-changed  asks
 harness::hook::on-post-call  asks
+harness::hook::on-post-call-batch  asks
+harness::hook::on-post-call-refused  asks
+harness::hook::on-post-folder-change  asks
+harness::hook::on-post-folder-opened  asks
 harness::hook::on-post-generate  asks
+harness::hook::on-post-model-switch  asks
+harness::hook::on-post-session-start  asks
 harness::hook::on-post-turn  asks
+harness::hook::on-post-turn-failed  asks
 harness::hook::on-pre-call  asks
+harness::hook::on-pre-command  asks
+harness::hook::on-pre-compact  asks
 harness::hook::on-pre-generate  asks
+harness::hook::on-pre-message-shown  asks
+harness::hook::on-pre-model-switch  asks
+harness::hook::on-pre-prompt  asks
+harness::hook::on-pre-subagent  asks
+harness::hook::on-pre-task-complete  asks
+harness::hook::on-pre-task-create  asks
 harness::hook::on-pre-turn  asks
+harness::hook::report  asks
 harness::hooks::list  asks
 harness::limits::always  asks
 harness::limits::check  asks
 harness::limits::forget  asks
 harness::limits::get  asks
+harness::link  asks
 harness::link-card  asks
+harness::linked-chats  asks
+harness::links  asks
+harness::merge-fork  asks
+harness::message  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
 harness::needs-you::list  asks
+harness::notices::list  asks
+harness::notices::on-changed  asks
+harness::notices::present  asks
+harness::notices::shown  asks
+harness::next-prompt  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read
@@ -376,10 +422,11 @@ harness::projects::delete  each time
 harness::projects::list  read
 harness::projects::update  asks
 harness::projects::upsert  asks
+harness::regenerate-title  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
-harness::set-description  asks
+harness::settle  asks
 harness::side-chat::close  each time
 harness::side-chat::consult  each time
 harness::side-chat::digest  each time
@@ -399,7 +446,14 @@ harness::system-prompt::get  asks
 harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
+harness::unlink  asks
 harness::unobserve  act
+harness::usage-limits::carry-on  each time
+harness::usage-limits::check  asks
+harness::usage-limits::dont-wait  asks
+harness::usage-limits::list  asks
+harness::waiting::needs-person  act
+harness::waiting::needs-person  asks
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time
@@ -682,17 +736,27 @@ session::append-many  never
 session::archive  asks
 session::attachments::mention::get  asks
 session::attachments::mention::search  asks
+session::changes  asks
 session::config-status  asks
 session::create  asks
 session::delete  each time
 session::delete-attachment  each time
 session::ensure  asks
+session::export  asks
 session::fork  asks
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
+session::go-back  asks
+session::groups::assign  asks
+session::groups::delete  each time
+session::groups::list  asks
+session::groups::save  asks
+session::import  asks
 session::list  asks
 session::list-attachments  asks
+session::mark-read  asks
+session::mark-unread  asks
 session::mention::get  read
 session::mention::search  read
 session::messages  asks
@@ -702,21 +766,30 @@ session::on-config-change  asks
 session::on-created  asks
 session::on-deleted  each time
 session::on-message-added  asks
+session::on-message-streamed  asks
 session::on-message-updated  asks
 session::on-meta-updated  asks
+session::on-result-brief  asks
+session::on-settled-changed  asks
 session::on-status-changed  asks
 session::patch-meta  never
+session::pin  asks
 session::put-attachment  asks
 session::read-attachment  asks
+session::reopen  asks
 session::search  asks
 session::set-active-leaf  asks
 session::set-draft  each time
 session::set-harness  asks
 session::set-meta  never
 session::set-status  asks
+session::settle  asks
 session::sizes  read
+session::snooze  asks
 session::store::add-attachment  never
 session::store::append-upload  never
+session::store::attachment-owners  never
+session::store::changes  never
 session::store::commit-append  never
 session::store::copy-attachment  never
 session::store::create-upload  never
@@ -746,6 +819,8 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
+session::unpin  asks
+session::unsnooze  asks
 session::update-message  never
 session::upload-abort  asks
 session::upload-chunk  asks
@@ -823,11 +898,21 @@ tailscale::devices::routes::list  asks
 tailscale::devices::routes::set  each time
 tailscale::devices::tags::set  each time
 tailscale::disconnect  each time
+tailscale::dns::config::get  asks
+tailscale::dns::config::set  each time
 tailscale::dns::query  asks
 tailscale::dns::status  read
 tailscale::drive::list  asks
 tailscale::drive::share  each time
 tailscale::drive::unshare  asks
+tailscale::egress::exit-nodes::list  read
+tailscale::egress::on-changed  asks
+tailscale::egress::routes::list  asks
+tailscale::egress::routes::remove  each time
+tailscale::egress::routes::set  each time
+tailscale::egress::status  read
+tailscale::egress::use  each time
+tailscale::egress::verify  asks
 tailscale::exit-node::list  read
 tailscale::exit-node::set  each time
 tailscale::exit-node::suggest  asks
@@ -846,6 +931,11 @@ tailscale::metrics  asks
 tailscale::netcheck  asks
 tailscale::peers::list  read
 tailscale::ping  asks
+tailscale::policy::get  asks
+tailscale::policy::preview  asks
+tailscale::policy::rollback  each time
+tailscale::policy::set  each time
+tailscale::policy::validate  asks
 tailscale::prefs::get  asks
 tailscale::prefs::set  each time
 tailscale::serve::add  each time
@@ -855,7 +945,16 @@ tailscale::serve::reset  each time
 tailscale::share  each time
 tailscale::share::stop  asks
 tailscale::status  read
+tailscale::tailnet::settings::get  asks
+tailscale::tailnet::settings::set  each time
 tailscale::update  each time
+tailscale::users::approve  each time
+tailscale::users::delete  each time
+tailscale::users::get  asks
+tailscale::users::list  asks
+tailscale::users::restore  each time
+tailscale::users::role::set  each time
+tailscale::users::suspend  each time
 tailscale::version  read
 tailscale::whois  asks
 telegram-bot::on-config-change  asks

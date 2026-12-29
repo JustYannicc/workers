@@ -8,9 +8,9 @@
 //! JSON and compared against `tests/golden/schemas/<id>.json` (`::` maps to
 //! `.` in filenames).
 //!
-//! `approval_gate::functions::event_catalog()` covers the two event
-//! functions (`approval::on-pending-created`, `approval::on-pending-resolved`)
-//! with the same pattern.
+//! `approval_gate::functions::event_catalog()` covers the event functions
+//! (`approval::on-pending-created`, `approval::on-pending-resolved`,
+//! `approval::on-settings-changed`) with the same pattern.
 //!
 //! These snapshots ARE the product surface consumed by callers and agents —
 //! any schema or description change must land as an explicit golden diff.
@@ -36,7 +36,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
     pretty
 }
 
-/// The catalog must cover exactly the 13 registered functions, in
+/// The catalog must cover exactly the 16 registered functions, in
 /// registration order (kept in lockstep with `register_all`). The internal
 /// `approval::on-config-change` handler is registered separately via
 /// `configuration::observe_config_changes` (mirroring session-manager /
@@ -58,6 +58,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "approval::remove-always-allow",
             "approval::approve-always",
             "approval::let-through",
+            "approval::receipt::consume",
             "approval::get-settings",
             "approval::clear-settings",
             "approval::on-session-deleted",
@@ -66,16 +67,17 @@ fn catalog_lists_all_functions_in_registration_order() {
     );
 }
 
-/// The event catalog must cover exactly the 2 event functions, in
+/// The event catalog must cover exactly the 3 event functions, in
 /// registration order (kept in lockstep with `events::register_functions`).
 #[test]
-fn event_catalog_lists_both_event_functions_in_registration_order() {
+fn event_catalog_lists_the_event_functions_in_registration_order() {
     let ids: Vec<&str> = event_catalog().iter().map(|s| s.function_id).collect();
     assert_eq!(
         ids,
         vec![
             "approval::on-pending-created",
-            "approval::on-pending-resolved"
+            "approval::on-pending-resolved",
+            "approval::on-settings-changed"
         ]
     );
 }
@@ -159,6 +161,7 @@ fn schemas_carry_field_descriptions() {
         "approval::evaluate",
         "approval::list-pending",
         "approval::get-pending",
+        "approval::receipt::consume",
         "approval::on-session-deleted",
         "approval::on-turn-completed",
     ];

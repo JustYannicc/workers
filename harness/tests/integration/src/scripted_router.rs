@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, DEFAULT_CALL_TIMEOUT_MS};
 use crate::deadline::Deadline;
 use crate::matcher::{FieldMatchResult, evaluate};
+use crate::types::frames::AssistantMessageEvent;
 use crate::types::script::{
     ModelFixtureV1, RouterDispatchV1, RouterScriptV1, ScriptedGenerationV1, ServeEffectV1,
 };
@@ -172,19 +173,15 @@ impl ScriptedRouter {
                     RegisterFunction::new_async(move |input: Value| {
                         let state = state.clone();
                         async move {
-                            let model = fixture_model(&state);
                             let provider = input.get("provider").and_then(Value::as_str);
                             let capability = input.get("capability").and_then(Value::as_str);
-                            let matches_provider =
-                                provider.is_none_or(|p| p.is_empty() || p == model.provider);
-                            let matches_capability =
-                                capability.is_none_or(|c| model_supports(&model, c));
-                            let models: Vec<ModelFixtureV1> =
-                                if matches_provider && matches_capability {
-                                    vec![model]
-                                } else {
-                                    vec![]
-                                };
+                            let models: Vec<ModelFixtureV1> = fixture_models(&state)
+                                .into_iter()
+                                .filter(|model| {
+                                    provider.is_none_or(|p| p.is_empty() || p == model.provider)
+                                        && capability.is_none_or(|c| model_supports(model, c))
+                                })
+                                .collect();
                             Ok::<Value, Error>(json!({ "models": models }))
                         }
                     }),
@@ -200,16 +197,15 @@ impl ScriptedRouter {
                     RegisterFunction::new_async(move |input: Value| {
                         let state = state.clone();
                         async move {
-                            let model = fixture_model(&state);
-                            let provider = input.get("provider").and_then(Value::as_str);
+                            let provider = input
+                                .get("provider")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
                             let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
-                            let provider_ok =
-                                provider.is_none_or(|p| p.is_empty() || p == model.provider);
-                            if provider_ok && id == model.id {
-                                Ok::<Value, Error>(json!({ "model": model }))
-                            } else {
-                                Ok(Value::Null)
-                            }
+                            Ok::<Value, Error>(
+                                find_model(&state, provider, id)
+                                    .map_or(Value::Null, |model| json!({ "model": model })),
+                            )
                         }
                     }),
                     "router::models::get",
@@ -224,7 +220,6 @@ impl ScriptedRouter {
                     RegisterFunction::new_async(move |input: Value| {
                         let state = state.clone();
                         async move {
-                            let model = fixture_model(&state);
                             let provider = input
                                 .get("provider")
                                 .and_then(Value::as_str)
@@ -234,9 +229,8 @@ impl ScriptedRouter {
                                 .get("capability")
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
-                            let supported = (provider.is_empty() || provider == model.provider)
-                                && id == model.id
-                                && model_supports(&model, capability);
+                            let supported = find_model(&state, provider, id)
+                                .is_some_and(|model| model_supports(&model, capability));
                             Ok::<Value, Error>(json!({ "supported": supported }))
                         }
                     }),
@@ -401,8 +395,21 @@ fn router_surface_from_golden(raw: &str) -> (String, RouterFunctionSurface) {
     (function_id, surface)
 }
 
-fn fixture_model(state: &Arc<Mutex<State>>) -> ModelFixtureV1 {
-    state.lock().expect("router state").script.model.clone()
+/// Every model the script offers, the scenario's own first.
+fn fixture_models(state: &Arc<Mutex<State>>) -> Vec<ModelFixtureV1> {
+    let state = state.lock().expect("router state");
+    let script = &state.script;
+    std::iter::once(&script.model)
+        .chain(&script.other_models)
+        .cloned()
+        .collect()
+}
+
+/// The model `id`; an empty `provider` resolves by id alone.
+fn find_model(state: &Arc<Mutex<State>>, provider: &str, id: &str) -> Option<ModelFixtureV1> {
+    fixture_models(state)
+        .into_iter()
+        .find(|model| (provider.is_empty() || provider == model.provider) && id == model.id)
 }
 
 /// Mirror of `model_supports` (`llm-router/src/catalog/queries.rs:7`):
@@ -417,6 +424,7 @@ fn model_supports(model: &ModelFixtureV1, capability: &str) -> bool {
             model.supports_thinking == Some(true)
         }
         "thinking:xhigh" => model.supports_xhigh == Some(true),
+        "audio_input" => model.takes_audio,
         _ => false,
     }
 }
@@ -491,6 +499,11 @@ const SKILLS_DELTA_NOTICE_START: &str = "Available skills changed: ";
 const SKILLS_DELTA_NOTICE_END: &str =
     ". Load one with `directory::skills::get` only if the task needs it.";
 
+/// The harness's note of the day (today.rs), different every day: matched by
+/// its fixed opening and closing.
+const TODAY_NOTICE_START: &str = "NOTE: today is ";
+const TODAY_NOTICE_END: &str = "The latest note like this one is right: go by it wherever anything else in this conversation gives another date for today.";
+
 /// True for the hint / registry / runtime-context notice user messages the
 /// harness appends to a generation. They are persisted as `model_notice`
 /// entries and replayed where they were first sent, so every later request
@@ -507,6 +520,7 @@ pub fn is_advisory_message(message: &Value) -> bool {
             .is_some_and(|text| {
                 text.starts_with("<discovery_assist")
                     || text.starts_with("NOTE: the function registry changed")
+                    || (text.starts_with(TODAY_NOTICE_START) && text.ends_with(TODAY_NOTICE_END))
                     || text.starts_with(RUNTIME_CONTEXT_NOTICE)
                     || text.starts_with(SKILLS_CHANGED_NOTICE)
                     || text == SKILLS_REMOVED_NOTICE
@@ -661,6 +675,10 @@ async fn chat(
         )));
     }
 
+    let mut generation = generation;
+    if let Some(after_ms) = generation.limit_resets_in_ms {
+        limit_resets_at(&mut generation, now_ms() + after_ms);
+    }
     let stream_result =
         stream_frames(&address, &writer_ref, &generation, &state, &request_id).await;
 
@@ -670,6 +688,29 @@ async fn chat(
     // Response only after terminal streaming has been relayed.
     serde_json::to_value(&generation.response)
         .map_err(|e| Error::Handler(format!("integration/response_serialize: {e}")))
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
+/// Both places a usage limit is told: the error frame and the RPC response.
+fn limit_resets_at(generation: &mut ScriptedGenerationV1, at_ms: u64) {
+    let of_frames = generation
+        .frames
+        .iter_mut()
+        .filter_map(|frame| match frame {
+            AssistantMessageEvent::Error { error } => error.error_details.as_mut(),
+            _ => None,
+        });
+    let of_response = generation.response.error.as_mut();
+    let of_response = of_response.and_then(|error| error.error_details.as_mut());
+    for details in of_frames.chain(of_response) {
+        details.resets_at_ms = Some(at_ms);
+    }
 }
 
 async fn await_gate(state: &Arc<Mutex<State>>, name: &str) {
@@ -714,15 +755,22 @@ async fn await_gate(state: &Arc<Mutex<State>>, name: &str) {
 /// establishes can park the future — and with it this `chat` handler.
 async fn perform_serve_effect(client: &IIIClient, effect: &ServeEffectV1) -> Result<(), Error> {
     let steer = &effect.steer;
+    let mut payload = json!({
+        "session_id": steer.session_id,
+        "message": steer.message,
+    });
+    if let Some(key) = &steer.idempotency_key {
+        payload["idempotency_key"] = json!(key);
+    }
+    if steer.hold_on_restart {
+        payload["options"] = json!({ "hold_on_restart": true });
+    }
     let outer = std::time::Duration::from_millis(DEFAULT_CALL_TIMEOUT_MS + 5_000);
     match tokio::time::timeout(
         outer,
         client.call(CallRequest {
             function_id: "harness::send".to_string(),
-            payload: json!({
-                "session_id": steer.session_id,
-                "message": steer.message,
-            }),
+            payload,
             action: None,
             timeout_ms: Some(DEFAULT_CALL_TIMEOUT_MS),
         }),
@@ -839,7 +887,9 @@ mod tests {
                     supports_vision: Some(false),
                     supports_cache: Some(false),
                     supports_structured_output: Some(false),
+                    takes_audio: false,
                 },
+                other_models: Vec::new(),
                 dispatch: RouterDispatchV1::Ordinal,
                 generations: Vec::new(),
             },
@@ -852,6 +902,22 @@ mod tests {
             gate_notify: Arc::new(tokio::sync::Notify::new()),
             captured: BTreeMap::new(),
         }))
+    }
+
+    #[test]
+    fn offers_the_other_models_of_the_script_too() {
+        let state = state();
+        let second = ModelFixtureV1 {
+            id: "second-model".to_string(),
+            ..fixture_models(&state).remove(0)
+        };
+        state.lock().unwrap().script.other_models.push(second);
+        let ids: Vec<_> = fixture_models(&state).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["fixture-model", "second-model"]);
+        assert!(find_model(&state, "", "second-model").is_some());
+        assert!(find_model(&state, "scripted", "second-model").is_some());
+        assert!(find_model(&state, "other", "second-model").is_none());
+        assert!(find_model(&state, "", "no-model").is_none());
     }
 
     #[tokio::test]
@@ -923,6 +989,8 @@ mod tests {
             { "role": "user", "content": [{ "type": "text", "text": SKILLS_REMOVED_NOTICE }] },
             { "role": "user", "content": [{ "type": "text",
                 "text": format!("{SKILLS_DELTA_NOTICE_START}added iii, index{SKILLS_DELTA_NOTICE_END}") }] },
+            { "role": "user", "content": [{ "type": "text",
+                "text": format!("{TODAY_NOTICE_START}Sunday, 27 December 2026 (UTC). {TODAY_NOTICE_END}") }] },
             // A user message merely QUOTING an advisory mid-text stays.
             { "role": "user", "content": [{ "type": "text",
                 "text": "what does NOTE: the function registry changed mean?" }] },
@@ -943,6 +1011,6 @@ mod tests {
         assert!(texts[1].starts_with("what does NOTE:"));
         assert_eq!(texts[2], "Available skills changed: which ones?");
         // The raw input is untouched (call evidence keeps advisories).
-        assert_eq!(input["messages"].as_array().unwrap().len(), 8);
+        assert_eq!(input["messages"].as_array().unwrap().len(), 9);
     }
 }

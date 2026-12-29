@@ -36,6 +36,8 @@ import {
   type Spread,
 } from 'lexical'
 import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
+import { useFreeEscape } from '@/hooks/use-free-escape'
+import { canDrawOn } from '@/lib/attachments/drawings'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -166,6 +168,19 @@ export function $isAttachmentNode(
 
 export type AttachmentPlacement = 'caret' | 'start' | 'end'
 
+/** Puts an attachment's chip where another's stands, by that one's id. */
+export function $replaceAttachmentNodes(
+  newer: ReadonlyMap<string, Attachment>,
+): void {
+  if (newer.size === 0) return
+  const visit = (node: LexicalNode): void => {
+    const next = $isAttachmentNode(node) && newer.get(node.getId())
+    if (next) node.replace($createAttachmentNode(next))
+    else if ($isElementNode(node)) node.getChildren().forEach(visit)
+  }
+  visit($getRoot())
+}
+
 /**
  * Put chips for `attachments` into the draft, each followed by a space so
  * typing carries on after it. `caret` lands them where the person is
@@ -263,6 +278,18 @@ export function $chipOffsetsInSelection(
   return text === selection.getTextContent() ? offsets : null
 }
 
+/** Put the chip for `next` where the one of `id` stands, at each of its places. */
+export function $replaceAttachmentNode(id: string, next: Attachment): void {
+  const visit = (node: LexicalNode) => {
+    if ($isAttachmentNode(node)) {
+      if (node.getId() === id) node.replace($createAttachmentNode(next))
+    } else if ($isElementNode(node)) {
+      node.getChildren().forEach(visit)
+    }
+  }
+  visit($getRoot())
+}
+
 /** The id of the attachment node under `key` in `state`, if it is one. */
 export function attachmentIdOf(
   state: EditorState,
@@ -279,19 +306,20 @@ export function attachmentIdOf(
  * bytes are here. Other files, and pictures still being fetched, show
  * nothing beyond the chip.
  */
-function AttachmentPreview({
+export function AttachmentPreview({
   attachment,
   children,
 }: {
   attachment: Attachment
   children: ReactNode
 }) {
+  const freeEscape = useFreeEscape()
   const src = attachment.type.startsWith('image/')
     ? attachment.dataUrl
     : undefined
   if (!src) return <>{children}</>
   return (
-    <TooltipPrimitive.Root>
+    <TooltipPrimitive.Root {...freeEscape}>
       <TooltipPrimitive.Trigger
         delay={120}
         closeDelay={0}
@@ -341,15 +369,17 @@ function EditableAttachmentChip({
   const [isSelected, setSelected, clearSelection] =
     useLexicalNodeSelection(nodeKey)
   const ref = useRef<HTMLSpanElement | null>(null)
-  const { byId } = useContext(ComposerAttachmentsContext)
+  const { byId, drawOn } = useContext(ComposerAttachmentsContext)
   const attachment = byId.get(id)
 
   useEffect(() => {
     const removeIfSelected = (event: KeyboardEvent): boolean => {
       // Only the chip on its own: a select-all that takes the chip along
       // is a range, and Backspace there clears the whole range, not just
-      // this chip.
-      if (!isSelected || !$isNodeSelection($getSelection())) return false
+      // this chip. So it is with other pills selected beside it.
+      const selection = $getSelection()
+      if (!isSelected || !$isNodeSelection(selection)) return false
+      if (selection.getNodes().length > 1) return false
       event.preventDefault()
       editor.update(() => {
         $getNodeByKey(nodeKey)?.remove()
@@ -387,18 +417,6 @@ function EditableAttachmentChip({
 
   if (!attachment) return null
 
-  // A picture reads `Image #n`, numbered by its place among the draft's
-  // pictures (the composer's list order), not by its file name.
-  let label: string | undefined
-  if (attachment.type.startsWith('image/')) {
-    let n = 0
-    for (const entry of byId.values()) {
-      if (entry.type.startsWith('image/')) n += 1
-      if (entry.id === id) break
-    }
-    label = `Image #${n}`
-  }
-
   const remove = () => {
     editor.update(() => {
       $getNodeByKey(nodeKey)?.remove()
@@ -418,7 +436,7 @@ function EditableAttachmentChip({
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
-          label={label}
+          onDraw={drawOn && canDrawOn(attachment) ? drawOn : undefined}
           onRemove={remove}
           className={cn(isSelected && 'ring-ring/50')}
         />

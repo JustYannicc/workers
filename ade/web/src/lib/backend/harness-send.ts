@@ -11,6 +11,7 @@
 
 import type { FileBlock } from '@/lib/attachments/store'
 import type { IiiClient } from '@/lib/iii-client'
+import type { SentFrom } from '@/lib/sent-from'
 
 /** Reasoning effort the harness forwards to the router. */
 export type HarnessThinkingLevel =
@@ -57,14 +58,27 @@ export interface HarnessSendOptions {
   thinking_level?: HarnessThinkingLevel
   /** Provider-native options, namespaced by provider id. */
   provider_options?: Record<string, unknown>
+  model_options?: Array<{ id: string; value: string | boolean }>
   /** The harness picks the model's lowest effort; exclusive with the two above. */
   reasoning?: 'lowest'
   output?: HarnessOutputContract
   functions?: HarnessFunctionPolicy
   /** Omitted/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
+  /** The person's IANA time zone; an older harness ignores it. */
+  time_zone?: string
+  /** Compact the chat before this message runs. */
+  compact_first?: boolean
+  /** Still queued when the harness starts again, the message is held (`held`)
+   * instead of sent. Older harnesses ignore it. */
+  hold_on_restart?: boolean
+  /** While a turn runs, wait for its end instead of joining it. Older harnesses
+   * ignore it. */
+  after_turn?: boolean
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
+  /** The device and app this message is written on. An older harness ignores it. */
+  from?: SentFrom
 }
 
 /** Session create/ensure options applied when the send materialises it. */
@@ -205,6 +219,21 @@ export interface HarnessQueuedMessage {
    *  as one); `notification` an observer or system notice; `invoked-agent` a
    *  sub-agent's opening task. Absent on rows parked by an older harness. */
   channel?: HarnessDeliveryChannel
+  /** What queued it (`parseMessageSender`); absent when nothing is known. */
+  sender?: unknown
+  /** Held since a restart or a Stop: goes on with `harness::resume_queued` or the
+   *  person's next message. Absent from older harnesses. */
+  held?: boolean
+  /** Why. What waits for a `limit` is not released by the person's next message. */
+  held_for?: 'restart' | 'stop' | 'limit' | 'unconfirmed' | 'edit'
+  /** Its send asked to be held: a Stop leaves it in the queue. */
+  hold_on_restart?: boolean
+  /** It waits for the end of the turn, and gets one of its own. */
+  after_turn?: boolean
+  /** It is a command, or starts a fresh session: nothing joins a turn past it. */
+  alone?: { compact?: boolean }
+  /** Set on words said aloud. */
+  voice?: unknown
   queued_at: number
 }
 
@@ -238,6 +267,8 @@ export interface HarnessStatusReport {
   armed_wakes?: HarnessActiveObserver[]
   /** Messages queued while a step streams, in arrival order. */
   queued?: HarnessQueuedMessage[]
+  /** Messages sent into a running turn of another harness, oldest first. */
+  steered?: { entry_id: string; state: string }[]
   result?: unknown
   result_error?: string | null
   /**
@@ -250,6 +281,14 @@ export interface HarnessStatusReport {
     total: number
     usable: number
     free: number
+    usage?: {
+      input?: number
+      cache_read?: number
+      cache_write?: number
+      output?: number
+    }
+    cache_expires_at_ms?: number
+    timestamp?: number
     categories?: { tools?: number; overhead?: number }
     /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
     autocompact?: unknown
@@ -356,9 +395,14 @@ export async function stopTurn(
 export function getTurnStatus(
   client: Pick<IiiClient, 'call'>,
   sessionId: string,
+  options?: { timeoutMs: number },
 ): Promise<HarnessStatusReport | null> {
-  return client.call<HarnessStatusReport | null>('harness::status', {
-    session_id: sessionId,
-    verbose: true,
-  })
+  return client.call<HarnessStatusReport | null>(
+    'harness::status',
+    { session_id: sessionId, verbose: true },
+    ...(options ? [options] : []),
+  )
 }
+
+/** The words of a message that has only files: the harness takes no empty one. */
+export const ATTACHMENTS_ONLY = '(attachments only)'

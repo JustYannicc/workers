@@ -5,22 +5,20 @@ import {
   type AskEntry,
   mayDismiss,
   readAskEntry,
+  readHeldSpawn,
   recommendedSelection,
   structuredAnswers,
   type AskQuestionView,
   type AskView,
-  dismissText,
   formatAnswer,
-  movedOn,
   parseAsk,
-  sendLanded,
   settlementsOf,
   SKIPPED_ANSWER,
+  spawnTask,
   splitQuestion,
   detailLines,
-  type TurnPosition,
-  turnPositionOf,
   watchAskSession,
+  watchHeldSpawn,
 } from './ask'
 
 /**
@@ -167,7 +165,7 @@ describe('parseAsk', () => {
     ])
   })
 
-  it('reads a worker card\'s free-text question and a choice that takes only its options', () => {
+  it("reads a worker card's free-text question and a choice that takes only its options", () => {
     const details = {
       ...DETAILS,
       questions: [
@@ -235,7 +233,10 @@ describe('parseAsk', () => {
     ['options is missing', { ...DETAILS, questions: [{ ...q0, options: undefined }] }],
     ['options is empty and free text is off', { ...DETAILS, questions: [{ ...q0, options: [], free_text: false }] }],
     ['an option has no label', { ...DETAILS, questions: [{ ...q0, options: [{ description: 'x' }, { label: 'B' }] }] }],
-    ['a description is a number', { ...DETAILS, questions: [{ ...q0, options: [{ label: 'A', description: 1 }, { label: 'B' }] }] }],
+    [
+      'a description is a number',
+      { ...DETAILS, questions: [{ ...q0, options: [{ label: 'A', description: 1 }, { label: 'B' }] }] },
+    ],
   ]
 
   it.each(malformed)('returns null when %s', (_case, details) => {
@@ -266,42 +267,31 @@ function viewOf(...questions: AskQuestionView[]): AskView {
 
 describe('formatAnswer', () => {
   it('answers a single-select with the picked label', () => {
-    expect(formatAnswer(viewOf(APPROACH), [{ picked: ['End the turn'] }])).toBe(
-      'Approach: End the turn',
-    )
+    expect(formatAnswer(viewOf(APPROACH), [{ picked: ['End the turn'] }])).toBe('Approach: End the turn')
   })
 
   it('joins multi-select picks in option order, not click order', () => {
-    expect(formatAnswer(viewOf(CHANNELS), [{ picked: ['Telegram', 'Console'] }])).toBe(
-      'Channels: Console, Telegram',
-    )
+    expect(formatAnswer(viewOf(CHANNELS), [{ picked: ['Telegram', 'Console'] }])).toBe('Channels: Console, Telegram')
   })
 
   it('answers a single-select with the trimmed Other text', () => {
-    expect(formatAnswer(viewOf(APPROACH), [{ picked: [], other: '  Ask me later  ' }])).toBe(
-      'Approach: Ask me later',
-    )
+    expect(formatAnswer(viewOf(APPROACH), [{ picked: [], other: '  Ask me later  ' }])).toBe('Approach: Ask me later')
   })
 
   it('on a single-select, typed Other text replaces the pick', () => {
-    expect(
-      formatAnswer(viewOf(APPROACH), [{ picked: ['Pause the turn'], other: 'Neither' }]),
-    ).toBe('Approach: Neither')
+    expect(formatAnswer(viewOf(APPROACH), [{ picked: ['Pause the turn'], other: 'Neither' }])).toBe('Approach: Neither')
   })
 
   it('appends the Other text after the picks on a multi-select', () => {
-    expect(
-      formatAnswer(viewOf(CHANNELS), [{ picked: ['Slack', 'Console'], other: ' Email ' }]),
-    ).toBe('Channels: Console, Slack, Email')
+    expect(formatAnswer(viewOf(CHANNELS), [{ picked: ['Slack', 'Console'], other: ' Email ' }])).toBe(
+      'Channels: Console, Slack, Email',
+    )
   })
 
   it('gives one line per question, in question order', () => {
-    expect(
-      formatAnswer(viewOf(APPROACH, CHANNELS), [
-        { picked: ['End the turn'] },
-        { picked: ['Slack'] },
-      ]),
-    ).toBe('Approach: End the turn\nChannels: Slack')
+    expect(formatAnswer(viewOf(APPROACH, CHANNELS), [{ picked: ['End the turn'] }, { picked: ['Slack'] }])).toBe(
+      'Approach: End the turn\nChannels: Slack',
+    )
   })
 
   it('answers a free-text question with what was typed', () => {
@@ -323,9 +313,7 @@ describe('formatAnswer', () => {
   })
 
   it('returns null when any question is unanswered', () => {
-    expect(
-      formatAnswer(viewOf(APPROACH, CHANNELS), [{ picked: ['End the turn'] }, { picked: [] }]),
-    ).toBeNull()
+    expect(formatAnswer(viewOf(APPROACH, CHANNELS), [{ picked: ['End the turn'] }, { picked: [] }])).toBeNull()
   })
 
   it('returns null when a question has no selection entry at all', () => {
@@ -342,15 +330,13 @@ describe('formatAnswer', () => {
   })
 
   it('sends a skipped question as its header with the skipped marker', () => {
-    expect(formatAnswer(viewOf(APPROACH), [{ picked: [], skipped: true }])).toBe(
-      `Approach: ${SKIPPED_ANSWER}`,
-    )
+    expect(formatAnswer(viewOf(APPROACH), [{ picked: [], skipped: true }])).toBe(`Approach: ${SKIPPED_ANSWER}`)
   })
 
   it('a skip wins over whatever the question still holds', () => {
-    expect(
-      formatAnswer(viewOf(CHANNELS), [{ picked: ['Slack'], other: 'Email', skipped: true }]),
-    ).toBe('Channels: (skipped)')
+    expect(formatAnswer(viewOf(CHANNELS), [{ picked: ['Slack'], other: 'Email', skipped: true }])).toBe(
+      'Channels: (skipped)',
+    )
   })
 
   it('a card with every question skipped still sends', () => {
@@ -363,13 +349,16 @@ describe('formatAnswer', () => {
   })
 
   it('an unskipped question still blocks the send', () => {
-    expect(
-      formatAnswer(viewOf(APPROACH, CHANNELS), [{ picked: [], skipped: true }, { picked: [] }]),
-    ).toBeNull()
+    expect(formatAnswer(viewOf(APPROACH, CHANNELS), [{ picked: [], skipped: true }, { picked: [] }])).toBeNull()
   })
 })
 
 describe('splitQuestion', () => {
+  it('leaves what a permission card asks about as it is', () => {
+    const command = `Allow bash? cd /a; ls; ${'x'.repeat(500)}; rm -rf b`
+    expect(splitQuestion(command, true)).toEqual({ lead: command, detail: '' })
+  })
+
   it('ends the heading at the first question mark that more text follows', () => {
     expect(splitQuestion('Build this? You get: all 22 items. Left out: tests?')).toEqual({
       lead: 'Build this?',
@@ -388,30 +377,10 @@ describe('splitQuestion', () => {
   it('splits a long statement at its first sentence end', () => {
     const rest =
       'The second sentence carries the context: which files change, which tickets run first, and what is left out of the plan for the time being.'
-    expect(splitQuestion(`Choose how the work lands. ${rest}`)).toEqual({ lead: 'Choose how the work lands.', detail: rest })
-  })
-})
-
-describe('dismissText', () => {
-  // The same cases as ask_store/tests.rs `a_dismissal_names_the_cards_questions`:
-  // the harness and the card must build the same text.
-  it('names each question of the card, by header and its lead', () => {
-    const q = (header: string, question: string) => ({ header, question, multiSelect: false, options: [] })
-    expect(
-      dismissText({
-        questions: [
-          q('Colour', 'Which colour?  It sets the theme.\nPick one.'),
-          q(' Days ', 'Pick days'),
-          q('Long', 'x'.repeat(130)),
-        ],
-      }),
-    ).toBe(
-      'I dismissed your question card without answering it:\n' +
-        '- Colour: "Which colour?"\n' +
-        '- Days: "Pick days"\n' +
-        `- Long: "${'x'.repeat(119)}…"\n` +
-        'Go on with your best judgement on these; ask again later only if you really must.',
-    )
+    expect(splitQuestion(`Choose how the work lands. ${rest}`)).toEqual({
+      lead: 'Choose how the work lands.',
+      detail: rest,
+    })
   })
 })
 
@@ -456,136 +425,23 @@ describe('settlementsOf', () => {
   })
 })
 
-describe('turnPositionOf', () => {
-  it('reads the turn, step and queued texts of a verbose harness::status report', () => {
-    const report = {
-      session_id: 'sess_1',
-      turn_id: 'turn_7',
-      status: 'running',
-      step: 3,
-      turn_count: 1,
-      queued: [
-        {
-          id: 'q_1',
-          entry_id: 'e_q_1',
-          message: {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'Approach: End the turn' },
-              { type: 'image', data: '...' },
-            ],
-          },
-          queued_at: 1,
-        },
-        { id: 'q_2', entry_id: 'e_q_2', message: { role: 'user', content: [] }, queued_at: 2 },
-      ],
-    }
-    expect(turnPositionOf(report)).toStrictEqual({
-      turnId: 'turn_7',
-      step: 3,
-      queuedTexts: ['Approach: End the turn', ''],
-    })
-  })
-
-  it('a lean report without a queue reads as an empty queue', () => {
-    const report = { session_id: 'sess_1', turn_id: 'turn_7', status: 'completed', step: 2, turn_count: 1 }
-    expect(turnPositionOf(report)).toStrictEqual({ turnId: 'turn_7', step: 2, queuedTexts: [] })
-  })
-
-  it('a null report means the session has no turn record', () => {
-    // status.rs `handle`: `Ok(None)` when `get_turn` finds no record.
-    expect(turnPositionOf(null)).toBeNull()
-  })
-
-  it('a report without a usable turn_id is unknown, not "no record"', () => {
-    expect(turnPositionOf({ session_id: 'sess_1' })).toBeUndefined()
-    expect(turnPositionOf({ session_id: 'sess_1', turn_id: null })).toBeUndefined()
-    expect(turnPositionOf({ session_id: 'sess_1', turn_id: '  ' })).toBeUndefined()
-  })
-
-  it('any other value is unknown', () => {
-    expect(turnPositionOf(undefined)).toBeUndefined()
-    expect(turnPositionOf('turn_7')).toBeUndefined()
-    expect(turnPositionOf(['turn_7'])).toBeUndefined()
-    expect(turnPositionOf(42)).toBeUndefined()
-  })
-})
-
-describe('movedOn', () => {
-  // viewOf() asks in turn_7.
-  const view = viewOf(APPROACH)
-  const at = (turnId: string): TurnPosition => ({ turnId, step: 1, queuedTexts: [] })
-
-  it('is false while the asking turn is current or the read is unknown', () => {
-    expect(movedOn(view, at('turn_7'))).toBe(false)
-    expect(movedOn(view, undefined)).toBe(false)
-  })
-
-  it('is true once the session is on another turn or has no record', () => {
-    expect(movedOn(view, at('turn_8'))).toBe(true)
-    expect(movedOn(view, null)).toBe(true)
-  })
-})
-
-describe('sendLanded', () => {
-  const TEXT = 'Approach: End the turn'
-  const at = (turnId: string, step: number, queuedTexts: string[] = []): TurnPosition => ({
-    turnId,
-    step,
-    queuedTexts,
-  })
-
-  it('landed when the text is parked in the queue (sent mid-stream)', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 2, ['other', TEXT]), TEXT)).toBe(true)
-    // Even without a position before the send.
-    expect(sendLanded(undefined, at('turn_7', 2, [TEXT]), TEXT)).toBe(true)
-  })
-
-  it('landed when the session moved to another turn', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_8', 0), TEXT)).toBe(true)
-  })
-
-  it('landed when the same turn stepped on (the queue drained into it)', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 3), TEXT)).toBe(true)
-  })
-
-  it('landed when a session without a record now has one', () => {
-    expect(sendLanded(null, at('turn_1', 0), TEXT)).toBe(true)
-  })
-
-  it('did not land while nothing changed', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 2), TEXT)).toBe(false)
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 2, ['something else']), TEXT)).toBe(false)
-  })
-
-  it('proves nothing on an unknown read after, or no position before and no queue match', () => {
-    expect(sendLanded(at('turn_7', 2), undefined, TEXT)).toBe(false)
-    expect(sendLanded(at('turn_7', 2), null, TEXT)).toBe(false)
-    expect(sendLanded(undefined, at('turn_8', 0), TEXT)).toBe(false)
-  })
-})
-
 describe('askCardState', () => {
   it('is open before any send while nothing is settled', () => {
     expect(askCardState(undefined, 'idle')).toBe('open')
   })
 
-  it('is sending after Send until the send lands', () => {
+  it('is sending after Send until the harness answers', () => {
     expect(askCardState(undefined, 'sending')).toBe('sending')
   })
 
   it('is answered or dismissed once settled, whatever the send phase', () => {
-    for (const phase of ['idle', 'sending', 'unconfirmed', 'failed'] as const) {
+    for (const phase of ['idle', 'sending', 'failed'] as const) {
       expect(askCardState('answered', phase)).toBe('answered')
       expect(askCardState('dismissed', phase)).toBe('dismissed')
     }
   })
 
-  it('is not sent when the reads ran out with nothing landed', () => {
-    expect(askCardState(undefined, 'unconfirmed')).toBe('not-sent')
-  })
-
-  it('is failed when compose threw', () => {
+  it('is failed when the call failed', () => {
     expect(askCardState(undefined, 'failed')).toBe('failed')
   })
 })
@@ -630,7 +486,7 @@ describe('watchAskSession', () => {
     expect(onChange).toHaveBeenCalledWith('settlements')
   })
 
-  it('hears its session\'s turns start and end (the chat moved on)', () => {
+  it("hears its session's turns start and end (the chat moved on)", () => {
     const { iii, observers, fire } = fakeIii()
     const onChange = vi.fn()
     watchAskSession(iii, 's1', 'q1-a', onChange)
@@ -645,7 +501,7 @@ describe('watchAskSession', () => {
     expect(onChange.mock.calls).toEqual([['turn'], ['turn']])
   })
 
-  it('ignores another session\'s events', () => {
+  it("ignores another session's events", () => {
     const { iii, fire } = fakeIii()
     const onChange = vi.fn()
     watchAskSession(iii, 's1', 'q1-a', onChange)
@@ -708,6 +564,11 @@ describe('durable asks', () => {
       { header: 'Approach', skipped: true },
     ])
     expect(structuredAnswers(viewOf(APPROACH), [{ picked: [] }])).toBeNull()
+    // Trimmed as the harness trims it: its copy has to read the same.
+    const typed = (other: string) => structuredAnswers(viewOf(APPROACH), [{ picked: [], other }])?.[0].other
+    expect(typed('\u0085 Pear\u3000\n')).toBe('Pear')
+    expect(typed('\ufeffPear')).toBe('\ufeffPear')
+    expect(typed('\u0085')).toBeUndefined()
   })
 
   it('offers dismissal only for scope, routine and run health', () => {
@@ -734,12 +595,106 @@ describe('durable asks', () => {
     expect(call.mock.calls[1][1]).toEqual({ session_id: 'sess_1', limit: 200, cursor: 'next' })
   })
 
-  it('allows the legacy path only after a successful complete empty read', async () => {
+  it('says there is no entry only after a successful complete empty read', async () => {
     expect(await readAskEntry({ call: vi.fn().mockResolvedValue({ entries: [] }) }, 's', 'q')).toBeNull()
     await expect(readAskEntry({ call: vi.fn().mockRejectedValue(new Error('offline')) }, 's', 'q')).rejects.toThrow(
       'offline',
     )
     await expect(readAskEntry({ call: vi.fn().mockResolvedValue({}) }, 's', 'q')).rejects.toThrow('Could not read')
+  })
+
+  // Prevents: a spawn held at the day's limit with no card in its chat, or
+  // with another call's.
+  it('finds the card a held spawn waits on by its call', async () => {
+    const held = (callId: string, deliverTo = 'harness::spawn', sessionId = 's1') => ({
+      session_id: sessionId,
+      question_id: `sp_t1_${callId}`,
+      turn_id: 't1',
+      deliver_to: deliverTo,
+      permission: { tool_use_id: callId },
+      about: { class: 'external_cost' },
+      questions: [
+        {
+          header: 'Sub-agents',
+          question: 'Start more?',
+          options: [{ label: 'Only this one' }, { label: "Don't start it" }],
+          free_text: false,
+        },
+      ],
+    })
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ entries: [held('c1'), held('c2', 'claude-code')], cursor: 'next' })
+      .mockResolvedValueOnce({ entries: [held('c2', undefined, 'another chat'), held('c2')] })
+    const view = await readHeldSpawn({ call }, { callId: 'c2', sessionId: 's1' })
+    expect(view).toMatchObject({ questionId: 'sp_t1_c2', sessionId: 's1', turnId: 't1' })
+    expect(view?.questions[0]).toMatchObject({ freeText: false, options: [{ label: 'Only this one' }, {}] })
+    expect(mayDismiss(view!)).toBe(false)
+    expect(await readHeldSpawn({ call: vi.fn().mockResolvedValue({ entries: [] }) }, { callId: 'c2' })).toBeNull()
+  })
+
+  // Prevents: a chat that waits with no card because one look for it failed.
+  it('finds the card on the next look after one that failed, and looks no more', async () => {
+    const card = {
+      session_id: 's1',
+      question_id: 'sp_t1_c1',
+      turn_id: 't1',
+      deliver_to: 'harness::spawn',
+      permission: { tool_use_id: 'c1' },
+      questions: [{ header: 'Sub-agents', question: 'Start more?', options: [{ label: 'Only this one' }] }],
+    }
+    const { iii, fire } = fakeIii()
+    const call = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ entries: [card] })
+    const onFound = vi.fn()
+    const watch = watchHeldSpawn({ ...iii, call }, { callId: 'c1', sessionId: 's1' }, 'x', onFound)
+    await vi.waitFor(() => expect(onFound).toHaveBeenLastCalledWith('failed'))
+    watch.read()
+    await vi.waitFor(() => expect(onFound).toHaveBeenLastCalledWith(expect.objectContaining({ questionId: 'sp_t1_c1' })))
+    fire('harness::on-ask', {})
+    expect(call).toHaveBeenCalledTimes(2)
+    // Another card's answer is not this one's; its own puts the task back.
+    fire('harness::on-ask-settled', { session_id: 's1', question_id: 'sp_t1_c2' })
+    expect(onFound).toHaveBeenCalledTimes(2)
+    fire('harness::on-ask-settled', { session_id: 's1', question_id: 'sp_t1_c1' })
+    expect(onFound).toHaveBeenLastCalledWith('settled')
+    watch.stop()
+  })
+
+  // Prevents: an answered card that stays, when the answer from another tab
+  // comes between the harness reading its list and the reply.
+  it('shows no card that was answered while it was looked up', async () => {
+    const card = (callId: string) => ({
+      session_id: 's1',
+      question_id: `sp_t1_${callId}`,
+      turn_id: 't1',
+      deliver_to: 'harness::spawn',
+      permission: { tool_use_id: callId },
+      questions: [{ header: 'Sub-agents', question: 'Start more?', options: [{ label: 'Only this one' }] }],
+    })
+    for (const [settled, shown] of [
+      ['sp_t1_c1', 'settled'],
+      ['sp_t1_c2', expect.objectContaining({ questionId: 'sp_t1_c1' })],
+    ]) {
+      const { iii, fire } = fakeIii()
+      let reply = (_: unknown) => {}
+      const call = vi.fn().mockImplementation(() => new Promise((resolve) => (reply = resolve)))
+      const onFound = vi.fn()
+      const watch = watchHeldSpawn({ ...iii, call }, { callId: 'c1', sessionId: 's1' }, 'x', onFound)
+      fire('harness::on-ask-settled', { session_id: 's1', question_id: settled })
+      reply({ entries: [card('c1')] })
+      await vi.waitFor(() => expect(onFound.mock.calls).toEqual([[shown]]))
+      watch.stop()
+    }
+  })
+
+  it("reads a spawn's task as text", () => {
+    expect(spawnTask({ task: 'Fix the test' })).toBe('Fix the test')
+    const blocks = [{ type: 'text', text: 'Fix' }, { type: 'image' }, { type: 'text', text: 'this' }]
+    expect(spawnTask({ task: { role: 'custom', content: blocks } })).toBe('Fix\nthis')
+    expect(spawnTask({})).toBeNull()
   })
 
   it('hears durable settles in another tab and ignores other sessions', () => {

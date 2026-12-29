@@ -18,8 +18,12 @@ import type {
   GetAttachmentResponse,
   PutAttachmentResponse,
 } from '@/lib/attachments/store'
+import type { ChatGroup } from '@/lib/chat-groups'
+import type { PinPlace } from '@/lib/chat-pins'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import { whenConnected } from '@/lib/when-connected'
+import { unwrapFunctionCall } from './entry-mapper'
 import type {
   SessionKind,
   SessionMeta,
@@ -38,24 +42,43 @@ const MESSAGES_PAGE_LIMIT = 500
 export const TRANSCRIPT_TAIL_PAGE_LIMIT = 15
 /** Blocks per page when scrolling up into earlier history. */
 export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
-/** Sidebar page size (one page; `updated_desc` keeps recent chats first). */
+/** Sidebar page size (`updated_desc` keeps recent chats first). */
 const LIST_PAGE_LIMIT = 200
 
 /**
- * The last `session::list` page had a `next_cursor`: older sessions aren't
- * listed here, so counts made from the list are lower bounds ("12+").
+ * Where the sidebar's list ends, as the last page's `next_cursor`; null once
+ * every session is listed. While it is set, counts made from the list are
+ * lower bounds ("12+").
  */
-let listHasMore = false
+let listEnd: string | null = null
+/** The last row before `listEnd`: what sorts above it is on a page read. */
+let listEndRow: SessionMeta | undefined
+/** Reads of the list's top asked for so far, and the newest of them that was
+ *  answered: its page is the list that `listEnd` ends. */
+let topReads = 0
+let listRead = 0
 const listHasMoreListeners = new Set<() => void>()
 
-function setListHasMore(next: boolean): void {
-  if (next === listHasMore) return
-  listHasMore = next
-  for (const listener of listHasMoreListeners) listener()
+function setListEnd(next: string | null, last?: SessionMeta): void {
+  const flipped = (next === null) !== (listEnd === null)
+  listEnd = next
+  listEndRow = last
+  if (flipped) for (const listener of listHasMoreListeners) listener()
 }
 
 export function sessionListHasMore(): boolean {
-  return listHasMore
+  return listEnd !== null
+}
+
+/**
+ * Whether a session belongs on the pages read so far, rather than on one that
+ * is still to come. Once every page was read, all do.
+ */
+export function onListedPages(meta: SessionMeta): boolean {
+  if (listEnd === null || !listEndRow) return true
+  const newer = meta.updated_at - listEndRow.updated_at
+  // `updated_desc` breaks ties by id, descending.
+  return newer === 0 ? meta.session_id > listEndRow.session_id : newer > 0
 }
 
 export function subscribeSessionListHasMore(listener: () => void): () => void {
@@ -67,30 +90,410 @@ export function subscribeSessionListHasMore(listener: () => void): () => void {
 
 /** Tests and stories: say whether the list stopped at its page. */
 export function setSessionListHasMoreForTests(next: boolean): void {
-  setListHasMore(next)
+  setListEnd(next ? 'more' : null)
 }
 
 /**
- * The sidebar's page. Archived conversations (a root's `metadata.archived_at`,
+ * The sidebar's first page; `listOlderSessions` reads on from its end.
+ *
+ * Archived conversations (a root's `metadata.archived_at`,
  * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
  * which a session-manager that predates `session::archive` ignores (it has no
  * archived conversations to hide). A row the page leaves out may be archived,
  * deleted or just past its end, and an archived root is never on it, so after
- * a reconnect `useConversations` reads what it left out, 50 a time and a
+ * a reconnect that read the list again `useConversations` reads what it left
+ * out, 50 a time and a
  * different 50 each time, rather than dropping or keeping it unread.
+ *
+ * `onChangesCursor` hears the cursor to ask `sessionChanges` with later, or
+ * null from a session-manager that has none.
  */
-export async function listSessions(): Promise<SessionMeta[]> {
+export async function listSessions(
+  onChangesCursor?: (cursor: string | null) => void,
+): Promise<SessionMeta[]> {
+  topReads += 1
+  const read = topReads
+  const page = await readListPage(
+    onChangesCursor ? { include_changes_cursor: true } : {},
+  )
+  onChangesCursor?.(page.changesCursor)
+  // One that a later read overtook says where an older list ended.
+  if (read > listRead) {
+    listRead = read
+    setListEnd(page.end, page.sessions.at(-1))
+  }
+  return page.sessions
+}
+
+/** The list a page follows: a new one each time its top was read. */
+export function sessionListRead(): number {
+  return listRead
+}
+
+/**
+ * The sidebar's next page, older than every one before it. Empty when there
+ * is none, or when the list was read again from its top meanwhile: that page
+ * no longer follows its end.
+ */
+export async function listOlderSessions(): Promise<SessionMeta[]> {
+  if (listEnd === null) return []
+  const list = listRead
+  const from = listEnd
+  const page = await readListPage({ cursor: from })
+  if (list !== listRead) return []
+  // The same page can be asked for twice, around a lost connection.
+  if (listEnd === from) setListEnd(page.end, page.sessions.at(-1) ?? listEndRow)
+  return page.sessions
+}
+
+async function readListPage(
+  more: { cursor?: string; include_changes_cursor?: true } = {},
+): Promise<{
+  sessions: SessionMeta[]
+  end: string | null
+  changesCursor: string | null
+}> {
+  const client = await getIiiClient()
+  const resp = await client.call<{
+    sessions?: SessionMeta[]
+    next_cursor?: string | null
+    changes_cursor?: string
+  }>(
+    'session::list',
+    {
+      limit: LIST_PAGE_LIMIT,
+      order: 'updated_desc',
+      archived: 'exclude',
+      ...more,
+    },
+    { timeoutMs: 10_000 },
+  )
+  return {
+    sessions: resp?.sessions ?? [],
+    end: resp?.next_cursor || null,
+    changesCursor: resp?.changes_cursor ?? null,
+  }
+}
+
+/** What happened to the sessions since a cursor was given out. */
+export interface SessionChanges {
+  /** For the next time. */
+  cursor: string
+  /** As they are now, archived ones too. */
+  sessions: SessionMeta[]
+  /** Ids. */
+  deleted: string[]
+}
+
+/**
+ * The sessions that changed since `since`; null when the engine can't tell
+ * (session-manager restarted, too long ago, more than a page), so that the
+ * list has to be read again.
+ */
+export async function sessionChanges(
+  since: string,
+): Promise<SessionChanges | null> {
+  const client = await getIiiClient()
+  const resp = await client.call<
+    (Partial<SessionChanges> & { reset?: boolean }) | null
+  >(
+    'session::changes',
+    { since, limit: LIST_PAGE_LIMIT },
+    { timeoutMs: 10_000 },
+  )
+  if (!resp?.cursor || resp.reset !== false) return null
+  return {
+    cursor: resp.cursor,
+    sessions: resp.sessions ?? [],
+    deleted: resp.deleted ?? [],
+  }
+}
+
+/**
+ * The chats whose folder is exactly `folder`, archived ones and those past the
+ * sidebar's page included. The filter compares the whole `fs_scope`, so one
+ * that says more than its folder isn't found here.
+ */
+export async function listSessionsInFolder(
+  folder: string,
+): Promise<SessionMeta[]> {
+  const client = await getIiiClient()
+  const found: SessionMeta[] = []
+  let cursor: string | null | undefined
+  do {
+    const page = await client.call<{
+      sessions?: SessionMeta[]
+      next_cursor?: string | null
+    }>(
+      'session::list',
+      {
+        limit: LIST_PAGE_LIMIT,
+        order: 'created_asc',
+        metadata: { fs_scope: { root: folder } },
+        ...(cursor ? { cursor } : {}),
+      },
+      { timeoutMs: 10_000 },
+    )
+    found.push(...(page?.sessions ?? []))
+    // A cursor that comes back unchanged would never end.
+    cursor = page?.next_cursor === cursor ? null : page?.next_cursor
+  } while (cursor)
+  return found
+}
+
+const ARCHIVE_PAGE_LIMIT = 50
+
+/**
+ * A page of the archived conversations, the one archived last first. Ask only
+ * an engine with `session::archive`: one from before it ignores `archived`
+ * and answers with every chat.
+ */
+export async function listArchivedSessions(
+  cursor?: string,
+): Promise<{ sessions: SessionMeta[]; end: string | null }> {
   const client = await getIiiClient()
   const resp = await client.call<{
     sessions?: SessionMeta[]
     next_cursor?: string | null
   }>(
     'session::list',
-    { limit: LIST_PAGE_LIMIT, order: 'updated_desc', archived: 'exclude' },
+    {
+      limit: ARCHIVE_PAGE_LIMIT,
+      order: 'archived_desc',
+      archived: 'only',
+      roots: true,
+      side_chats: false,
+      ...(cursor ? { cursor } : {}),
+    },
     { timeoutMs: 10_000 },
   )
-  setListHasMore(Boolean(resp?.next_cursor))
-  return resp?.sessions ?? []
+  return { sessions: resp?.sessions ?? [], end: resp?.next_cursor || null }
+}
+
+/** Archive a conversation for every device, or bring it back. */
+export async function setSessionArchived(
+  sessionId: string,
+  archived: boolean,
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call(
+    archived ? 'session::archive' : 'session::unarchive',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+}
+
+/** A reader of what a filter leaves takes this many pages at most. */
+const PLACED_PAGES = 20
+
+/**
+ * The main chats a person put aside, wherever they stand in the list: the
+ * snoozed ones, the first to wake first. Ask only an engine with
+ * `session::snooze`: another ignores the filter and answers with every chat.
+ */
+export function listSnoozedSessions(): Promise<PlacedSessions> {
+  return listPlaced({ snoozed: 'only', order: 'snoozed_asc' })
+}
+
+/** The settled ones, the last settled first. Only for an engine with
+ *  `session::settle`, for the same reason. */
+export function listSettledSessions(): Promise<PlacedSessions> {
+  return listPlaced({ settled: 'only', order: 'settled_desc' })
+}
+
+/** The main chats that are in a group. Only for an engine with
+ *  `session::groups`, for the same reason. */
+export function listGroupedSessions(): Promise<PlacedSessions> {
+  return listPlaced({ grouped: true, order: 'updated_desc' })
+}
+
+/** The pinned main chats, however old. Only for an engine with
+ *  `session::pin`, for the same reason. */
+export function listPinnedSessions(): Promise<PlacedSessions> {
+  return listPlaced({ pinned: true, order: 'updated_desc' })
+}
+
+export interface PlacedSessions {
+  sessions: SessionMeta[]
+  /** Every one of them is here: what is missing isn't one any more. */
+  complete: boolean
+}
+
+async function listPlaced(
+  filter: Record<string, unknown>,
+): Promise<PlacedSessions> {
+  const client = await getIiiClient()
+  const sessions: SessionMeta[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < PLACED_PAGES; page++) {
+    const resp: {
+      sessions?: SessionMeta[]
+      next_cursor?: string | null
+    } | null = await client.call(
+      'session::list',
+      {
+        limit: LIST_PAGE_LIMIT,
+        archived: 'exclude',
+        roots: true,
+        side_chats: false,
+        ...filter,
+        ...(cursor ? { cursor } : {}),
+      },
+      { timeoutMs: 10_000 },
+    )
+    sessions.push(...(resp?.sessions ?? []))
+    cursor = resp?.next_cursor || null
+    if (cursor === null) return { sessions, complete: true }
+  }
+  return { sessions, complete: false }
+}
+
+/** Settle a main chat, or open it again. Nothing happens to one that is
+ *  settled, or open, already. */
+export async function setSessionSettled(
+  sessionId: string,
+  settled: boolean,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    settled ? 'session::settle' : 'session::reopen',
+    { session_id: sessionId, ...(settled ? { by: 'person' } : {}) },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Pin a main chat, or move its pin: on top, or beside another pinned one. */
+export async function pinSession(
+  sessionId: string,
+  place: PinPlace,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::pin',
+    { session_id: sessionId, ...place },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Take its pin off. Nothing happens to one that has none. */
+export async function unpinSession(sessionId: string): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::unpin',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Put a main chat to sleep until `until` (epoch ms), or for good without. */
+export async function snoozeSession(
+  sessionId: string,
+  until?: number,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::snooze',
+    { session_id: sessionId, ...(until === undefined ? {} : { until }) },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Wake it. Nothing happens to one that is awake. */
+export async function unsnoozeSession(sessionId: string): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::unsnooze',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** The person has seen a main chat up to `at` (epoch ms), on every device. */
+export async function markSessionRead(
+  sessionId: string,
+  at: number,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::mark-read',
+    { session_id: sessionId, at },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Keep its last result for later. Refused without a finished turn. */
+export async function markSessionUnread(
+  sessionId: string,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::mark-unread',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** A group with its members, archived and snoozed ones too. */
+export type ChatGroupMembers = ChatGroup & { session_ids: string[] }
+
+export async function listChatGroups(): Promise<ChatGroupMembers[]> {
+  const client = await getIiiClient()
+  const resp = await client.call<{ groups?: ChatGroupMembers[] }>(
+    'session::groups::list',
+    {},
+    { timeoutMs: 10_000 },
+  )
+  return resp?.groups ?? []
+}
+
+/**
+ * Make a group or change it, for all its members in one call. `revision` is the
+ * one the change was made on: another is refused (`session/conflict`), so
+ * nobody writes over what they have not seen.
+ */
+export async function saveChatGroup(input: {
+  group_id: string
+  name: string
+  icon?: string
+  color?: string
+  position?: number
+  revision?: number
+  session_ids?: readonly string[]
+}): Promise<{ group: ChatGroup; missing: string[] }> {
+  const client = await getIiiClient()
+  return client.call('session::groups::save', input, { timeoutMs: 10_000 })
+}
+
+/** Move main chats into a group, or out of theirs without one. */
+export async function assignChatGroup(
+  sessionIds: readonly string[],
+  groupId?: string,
+): Promise<{ moved: string[]; missing: string[] }> {
+  const client = await getIiiClient()
+  return client.call(
+    'session::groups::assign',
+    { session_ids: sessionIds, ...(groupId ? { group_id: groupId } : {}) },
+    { timeoutMs: 10_000 },
+  )
+}
+
+/** Take the group off all its members; the chats stay. */
+export async function deleteChatGroup(
+  groupId: string,
+): Promise<{ group: ChatGroup; session_ids: string[] }> {
+  const client = await getIiiClient()
+  return client.call(
+    'session::groups::delete',
+    { group_id: groupId },
+    { timeoutMs: 10_000 },
+  )
 }
 
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
@@ -101,7 +504,7 @@ export interface SessionSearchHit {
   session_id: string
   title: string
   updated_at: number
-  matched_in: 'title' | 'content'
+  matched_in: 'title' | 'content' | 'pull_request' | 'branch'
   title_ranges: TextRange[]
   /** The best-matching message, when the messages answered. */
   snippet?: {
@@ -110,28 +513,94 @@ export interface SessionSearchHit {
     text: string
     ranges: TextRange[]
   }
+  /** The conversation this session was spawned in or is a side chat of. */
+  parent_session_id?: string | null
+  /** The conversation at the top of its tree; its own id for a root. */
+  root_session_id?: string
+  /** Absent without `spawned_by` and `side_chat_of` metadata. */
+  relation?: 'subagent' | 'side_chat'
+  /** The pull request the query named, when the chat has it. */
+  pull_request?: {
+    /** `owner/name`. */
+    repo: string
+    number: number
+    url: string
+    source: 'created' | 'mentioned'
+  }
+  /** The chat's branch, when the query found it by that. */
+  branch?: string
 }
 
 /**
  * Find chats by what was said in them: fuzzy (word starts and typos match)
- * over titles and message text, best first. A session-manager that predates
+ * over titles and message text, best first, whatever their age. Archived
+ * conversations stay out, as they do in the sidebar, or are the only ones
+ * (`archived`). Sub-agents always stay out (`roots`): they repeat their chat's
+ * words, and would fill the limit. A session-manager that predates
  * `session::search` answers with an empty list rather than an error, so the
  * palette falls back to its title match.
+ *
+ * Only the palette asks, on every pause in typing, and one is open per window:
+ * as one `searcher`, its newer search ends the one before, whose answer
+ * nobody waits for.
  */
 export async function searchSessions(
   query: string,
-  options: { limit?: number; timeoutMs?: number } = {},
+  options: {
+    limit?: number
+    timeoutMs?: number
+    archived?: 'exclude' | 'only'
+    signal?: AbortSignal
+  } = {},
 ): Promise<SessionSearchHit[]> {
   const client = await getIiiClient()
   try {
-    const resp = await client.call<{ results?: SessionSearchHit[] }>(
-      'session::search',
-      { query, limit: options.limit ?? 20 },
-      { timeoutMs: options.timeoutMs ?? 5_000 },
-    )
+    const ask = () =>
+      client.call<{ results?: SessionSearchHit[]; superseded?: boolean }>(
+        'session::search',
+        {
+          query,
+          limit: options.limit ?? 20,
+          roots: true,
+          archived: options.archived ?? 'exclude',
+          searcher: client.browserId,
+        },
+        { timeoutMs: options.timeoutMs ?? 5_000 },
+      )
+    let resp = await ask()
+    // Ended, and still wanted: two searches arrived in the wrong order.
+    if (resp?.superseded && !options.signal?.aborted) resp = await ask()
     return resp?.results ?? []
   } catch (err) {
     if (isMissingFunctionError(err)) return []
+    throw err
+  }
+}
+
+/**
+ * The entries of one chat before `beforeEntryId` that can hold `query`, the
+ * newest page of them, `elided` to their text. The exact places are the
+ * reader's to count. Null from a session-manager that predates
+ * `session::find`.
+ */
+export async function findInSession(
+  sessionId: string,
+  query: string,
+  beforeEntryId: string,
+): Promise<{
+  messages: TranscriptItem[]
+  has_more: boolean
+  oldest_entry_id?: string
+} | null> {
+  const client = await getIiiClient()
+  try {
+    return await client.call(
+      'session::find',
+      { session_id: sessionId, query, before_entry_id: beforeEntryId },
+      { timeoutMs: 15_000 },
+    )
+  } catch (err) {
+    if (isMissingFunctionError(err)) return null
     throw err
   }
 }
@@ -206,6 +675,11 @@ export interface SetDraftResponse {
   attachments: AttachmentMeta[]
 }
 
+/** The saves of one draft go out one after the other: one whose answer a
+ *  broken connection swallowed must not hold up the next for the usual five
+ *  minutes. */
+const SET_DRAFT_TIMEOUT_MS = 5_000
+
 /**
  * Park (or clear, with `null`/empty text) the session's unsent composer
  * input. Event-silent and `updated_at`-neutral server-side, so it is safe
@@ -222,11 +696,17 @@ export async function setSessionDraft(
   attachmentIds?: string[],
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
-  return client.call<SetDraftResponse>('session::set-draft', {
-    session_id: sessionId,
-    ...(draft ? { draft } : {}),
-    ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
-  })
+  // Only then the time runs: during an outage the save waits, it is not lost.
+  await whenConnected(client)
+  return client.call<SetDraftResponse>(
+    'session::set-draft',
+    {
+      session_id: sessionId,
+      ...(draft ? { draft } : {}),
+      ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
+    },
+    { timeoutMs: SET_DRAFT_TIMEOUT_MS },
+  )
 }
 
 export async function deleteSession(
@@ -304,6 +784,8 @@ export async function getAttachment(input: {
   const resp = await client.call<GetAttachmentResponse | null>(
     'session::get-attachment',
     input,
+    // Only the bytes of a large file may take their time.
+    input.include_data === false ? { timeoutMs: 10_000 } : undefined,
   )
   return resp ?? null
 }
@@ -334,8 +816,8 @@ export async function deleteAttachment(input: {
  * blocks without one (sent before the store existed) keep their bytes, since
  * there is nowhere else to get them. A session-manager that predates the
  * option ignores it and answers with everything, which renders as before.
- * Readers that hand the transcript to a model or write it to disk need the
- * bytes and ask for them.
+ * A reader that hands the transcript to a model needs the bytes and asks for
+ * them.
  */
 export async function fetchTranscript(
   sessionId: string,
@@ -406,6 +888,11 @@ export async function fetchTranscriptTail(
     limit: number
     beforeEntryId?: string
     untilEntryId?: string
+    /**
+     * Functions whose long results may come as a brief (`briefFunctions`).
+     * Given, also empty, every result says its revision.
+     */
+    briefResults?: readonly string[]
     timeoutMs?: number
   },
 ): Promise<TranscriptTailPage> {
@@ -423,6 +910,7 @@ export async function fetchTranscriptTail(
       include_image_data: false,
       ...(opts.beforeEntryId ? { before_entry_id: opts.beforeEntryId } : {}),
       ...(opts.untilEntryId ? { until_entry_id: opts.untilEntryId } : {}),
+      ...(opts.briefResults ? { brief_results: opts.briefResults } : {}),
     },
     opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,
   )
@@ -443,8 +931,9 @@ export type TranscriptRangeSelector =
   | { entryIds: string[] }
 
 /**
- * Whole entries (never elided) for a span of the active path or a list of
- * ids, in path order, looping `next_cursor` like `fetchTranscript`. This is
+ * Whole entries (elided only where `briefResults` asks for the briefs of long
+ * results) for a span of the active path or a list of ids, in path order,
+ * looping `next_cursor` like `fetchTranscript`. This is
  * how the placeholders a tail page left behind get their arguments and
  * results back: "show all" on a group names the entries it holds. Rejects
  * with `session/entry_not_found` for an id nobody wrote,
@@ -454,7 +943,7 @@ export type TranscriptRangeSelector =
 export async function fetchTranscriptRange(
   sessionId: string,
   selector: TranscriptRangeSelector,
-  opts?: { timeoutMs?: number },
+  opts?: { briefResults?: readonly string[]; timeoutMs?: number },
 ): Promise<TranscriptItem[]> {
   const client = await getIiiClient()
   const items: TranscriptItem[] = []
@@ -473,6 +962,7 @@ export async function fetchTranscriptRange(
         session_id: sessionId,
         ...selection,
         include_image_data: false,
+        ...(opts?.briefResults ? { brief_results: opts.briefResults } : {}),
         ...(cursor ? { cursor } : {}),
       },
       opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,
@@ -485,6 +975,26 @@ export async function fetchTranscriptRange(
     if (!next || page.length === 0) return items
     cursor = next
   }
+}
+
+/** The arguments of the calls in these entries, by call id and as the page
+    shows them, for a reader that needs them without the calls. */
+export async function fetchCallArguments(
+  sessionId: string,
+  entryIds: string[],
+): Promise<Map<string, unknown>> {
+  const items = await fetchTranscriptRange(sessionId, { entryIds })
+  return new Map(
+    items.flatMap(({ message }) =>
+      message?.role === 'assistant'
+        ? message.content.flatMap((block) =>
+            block.type === 'function_call'
+              ? [[block.id, unwrapFunctionCall(block).input] as const]
+              : [],
+          )
+        : [],
+    ),
+  )
 }
 
 /**

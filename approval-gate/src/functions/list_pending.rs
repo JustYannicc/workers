@@ -82,7 +82,12 @@ pub async fn handle(
     };
 
     let has_more = upper.len() > limit;
-    let page: Vec<PendingApprovalRecord> = upper.into_iter().take(limit).collect();
+    // What a person reads comes from the gate's own copy of each call.
+    let page: Vec<PendingApprovalRecord> = upper
+        .into_iter()
+        .take(limit)
+        .map(|record| deps.held.shown(record, false))
+        .collect();
     let next_cursor = if has_more {
         page.last().map(|last| encode_cursor(&sort_key(last)))
     } else {
@@ -90,7 +95,10 @@ pub async fn handle(
     };
 
     Ok(ListPendingResponse {
-        pending: page,
+        pending: page
+            .into_iter()
+            .map(PendingApprovalRecord::without_policy_reason)
+            .collect(),
         next_cursor,
     })
 }

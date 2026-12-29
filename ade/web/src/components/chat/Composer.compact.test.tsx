@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CompactBeforeSend } from './CompactBeforeSendChip'
 import { Composer } from './Composer'
 
 let root: Root | null = null
@@ -26,7 +27,12 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function render(compact: boolean) {
+async function render(
+  compact: boolean,
+  compactBeforeSend?: CompactBeforeSend,
+  modelPickerOpenRequest?: number,
+  initialText?: string,
+) {
   await act(async () =>
     root?.render(
       <Composer
@@ -39,6 +45,9 @@ async function render(compact: boolean) {
         onPermissionModeChange={vi.fn()}
         onSubmit={vi.fn()}
         compact={compact}
+        modelPickerOpenRequest={modelPickerOpenRequest}
+        compactBeforeSend={compactBeforeSend}
+        initialText={initialText}
       />,
     ),
   )
@@ -78,4 +87,57 @@ describe('the compact composer on a phone', () => {
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
     expect(button('Attach files')).toBeUndefined()
   })
+})
+
+// Prevents: `/model` doing nothing in a pane too narrow for the picker.
+it('a request for the model picker opens the settings where the picker is hidden', async () => {
+  await render(false, undefined, 1)
+  await render(false, undefined, 2)
+  // Where the picker is on screen, it opens itself.
+  expect(button('Attach files')).toBeUndefined()
+  // What conversation-design.css does under 300 pixels.
+  const style = document.head.appendChild(document.createElement('style'))
+  style.textContent = '.composer-mobile-model { display: none }'
+  await render(false, undefined, 3)
+  expect(button('Attach files')).toBeDefined()
+  style.remove()
+})
+
+/* Somebody coming back to a long chat sees the choice before they type. */
+describe('the choice to compact first, with an empty box', () => {
+  it.each([
+    ['the folded box', true],
+    ['the regular box', false],
+  ])('stands beside Send in %s', async (_, folded) => {
+    const onToggle = vi.fn()
+    await render(folded, { tokens: 216_000, keep: false, onToggle })
+    const chips = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-compact-before-send]',
+      ),
+    ]
+    expect(chips.length).toBeGreaterThan(0)
+    for (const chip of chips) {
+      expect(chip.disabled).toBe(false)
+      expect(chip.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull()
+    }
+    await act(async () => chips[0]?.click())
+    expect(onToggle).toHaveBeenCalledOnce()
+    // Send says what it will do.
+    expect(button('compact and send')).toBeDefined()
+  })
+
+  it('is not there without the choice', async () => {
+    await render(false)
+    expect(document.querySelector('[data-compact-before-send]')).toBeNull()
+  })
+})
+
+it('stays empty after a send when the phone is turned', async () => {
+  await render(true, undefined, undefined, 'A saved draft')
+  expect(document.body.textContent).toContain('A saved draft')
+  await act(async () => button('send message')?.click())
+  expect(document.body.textContent).not.toContain('A saved draft')
+  await render(false, undefined, undefined, 'A saved draft')
+  expect(document.body.textContent).not.toContain('A saved draft')
 })

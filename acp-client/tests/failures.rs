@@ -84,6 +84,11 @@ async fn an_agent_that_exits_mid_prompt_fails_with_its_stderr() {
             {"type": "text", "text": "Fake exited (code 1).\n\nboom"},
         ])
     );
+    // So that whoever reads the answer can tell the two apart.
+    assert_eq!(
+        assistant["message"]["error_message"],
+        "Fake exited (code 1).\n\nboom"
+    );
 
     s.agent.rewrite(says("ok"));
     s.turn("s1", "t2", json!({})).await.unwrap();
@@ -122,6 +127,7 @@ async fn an_agent_that_exits_before_its_prompt_fails_with_its_stderr() {
     let completed = s.completed("s1", "t1").await;
     assert_eq!(completed["status"], "failed");
     assert_eq!(completed["error_kind"], "agent_exited");
+    assert_eq!(completed["undelivered"], true);
     assert_eq!(completed["reason"], "Fake exited (code 1): no API key");
     let assistant = entry(&s, "s1", "e_t1_1_assistant").unwrap();
     let reply = assistant["message"]["content"].to_string();
@@ -206,6 +212,63 @@ async fn an_agent_that_goes_quiet_is_stopped() {
         live_sessions(&s).await == 0
     })
     .await;
+}
+
+// Prevents: a turn that waits on Codex's clock taken for one that hangs.
+#[tokio::test]
+async fn only_an_agent_that_may_sleep_is_left_silent() {
+    for (effort, status) in [("persistent", "completed"), ("low", "failed")] {
+        let level = |id: &str| json!({"value": id, "name": id});
+        let option = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+            "currentValue": effort, "options": [level("low"), level("persistent")]});
+        let script = json!({
+            "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [option]}}},
+            "prompts": [{"delay_ms": 900, "updates": [msg("a")]}],
+        });
+        let s = boot(script, json!({}), quiet_after(300)).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{effort}");
+    }
+}
+
+// Prevents: a chat that looks busy for half a day after its agent died, at the
+// effort where silence is allowed that long.
+#[tokio::test]
+async fn a_dead_agent_ends_its_turn_at_once_where_it_may_sleep_too() {
+    // Codex's adapter answers this when the Codex under it is killed (tried
+    // with 2.13.0 and Codex 0.179.0: after 57 ms, and the adapter lives on).
+    let killed = "The Codex app-server was killed by SIGKILL, which usually means it ran out of memory. The agent starts it again on the next request.";
+    let level = |id: &str| json!({"value": id, "name": id});
+    let option = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+        "currentValue": "persistent", "options": [level("low"), level("persistent")]});
+    for (end, said) in [
+        (
+            json!({"then": "exit", "exit_code": 137}),
+            "Fake exited (code 137)",
+        ),
+        (
+            json!({"error": {"code": 1001, "message": killed}}),
+            "killed by SIGKILL",
+        ),
+    ] {
+        let mut prompt = end;
+        prompt["updates"] = json!([msg("a")]);
+        let script = json!({
+            "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [option]}}},
+            "prompts": [prompt],
+        });
+        let s = boot(script, json!({}), fast_run()).await;
+        let started = std::time::Instant::now();
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let completed = s.completed("s1", "t1").await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(completed["status"], "failed", "{completed}");
+        assert!(completed.to_string().contains(said), "{completed}");
+        // The chat says why, not only the record.
+        let reply = entry(&s, "s1", "e_t1_1_assistant").unwrap();
+        assert_eq!(reply["message"]["stop_reason"], "error");
+        assert!(reply["message"].to_string().contains(said), "{reply}");
+    }
 }
 
 #[tokio::test]
@@ -307,6 +370,27 @@ async fn row_cleared(host: &FakeHost) {
     assert_eq!(row["acp_session_id"], "fake-1");
 }
 
+// Prevents: why an answer failed replaced by the restart after it, and then read as the
+// agent's own words.
+#[tokio::test]
+async fn the_boot_sweep_leaves_an_answer_that_says_why_it_failed() {
+    let (host, manager) = swept();
+    let preloaded = row(json!({"assistant_entry_id": "e_t9_1_assistant"}));
+    host.set_state_value(SESSION_SCOPE, "s9", preloaded);
+    host.answer(
+        "session::get-message",
+        json!({"entry": {"kind": "message", "message": {"role": "assistant",
+            "stop_reason": "error", "error_message": "boom",
+            "content": [{"type": "text", "text": "partial"}, {"type": "text", "text": "boom"}]}}}),
+    );
+
+    manager.boot_sweep().await;
+    row_cleared(&host).await;
+
+    assert!(calls_to(&host, "session::update-message").is_empty());
+    assert_eq!(host.reports("s9").len(), 1);
+}
+
 #[tokio::test]
 async fn the_boot_sweep_fails_a_turn_the_worker_was_running() {
     let (host, manager) = swept();
@@ -337,6 +421,7 @@ async fn the_boot_sweep_fails_a_turn_the_worker_was_running() {
         json!([{"type": "text", "text": "partial"}, {"type": "text", "text": RESTARTED}])
     );
     assert_eq!(updates[0]["stop_reason"], "error");
+    assert_eq!(updates[0]["error_message"], RESTARTED);
     assert_eq!(
         calls_to(&host, "harness::ask::withdraw"),
         [json!({"session_id": "s9", "question_id": "q_t9_1"})]
@@ -402,4 +487,26 @@ async fn reports_are_retried_while_the_harness_is_away() {
         row.get("turn_id").is_none() && row.get("report").is_none()
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_limit_an_agent_tells_of_is_the_turns_and_keeps_the_agents_words() {
+    let data = json!({"usage_limit": true, "resets_at_ms": 1_794_186_300_000_u64});
+    let error = json!({"code": -32603, "message": "Usage limit exceeded.", "data": data});
+    let script = json!({"prompts": [{"error": error}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let end = s.completed("s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    assert_eq!(
+        end["failure"],
+        json!({"code": "llm.usage_limit", "retryable": false,
+            "details": {"usage_limit": true, "resets_at_ms": 1_794_186_300_000_u64}})
+    );
+    let reason = end["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Usage limit exceeded. It resets on"),
+        "{end}"
+    );
+    assert!(!reason.contains('{'), "{end}");
 }

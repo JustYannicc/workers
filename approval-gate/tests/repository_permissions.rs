@@ -70,6 +70,26 @@ fn a_tailscale_whois_that_names_a_capability_waits_for_a_person() {
 }
 
 #[test]
+fn emails_new_mail_marks_are_denied_to_agents() {
+    let permissions = repository_permissions();
+    for id in [
+        "email::state::get",
+        "email::state::list",
+        "email::state::compare-and-set",
+    ] {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            assert!(
+                matches!(
+                    permissions.check(id, &json!({}), mode),
+                    Decision::Deny { .. }
+                ),
+                "{id} should be denied"
+            );
+        }
+    }
+}
+
+#[test]
 fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     for permissions in [
         repository_permissions(),
@@ -83,6 +103,9 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
             "secrets::delete",
             "secrets::access",
             "secrets::import",
+            "secrets::once::set",
+            "secrets::once::status",
+            "secrets::once::forget",
             "secrets::on-config-change",
             "secrets::on-changed",
         ] {
@@ -114,6 +137,36 @@ fn a_providers_key_is_checked_by_the_person() {
             ),
             "{id} should be denied"
         );
+    }
+}
+
+/// An agent may show a theme when asked; what the person made stays the
+/// person's to change.
+#[test]
+fn an_agent_sets_a_theme_and_touches_no_persons() {
+    let decide = |name: &str| {
+        let id = format!("ade::themes::{name}");
+        repository_permissions().check(&id, &json!({}), PermissionMode::Manual)
+    };
+    for name in ["list", "set"] {
+        assert!(matches!(decide(name), Decision::Allow { .. }), "{name}");
+    }
+    for name in ["read", "save", "delete", "shown", "on-changed"] {
+        assert!(matches!(decide(name), Decision::Deny { .. }), "{name}");
+    }
+}
+
+/// An agent may arrange the chat rows when asked; what goes between the window
+/// and the worker is not for it.
+#[test]
+fn an_agent_arranges_the_chat_rows_and_does_not_play_the_window() {
+    let decide = |name: &str| {
+        let id = format!("ade::chat-rows::{name}");
+        repository_permissions().check(&id, &json!({}), PermissionMode::Manual)
+    };
+    assert!(matches!(decide("arrange"), Decision::Allow { .. }));
+    for name in ["read", "shown", "on-changed"] {
+        assert!(matches!(decide(name), Decision::Deny { .. }), "{name}");
     }
 }
 
@@ -330,10 +383,17 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "tenant::laptop::mesh-node::update",
         "laptop::shell::pty::open",
         "laptop::shell::pty::sessions",
+        "laptop::shell::servers::stop",
         "laptop::shell::scm::commit-message",
+        "laptop::shell::repository::clone",
+        "laptop::shell::repository::create",
+        "laptop::shell::repository::clone-with-account",
+        "laptop::github::relay::open",
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
+        "laptop::shell::list-session-jobs",
+        "laptop::shell::stop-job",
         "laptop::shell::on-config-change",
     ] {
         assert!(
@@ -354,10 +414,18 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
     ] {
         for id in [
             "shell::pty::open",
+            "shell::servers::stop",
             "shell::scm::commit-message",
+            "shell::repository::clone",
+            "shell::repository::create",
+            "shell::repository::clone-with-account",
+            "github::relay::open",
+            "github::relay::close",
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",
+            "shell::list-session-jobs",
+            "shell::stop-job",
             "shell::on-config-change",
         ] {
             // The rules as written: they must hold without the old spelling.
@@ -418,6 +486,26 @@ fn read_only_allows_cover_every_namespace() {
     }
     assert!(matches!(
         gate(&permissions, "laptop", "shell::pty::sessions"),
+        Decision::Deny { .. }
+    ));
+}
+
+/// An agent may look at the running servers, is asked for its own chat's, and
+/// never has the person's stop.
+#[test]
+fn running_servers_are_listed_freely_and_stopped_only_when_asked() {
+    let permissions = repository_permissions();
+    let decide = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(
+        decide("shell::servers::list"),
+        Decision::Allow { .. }
+    ));
+    assert!(matches!(
+        decide("shell::servers::stop-own"),
+        Decision::NeedsApproval
+    ));
+    assert!(matches!(
+        decide("shell::servers::stop"),
         Decision::Deny { .. }
     ));
 }
@@ -497,6 +585,27 @@ fn session_set_harness_is_denied() {
     ));
 }
 
+/// A pin is the person's: no mode lets an agent set one or take it off.
+#[test]
+fn pinning_a_chat_is_denied_in_every_mode() {
+    let permissions = repository_permissions();
+    for id in ["session::pin", "session::unpin"] {
+        for mode in [
+            PermissionMode::Manual,
+            PermissionMode::Auto,
+            PermissionMode::Full,
+        ] {
+            assert!(
+                matches!(
+                    permissions.check(id, &json!({}), mode),
+                    Decision::Deny { .. }
+                ),
+                "{id} should be denied in {mode:?}"
+            );
+        }
+    }
+}
+
 /// Moving a chat to another harness, its hand-off text, the old agent's
 /// release or its adoption of a session are the person's, never an agent's.
 #[test]
@@ -504,8 +613,12 @@ fn switching_a_chat_its_handoff_and_an_agents_release_are_denied() {
     let permissions = repository_permissions();
     for id in [
         "harness::switch",
+        "harness::merge-fork",
+        "harness::fork",
+        "harness::go-back",
         "harness::handoff::render",
         "acp-codex::harness::release",
+        "acp-codex::harness::fork",
         "acp-codex::harness::adopt",
     ] {
         assert!(
@@ -860,5 +973,60 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
             Decision::NeedsApproval,
             "{id} should wait for a person"
         );
+    }
+}
+
+/// Agent access to speech records waits for a person. The change
+/// event is reserved for the worker.
+#[test]
+fn voice_speech_settings_reads_and_writes_wait_for_a_person() {
+    let permissions = repository_permissions();
+    for id in [
+        "voice::settings::get",
+        "voice::presets::list",
+        "voice::presets::get",
+        "voice::settings::set",
+        "voice::presets::set",
+        "voice::presets::remove",
+    ] {
+        assert_eq!(
+            permissions.check(id, &json!({}), PermissionMode::Manual),
+            Decision::NeedsApproval,
+            "{id} should wait for a person"
+        );
+    }
+    assert!(matches!(
+        permissions.check(
+            "voice::on-settings-changed",
+            &json!({}),
+            PermissionMode::Manual
+        ),
+        Decision::Deny { .. }
+    ));
+}
+
+/// The access policy names people and can lock them out, so reads ask as well; the kept
+/// version `tailscale::policy::rollback` restores is the worker's own.
+#[test]
+fn the_tailnets_access_policy_asks_and_its_rollback_scope_is_denied() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../tailscale/iii-permissions.yaml")),
+    ] {
+        let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+        for id in ["get", "validate", "preview", "set", "rollback"] {
+            let id = format!("tailscale::policy::{id}");
+            assert!(
+                matches!(check(&id), Decision::NeedsApproval),
+                "{id} should need approval"
+            );
+        }
+        for id in ["get", "list", "compare-and-set"] {
+            let id = format!("tailscale::state::{id}");
+            assert!(
+                matches!(check(&id), Decision::Deny { .. }),
+                "{id} should be denied"
+            );
+        }
     }
 }

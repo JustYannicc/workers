@@ -1,6 +1,7 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Lock, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { ChatUnlessInItsWindow } from '@/components/chat/ChatInItsWindow'
 import { ChatView } from '@/components/chat/ChatView'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -14,9 +15,13 @@ import {
   sideChatMessages,
   sideChatQuotes,
 } from '@/lib/chat-aside'
+import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { withDecisionSideChatLock } from '@/lib/decision-side-chat-lifetime'
 import { getIiiClient } from '@/lib/iii-client'
+import { patchSessionMeta, setSessionMeta } from '@/lib/sessions/api'
+import { RepliesAsWrittenContext } from '@/lib/math/load'
+import { selectedText } from '@/lib/math/selection'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { DecisionChatRequest } from '@/types/injectable-ui'
 import { useDecisionChatBinding } from './host'
@@ -87,10 +92,11 @@ export function DecisionSideChat({
   useEffect(() => {
     if (!needsModel || !setModel || !options?.length) return
     const ids = options.map((option) => option.id)
+    const offered = new Set(ids)
     const model =
       sourceModel && ids.includes(sourceModel)
         ? sourceModel
-        : startingModel(loadLastModel(), new Set(ids), null, ids[0] ?? null)
+        : startingModel(loadLastModel(offered), offered, null, ids[0] ?? null)
     if (model) setModel(sessionId, model)
   }, [needsModel, setModel, options, sourceModel, sessionId])
   const metadata = conversation?.sessionMetadata ?? binding?.copy.metadata
@@ -122,11 +128,19 @@ export function DecisionSideChat({
           { session_id: sessionId },
         )
         if (!latest) throw new Error('The side chat is no longer available.')
-        const metadata = { ...latest.meta.metadata, [SIDE_CHAT_KEEP_KEY]: true }
-        await iii.call('session::set-meta', {
-          session_id: sessionId,
-          metadata,
-        })
+        // One key, merged by the server: writing the whole map back would drop
+        // whatever another writer stored since the read.
+        if (getChatCapabilities().patchMeta) {
+          await patchSessionMeta({
+            session_id: sessionId,
+            set: { [SIDE_CHAT_KEEP_KEY]: true },
+          })
+        } else {
+          await setSessionMeta({
+            session_id: sessionId,
+            metadata: { ...latest.meta.metadata, [SIDE_CHAT_KEEP_KEY]: true },
+          })
+        }
         setKept(true)
       })
     } catch (error) {
@@ -163,37 +177,41 @@ export function DecisionSideChat({
         />
       ) : null}
       {conversation && ctx ? (
-        <ChatView
-          key={conversation.id}
-          conversation={conversation}
-          side={{
-            since,
-            fromEntry: from,
-            empty: (
-              <p className="decision-muted">
-                Ask the copy about this pending decision.
-              </p>
-            ),
-            autoFocus: true,
-            quote: own.some((message) => message.role === 'user')
-              ? null
-              : quote,
-            onQuoteSent: () => {},
-            quotes: sideChatQuotes(conversation),
-            onJumpToQuote: () => {},
-            compact: true,
-          }}
-          backend={ctx.backend}
-          modelOptions={ctx.modelOptions}
-          catalogLoading={ctx.catalogLoading}
-          density="dock"
-          onUpdateModel={ctx.setModel}
-          onUpdateThinkingLevel={ctx.setThinkingLevel}
-          onUpdateWorkingDir={ctx.setWorkingDir}
-          onAppendMessage={ctx.appendMessage}
-          onPatchMessage={ctx.updateMessage}
-          onCompactConversation={ctx.compactConversation}
-        />
+        <RepliesAsWrittenContext.Provider value={true}>
+        <ChatUnlessInItsWindow conversation={conversation} header={false}>
+          <ChatView
+            key={conversation.id}
+            conversation={conversation}
+            side={{
+              since,
+              fromEntry: from,
+              empty: (
+                <p className="decision-muted">
+                  Ask the copy about this pending decision.
+                </p>
+              ),
+              autoFocus: true,
+              quote: own.some((message) => message.role === 'user')
+                ? null
+                : quote,
+              onQuoteSent: () => {},
+              quotes: sideChatQuotes(conversation),
+              onJumpToQuote: () => {},
+              compact: true,
+            }}
+            backend={ctx.backend}
+            modelOptions={ctx.modelOptions}
+            catalogLoading={ctx.catalogLoading}
+            density="dock"
+            onUpdateModel={ctx.setModel}
+            onUpdateThinkingLevel={ctx.setThinkingLevel}
+            onUpdateWorkingDir={ctx.setWorkingDir}
+            onAppendMessage={ctx.appendMessage}
+            onPatchMessage={ctx.updateMessage}
+            onCompactConversation={ctx.compactConversation}
+          />
+        </ChatUnlessInItsWindow>
+        </RepliesAsWrittenContext.Provider>
       ) : !error ? (
         <div
           role="status"
@@ -325,7 +343,7 @@ export function DecisionSideChatPanel({
                 panel.current?.contains(selection.anchorNode) &&
                 selection.focusNode &&
                 panel.current.contains(selection.focusNode)
-                  ? selection.toString().trim()
+                  ? selectedText(selection).trim()
                   : ''
               if (held) onUseAnswer?.(0, { option: heldChoice })
               else {

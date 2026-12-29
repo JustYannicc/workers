@@ -32,7 +32,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
 
 /// The catalog must cover exactly the registered functions, in registration
 /// order (event functions, then the store protocol, then session::*, then the
-/// configuration handlers — kept in lockstep with the boot sequence in
+/// nightly clean-up's target and the configuration handlers — kept in lockstep with the boot sequence in
 /// `main.rs`).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
@@ -45,7 +45,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::on-message-updated",
             "session::on-status-changed",
             "session::on-meta-updated",
+            "session::on-settled-changed",
             "session::on-deleted",
+            "session::on-message-streamed",
+            "session::on-result-brief",
             "session::store::on-events",
             "session::store::get-meta",
             "session::store::put-meta",
@@ -74,7 +77,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::store::append-upload",
             "session::store::finish-upload",
             "session::store::delete-upload",
+            "session::store::attachment-owners",
             "session::store::stored-sizes",
+            "session::store::changes",
             "session::store::publish-events",
             "session::create",
             "session::ensure",
@@ -84,6 +89,18 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::patch-meta",
             "session::archive",
             "session::unarchive",
+            "session::settle",
+            "session::reopen",
+            "session::snooze",
+            "session::unsnooze",
+            "session::groups::list",
+            "session::groups::save",
+            "session::groups::assign",
+            "session::groups::delete",
+            "session::mark-read",
+            "session::mark-unread",
+            "session::pin",
+            "session::unpin",
             "session::set-harness",
             "session::set-draft",
             "session::set-status",
@@ -96,7 +113,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::messages-tail",
             "session::messages-range",
             "session::fork",
+            "session::export",
+            "session::import",
             "session::set-active-leaf",
+            "session::go-back",
             "session::put-attachment",
             "session::upload-start",
             "session::upload-chunk",
@@ -108,11 +128,16 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::delete-attachment",
             "session::read-attachment",
             "session::search",
+            "session::changes",
+            "session::find",
+            "session::archived",
             "session::sizes",
+            "session::tool-output::report",
             "session::mention::search",
             "session::mention::get",
             "session::attachments::mention::search",
             "session::attachments::mention::get",
+            "session::tool-output::on-night",
             "session::on-config-change",
             "session::config-status",
         ]
@@ -176,4 +201,38 @@ fn no_orphan_schema_goldens() {
              produces it. Delete it or fix the catalog."
         );
     }
+}
+
+/// Every answer that holds a session's record. A new one belongs here once
+/// its handler passes the record through `Deps::told`, which leaves the draft
+/// out for an agent. A session just made has none, and the store protocol
+/// carries the records between instances.
+#[test]
+fn the_answers_that_can_hold_a_draft_are_known() {
+    let holding: Vec<&str> = catalog()
+        .iter()
+        .filter(|spec| {
+            let schema = serde_json::to_string(&spec.response_schema).unwrap();
+            schema.contains("draft_attachments")
+        })
+        .map(|spec| spec.function_id)
+        .collect();
+    assert_eq!(
+        holding,
+        [
+            "session::store::get-meta",
+            "session::store::list-metas",
+            "session::store::commit-append",
+            "session::create",
+            "session::ensure",
+            "session::get",
+            "session::list",
+            "session::set-meta",
+            "session::patch-meta",
+            "session::archive",
+            "session::unarchive",
+            "session::set-harness",
+            "session::fork",
+        ]
+    );
 }

@@ -63,8 +63,6 @@ export interface SetupStatus {
 const STATUS_FN = 'github::setup::webhooks-status'
 const LISTENER_FN = 'github::setup::enable-http-listener'
 const ENABLE_FN = 'github::setup::enable-webhooks'
-const CLOUDFLARED_INSTALL_URL =
-  'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'
 /** Webhook storage opens at startup: the github compose container restarts. */
 const GITHUB_CONTAINER = 'github'
 
@@ -422,9 +420,11 @@ export function WebhookSetup({ host }: { host: Host }) {
           ? 'Enabled in configuration; restart github to apply it.'
           : status.active
             ? 'Disabled in configuration; restart github to apply it. Deliveries continue until then.'
-            : status.ready
-              ? 'Every prerequisite is ready.'
-              : 'Complete the steps above to enable PR webhooks.'
+            : status.storage_error
+              ? `Pull requests are not being watched: ${status.storage_error}.`
+              : status.ready
+                ? 'Every prerequisite is ready.'
+                : 'Complete the steps above to enable PR webhooks.'
   const badge = status.restart_required
     ? { variant: 'warn' as const, label: 'Restart pending' }
     : status.active

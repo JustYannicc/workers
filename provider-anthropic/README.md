@@ -54,7 +54,7 @@ Request extended thinking with `thinking_level`, or name one of the model's own
 levels with `provider_options: {"anthropic": {"reasoning_effort": "max"}}`,
 which wins when both are set. Either goes out as `output_config.effort` with
 adaptive thinking. A level the model does not take becomes the nearest one it
-does (below first), with a warning; `minimal` is sent as `low`. The effort is
+does (below first), with a warning; `minimal` is sent as `low` unless the model lists it. The effort is
 dropped, with a warning, on models that take none. A name neither the model nor
 this worker knows is refused, with the levels to choose from. `off` uses the
 switch the model has (`disabled`, or `between_tools` on Sonnet 5.5) and becomes
@@ -157,6 +157,27 @@ is not retried, see Notes) or a 400/403 about the speed is retried once
 without `speed`, with a warning; the log line carries Anthropic's reason.
 Any other model runs at standard speed with a warning.
 
+## Tool choice
+
+The router's `tool_choice` becomes the Messages API's: `auto` is
+`{type: "auto"}`, `none` is `{type: "none"}`, `required` is `{type: "any"}`
+and `{function_id}` is `{type: "tool", name}` with the function's encoded
+tool name. It is sent only with tools, and `count_tokens` sends it too,
+since a forced call lengthens the tool-use preamble Anthropic bills.
+
+Anthropic [rejects forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
+on Opus and Sonnet 5.5 and 5.6 and on Fable and Mythos 5.1 and 5.2,
+regardless of thinking settings. For those models, both streaming and
+`count_tokens` return `provider/invalid_request` for `required` or a named
+function before sending a request. Neither substitutes `auto`.
+
+On models that support forced calls, [adaptive thinking works with
+`any` and `tool`](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use#tool-choice).
+The response starts with the tool call and has no thinking block. The
+provider keeps its usual adaptive default when the caller names no level
+and the model's row reports adaptive thinking. It never sends the manual
+extended thinking mode (`type: "enabled"`) that conflicts with forced calls.
+
 ## Notes
 
 - **Token counting:** `provider::anthropic::count_tokens` (behind
@@ -198,8 +219,13 @@ Any other model runs at standard speed with a warning.
   `rate_limited` but carries `error_details {usage_limit, window?,
   resets_at_ms?}` from the unified headers, so the router does not retry it
   (see llm-router's README). On a fast-mode request it is not retried at
-  standard speed either. Any other 429 stays a plain, retried
-  `rate_limited`.
+  standard speed either. A gateway that has no account left answers without
+  those headers: a 429 whose `Retry-After` is two minutes or more is read as a
+  usage limit too, unless its body names another reason (an empty balance, a
+  bad key). On a fast-mode request that one is still retried at standard speed
+  first, because fast mode has a rate limit of its own. `Retry-After` counts
+  before any other time: a gateway names there when its first account is back.
+  Any other 429 stays a plain, retried `rate_limited`.
 - **Credentials:** resolved per request via `router::provider::resolve`
   (config slice → `ANTHROPIC_API_KEY` on the router → none). Both `api_key`
   (x-api-key) and `oauth` (Bearer) shapes work; v1 performs no OAuth refresh.

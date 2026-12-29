@@ -1,11 +1,17 @@
-import { expect, expectPassingResult, openSession, test } from './harness-stack'
+import {
+  expect,
+  expectPassingResult,
+  newSideChat,
+  openSession,
+  test,
+} from './harness-stack'
 
 /*
  * chat-projects §2.4 / §2.8 (1–4), on the scripted stack of harness
  * integration UI-007 (`console-side-chat`, D96).
  *
  * The conversation runs one turn. The CONSOLE then opens a side chat with
- * "Side chat" on the reply (`harness::side-chat::open`) and sends in it
+ * New in the context pane (`harness::side-chat::open`) and sends in it
  * through `harness::send` with no model, provider or effort: the harness
  * runs it on the conversation's lock. The run's own check (its `verify`,
  * read here as the playground result) holds the cache claim: both router
@@ -16,7 +22,7 @@ import { expect, expectPassingResult, openSession, test } from './harness-stack'
  * The Console shows what §2.3 asks: the fork strip, the locked model label
  * with its effort (D97), the textbox named "Ask aside…", the mark under the
  * forked reply that opens the side chat again, "Bring back" filling the
- * conversation's draft (and the server's), the Sidechats row with its
+ * conversation's draft (and the server's), the Related chats row with its
  * count, and "+ New" forking through the engine, discarded with `close`
  * when left empty.
  */
@@ -92,11 +98,8 @@ test.describe('side chats from the engine', () => {
     const transcript = page.locator(`[data-chat-session-id="${session}"]`)
     await expect(transcript).toContainText(REPLY)
 
-    // "Side chat" on the reply, no quote.
-    await transcript
-      .locator('[data-message-action="side-chat"]')
-      .first()
-      .click()
+    // New, in the context pane: it forks at the last reply, no quote.
+    await newSideChat(page)
     const view = page.locator('[data-side-chat-view]')
     const strip = view.locator('[data-side-chat-strip]')
     await expect(strip).toContainText(
@@ -188,19 +191,21 @@ test.describe('side chats from the engine', () => {
     expect(made.title).toBe(SIDE_MESSAGE)
     expect(made.from_entry_id).toBeTruthy()
 
-    // Back to the list: the Sidechats row, and the mark under the reply.
+    // Back to the list: the Related chats row, and the mark under the reply.
     await page.getByRole('button', { name: 'Back to context' }).click()
-    const section = page.getByRole('region', { name: 'Sidechats' })
+    const section = page.getByRole('region', { name: 'Related chats' })
     await expect(section).toBeVisible()
     const row = section.locator(`[data-side-chat-row="${made.session_id}"]`)
     await expect(row).toContainText(SIDE_MESSAGE)
-    await expect(section).toContainText(`${made.message_count} messages ·`)
+    await expect(row).toHaveAccessibleName(
+      new RegExp(`${made.message_count} messages`),
+    )
     const mark = transcript.locator(
       `[data-side-chat-mark="${made.session_id}"]`,
     )
     await expect(mark).toHaveText(`Sidechat from here · ${SIDE_MESSAGE}`)
-    // Beside the traces pane the context pane is an overlay drawer (D48):
-    // put it away to reach the transcript; the mark brings it back.
+    // Where the context pane is an overlay drawer (D48), it covers the
+    // transcript: put it away to reach that; the mark brings it back.
     const paneButton = page.locator('[data-context-pane-button]')
     if ((await paneButton.getAttribute('aria-label')) === 'Hide context pane') {
       await paneButton.click()

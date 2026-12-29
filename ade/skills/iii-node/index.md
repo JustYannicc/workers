@@ -275,6 +275,7 @@ const ON_CHANGE_FN = '<worker-name>::on-change'
 
 type ChangeEvent = {
   event: string // e.g. 'record.updated', 'store.reloaded'
+  event_id: string // '<record id>/<its version>': the same when a change is delivered twice
   record_id?: string
   record?: Record<string, unknown>
 }
@@ -295,7 +296,40 @@ function emit(event: ChangeEvent) {
 }
 ```
 
-Emit from the store after each persisted mutation and include the **whole record** in the payload so consumers can upsert without a round trip. The function takes no args: consumers choose calls with filters on its `input`. The UI side of this contract is in `ade/injectable-ui` (`host.iii` → live data) and `ade/patterns` §8.
+Emit from the store after each persisted mutation and include the **whole record** in the payload so consumers can upsert without a round trip, unless it holds private text or text written by others: then send its id, and consumers read it with your function whenever an event has no record. The function takes no args: consumers choose calls with filters on its `input`. The UI side of this contract is in `ade/injectable-ui` (`host.iii` → live data) and `ade/patterns` §8.
+
+When a person follows one thing the worker reads until it is done (an issue, a channel, a page), give it a watch as well: `<worker-name>::<thing>::watch`, `unwatch` and `watch-status` beside a private `<worker-name>::<thing>::on-event`. The caller chooses a `watch_id`, observes with it as an arg, waits until the observer is active, then calls `watch`, which answers the state now. Require `watch_id` in `args_format` and compare it in `onObservationMatch`: without that hook every observer gets every watch's events.
+
+```ts
+const EVENT_FN = '<worker-name>::<thing>::on-event'
+
+iii
+  .registerFunction(EVENT_FN, (event: WatchEvent) => event, {
+    description: 'Something to act on in a watched <thing>. Observe it with args { watch_id } before you call watch.',
+    args_format: {
+      type: 'object',
+      properties: { watch_id: { type: 'string' } },
+      required: ['watch_id'],
+      additionalProperties: false,
+    },
+    request_format: watchEventSchema,
+    response_format: watchEventSchema,
+    private: true,
+  })
+  .onObservationMatch({
+    observer: (obs) => String(obs.args.watch_id),
+    call: (call) => call.input.watch_id,
+  })
+
+// Ask for this watch, right before the call. `iii.isObserved(EVENT_FN)` alone is true as soon as
+// anybody observes any watch, and the news of a chat that is away would go to nobody.
+const isThere = (watch_id: string) => iii.isObserved(EVENT_FN, { input: { watch_id } })
+```
+
+- **What an event says:** `event_id`, `watch_id`, `final_event`, and `items` with one entry for each change, each with its own `event_id` and `kind`. An observer skips the items it has seen.
+- **When it is called:** only for something to act on, never for the account's own changes. While `isThere` says no, hold the news and tell it as one event when the chat observes again.
+- **Store each watch, and what it has already reported,** in `state` or the worker's own store, and load them at the start before you look at anything. A watch in memory alone is gone after a restart, and its chat waits forever. Write news down before you call `on-event`, with a plain `iii.call` that you wait for, not with `CallAction.Void()` as above, and mark it as told when the call has returned. A restart then loses nothing that was not told, and can tell something twice, with the same ids: an observer that must act once keeps the ids it has handled in `state` or a store of its own, so that its restart does not repeat the action. The call does not say whether an observer's target got the event, so one that leaves at that moment can miss it: say in the description of `watch` that a chat reads the thing once more after it observes again.
+- **It ends by itself:** when the thing is done, at `expires_at`, when nobody has observed it for a while, or after repeated read failures. Its last event has `final_event: true` and says why in `stopped_because`, as `watch-status` does, and waits for an observer like other news. Only a watch that ended because nobody observed it, or by `unwatch`, has no last event.
 
 Another worker observes it with a function of its own as the target:
 
@@ -428,7 +462,7 @@ The worker has two pages, for two audiences. The **public page** is what people 
 
 `ui/build.mjs` runs two builds; `pnpm build` and the dev loop run it from the package root.
 
-1. **ADE assets.** `buildWorkerUi` from `@iii-dev/console-ui/build-worker-ui`, called with `scope: '<worker-name>'` (the `data-iii-ui` value, the first asset path segment), `root: import.meta.dirname` (`ui/`) and `outdir: '../dist/ui'`, writes `dist/ui/page.js` and `dist/ui/styles.css`. It (typed in `build-worker-ui.d.mts`) bundles `page.tsx` and `styles.css` with esbuild, keeps the six specifiers the Console's import map serves external — `react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`, `@iii-dev/console-ui`, `lucide-react` — matched exactly so that `@iii-dev/console-ui/hooks` and `/format` still bundle, then checks every asset against the 8 MiB cap, refuses an unscoped stylesheet (`assertScoped`), fails on an unknown design token (`checkTokens`) and, on a non-watch build, runs the design-rule lint (`lintWorkerUi`) over `ui/`. The scaffold's `ui/build.mjs` passes `watch: false` and builds the public page first, so every build, the dev loop's included, is minified and checked, and a failed ADE check does not skip the public page. A failed check exits 1, which `pnpm build` and the dev loop surface. Never route the ADE assets through hand-rolled esbuild: a missing `react` external is a second React instance and "Invalid hook call"; a missing `@iii-dev/console-ui` external throws at once with the fix. Do not bundle an editor; use the Console's shared editor components in ADE-only surfaces. The remaining options (`entryPoints`, `keyframePrefixes`, `allowUnscopedSelectors`, `strictTokens`, `lint`, `plugins`, `extraExternal`, `define`) and the lint rules are in `ade/injectable-ui` › The build.
+1. **ADE assets.** `buildWorkerUi` from `@iii-dev/console-ui/build-worker-ui`, called with `scope: '<worker-name>'` (the `data-iii-ui` value, the first asset path segment), `root: import.meta.dirname` (`ui/`) and `outdir: '../dist/ui'`, writes `dist/ui/page.js` and `dist/ui/styles.css`. It (typed in `build-worker-ui.d.mts`) bundles `page.tsx` and `styles.css` with esbuild, keeps the six specifiers the Console's import map serves external — `react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`, `@iii-dev/console-ui`, `lucide-react` — matched exactly so that `@iii-dev/console-ui/hooks` and `/format` still bundle, then checks every asset against the 8 MiB cap, refuses an unscoped stylesheet (`assertScoped`), fails on an unknown design token (`checkTokens`) and, on a non-watch build, runs the design-rule lint (`lintWorkerUi`) over `ui/`. The scaffold's `ui/build.mjs` passes `watch: false` and builds the public page first, so every build, the dev loop's included, is minified and checked, and a failed ADE check does not skip the public page. A failed check exits 1, which `pnpm build` and the dev loop surface. Never route the ADE assets through hand-rolled esbuild: a missing `react` external is a second React instance and "Invalid hook call"; a missing `@iii-dev/console-ui` external throws at once with the fix. Do not bundle an editor; use the Console's shared editor components in ADE-only surfaces. The remaining options (`entryPoints`, `pageModules`, `keyframePrefixes`, `allowUnscopedSelectors`, `strictTokens`, `lint`, `plugins`, `extraExternal`, `define`) and the lint rules are in `ade/injectable-ui` › The build.
 2. **Public page.** esbuild bundles `web/main.tsx`, with React, `lucide-react` and App inside it, into `dist/web/app.js`; bundles `web/app.css` into `dist/web/styles.css`; and copies `web/index.html`. It is the only hand-rolled esbuild in the package, and bundling React is its point. `web/` sits outside `ui/` (`ui/tsconfig.json` still type-checks it), so the token check and the strict lint leave the page's own palette alone.
 
 ## Injectable UI entrypoint

@@ -21,14 +21,16 @@ describe('pullBackQueued', () => {
     expect(kept).toEqual([])
   })
 
-  it('keeps a message the agent already took, and one that could not be taken back', async () => {
+  it('tells apart what the agent took and what nobody can tell the place of', async () => {
     const unqueue = vi.fn(async (id: string) => {
       if (id === 'e_q2') throw new Error('timeout')
       return false
     })
-    const { restored, kept } = await pullBackQueued(rows, unqueue)
-    expect(restored).toEqual([])
-    expect(kept).toEqual(rows)
+    expect(await pullBackQueued(rows, unqueue)).toEqual({
+      restored: [],
+      kept: [rows[0]],
+      unsure: [rows[1]],
+    })
   })
 
   it('an older backend that answers nothing counts as taken back', async () => {
@@ -84,6 +86,25 @@ describe('filesWithPulledBack', () => {
       ['b', 'wo\n\ntyped'],
       ['c', 'two\n\ntyped'],
       ['d', 'typed'],
+    ])
+  })
+
+  it('tells two files of one name apart, and leaves a stored one its name', () => {
+    const shot = (id: string, attachmentId?: string) => ({
+      ...file(id),
+      name: 'image.png',
+      attachmentId,
+    })
+    const rows = [
+      { id: '1', text: 'one', attachments: [shot('a')] },
+      { id: '2', text: 'two', attachments: [shot('b')] },
+    ]
+    expect(
+      filesWithPulledBack([shot('c', 'a_1')], rows).map((f) => [f.id, f.name]),
+    ).toEqual([
+      ['a', 'image-2.png'],
+      ['b', 'image-3.png'],
+      ['c', 'image.png'],
     ])
   })
 })

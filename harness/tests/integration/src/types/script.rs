@@ -12,6 +12,9 @@ pub struct RouterScriptV1 {
     pub schema_version: SchemaVersion1,
     pub scenario_id: String,
     pub model: ModelFixtureV1,
+    /// More models the router offers beside `model`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_models: Vec<ModelFixtureV1>,
     /// How `router::chat` selects an unused generation. Existing fixtures use
     /// strict ordinal dispatch; concurrent tree fixtures opt into matching the
     /// first unused generation whose request contract passes.
@@ -55,6 +58,10 @@ pub struct ModelFixtureV1 {
     pub supports_cache: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_structured_output: Option<bool>,
+    /// The answer to `audio_input`. No field of the catalog's: the router works
+    /// it out from the model and its provider's build.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -174,6 +181,10 @@ pub struct ScriptedGenerationV1 {
     pub captures: Vec<CaptureV1>,
     pub frames: Vec<AssistantMessageEvent>,
     pub response: RouterChatResponse,
+    /// The usage limit this generation fails at ends so long after it is
+    /// served: a wait that a scenario can sit out names no time in advance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_in_ms: Option<u64>,
     /// Hold the matched router call at a named runner-controlled barrier
     /// before any response frame is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,6 +225,12 @@ pub struct SteerSendV1 {
     pub session_id: String,
     /// User-message text steered into the session before streaming.
     pub message: String,
+    /// Only a send with one counts as a person's own message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    /// `options.hold_on_restart`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_on_restart: bool,
 }
 
 /// A named barrier shared by the runner and one or more scripted calls.

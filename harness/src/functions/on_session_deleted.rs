@@ -55,9 +55,12 @@ pub async fn handle(
     let (d, id) = (deps.clone(), event.session_id.clone());
     tokio::spawn(async move { crate::child_report::child_gone(&d, &id).await });
 
+    deps.ahead.forget(&event.session_id);
+
     let cfg = deps.cfg().await;
     crate::filesystem_grants::purge(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::budget::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
+    crate::app_picture::draw::forget(deps, &event.session_id, cfg.session_timeout_ms).await?;
     crate::context_snapshot::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     // Best-effort: a back-off or a log line left behind is harmless (nothing
     // reads a deleted conversation's back-off, and the log ring rotates the
@@ -83,6 +86,9 @@ pub async fn handle(
     let _lock = deps.locks.guard(&event.session_id).await;
     let _topology = deps.topology.lock().await;
     crate::todo::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
+    crate::subagent::day_count::delete(deps, &event.session_id).await?;
+    crate::goal::purge(deps, &event.session_id).await?;
+    crate::steered::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
     for row in
         crate::state::list_queued(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?
     {
@@ -95,7 +101,17 @@ pub async fn handle(
         .await?;
     }
     crate::ask_store::purge(deps, &event.session_id).await?;
+    crate::chat_key::end(deps, &event.session_id).await?;
+    super::waiting::clear_needs_person(deps, &event.session_id, None).await?;
+    // After its cards: one still in the Needs-you index would be told of again.
+    crate::notices::chat_deleted(deps, &event.session_id);
     super::ext_turn::forget(deps, &event.session_id).await?;
+    // A chat made again under this id since may have a record of its own.
+    let session = deps.session().await;
+    if !session.exists(&event.session_id).await? {
+        crate::started_in::forget(deps, &event.session_id).await?;
+    }
+    crate::handover::forget(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     // After the turn: while one can run, what judges its calls is there.
     crate::side_chat::consult::delete(deps, &event.session_id).await?;

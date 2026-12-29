@@ -56,8 +56,8 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
         for worker in document["workers"].values()
         for frontend in worker["artifact"].get("frontends", [])
     ]
-    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 48
-    assert len(frontends) == 59
+    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 50
+    assert len(frontends) == 63
     for frontend in frontends:
         assert set(frontend) == {
             "workspace_root", "source_path", "runtime", "package_manager", "lockfile",
@@ -121,7 +121,7 @@ def test_rust_release_declares_every_frontend_its_build_compiles():
             (crate / bundle).relative_to(ROOT).as_posix()
             for crate, active in build_crates((ROOT / worker["source"]["path"]).resolve(), root_features, {}).items()
             if compiles_bundles(crate, active)
-            for bundle in ("ui", "web", "native-ui")
+            for bundle in ("ui", "web", "native-ui", "cursor")
             if (crate / bundle / "package.json").is_file()
         }
         declared = {frontend["source_path"] for frontend in artifact.get("frontends", [])}
@@ -151,7 +151,7 @@ def test_release_toolchains_and_bundle_locks_are_explicit():
         else:
             assert artifact["runtime"] == {"name": "python", "version": "3.12.3"}
             assert artifact["package_manager"] == {"name": "uv", "version": "0.12.5"}
-    assert bundles == 14
+    assert bundles == 15
 
 
 def test_claude_code_release_builds_its_ui_from_the_root_workspace():
@@ -205,6 +205,7 @@ def test_worker_bundle_start_commands_target_packaged_entrypoints():
         "openwiki",
         "pi",
         "control-plane",
+        "onepassword",
         "vscode",
     ):
         worker = document["workers"][worker_id]
@@ -265,6 +266,7 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         "sandbox-code-runner",
         "sandbox-libkrun",  # microVMs need KVM or Hypervisor.framework; neither exists on Windows.
         "ios-simulator",  # Drives Xcode's iOS Simulators; macOS only.
+        "backup",  # Needs Unix file modes, signals and a named pipe for restic's credentials.
         "tmux",  # Drives the host's tmux server; tmux has no Windows build.
         "provider-antigravity",  # Drives the Antigravity CLI (agy), which ships for macOS and Linux only.
         "system",  # Reads Linux's /proc and /sys or macOS's IOKit; no Windows reader.

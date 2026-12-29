@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::call::ResultData;
-use crate::description::one_line;
 use crate::error::HarnessError;
 use crate::language::UNPINNED_LANGUAGE;
+use crate::text::one_line;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
 
@@ -245,6 +245,29 @@ pub fn closes(args: &Value) -> bool {
         })
 }
 
+/// Whether a step ends on its reply text: it has reply text and no
+/// submit_result, and its only calls are lists with no open item. Anything
+/// else goes on like an ordinary call step, so an announcement beside an open
+/// list never ends the turn early.
+pub fn ends_on_reply<'a>(
+    mut calls: impl Iterator<Item = (&'a str, &'a Value)>,
+    has_reply_text: bool,
+    has_submit: bool,
+) -> bool {
+    let mut any = false;
+    let all = calls.all(|(id, args)| {
+        any = true;
+        is_bookkeeping(id) && closes(args)
+    });
+    any && all && has_reply_text && !has_submit
+}
+
+/// Whether a call only keeps the turn's own execution list, so it never needs
+/// the model to read its result.
+pub fn is_bookkeeping(function_id: &str) -> bool {
+    function_id == TODO_ID
+}
+
 /// The function result the model reads: counts, not the list it just sent.
 pub fn result(list: &TodoList) -> ResultData {
     let response = TodoResponse {
@@ -288,6 +311,66 @@ pub fn refused(reason: &str) -> ResultData {
         is_error: true,
         details: Value::Null,
     }
+}
+
+/// The person stopped the turn while a hook looked at the list.
+pub fn stopped() -> ResultData {
+    let message = "The turn was stopped before the list was saved. Nothing changed in it.";
+    ResultData {
+        content: vec![ContentBlock::text(message)],
+        is_error: true,
+        details: json!({ "ok": false, "error": "cancelled", "cancelled_by": "user" }),
+    }
+}
+
+/// The `details.reason` of [`refused_by_hook`].
+pub const HOOK_REFUSED: &str = "hook_refused";
+
+/// The result when a hook refused what the call would `verb` (add, complete).
+pub fn refused_by_hook(verb: &str, tasks: &[TodoItem], reason: &str) -> ResultData {
+    let labels: Vec<String> = tasks
+        .iter()
+        .map(|task| format!("\"{}\"", task.label))
+        .collect();
+    ResultData {
+        content: vec![ContentBlock::text(format!(
+            "The list was not saved: a hook refused to {verb} {}. {reason}",
+            labels.join(", ")
+        ))],
+        is_error: true,
+        details: json!({ "ok": false, "reason": HOOK_REFUSED }),
+    }
+}
+
+/// What a call changes in the list.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The tasks the list did not have.
+    pub created: Vec<TodoItem>,
+    /// The tasks it completes, a new one already completed included.
+    pub completed: Vec<TodoItem>,
+}
+
+/// What `next` changes in `prev`. Tasks have no id: the same label is the
+/// same task, and a label that repeats pairs off in list order, so a renamed
+/// task counts as a new one.
+pub fn changes(prev: &[TodoItem], next: &[TodoItem]) -> Changes {
+    let mut known: Vec<&TodoItem> = prev.iter().collect();
+    let mut changes = Changes::default();
+    for item in next {
+        let before = known
+            .iter()
+            .position(|old| old.label == item.label)
+            .map(|at| known.remove(at));
+        if before.is_none() {
+            changes.created.push(item.clone());
+        }
+        let was_done = before.is_some_and(|old| old.status == TodoStatus::Completed);
+        if item.status == TodoStatus::Completed && !was_done {
+            changes.completed.push(item.clone());
+        }
+    }
+    changes
 }
 
 /// The result when the state write failed.
@@ -374,6 +457,37 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn changes_name_the_new_and_the_newly_completed_tasks() {
+        let items = |tasks: &[(&str, &str)]| -> Vec<TodoItem> {
+            let items: Vec<Value> = tasks
+                .iter()
+                .map(|(label, status)| json!({"label": label, "status": status}))
+                .collect();
+            serde_json::from_value(json!(items)).unwrap()
+        };
+        let labels = |items: &[TodoItem]| -> Vec<String> {
+            items.iter().map(|item| item.label.clone()).collect()
+        };
+        let prev = items(&[
+            ("plan", "completed"),
+            ("test", "pending"),
+            ("test", "completed"),
+        ]);
+        let next = items(&[
+            ("plan", "completed"),
+            ("test", "completed"),
+            ("test", "completed"),
+            ("test", "pending"),
+            ("ship", "completed"),
+        ]);
+        let changed = changes(&prev, &next);
+        assert_eq!(labels(&changed.created), ["test", "ship"]);
+        assert_eq!(labels(&changed.completed), ["test", "ship"]);
+        assert_eq!(changes(&next, &next), Changes::default());
+        assert_eq!(changes(&next, &[]), Changes::default());
+    }
+
     fn list(args: Value) -> TodoList {
         decide(&args, 1).expect("accepted")
     }
@@ -413,6 +527,37 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn a_step_ends_on_its_reply_only_beside_closing_lists() {
+        let t = TODO_ID;
+        let closed = json!({ "items": [{ "label": "a", "status": "completed" }] });
+        let empty = json!({ "items": [] });
+        let open = json!({ "items": [{ "label": "a", "status": "in_progress" }] });
+        let refused = json!({ "items": [{ "label": "a", "status": "done" }] });
+        let degraded =
+            json!({ "items": [{ "label": "a", "status": "completed" }], "_partial": true });
+        let ends = |calls: &[(&str, &Value)], text: bool, submit: bool| {
+            ends_on_reply(calls.iter().copied(), text, submit)
+        };
+        assert!(ends(&[(t, &closed)], true, false));
+        assert!(ends(&[(t, &empty)], true, false));
+        assert!(ends(&[(t, &closed), (t, &closed)], true, false));
+        assert!(!ends(&[(t, &closed)], false, false), "no reply text");
+        assert!(!ends(&[(t, &closed)], true, true), "submit_result");
+        assert!(!ends(&[(t, &open)], true, false), "open");
+        assert!(!ends(&[(t, &closed), (t, &open)], true, false), "one open");
+        assert!(!ends(&[(t, &refused)], true, false), "refused");
+        assert!(!ends(&[(t, &degraded)], true, false), "degraded");
+        assert!(!ends(&[], true, false), "no calls");
+        for other in ["shell::exec", "harness::set-description"] {
+            let calls = [(t, &closed), (other, &json!({ "work_remains": false }))];
+            assert!(!ends(&calls, true, false), "beside {other}");
+            assert!(!ends(&calls[1..], true, false), "{other} alone");
+            assert!(!is_bookkeeping(other));
+        }
+        assert!(is_bookkeeping(t));
     }
 
     #[test]

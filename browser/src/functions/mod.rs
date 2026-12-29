@@ -3,6 +3,7 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod appearance;
 pub mod attach;
 pub mod chromium;
 pub mod clear_data;
@@ -291,9 +292,9 @@ pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and retu
      another page, so what it shows must be inside it: pictures and fonts as data: addresses, \
      styles in <style>. measure runs a script beside the page's and returns what it found; \
      errors tells what the page's script threw and the addresses it didn't get, or only their \
-     scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, \
-     timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, \
-     chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless \
+     scheme where Chromium tells no more. app draws an MCP App's view with the call it shows. An \
+     error starts with a code: bad_request, too_big, timeout, too_much_memory, no_memory, \
+     no_sandbox, crashed, left, measure_failed, busy, stopping, chromium_missing or failed. The function is not observable; SDK traces may include the document, an app's call and the picture unless \
      III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
@@ -324,14 +325,19 @@ pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels)
      pane resizes so the streamed frame fills the pane with no letterboxing and clicks map \
      1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
      phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
+pub const APPEARANCE_ID: &str = "browser::appearance";
+pub const APPEARANCE_DESC: &str = "Show a tab's pages light or dark, or as the browser itself says (system). It only sets \
+     prefers-color-scheme: a page with a switch of its own keeps it. The choice is the tab's and \
+     holds over navigation, sleep and a restart. Chromium only.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
 pub const COOKIES_LIST_DESC: &str = "List the cookies the current page and its frames would send, or with urls those a request to \
      each URL would send. On Obscura it always lists the whole profile. Cookie values are \
      credentials, so this function is not observable.";
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
 pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
-     scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
-     credentials (logged-in sessions), so the function is not observable.";
+     scoped to the current page's URL. host_only says whether a domain's subdomains get it too. \
+     same_site is Strict, Lax, or None. Cookie values are credentials (logged-in sessions), so \
+     the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
 pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the current page and its frames would send, or with urls those a request to \
      each URL would send. On Obscura it always deletes the whole profile's. \
@@ -482,6 +488,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<upload::UploadInput, upload::UploadOutput>(UPLOAD_ID, UPLOAD_DESC),
         spec::<resize::ResizeInput, resize::ResizeOutput>(RESIZE_ID, RESIZE_DESC),
+        spec::<appearance::AppearanceInput, appearance::AppearanceOutput>(
+            APPEARANCE_ID,
+            APPEARANCE_DESC,
+        ),
         spec::<cookies::CookiesListInput, cookies::CookiesListOutput>(
             COOKIES_LIST_ID,
             COOKIES_LIST_DESC,
@@ -546,6 +556,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_download_remove(iii, sessions);
     register_upload(iii, sessions);
     register_resize(iii, sessions);
+    register_appearance(iii, sessions);
     register_cookies_list(iii, sessions);
     register_cookies_set(iii, sessions);
     register_cookies_clear(iii, sessions);
@@ -605,12 +616,16 @@ fn live_session(sessions: &Sessions, id: &str) -> Result<Option<Arc<Session>>, E
 /// navigation stay available on a read-only session; anything that dispatches
 /// input or runs script is rejected here.
 fn ensure_writable(session: &Session, what: &str) -> Result<(), Error> {
-    if session.read_only {
+    ensure_writable_tab(&session.tab, what)
+}
+
+fn ensure_writable_tab(tab: &Tab, what: &str) -> Result<(), Error> {
+    if tab.read_only {
         return Err(handler_err(format!(
             "session '{}' is read-only: {what} is rejected. Navigation, snapshot, dom/styles \
              reads, console/network reads, and screenshots still work; start a writable session \
              with browser::sessions::start.",
-            session.id
+            tab.id
         )));
     }
     Ok(())
@@ -691,6 +706,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     )
                     .map_err(handler_err)?
                 };
+                let conversation_id = crate::conversation::of_call(req.conversation_id.as_deref());
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
@@ -698,23 +714,19 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         read_only: req.read_only.unwrap_or(false),
                         incognito,
                         ttl_ms: req.ttl_ms,
+                        conversation_id,
                         proxy,
                     })
                     .await
                     .map_err(handler_err)?;
-                let url = session
-                    .page
-                    .url()
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "about:blank".to_string());
+                let url = session.address().await.unwrap_or_else(|| session.tab.url());
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
                         &session.id,
                         &SessionStartedEvent {
                             session_id: session.id.clone(),
+                            conversation_id: session.tab.conversation_id.clone(),
                             url: url.clone(),
                             headless: session.headless,
                             preview: req.preview.unwrap_or(true),
@@ -751,6 +763,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
+                let next_engine = sx.next_engine();
                 let sx = &sx;
                 let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
@@ -762,10 +775,10 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 // keeps its recorded title instead of
                                 // holding up the whole list.
                                 let (url, title) = futures::join!(
-                                    session.page.url(),
+                                    session.address(),
                                     timeout(Duration::from_secs(2), session.page.get_title())
                                 );
-                                let url = url.ok().flatten().unwrap_or_default();
+                                let url = url.unwrap_or_default();
                                 let title = title.ok().and_then(|t| t.ok()).flatten();
                                 if !tab.attached || !url.is_empty() {
                                     tab.set_location(&url, title.as_deref());
@@ -779,10 +792,12 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             }
                             None => (headless_default, 0),
                         };
+                        let engine = live.as_ref().map_or(next_engine, |s| s.engine());
                         let title = tab.title();
                         let favicon = tab.favicon();
                         sessions::SessionInfo {
                             session_id: tab.id.clone(),
+                            conversation_id: tab.conversation_id.clone(),
                             url: tab.url(),
                             title: (!title.is_empty()).then_some(title),
                             favicon: (!favicon.is_empty()).then_some(favicon),
@@ -793,18 +808,28 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             ttl_ms: tab.ttl_ms,
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
+                            appearance: crate::appearance::supported(engine)
+                                .then(|| tab.appearance()),
+                            loaded_ms: tab.loaded_ms(),
+                            unreachable: live.is_some() && tab.unreachable(),
                             console_entries,
                             handoffs: Vec::new(),
+                            other_localhost: !tab.shares_localhost(),
+                            awaited: None,
                         }
                     }
                 }))
                 .await;
                 // Read last: a slow tab holds the answer up, and what waits
-                // for a human must be as of the answer.
+                // for a human or a server must be as of the answer.
                 for tab in &mut out {
                     tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                    tab.awaited = sx.awaited.of(&tab.session_id);
                 }
-                Ok::<_, Error>(sessions::ListOutput { sessions: out })
+                Ok::<_, Error>(sessions::ListOutput {
+                    sessions: out,
+                    localhost: iii_processes::localhost_key().map(str::to_string),
+                })
             }
         })
         .description(SESSIONS_LIST_DESC),
@@ -847,12 +872,14 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if let Some(url) = &req.url {
                     sessions::check_scheme(&cfg, url).map_err(handler_err)?;
                 }
+                let conversation_id = crate::conversation::of_call(req.conversation_id.as_deref());
                 let session = sx
                     .attach(
                         req.cdp_url,
                         req.url,
                         req.adopt_url_substring,
                         req.read_only.unwrap_or(false),
+                        conversation_id,
                     )
                     .await
                     .map_err(handler_err)?;
@@ -873,6 +900,7 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         &session.id,
                         &SessionStartedEvent {
                             session_id: session.id.clone(),
+                            conversation_id: session.tab.conversation_id.clone(),
                             url: url.clone(),
                             headless: session.headless,
                             preview: true,
@@ -926,6 +954,8 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
+                // Before the lock: a wait for another server ends now.
+                sx.awaited.asked(&session.tab, &req.url);
                 let _navigation = session.navigation_lock.lock().await;
                 session.clear_navigation_error();
 
@@ -952,9 +982,13 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 // After the title: a page busy past its load answers it only
                 // once done, and may have left (pushState) by then.
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
+                let address = session.address().await;
                 if !downloaded {
-                    session.tab.commit_location(&url, title.as_deref());
+                    // Unknown, it is noted as the page arrives, and not as it
+                    // was typed: that would be a second visit.
+                    if let Some(address) = &address {
+                        session.tab.commit_location(address, title.as_deref());
+                    }
                     if session.tab.persists() {
                         sx.persist();
                     }
@@ -962,7 +996,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 Ok::<_, Error>(navigate::NavigateOutput {
                     ok: error.is_none(),
-                    url,
+                    url: address.unwrap_or(req.url),
                     title,
                     timed_out,
                     error,
@@ -2440,6 +2474,19 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
+                let unprotected = chromium_path
+                    .as_deref()
+                    .filter(|_| cfg.engine == crate::config::BrowserEngine::Chromium)
+                    .and_then(crate::own_group::unprotected);
+                if let Some(why) = unprotected {
+                    issues.push(doctor::DoctorIssue {
+                        what: "a login made shortly before the worker is stopped may be lost: the \
+                               next Chromium starts in the worker's own process group"
+                            .to_string(),
+                        enable_how: why.to_string(),
+                    });
+                }
+
                 let active_sessions = sx.live_count() as u64;
                 if active_sessions >= cfg.max_sessions {
                     issues.push(doctor::DoctorIssue {
@@ -2449,6 +2496,22 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         ),
                         enable_how: "stop a session with browser::sessions::stop, or raise \
                                      `max_sessions` in the worker config"
+                            .to_string(),
+                    });
+                }
+
+                if let Some(path) =
+                    crate::profile::first_exposed(&sx.data_dir, &sx.login_dirs(), &sx.other_files())
+                {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!(
+                            "other users of this machine can get at '{}', where the browser keeps \
+                             logins, downloads or open tabs",
+                            path.display()
+                        ),
+                        enable_how: "the worker takes that access away when it starts and could \
+                                     not; point `data_dir` at a folder of its own, or give the \
+                                     path to the user the worker runs as, then restart it"
                             .to_string(),
                     });
                 }
@@ -2846,13 +2909,18 @@ fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_render_html(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
+    let settings = iii.clone();
     iii.register_function(
         RENDER_HTML_ID,
         RegisterFunction::new_async(move |req: render_html::RenderHtmlInput| {
             let sx = sx.clone();
+            let settings = settings.clone();
             async move {
                 let job = render_html::Job::check(req).map_err(handler_err)?;
-                let config = sx.config.load_full();
+                let known = sx.config.load_full();
+                let config = crate::configuration::for_drawing(&settings, known, job.sandboxed)
+                    .await
+                    .map_err(handler_err)?;
                 let drawn = sx
                     .html_renderer
                     .render(&config, &job)
@@ -2958,6 +3026,9 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .map(|c| cookies::CookieSpec {
                         name: c.name.clone(),
                         value: c.value.clone(),
+                        // Obscura leaves the dot out and doesn't say it otherwise.
+                        host_only: (session.engine() == crate::config::BrowserEngine::Chromium)
+                            .then(|| !c.domain.starts_with('.')),
                         domain: Some(c.domain.clone()),
                         path: Some(c.path.clone()),
                         expires: if c.expires < 0.0 {
@@ -2995,37 +3066,95 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 session.touch();
                 let page_url = session.page.url().await.ok().flatten().unwrap_or_default();
-                let count = req.cookies.len();
-                let params: Vec<cdp_network::CookieParam> = req
-                    .cookies
-                    .into_iter()
-                    .map(|c| {
-                        let mut param = cdp_network::CookieParam::new(c.name, c.value);
-                        if c.domain.is_some() {
-                            param.domain = c.domain;
-                        } else if !page_url.is_empty() {
+                let sent = req.cookies.len();
+                let mut refused = Vec::new();
+                let mut params = Vec::with_capacity(sent);
+                for (at, c) in req.cookies.into_iter().enumerate() {
+                    let place =
+                        cookies::place(&c).filter(|_| !cookies::dropped_in_silence(&c, &page_url));
+                    let Some(place) = place else {
+                        refused.push(at);
+                        continue;
+                    };
+                    let mut param = cdp_network::CookieParam::new(c.name, c.value);
+                    match place {
+                        cookies::Place::Url(url) => param.url = Some(url),
+                        cookies::Place::Domain(domain) => param.domain = Some(domain),
+                        cookies::Place::Page if !page_url.is_empty() => {
                             param.url = Some(page_url.clone());
                         }
-                        param.path = c.path;
-                        param.secure = c.secure;
-                        param.http_only = c.http_only;
-                        param.expires = c.expires.map(cdp_network::TimeSinceEpoch::new);
-                        param.same_site = c.same_site.as_deref().and_then(same_site_from);
-                        param
-                    })
-                    .collect();
-                session
-                    .page
-                    .execute(cdp_network::SetCookiesParams::new(params))
-                    .await
-                    .map_err(|e| handler_err(format!("set cookies failed: {e}")))?;
-                Ok::<_, Error>(cookies::CookiesSetOutput { ok: true, count })
+                        cookies::Place::Page => {}
+                    }
+                    param.path = c.path;
+                    param.secure = c.secure;
+                    param.http_only = c.http_only;
+                    param.expires = c.expires.map(cdp_network::TimeSinceEpoch::new);
+                    param.same_site = c.same_site.as_deref().and_then(same_site_from);
+                    params.push((at, param));
+                }
+                refused.extend(set_cookies(&session, params).await?);
+                refused.sort_unstable();
+                Ok::<_, Error>(cookies::CookiesSetOutput {
+                    ok: refused.is_empty(),
+                    count: sent - refused.len(),
+                    refused,
+                })
             }
         })
         .description(COOKIES_SET_DESC)
         // The input carries cookie values: credentials.
         .observable(false),
     );
+}
+
+/// Set the cookies and say which of them the browser refused, by their place
+/// in the caller's list. Chromium takes all of a list or none, so after a
+/// refusal each goes alone. Any other failure (a tab that hangs) is an error,
+/// in words of our own that name a cookie by its place only.
+async fn set_cookies(
+    session: &Session,
+    cookies: Vec<(usize, cdp_network::CookieParam)>,
+) -> Result<Vec<usize>, Error> {
+    // An empty list is left out of the message, which Chromium then refuses.
+    if cookies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = cookies.iter().map(|(_, param)| param.clone()).collect();
+    match took(session, all).await {
+        Some(true) => return Ok(Vec::new()),
+        Some(false) => {}
+        None => {
+            return Err(handler_err(
+                "the cookies couldn't be set: the tab gave no answer",
+            ));
+        }
+    }
+    let mut refused = Vec::new();
+    for (at, param) in cookies {
+        match took(session, vec![param]).await {
+            Some(true) => {}
+            Some(false) => refused.push(at),
+            None => {
+                return Err(handler_err(format!(
+                    "cookies[{at}] couldn't be set: the tab gave no answer; those before it are set"
+                )));
+            }
+        }
+    }
+    Ok(refused)
+}
+
+/// Whether the browser took these cookies; `None` when it gave no answer.
+async fn took(session: &Session, cookies: Vec<cdp_network::CookieParam>) -> Option<bool> {
+    match session
+        .page
+        .execute(cdp_network::SetCookiesParams::new(cookies))
+        .await
+    {
+        Ok(_) => Some(true),
+        Err(chromiumoxide::error::CdpError::Chrome(_)) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The cookies a request to `urls` would send, or the engine's default set.
@@ -3089,6 +3218,28 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(COOKIES_CLEAR_DESC),
+    );
+}
+
+fn register_appearance(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        APPEARANCE_ID,
+        RegisterFunction::new_async(move |req: appearance::AppearanceInput| {
+            let sx = sx.clone();
+            async move {
+                let tab = get_tab(&sx, &req.session_id)?;
+                ensure_writable_tab(&tab, "browser::appearance")?;
+                sx.set_appearance(&tab, req.appearance)
+                    .await
+                    .map_err(handler_err)?;
+                Ok::<_, Error>(appearance::AppearanceOutput {
+                    ok: true,
+                    appearance: tab.appearance(),
+                })
+            }
+        })
+        .description(APPEARANCE_DESC),
     );
 }
 
@@ -3514,6 +3665,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
+                        sx.awaited.asked(&session.tab, &session.tab.url());
                         session
                             .page
                             .execute(cdp_page::ReloadParams::default())
@@ -3580,6 +3732,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
+                                sx.awaited.asked(&session.tab, &entry.url);
                                 session
                                     .page
                                     .execute(cdp_page::NavigateToHistoryEntryParams::new(entry.id))
@@ -3597,6 +3750,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .set_pending(index);
+                                    sx.awaited.asked(&session.tab, &url);
                                     session.navigate(&url).await.map_err(handler_err)?;
                                     true
                                 }
@@ -3635,13 +3789,17 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     None
                 };
-                let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let address = session.address().await;
                 if moved {
-                    session.tab.commit_location(&url, title.as_deref());
+                    // Unknown, it is noted as the page arrives.
+                    if let Some(address) = &address {
+                        session.tab.commit_location(address, title.as_deref());
+                    }
                     if session.tab.persists() {
                         sx.persist();
                     }
                 }
+                let url = address.unwrap_or_else(|| session.tab.url());
                 session.touch();
                 Ok::<_, Error>(history::HistoryOutput {
                     ok: true,

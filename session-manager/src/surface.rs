@@ -5,11 +5,13 @@
 //! Golden-tested in `tests/schemas.rs`; keep in lockstep with the boot
 //! registration in `main.rs`: `events::register_event_functions`, then
 //! `store_protocol::register_store_protocol`, then `functions::register_all`,
-//! then the two `configuration::register_*` handlers. Schema generation MUST
-//! mirror iii-sdk's internal `json_schema_for` (`SchemaSettings::draft07()` on
+//! then `nightly::register`, then the two `configuration::register_*`
+//! handlers. Schema generation MUST mirror iii-sdk's internal `json_schema_for` (`SchemaSettings::draft07()` on
 //! the handler's request/response types) so a catalog snapshot pins exactly
 //! what registration emits. An event function's handler returns the event it
-//! is called with, so its request and response schemas are the same.
+//! is called with, so its request and response schemas are the same;
+//! `session::on-message-streamed` and `session::on-result-brief` leave the
+//! session's metadata out of the answer.
 //!
 //! Descriptions are intentionally not snapshotted here (they live inline at
 //! each registration site); the goldens pin the request/response schemas — the
@@ -20,17 +22,21 @@ use crate::configuration::{
     ConfigStatusRequest, OnConfigChangeEvent, OnConfigChangeResponse, ReloadStatus,
 };
 use crate::events::{
-    self, EventEnvelope, MessageAddedEvent, MessageUpdatedEvent, MetaUpdatedEvent,
-    SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent, WithSessionMetadata,
+    self, EventEnvelope, MessageAddedEvent, MessageStreamedEvent, MessageUpdatedEvent,
+    MetaUpdatedEvent, ResultBriefEvent, SessionCreatedEvent, SessionDeletedEvent,
+    SettledChangedEvent, StatusChangedEvent, WithSessionMetadata,
 };
 use crate::functions::{
-    append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
-    fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
-    messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
-    set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
-    unarchive, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
+    append, append_many, archive, archived, attachment_mention, changes, create, delete,
+    delete_attachment, ensure, export, find, fork, get, get_attachment, get_message, go_back,
+    groups_assign, groups_delete, groups_list, groups_save, import, list, list_attachments,
+    mark_read, mark_unread, mention, messages, messages_range, messages_tail, patch_meta, pin,
+    put_attachment, read_attachment, reopen, search, set_active_leaf, set_draft, set_harness,
+    set_meta, set_status, settle, sizes, snooze, store_protocol, tool_output_report, unarchive, unpin,
+    unsnooze, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
     upload_status,
 };
+use crate::nightly::{self, NightTick, NightTickResponse};
 use crate::store::{AppendedUpload, FinishedUpload, StartedUpload};
 use crate::types::{SessionEntry, SessionMeta};
 use mention_contract::{
@@ -80,7 +86,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
         event_spec::<MessageUpdatedEvent>(events::ON_MESSAGE_UPDATED_FN),
         event_spec::<StatusChangedEvent>(events::ON_STATUS_CHANGED_FN),
         event_spec::<MetaUpdatedEvent>(events::ON_META_UPDATED_FN),
+        event_spec::<SettledChangedEvent>(events::ON_SETTLED_CHANGED_FN),
         event_spec::<SessionDeletedEvent>(events::ON_DELETED_FN),
+        spec::<WithSessionMetadata<MessageStreamedEvent>, MessageStreamedEvent>(
+            events::ON_MESSAGE_STREAMED_FN,
+        ),
+        spec::<WithSessionMetadata<ResultBriefEvent>, ResultBriefEvent>(events::ON_RESULT_BRIEF_FN),
         spec::<EventEnvelope, EventEnvelope>(events::STORE_ON_EVENTS_FN),
         // 1. internal store protocol (register_store_protocol order)
         spec::<sp::SessionIdRequest, Option<SessionMeta>>(sp::GET_META),
@@ -110,7 +121,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::AppendUploadRequest, Option<AppendedUpload>>(sp::APPEND_UPLOAD),
         spec::<sp::FinishUploadRequest, FinishedUpload>(sp::FINISH_UPLOAD),
         spec::<sp::UploadIdRequest, sp::DeletedResponse>(sp::DELETE_UPLOAD),
+        spec::<sp::AttachmentOwnersRequest, sp::AttachmentOwnersResponse>(sp::ATTACHMENT_OWNERS),
         spec::<sp::StoredSizesRequest, sp::StoredSizesResponse>(sp::STORED_SIZES),
+        spec::<sp::StoredChangesRequest, changes::ChangesResponse>(sp::CHANGES),
         spec::<sp::PublishEventsRequest, sp::PublishEventsResponse>(sp::PUBLISH_EVENTS),
         // 2. agent-facing session::* functions (register_all order)
         spec::<create::CreateRequest, create::CreateResponse>("session::create"),
@@ -121,6 +134,28 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<patch_meta::PatchMetaRequest, patch_meta::PatchMetaResponse>("session::patch-meta"),
         spec::<archive::ArchiveRequest, archive::ArchiveResponse>(archive::FUNCTION_ID),
         spec::<unarchive::UnarchiveRequest, unarchive::UnarchiveResponse>(unarchive::FUNCTION_ID),
+        spec::<settle::SettleRequest, settle::SettleResponse>(settle::FUNCTION_ID),
+        spec::<reopen::ReopenRequest, reopen::ReopenResponse>(reopen::FUNCTION_ID),
+        spec::<snooze::SnoozeRequest, snooze::SnoozeResponse>(snooze::FUNCTION_ID),
+        spec::<unsnooze::UnsnoozeRequest, unsnooze::UnsnoozeResponse>(unsnooze::FUNCTION_ID),
+        spec::<groups_list::ListGroupsRequest, groups_list::ListGroupsResponse>(
+            groups_list::FUNCTION_ID,
+        ),
+        spec::<groups_save::SaveGroupRequest, groups_save::SaveGroupResponse>(
+            groups_save::FUNCTION_ID,
+        ),
+        spec::<groups_assign::AssignRequest, groups_assign::AssignResponse>(
+            groups_assign::FUNCTION_ID,
+        ),
+        spec::<groups_delete::DeleteGroupRequest, groups_delete::DeleteGroupResponse>(
+            groups_delete::FUNCTION_ID,
+        ),
+        spec::<mark_read::MarkReadRequest, mark_read::MarkReadResponse>(mark_read::FUNCTION_ID),
+        spec::<mark_unread::MarkUnreadRequest, mark_unread::MarkUnreadResponse>(
+            mark_unread::FUNCTION_ID,
+        ),
+        spec::<pin::PinRequest, pin::PinResponse>(pin::FUNCTION_ID),
+        spec::<unpin::UnpinRequest, unpin::UnpinResponse>(unpin::FUNCTION_ID),
         spec::<set_harness::SetHarnessRequest, set_harness::SetHarnessResponse>(
             "session::set-harness",
         ),
@@ -145,9 +180,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             "session::messages-range",
         ),
         spec::<fork::ForkRequest, fork::ForkResponse>("session::fork"),
+        spec::<export::ExportRequest, export::ExportResponse>("session::export"),
+        spec::<import::ImportRequest, import::ImportResponse>("session::import"),
         spec::<set_active_leaf::SetActiveLeafRequest, set_active_leaf::SetActiveLeafResponse>(
             "session::set-active-leaf",
         ),
+        spec::<go_back::GoBackRequest, go_back::GoBackResponse>("session::go-back"),
         spec::<put_attachment::PutAttachmentRequest, put_attachment::PutAttachmentResponse>(
             "session::put-attachment",
         ),
@@ -181,12 +219,21 @@ pub fn catalog() -> Vec<FunctionSpec> {
             Option<read_attachment::ReadAttachmentResponse>,
         >(read_attachment::FUNCTION_ID),
         spec::<search::SearchRequest, search::SearchResponse>(search::FUNCTION_ID),
+        spec::<changes::ChangesRequest, changes::ChangesResponse>(changes::FUNCTION_ID),
+        spec::<find::FindRequest, find::FindResponse>(find::FUNCTION_ID),
+        spec::<archived::ArchivedRequest, archived::ArchivedResponse>(archived::FUNCTION_ID),
         spec::<sizes::SizesRequest, sizes::SizesResponse>(sizes::FUNCTION_ID),
+        spec::<
+            tool_output_report::ToolOutputReportRequest,
+            tool_output_report::ToolOutputReportResponse,
+        >(tool_output_report::FUNCTION_ID),
         spec::<MentionSearchRequest, MentionSearchResponse>(mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),
         spec::<MentionSearchRequest, MentionSearchResponse>(attachment_mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(attachment_mention::GET_FN),
-        // 3. configuration handlers (register_config_observer, then register_config_status)
+        // 3. the nightly clean-up's target
+        spec::<NightTick, NightTickResponse>(nightly::TICK_FN),
+        // 4. configuration handlers (register_config_observer, then register_config_status)
         spec::<OnConfigChangeEvent, OnConfigChangeResponse>("session::on-config-change"),
         spec::<ConfigStatusRequest, ReloadStatus>("session::config-status"),
     ]

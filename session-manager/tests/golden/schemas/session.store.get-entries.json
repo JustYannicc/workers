@@ -418,12 +418,102 @@
         ],
         "type": "string"
       },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "SentFrom": {
+        "additionalProperties": true,
+        "description": "The device and app a person wrote a message on, as their client said. Kept as written; whoever shows it or tells a model of it bounds it.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFromDevice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SentFromDevice": {
+        "additionalProperties": true,
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet` or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "SessionEntry": {
         "description": "The entry envelope giving each stored item identity, ordering and a parent link (used for forking), discriminated by `kind`.",
         "oneOf": [
           {
             "description": "A transcript message.",
             "properties": {
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/SentFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device and app a person wrote it on, as their client said ([`crate::sender::SentFrom`])."
+              },
               "id": {
                 "type": "string"
               },
@@ -456,6 +546,17 @@
                 "format": "uint64",
                 "minimum": 0.0,
                 "type": "integer"
+              },
+              "sender": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/MessageSender"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who sent it, when that is known not to be a person here (the harness: another chat). Absent proves nothing about who wrote it."
               },
               "timestamp": {
                 "description": "Milliseconds since epoch (entry creation time).",

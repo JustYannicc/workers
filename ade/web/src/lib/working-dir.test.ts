@@ -5,6 +5,7 @@ import {
   errMsg,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
+  fetchSharedFolders,
   HARNESS_FILESYSTEM_INFO_FUNCTION_ID,
   resetDefaultWorkingDirForTests,
   validateWorkspaceDir,
@@ -63,6 +64,36 @@ describe('validateWorkspaceDir', () => {
     })
     const res = await validateWorkspaceDir('/gone')
     expect(res).toEqual({ ok: false, error: 'not a directory', code: 'S212' })
+  })
+})
+
+describe('fetchSharedFolders', () => {
+  it('has the folder as it is set and as the shell resolves it', async () => {
+    callMock
+      .mockResolvedValueOnce({ default_root: '/srv/link' })
+      .mockResolvedValueOnce({ path: '/data/stack' })
+    await expect(fetchSharedFolders()).resolves.toEqual([
+      '/srv/link',
+      '/data/stack',
+    ])
+  })
+
+  it('has the one spelling when the folder is gone, and none while the shell is away', async () => {
+    callMock
+      .mockResolvedValueOnce({ default_root: '/gone' })
+      .mockRejectedValueOnce({ code: 'S211', message: 'not found' })
+    await expect(fetchSharedFolders()).resolves.toEqual(['/gone'])
+    callMock
+      .mockResolvedValueOnce({ default_root: '/srv/link' })
+      .mockRejectedValueOnce(new Error('timed out'))
+    await expect(fetchSharedFolders()).rejects.toThrow('timed out')
+  })
+
+  it('is empty when chats share none, and no answer without the harness', async () => {
+    callMock.mockResolvedValueOnce({ default_root: null })
+    await expect(fetchSharedFolders()).resolves.toEqual([])
+    callMock.mockRejectedValueOnce(new Error('away'))
+    await expect(fetchSharedFolders()).rejects.toThrow('away')
   })
 })
 
@@ -159,6 +190,15 @@ describe('fetchNewChatWorkingDir', () => {
       { path: '/work/latest' },
     )
     expect(callMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes the folder of a project that is still being cloned', async () => {
+    callMock.mockResolvedValueOnce({
+      projects: [{ path: '/work/web', name: 'web', last_used_at: 1 }],
+    })
+    const cloned = (dir: string) => dir === '/work/web'
+    await expect(fetchNewChatWorkingDir(cloned)).resolves.toBe('/work/web')
+    expect(callMock).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to the stack default when the catalog is empty', async () => {

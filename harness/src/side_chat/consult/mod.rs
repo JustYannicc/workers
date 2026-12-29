@@ -262,7 +262,7 @@ pub(super) async fn open(
     let session = deps.session().await;
     let entry_id = match req.entry_id.as_deref().map(str::trim) {
         Some(entry_id) if !entry_id.is_empty() => entry_id.to_string(),
-        _ => super::last_spoken_entry(&session, parent_id, None)
+        _ => super::last_spoken_entry(&session, parent_id, |_| false)
             .await?
             .ok_or_else(|| super::nothing_to_fork(parent_id))?,
     };
@@ -285,7 +285,7 @@ pub(super) async fn open(
             metadata.insert(key.into(), value.clone());
         }
     }
-    let id = session
+    let created = session
         .create(
             crate::functions::harnesses::III,
             Some(TITLE),
@@ -293,6 +293,15 @@ pub(super) async fn open(
             None,
         )
         .await?;
+    let id = created.session_id;
+    // By who opens it. On an error the session goes again.
+    Box::pin(crate::started_in::record(
+        deps,
+        &id,
+        created.made,
+        crate::started_in::by_caller(deps),
+    ))
+    .await?;
     let record = ConsultRecord {
         session_id: id.clone(),
         conversation_id: parent_id.to_string(),
@@ -610,11 +619,13 @@ pub(super) async fn prepare_send(
             && prev.options.provider.as_deref() == Some(&chosen.provider)
     });
     // Looking something up is short work, and in a talk somebody waits: the
-    // model's lowest effort, unless the send names one.
+    // model's lowest effort, unless the send names one. A list of picks does,
+    // also an empty one: every option it leaves out is at the model's default.
     if !same_model
         && options.thinking_level.is_none()
         && options.provider_options.is_none()
         && options.reasoning.is_none()
+        && options.model_options.is_none()
     {
         options.reasoning = Some(ReasoningPreset::Lowest);
     }

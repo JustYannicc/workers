@@ -83,7 +83,7 @@
             "type": "null"
           }
         ],
-        "description": "Default `\"full\"`. `\"usage\"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin` is left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: \"custom\"` entries (`include_custom`) come back as stored."
+        "description": "Default `\"full\"`. `\"usage\"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin`, `sender` and `from` are left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: \"custom\"` entries (`include_custom`) come back as stored."
       },
       "cursor": {
         "description": "Opaque pagination cursor from a previous response.",
@@ -593,6 +593,17 @@
           "entry_id": {
             "type": "string"
           },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device and app a person wrote the message on, as their client said: `{ device?: { name?, form? }, system?, app? }`. A claim, never a proof, and somebody's own text."
+          },
           "message": {
             "anyOf": [
               {
@@ -610,11 +621,101 @@
               "object",
               "null"
             ]
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MessageSender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who sent the message, when the writer knew it was not a person here: `{ kind: \"session\", session_id, title }` for another chat's agent. Absent proves nothing about who wrote it."
           }
         },
         "required": [
           "entry_id"
         ],
+        "type": "object"
+      },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "SentFrom": {
+        "additionalProperties": true,
+        "description": "The device and app a person wrote a message on, as their client said. Kept as written; whoever shows it or tells a model of it bounds it.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFromDevice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SentFromDevice": {
+        "additionalProperties": true,
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet` or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "StopReason": {

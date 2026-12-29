@@ -168,6 +168,7 @@ export function DictateSection({
           </Fact>
         </Facts>
         {state.status === 'error' && state.error ? <p className="voice-panel-note voice-alert">{state.error}</p> : null}
+        {listening && state.silence ? <p className="voice-panel-note" role="alert">{state.silence}</p> : null}
         {listening && state.notice ? <p className="voice-panel-note" role="status">{state.notice}</p> : null}
       </SectionCard>
 
@@ -189,7 +190,7 @@ export function DictateSection({
               <Trash2 />
             </IconButton>
             {host.chat?.compose ? (
-              <ShadcnButton variant="secondary" size="sm" onClick={sendToChat} disabled={!hasText}>
+              <ShadcnButton risky={false} variant="secondary" size="sm" onClick={sendToChat} disabled={!hasText}>
                 <Send />
                 Send to chat
               </ShadcnButton>

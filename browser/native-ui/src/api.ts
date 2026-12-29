@@ -95,9 +95,15 @@ export const WIRE = {
 
 // ── Payloads ────────────────────────────────────────────────────────────────
 
+/** What a tab's pages read from `prefers-color-scheme`; `system` is the browser's own. */
+export const APPEARANCES = ['system', 'light', 'dark'] as const
+export type Appearance = (typeof APPEARANCES)[number]
+
 /** `SessionInfo` (browser/src/functions/sessions.rs). */
 export interface SessionInfo {
   session_id: string
+  /** The chat the tab was opened from; absent when none did. Shown, never enforced. */
+  conversation_id?: string
   url: string
   title?: string
   headless?: boolean
@@ -111,6 +117,8 @@ export interface SessionInfo {
   console_entries?: number
   /** What the tab waits for a person to do, oldest first. */
   handoffs?: readonly WaitingHandoff[]
+  /** Absent where it can't be set: an older worker, another engine. */
+  appearance?: Appearance
 }
 
 export interface WaitingHandoff {
@@ -328,6 +336,8 @@ export const browser = {
     }).then((r) => r?.cleared ?? []),
   click: (session: string, x: number, y: number, button: 'left' | 'right') =>
     call<{ ok: boolean }>('act', { session_id: session, action: 'click', x, y, button }),
+  appearance: (session: string, appearance: Appearance) =>
+    call<{ ok: boolean }>('appearance', { session_id: session, appearance }),
   handoffDone: (session: string, handoff: string) =>
     call<{ ok: boolean }>('handoff::confirm', { session_id: session, handoff_id: handoff }),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),
@@ -353,6 +363,8 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (typeof e.incognito === 'boolean') s.incognito = e.incognito
     if (typeof e.active === 'boolean') s.active = e.active
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
+    const appearance = APPEARANCES.find((a) => a === e.appearance)
+    if (appearance) s.appearance = appearance
     byId.delete(id)
     byId.set(id, s)
   }

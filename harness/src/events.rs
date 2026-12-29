@@ -18,6 +18,7 @@
 //! session with filters on `input.session_id`, and a sub-agent's parent with
 //! `input.parent.session_id` or `input.parent_session_id`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -86,6 +87,9 @@ pub const ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 pub const ON_MESSAGE_QUEUED_FN: &str = "harness::on-message-queued";
 pub const ON_MESSAGE_RETURNED_FN: &str = "harness::on-message-returned";
 pub const ON_OBSERVERS_CHANGED_FN: &str = "harness::on-observers-changed";
+pub const ON_WAITING_CHANGED_FN: &str = "harness::on-waiting-changed";
+/// For reading whose sub-agent a session is.
+const PARENT_TIMEOUT_MS: u64 = 5_000;
 pub const ON_READY_FN: &str = "harness::on-ready";
 pub const ON_COMPACTION_FN: &str = "harness::on-compaction";
 
@@ -137,8 +141,11 @@ pub struct TurnCompletedEvent {
     /// `completed`, `cancelled` or `failed`.
     pub status: String,
     /// `false` while the session is still observing (an active observer, fired or not), or
-    /// when this turn drained a queued message and reseeds the session: the
-    /// run continues and a later turn carries the real outcome.
+    /// when this turn drained a queued message and reseeds the session, or while the
+    /// session waits for its usage limit (`waiting_for_limit`) or its provider
+    /// (`waiting_for_provider`): the
+    /// run continues and a later turn carries the real outcome. Should that wait end
+    /// without another turn, the same turn completes once more, `terminal: true`.
     pub terminal: bool,
     pub timestamp: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +158,10 @@ pub struct TurnCompletedEvent {
     pub parent: Option<ParentLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The chat whose agent stopped the turn (`cancelled`). Absent when a
+    /// person did, and when nobody knows who.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// The latest generation's context accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
@@ -158,6 +169,14 @@ pub struct TurnCompletedEvent {
     /// turns, chat-projects phase 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::accounts::AccountRef>,
+    /// The turn failed at its provider's usage limit, and the session carries on by
+    /// itself then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_limit: Option<crate::limit_wait::WaitingForLimit>,
+    /// The same for a provider that is away, or a sign-in, when the send asked for it
+    /// (`options.carry_on`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_provider: Option<crate::limit_wait::WaitingForProvider>,
 }
 
 /// `harness::on-message-queued`: a pointer to a message parked in the
@@ -171,7 +190,8 @@ pub struct MessageQueuedEvent {
 }
 
 /// `harness::on-message-returned`: words said aloud left the queue unread:
-/// something began to wait for the person's tap before the agent got to them.
+/// something began to wait for the person's tap before the agent got to them, or
+/// another harness's turn was stopped.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MessageReturnedEvent {
     pub session_id: String,
@@ -184,6 +204,14 @@ pub struct MessageReturnedEvent {
 /// `harness::observers::list`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ObserversChangedEvent {
+    pub session_id: String,
+    pub timestamp: i64,
+}
+
+/// `harness::on-waiting-changed`: a doorbell; consumers refetch
+/// `harness::waiting::list`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingChangedEvent {
     pub session_id: String,
     pub timestamp: i64,
 }
@@ -210,8 +238,8 @@ pub struct CompactionEvent {
     /// `auto` and `inline`: the rule that set the threshold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<crate::autocompact::Rule>,
-    /// `completed` only: `ok`, `busy`, `empty`, `failed` or `cancelled` (a
-    /// Stop abandoned an automatic compaction).
+    /// `completed` only: `ok`, `busy`, `empty`, `failed`, `cancelled` (a
+    /// Stop abandoned an automatic compaction) or `refused` (a hook did).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// `completed` only: the user-facing message.
@@ -300,6 +328,8 @@ pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveReje
 pub struct TurnEvents {
     iii: Arc<IIIClient>,
     ready: Arc<AtomicBool>,
+    /// Who hears inside the harness that what a session waits for may have changed.
+    waiting: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>>,
 }
 
 impl TurnEvents {
@@ -355,8 +385,8 @@ impl TurnEvents {
             ON_TURN_STARTED_FN,
             "A harness turn began executing (first loop step). For UIs and infrastructure only: \
              agents cannot observe it. A sub-agent's end reaches its spawning session \
-             as a `[notification] child …` notification, except a cancelled child, and a \
-             successful one when the spawn result says only failures report.",
+             as a `[notification] child …` notification, except a child cancelled with it or \
+             deleted, and a successful one when the spawn result says only failures report.",
             schema_value::<TurnStartedEvent>(),
         );
         register_event(
@@ -364,8 +394,8 @@ impl TurnEvents {
             ON_TURN_COMPLETED_FN,
             "A harness turn reached a terminal status (completed/cancelled/failed). For UIs and \
              infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning \
-             session as a `[notification] child …` notification, except a cancelled child, and \
-             a successful one when the spawn result says only failures report.",
+             session as a `[notification] child …` notification, except a child cancelled with \
+             it or deleted, and a successful one when the spawn result says only failures report.",
             schema_value::<TurnCompletedEvent>(),
         );
         for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {
@@ -398,6 +428,13 @@ impl TurnEvents {
              For UIs and infrastructure only: agents cannot observe it.",
             schema_value::<NeedsYouEvent>(),
         );
+        iii.on_observer_added_for(crate::notices::ON_CHANGED_FN, refuse_spawn_target);
+        register_event(
+            iii,
+            crate::notices::ON_CHANGED_FN,
+            crate::notices::ON_CHANGED_DESC,
+            schema_value::<crate::notices::ChangedEvent>(),
+        );
         register_event(
             iii,
             ON_MESSAGE_QUEUED_FN,
@@ -420,6 +457,13 @@ impl TurnEvents {
             "A session's observer set or fire count changed: refetch harness::observers::list. \
              For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<ObserversChangedEvent>(),
+        );
+        register_event(
+            iii,
+            ON_WAITING_CHANGED_FN,
+            "What a session waits for may have changed: refetch harness::waiting::list. For UIs \
+             and infrastructure only (filter on input.session_id): agents cannot observe it.",
+            schema_value::<WaitingChangedEvent>(),
         );
         if capture_mode
             == crate::clients::router::generation_capture::CaptureMode::SyntheticIsolation
@@ -453,19 +497,49 @@ impl TurnEvents {
         );
         register_event(
             iii,
+            crate::limit_wait::ON_CHANGED_FN,
+            crate::limit_wait::ON_CHANGED_DESC,
+            schema_value::<crate::limit_wait::LimitsChangedEvent>(),
+        );
+        register_event(
+            iii,
             crate::functions::harnesses::ON_MODELS_CHANGED_FN,
             crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
             schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
         );
+        register_event(
+            iii,
+            crate::functions::harnesses::ON_CHANGED_FN,
+            crate::functions::harnesses::ON_CHANGED_DESC,
+            schema_value::<crate::functions::harnesses::HarnessesChangedEvent>(),
+        );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
-             on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
+             on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-waiting-changed / on-session-tree-deletion / on-compaction / \
+             projects::on-changed / notices::on-changed / chat-settings::on-changed / usage-limits::on-changed / harnesses::on-models-changed / harnesses::on-changed"
         );
 
         Self {
             iii: iii.clone(),
             ready,
+            waiting: Arc::default(),
+        }
+    }
+
+    /// The sessions [`Self::emit_waiting_changed`] names from now on, whether or not
+    /// anybody observes the event.
+    pub(crate) fn follow_waiting(&self) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        *self.waiting.lock().unwrap_or_else(|p| p.into_inner()) = Some(tell);
+        told
+    }
+
+    /// Tell who follows the waiting inside the harness, and nobody else.
+    pub(crate) fn tell_waiting<'a>(&self, session_ids: impl IntoIterator<Item = &'a str>) {
+        if let Some(tell) = &*self.waiting.lock().unwrap_or_else(|p| p.into_inner()) {
+            for session_id in session_ids {
+                let _ = tell.send(session_id.to_string());
+            }
         }
     }
 
@@ -510,14 +584,53 @@ impl TurnEvents {
     /// consumers refetch `harness::observers::list`. No per-event logging:
     /// a single fire rings twice (claim + retirement).
     pub async fn emit_observers_changed(&self, session_id: &str) {
-        if !self.iii.is_observed(ON_OBSERVERS_CHANGED_FN) {
-            return;
-        }
         let payload = serde_json::json!({
             "session_id": session_id,
             "timestamp": now_ms(),
         });
         self.emit(ON_OBSERVERS_CHANGED_FN, payload).await;
+        self.emit_waiting_changed([session_id]).await;
+        self.ring_the_parent(session_id);
+    }
+
+    /// A sub-agent that ended its turn is in its parent's list for as long as it observes
+    /// something, and no turn of it says so there.
+    fn ring_the_parent(&self, session_id: &str) {
+        if !self.iii.is_observed(ON_WAITING_CHANGED_FN) {
+            return;
+        }
+        let (events, session_id) = (self.clone(), session_id.to_string());
+        tokio::spawn(async move {
+            let session =
+                crate::clients::session::SessionClient::new(events.iii.clone(), PARENT_TIMEOUT_MS);
+            let metadata = match session.metadata_of(&session_id).await {
+                Ok(metadata) => metadata.unwrap_or_default(),
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "could not read whose sub-agent observes something else now");
+                    return;
+                }
+            };
+            let parent = metadata.get("parent_session_id").and_then(Value::as_str);
+            events.emit_waiting_changed(parent).await;
+        });
+    }
+
+    /// Doorbell only: what these sessions wait for may have changed; consumers refetch
+    /// `harness::waiting::list`. A turn rings for the session above it too.
+    pub async fn emit_waiting_changed<'a>(&self, session_ids: impl IntoIterator<Item = &'a str>) {
+        // Once each: a card's session is often its own root.
+        let session_ids = session_ids.into_iter().collect::<BTreeSet<_>>();
+        self.tell_waiting(session_ids.iter().copied());
+        if !self.iii.is_observed(ON_WAITING_CHANGED_FN) {
+            return;
+        }
+        for session_id in session_ids {
+            let payload = serde_json::json!({
+                "session_id": session_id,
+                "timestamp": now_ms(),
+            });
+            self.emit(ON_WAITING_CHANGED_FN, payload).await;
+        }
     }
 
     /// An explicit compaction's progress (`crate::compaction::event_payload`).
@@ -552,6 +665,8 @@ impl TurnEvents {
         account: Option<&crate::accounts::TurnAccount>,
     ) {
         tracing::info!(session_id, turn_id, "turn started");
+        self.emit_waiting_changed(with_parents(session_id, parent, display_parent))
+            .await;
         if !self.iii.is_observed(ON_TURN_STARTED_FN) {
             return;
         }
@@ -587,7 +702,10 @@ impl TurnEvents {
         context: Option<&crate::context_snapshot::ContextSnapshotV1>,
         open_asks: usize,
         account: Option<&crate::accounts::TurnAccount>,
+        stopped_by: Option<&crate::calling_chat::Sender>,
+        waits: Option<crate::limit_wait::WaitsFor>,
     ) {
+        let terminal = terminal && waits.is_none();
         tracing::info!(
             session_id,
             turn_id,
@@ -596,6 +714,8 @@ impl TurnEvents {
             terminal,
             "turn completed"
         );
+        self.emit_waiting_changed(with_parents(session_id, parent, display_parent))
+            .await;
         if !self.iii.is_observed(ON_TURN_COMPLETED_FN) {
             return;
         }
@@ -628,6 +748,18 @@ impl TurnEvents {
             payload["context"] = serde_json::to_value(snapshot).unwrap_or(Value::Null);
         }
         put_account(&mut payload, account);
+        if let Some(stopped_by) = stopped_by {
+            payload["stopped_by"] = serde_json::json!(stopped_by);
+        }
+        match waits {
+            Some(crate::limit_wait::WaitsFor::Limit(waiting)) => {
+                payload["waiting_for_limit"] = serde_json::json!(waiting);
+            }
+            Some(crate::limit_wait::WaitsFor::Provider(waiting)) => {
+                payload["waiting_for_provider"] = serde_json::json!(waiting);
+            }
+            None => {}
+        }
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
 
@@ -701,6 +833,16 @@ impl TurnEvents {
             tracing::warn!(function_id, %error, "harness event call failed");
         }
     }
+}
+
+/// A turn's session, and the ones that list it as their sub-agent.
+fn with_parents<'a>(
+    session_id: &'a str,
+    parent: Option<&'a ParentLink>,
+    display_parent: Option<&'a str>,
+) -> impl Iterator<Item = &'a str> {
+    let parent = parent.map(|parent| parent.session_id.as_str());
+    [session_id].into_iter().chain(parent).chain(display_parent)
 }
 
 /// Call an event function fire-and-forget, when something observes it.
@@ -913,10 +1055,25 @@ mod tests {
             ON_MESSAGE_QUEUED_FN,
             ON_MESSAGE_RETURNED_FN,
             ON_OBSERVERS_CHANGED_FN,
+            ON_WAITING_CHANGED_FN,
             ON_COMPACTION_FN,
         ] {
             assert!(id.starts_with("harness::on-"), "{id}");
         }
+    }
+
+    // Prevents: a parent's list that misses its sub-agent's start or end.
+    #[test]
+    fn a_turn_rings_for_the_sessions_above_it() {
+        let parent = ParentLink {
+            session_id: "above".into(),
+            turn_id: "t".into(),
+            function_call_id: "c".into(),
+        };
+        let rung = |parent, display| with_parents("s", parent, display).collect::<Vec<_>>();
+        assert_eq!(rung(Some(&parent), None), ["s", "above"]);
+        assert_eq!(rung(None, Some("beside")), ["s", "beside"]);
+        assert_eq!(rung(None, None), ["s"]);
     }
 
     #[test]

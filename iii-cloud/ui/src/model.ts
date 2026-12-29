@@ -749,7 +749,7 @@ function whoStarted(cloud: CloudDeployment | null | undefined, s: Status, member
   if (uid) {
     if (uid === s.connection.user?.id) return 'you'
     const u = members?.members.find((m) => m.user.id === uid)?.user
-    return u?.name ?? u?.github_login ?? u?.email ?? 'a teammate'
+    return u?.name ?? u?.github_login ?? 'a teammate'
   }
   return cloud?.triggered_by.api_key_id ? 'an API key' : null
 }
@@ -757,6 +757,8 @@ function whoStarted(cloud: CloudDeployment | null | undefined, s: Status, member
 export type Origin = {
   /** Who started it, in words ("you", "bruno"); null when no one is named (a push). */
   by: string | null
+  /** Who that is: two people can have one name, or none. */
+  who: string | null
   /** Where it came from. */
   from: 'machine' | 'push' | 'console' | 'merge'
   /** A ready check of the deployed commit existed. */
@@ -799,6 +801,8 @@ export function deployOrigin(
         ? named
         : 'you'
       : named
+  const actor = cloud?.triggered_by
+  const who = !by || by === 'you' ? by : (actor?.user_id ?? actor?.api_key_id ?? by)
   const what =
     from === 'merge'
       ? `the merge of #${pr}`
@@ -813,7 +817,7 @@ export function deployOrigin(
               : ''
   const origin = from === 'push' ? (by ? `${what} by ${by}` : what) : `${by ? `${by}, ` : ''}from ${what}`
   const checked = !!local?.checked_ready
-  return { by, from, checked, pr, origin, line: `${origin}${checked ? ' · checked' : ', not checked'}` }
+  return { by, who, from, checked, pr, origin, line: `${origin}${checked ? ' · checked' : ', not checked'}` }
 }
 
 // Colour codes (with or without their escape character), and the lines that are only drawing.

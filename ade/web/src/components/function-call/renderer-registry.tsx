@@ -34,7 +34,10 @@ import {
   StateFunctionView,
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
+import { LiveCard } from '@/components/function-call/live-card'
+import { withoutRemovedOutputs } from '@/components/function-call/removed-output'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
+import { toError } from '@/lib/errors'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
@@ -66,6 +69,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     tryRender: EngineFunctionView.tryRender,
     tryRenderRunning: EngineFunctionView.tryRenderRunning,
     tryRenderPreview: EngineFunctionView.tryRenderPreview,
+    redactRaw: EngineFunctionView.redactRaw,
     FunctionIdLabel: EngineFunctionIdLabel,
   },
   // directory::* rendering is no longer first-party: the iii-directory
@@ -165,28 +169,25 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
   const wrap = (
     render: (message: FunctionCallMessage) => React.ReactNode | null,
   ) => {
+    const draw = (message: FunctionCallMessage): React.ReactNode | null => {
+      try {
+        return render(message)
+      } catch (error) {
+        console.error(`[iii-ui] renderer ${renderer.id} threw`, error)
+        return <ExtErrorChip path={path} error={toError(error)} />
+      }
+    }
     return (message: FunctionCallMessage): React.ReactNode | null => {
       // A React element is already a non-null dispatch result even when the
       // component later renders null. Gate before calling worker code so a
       // renderer cannot accidentally claim every function and starve the
       // matching injected/first-party renderer behind it.
       if (!matches(message.functionId)) return null
-      let node: React.ReactNode | null = null
-      try {
-        node = render(message)
-      } catch (error) {
-        console.error(`[iii-ui] renderer ${renderer.id} threw`, error)
-        return (
-          <ExtErrorChip
-            path={path}
-            error={error instanceof Error ? error : new Error(String(error))}
-          />
-        )
-      }
+      const node = draw(message)
       if (node == null) return null
       return (
         <ScopedExtension scope={scope} path={path}>
-          {node}
+          <LiveCard node={node} draw={() => draw(message)} />
         </ScopedExtension>
       )
     }
@@ -232,11 +233,14 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
   }
 }
 
-/** The dispatch order for a set of injected registrations (fenced first). */
+/** The dispatch order for a set of injected registrations (fenced first).
+ *  None of them is handed an output that was removed. */
 export function functionCallRenderers(
   injected: readonly RegisteredRenderer[],
 ): readonly FunctionCallRenderer[] {
-  return [...injected.map(fenceInjected), ...FIRST_PARTY_RENDERERS]
+  return [...injected.map(fenceInjected), ...FIRST_PARTY_RENDERERS].map(
+    withoutRemovedOutputs,
+  )
 }
 
 /**
@@ -251,8 +255,8 @@ export function useFunctionCallRenderers(): readonly FunctionCallRenderer[] {
 /**
  * The redactor for one message's raw request/response: the first renderer
  * that both declares `redactRaw` and claims `functionId`, or `undefined` when
- * none does (the overwhelmingly common case — first-party families never
- * declare it, so the check short-circuits before any `isMatch` call).
+ * none does (the overwhelmingly common case: of the first-party families only
+ * the engine's declares it, for its workers' IP addresses).
  *
  * The console deliberately knows nothing about what a worker's secrets look
  * like; it only knows that the worker claiming these ids gets to filter what

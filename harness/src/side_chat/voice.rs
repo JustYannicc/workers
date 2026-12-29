@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::{UnqueueRequest, unqueue};
+use crate::functions::send::{UnqueueRequest, unqueue_within};
 use crate::state::QueuedMessage;
 use crate::types::turn::{FunctionPolicy, TurnOptions, TurnRecord, TurnStatus};
 use crate::window::Window;
@@ -132,7 +132,7 @@ pub fn mark_delivered(options: &mut TurnOptions, rows: &[QueuedMessage]) -> bool
     true
 }
 
-fn returnable(voice: Option<&SpokenMessage>) -> bool {
+pub(crate) fn returnable(voice: Option<&SpokenMessage>) -> bool {
     voice.is_some_and(|voice| voice.returnable)
 }
 
@@ -160,6 +160,11 @@ pub fn parks(voice: Option<&SpokenMessage>, status: TurnStatus) -> bool {
     returnable(voice) && !status.is_terminal()
 }
 
+/// How long [`give_back_one`] waits for a message somebody else has. Its callers
+/// hold the session's lock or a card's, and the end of a turn that starts the
+/// message can wait for a deletion that waits for the card.
+const GIVE_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Something waits for the person in the tree of `session_id`: the messages
 /// to give back that no turn has read leave its queue.
 pub async fn give_back(deps: &Deps, session_id: &str) {
@@ -172,19 +177,28 @@ pub async fn give_back(deps: &Deps, session_id: &str) {
         }
     };
     for row in rows.iter().filter(|row| returnable(row.voice.as_ref())) {
-        let request = UnqueueRequest {
-            session_id: session_id.to_string(),
-            entry_id: row.entry_id.clone(),
-        };
-        match unqueue(deps, request).await {
-            Ok(answer) if answer.removed => {
-                deps.events.emit_returned(session_id, &row.entry_id).await;
-            }
-            // Delivered already, or given back by another.
-            Ok(_) => {}
-            Err(error) => tracing::warn!(session_id, %error, "could not give words back"),
+        if let Err(error) = give_back_one(deps, row).await {
+            tracing::warn!(session_id, %error, "could not give words back");
         }
     }
+}
+
+/// `row` leaves its queue, and whoever sent it hears that. `false`: it is delivered
+/// already, or given back by another.
+pub(crate) async fn give_back_one(deps: &Deps, row: &QueuedMessage) -> Result<bool, HarnessError> {
+    let request = UnqueueRequest {
+        session_id: row.session_id.clone(),
+        entry_id: row.entry_id.clone(),
+    };
+    let removed = unqueue_within(deps, request, GIVE_BACK_WAIT)
+        .await?
+        .removed;
+    if removed {
+        deps.events
+            .emit_returned(&row.session_id, &row.entry_id)
+            .await;
+    }
+    Ok(removed)
 }
 
 fn set(options: &mut TurnOptions, mark: Value) {

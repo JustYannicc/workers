@@ -5,7 +5,8 @@
  * Phase 1 reads `descriptions.agent_writes` (Session descriptions); phase 3
  * the global `autocompact` (Settings › Chat › Auto-compact, §3.3.1);
  * claude-code-skip-permissions §1 `claude_code.skip_permissions` (Settings ›
- * Chat › Skip permission prompts).
+ * Chat › Skip permission prompts); `tools`, the skills and MCP servers that
+ * are off in every project (Settings › Chat › Skills and servers).
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
@@ -19,35 +20,66 @@ import {
   parseChatSettings,
   setChatSettings,
 } from '@/lib/backend/projects'
+import {
+  type BackgroundSummary,
+  parseBackgroundSummary,
+} from '@/lib/background-summary'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { type IdleCompaction, parseIdleCompaction } from '@/lib/idle-compaction'
+import { onEngineReturned } from '@/lib/engine-return'
+import { type GlobalWorktrees, parseGlobalWorktrees } from '@/lib/chat-worktree'
 import { getIiiClient } from '@/lib/iii-client'
+import { parseCarryOnSetting } from '@/lib/limit-waits'
+import { type NewChats, parseNewChats } from '@/lib/new-chats'
+import type { RepositorySettings } from '@/lib/repository-settings'
+import {
+  type PhoneNotices,
+  parsePhoneNotices,
+  rawNotices,
+} from '@/lib/notices/phone'
 import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
   skipPermissionsPatch,
 } from '@/lib/skip-permissions'
+import {
+  parseToolSwitches,
+  type ToolSwitches,
+  type ToolsPatch,
+} from '@/lib/tool-switches'
 
 interface State {
   settings: ChatSettings | null
+  /** They were never read, and the last try failed. */
+  failed: boolean
 }
 
 const WATCH_FN = 'ade::chat-settings-watch'
-let state: State = { settings: null }
+let state: State = { settings: null, failed: false }
 let active = false
 let off: (() => void)[] = []
 const listeners = new Set<() => void>()
 
-function set(settings: ChatSettings | null): void {
-  state = { settings }
+function set(settings: ChatSettings | null, failed = false): void {
+  state = { settings, failed }
   for (const listener of listeners) listener()
 }
+
+/** Counts the changes the harness told of. */
+let heard = 0
 
 async function read(): Promise<void> {
   try {
     set(await getChatSettings())
   } catch {
-    // keep the last answer
+    // Keep the last answer; without one, say so.
+    if (active && !state.settings) set(null, true)
   }
+}
+
+function retry(): void {
+  if (!state.settings) set(null)
+  void read()
 }
 
 function start(): void {
@@ -59,9 +91,11 @@ function start(): void {
       const client = await getIiiClient()
       if (!active) return
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
+      off.push(onEngineReturned(() => void read()))
       off.push(
         client.on(localFnId, (payload: unknown) => {
           const settings = (payload as { settings?: unknown } | null)?.settings
+          heard++
           if (settings) set(parseChatSettings(settings))
           else void read()
         }),
@@ -134,6 +168,131 @@ async function setSkipPermissions(on: boolean): Promise<void> {
   }
 }
 
+async function setTools(patch: ToolsPatch): Promise<void> {
+  set(await setChatSettings({ tools: patch }))
+}
+/** The settings with `change` in the `compaction` group, the rest as it is. */
+function withCompaction(
+  settings: ChatSettings,
+  change: Record<string, unknown>,
+): ChatSettings {
+  return {
+    ...settings,
+    compaction: { ...compactionGroup(settings), ...change },
+  }
+}
+
+function compactionGroup(
+  settings: ChatSettings | null,
+): Record<string, unknown> {
+  const group = settings?.compaction
+  return group && typeof group === 'object' && !Array.isArray(group)
+    ? (group as Record<string, unknown>)
+    : {}
+}
+
+/** The latest `compaction` change; an earlier one that ends after it is ignored. */
+let compactionRequest = 0
+/** Changes on their way, and the group as the harness last had it. */
+let compactionPending = 0
+let compactionHeld: Record<string, unknown> = {}
+
+/**
+ * Write one key of `compaction`, as [`setSkipPermissions`] writes its own. A
+ * refusal goes back to what the harness has, never to a change that was
+ * itself on its way.
+ */
+async function setCompaction(key: string, value: unknown): Promise<void> {
+  const seq = ++compactionRequest
+  const before = heard
+  if (compactionPending++ === 0) {
+    compactionHeld = compactionGroup(state.settings)
+  }
+  // What cannot be read leaves what is shown.
+  const settle = () =>
+    getChatSettings().then(
+      (settings) => {
+        if (seq === compactionRequest) set(settings)
+      },
+      () => {},
+    )
+  if (state.settings) set(withCompaction(state.settings, { [key]: value }))
+  try {
+    const answer = await setChatSettings({ compaction: { [key]: value } })
+    compactionHeld = compactionGroup(answer)
+    if (seq !== compactionRequest) return
+    // This answer or what was told meanwhile: only the harness knows which is newer.
+    if (heard === before) set(answer)
+    else await settle()
+  } catch (err) {
+    if (seq === compactionRequest) {
+      if (state.settings) {
+        set({ ...state.settings, compaction: compactionHeld })
+      }
+      void settle()
+    }
+    throw err
+  } finally {
+    compactionPending--
+  }
+}
+
+const setIdleCompaction = (idle: IdleCompaction): Promise<void> =>
+  setCompaction('idle', idle)
+
+const setBackgroundSummary = (on: boolean): Promise<void> =>
+  setCompaction('background', on)
+
+/* ── new_chats: what a new chat starts on ── */
+
+let newChatsRequest = 0
+/** Counts the changes the harness has stored. */
+let newChatsStored = 0
+
+/**
+ * Shown at once, then the harness's merged answer. Only the latest change
+ * writes its answer; a refused one reads the harness again.
+ */
+async function setNewChats(patch: Partial<NewChats>): Promise<void> {
+  const seq = ++newChatsRequest
+  const was = parseNewChats(state.settings)
+  if (state.settings && was)
+    set({ ...state.settings, new_chats: { ...was, ...patch } })
+  try {
+    const answer = await setChatSettings({ new_chats: patch })
+    newChatsStored += 1
+    if (seq === newChatsRequest) set(answer)
+  } catch (err) {
+    if (seq === newChatsRequest) {
+      if (state.settings && was) set({ ...state.settings, new_chats: was })
+      void getChatSettings().then(
+        (settings) => {
+          if (seq === newChatsRequest) set(settings)
+        },
+        () => {
+          // keep the rolled-back value
+        },
+      )
+    }
+    throw err
+  }
+}
+
+/* ── notices (`lib/notices/phone.ts`) ── */
+
+/** Shown at once; the harness's answer or, refused, what it still has wins. */
+async function setNotices(patch: Partial<PhoneNotices>): Promise<void> {
+  const before = state.settings
+  if (before) set({ ...before, notices: { ...rawNotices(before), ...patch } })
+  try {
+    set(await setChatSettings({ notices: patch }))
+  } catch (err) {
+    if (before) set(before)
+    void read()
+    throw err
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -152,6 +311,15 @@ export interface ChatSettingsApi {
    * (off), never shown as what applies.
    */
   loaded: boolean
+  /** The settings were never read, and the last try failed: `retry` reads again. */
+  failed: boolean
+  retry: () => void
+  /**
+   * Agents are told which device a message was written on (`tell_device`);
+   * null until the settings are read, and on a harness without it.
+   */
+  tellDevice: boolean | null
+  setTellDevice: (on: boolean) => Promise<void>
   /** Agents write descriptions (`descriptions.agent_writes`, default true). */
   agentWrites: boolean
   setAgentWrites: (on: boolean) => Promise<void>
@@ -166,6 +334,15 @@ export interface ChatSettingsApi {
    * shown value restored.
    */
   setAutocompact: (next: GlobalAutocompact) => Promise<void>
+  /** What new chats start on; null until read, and on a harness without it. */
+  newChats: NewChats | null
+  /**
+   * Another number once the harness has stored a change: `newChats` shows it
+   * before, when the harness still answers by the old one.
+   */
+  newChatsStored: number
+  /** A rejection is thrown back with what was there restored. */
+  setNewChats: (patch: Partial<NewChats>) => Promise<void>
   /**
    * Claude Code's settings (claude-code-skip-permissions §1): null until the
    * settings are read, and on a harness without them (D8: every control of
@@ -178,6 +355,40 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** What is off in every project whose own switches don't say otherwise. */
+  tools: ToolSwitches
+  /** Switch the names in `patch`; the shown value changes once it is saved. */
+  setTools: (patch: ToolsPatch) => Promise<void>
+  /**
+   * What happens with a long chat its provider no longer has cached: null
+   * until the settings are read, and on a harness without it.
+   */
+  idleCompaction: IdleCompaction | null
+  /** A rejection is thrown back with the shown value restored. */
+  setIdleCompaction: (idle: IdleCompaction) => Promise<void>
+  /**
+   * The summary written in the background: null until the settings are read,
+   * and on a harness without it.
+   */
+  backgroundSummary: BackgroundSummary | null
+  /** Turn it on or off. A rejection is thrown back with it restored. */
+  setBackgroundSummary: (on: boolean) => Promise<void>
+  /** New chats in git worktrees; null until read, and on a harness without it. */
+  worktrees: GlobalWorktrees | null
+  /** Change it; a rejection is thrown back with the shown value restored. */
+  setWorktrees: (patch: Partial<GlobalWorktrees>) => Promise<void>
+  /**
+   * Chats carry on by themselves after a usage limit (`limits.carry_on`): null
+   * until the settings are read, and on a harness without it.
+   */
+  carryOn: boolean | null
+  setCarryOn: (on: boolean) => Promise<void>
+  /** Changes the fields named of `repositories`, for every project. */
+  setRepositories: (patch: Partial<RepositorySettings>) => Promise<void>
+  /** Notices on the phone; null where nobody offers a way to one. */
+  phoneNotices: PhoneNotices | null
+  /** A rejection is thrown back with the shown value restored. */
+  setPhoneNotices: (patch: Partial<PhoneNotices>) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -194,6 +405,22 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       available,
       settings: current.settings,
       loaded: current.settings !== null,
+      failed: current.failed,
+      retry,
+      tellDevice:
+        typeof current.settings?.tell_device === 'boolean'
+          ? current.settings.tell_device
+          : null,
+      setTellDevice: async (on: boolean) => {
+        const before = current.settings
+        if (before) set({ ...before, tell_device: on })
+        try {
+          set(await setChatSettings({ tell_device: on }))
+        } catch (err) {
+          set(before)
+          throw err
+        }
+      },
       agentWrites: current.settings?.descriptions.agent_writes ?? true,
       setAgentWrites: async (on: boolean) => {
         const before = current.settings
@@ -221,8 +448,59 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
           throw err
         }
       },
+      newChats: parseNewChats(current.settings),
+      newChatsStored,
+      setNewChats,
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      tools: parseToolSwitches(current.settings?.tools),
+      setTools,
+      idleCompaction: parseIdleCompaction(current.settings),
+      setIdleCompaction,
+      backgroundSummary: parseBackgroundSummary(current.settings),
+      setBackgroundSummary,
+      worktrees: parseGlobalWorktrees(current.settings),
+      setWorktrees: async (patch: Partial<GlobalWorktrees>) => {
+        const before = current.settings
+        const change = {
+          ...(patch.newChats === undefined
+            ? {}
+            : { new_chats: patch.newChats }),
+          ...(patch.fromRemote === undefined
+            ? {}
+            : { from_remote: patch.fromRemote }),
+        }
+        if (before) {
+          const shown = before.worktrees as Record<string, unknown> | undefined
+          set({ ...before, worktrees: { ...shown, ...change } })
+        }
+        try {
+          set(await setChatSettings({ worktrees: change }))
+        } catch (err) {
+          // Only this setting: another one may have changed meanwhile.
+          if (state.settings)
+            set({ ...state.settings, worktrees: before?.worktrees })
+          throw err
+        }
+      },
+      carryOn: parseCarryOnSetting(current.settings),
+      setCarryOn: async (on: boolean) => {
+        const before = current.settings
+        if (before) {
+          const limits = { ...(before.limits as object), carry_on: on }
+          set({ ...before, limits })
+        }
+        try {
+          set(await setChatSettings({ limits: { carry_on: on } }))
+        } catch (err) {
+          set(before)
+          throw err
+        }
+      },
+      setRepositories: async (repositories) =>
+        set(await setChatSettings({ repositories })),
+      phoneNotices: parsePhoneNotices(current.settings),
+      setPhoneNotices: setNotices,
     }),
     [available, current],
   )
@@ -240,5 +518,8 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
 export function resetChatSettingsForTests(): void {
   stop()
   skipRequest = 0
+  compactionRequest = 0
+  compactionPending = 0
+  newChatsRequest = 0
   set(null)
 }

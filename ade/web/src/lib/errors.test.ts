@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { errText, isFunctionNotFound } from './errors'
+import { errText, isCallTimeout, isFunctionNotFound, isUnanswered } from './errors'
 
 describe('isFunctionNotFound', () => {
   it('recognises the engine code on the outer envelope', () => {
@@ -28,6 +28,13 @@ describe('isFunctionNotFound', () => {
     expect(isFunctionNotFound(new Error('function_not_found'))).toBe(false)
     expect(isFunctionNotFound('function_not_found')).toBe(false)
     expect(isFunctionNotFound(null)).toBe(false)
+  })
+})
+
+describe('isCallTimeout', () => {
+  it('is true only for a call that got no answer in time', () => {
+    expect(isCallTimeout({ code: 'TIMEOUT', message: 'late' })).toBe(true)
+    expect(isCallTimeout(new Error('The disk is full'))).toBe(false)
   })
 })
 
@@ -79,9 +86,21 @@ describe('errText', () => {
   })
 
   it('never yields [object Object] for an unrecognised object', () => {
-    expect(errText({ weird: true })).toBe('{"weird":true}')
+    expect(errText({ weird: true })).toBe('The call failed without saying why')
     const cyclic: Record<string, unknown> = {}
     cyclic.self = cyclic
     expect(errText(cyclic)).toBe('Unknown error')
+  })
+})
+
+describe('isUnanswered', () => {
+  it.each([
+    ['TIMEOUT', true],
+    ['invocation_stopped', true],
+    ['invocation_error', true],
+    ['invocation_failed', false],
+    ['function_not_found', false],
+  ])('%s: %s', (code, unanswered) => {
+    expect(isUnanswered({ code, message: 'x' })).toBe(unanswered)
   })
 })

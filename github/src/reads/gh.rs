@@ -18,7 +18,7 @@ use crate::repo;
 const READ_BYTES: usize = 24 * 1024 * 1024;
 
 /// The parts of a repository that a read was asked about. It is only made
-/// from a [`repo::Repo`], which was checked.
+/// from a [`repo::Repo`] or a [`repo::Place`], which were checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repo {
     pub host: Option<String>,
@@ -28,22 +28,40 @@ pub(crate) struct Repo {
 
 impl From<&repo::Repo> for Repo {
     fn from(checked: &repo::Repo) -> Self {
-        let (host, owner, name) = checked.parts();
+        Self::of_parts(checked.parts())
+    }
+}
+
+impl Repo {
+    /// Its host may be gh's own, which gh is not to be told: `chosen` of the
+    /// lists takes it out.
+    pub fn of_place(checked: &repo::Place) -> Self {
+        Self::of_parts(checked.parts())
+    }
+
+    fn of_parts((host, owner, name): (Option<&str>, &str, &str)) -> Self {
         Self {
             host: host.map(str::to_string),
             owner: owner.to_string(),
             name: name.to_string(),
         }
     }
-}
 
-impl Repo {
     /// `owner/name`, as the answers write it, with the host of an Enterprise
     /// one so that the name can be sent back.
     pub fn full(&self) -> String {
         match &self.host {
             Some(host) => format!("{host}/{}/{}", self.owner, self.name),
             None => format!("{}/{}", self.owner, self.name),
+        }
+    }
+
+    /// It in lower case, to compare: GitHub takes a name in any.
+    pub fn lower(&self) -> Self {
+        Self {
+            host: self.host.as_deref().map(str::to_ascii_lowercase),
+            owner: self.owner.to_ascii_lowercase(),
+            name: self.name.to_ascii_lowercase(),
         }
     }
 
@@ -55,6 +73,24 @@ impl Repo {
 
 pub(crate) fn failure(code: &'static str, message: impl Into<String>) -> Error {
     GhError::new(code, message).into()
+}
+
+/// The same error, with its code at the beginning of its words. The SDK that
+/// pages use passes the words on and not the code. Functions that were released
+/// without it keep the words they have.
+pub(crate) fn coded(error: Error) -> Error {
+    match error {
+        Error::Remote {
+            code,
+            message,
+            stacktrace,
+        } => Error::Remote {
+            message: format!("{code}: {message}"),
+            code,
+            stacktrace,
+        },
+        other => other,
+    }
 }
 
 /// Something GitHub kept from an answer that still came.
@@ -90,18 +126,33 @@ pub(crate) struct Answer {
     /// What was kept from it: `data` has a null in that place.
     pub problems: Vec<Problem>,
     /// The same for one of several repositories asked for by name (the fields
-    /// `r0`, `r1`…), by its place: one of them may not be there at all.
+    /// `r0`, `r1`…), by its place: one of them, or what was asked of it, may
+    /// not be there at all.
     pub missing: Vec<(usize, Problem)>,
+    /// `problems` again, each with the place of the repository it is about,
+    /// where GitHub names one of several.
+    pub kept_back: Vec<(Option<usize>, Problem)>,
 }
 
-/// Run `gh api graphql` with the query and its variables on stdin, so that no
-/// value is read as a flag, a file or a number.
+/// What GitHub answers to a query, read by [`read_answer`].
 pub(crate) async fn graphql(
     cfg: &Config,
     host: Option<&str>,
     query: &str,
     variables: Value,
 ) -> Result<Answer, Error> {
+    read_answer(ask(cfg, host, query, variables).await?)
+}
+
+/// Run `gh api graphql` with the query and its variables on stdin, so that no
+/// value is read as a flag, a file or a number. The body comes as GitHub sent
+/// it, with its `errors`.
+pub(crate) async fn ask(
+    cfg: &Config,
+    host: Option<&str>,
+    query: &str,
+    variables: Value,
+) -> Result<Value, Error> {
     let mut args = args(["api", "graphql", "--input", "-"]);
     push_host(&mut args, host);
     let body = json!({ "query": query, "variables": variables }).to_string();
@@ -114,7 +165,16 @@ pub(crate) async fn graphql(
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
     match body {
-        Some(body) => read_answer(body),
+        // Its body has the words and not the status, and that says whether a
+        // write may have happened.
+        Some(body) if body["data"].is_null() && out.stderr.contains("HTTP 50") => {
+            Err(classify(&out))
+        }
+        Some(body) => {
+            // Whoever asked, a screen, a page or a watch: all of them share the hour.
+            super::limit::saw(cfg, host, &body["data"]);
+            Ok(body)
+        }
         None => Err(classify(&out)),
     }
 }
@@ -136,6 +196,7 @@ fn gave_up(out: &GhOutcome) -> bool {
 pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut missing: Vec<(usize, Problem)> = Vec::new();
+    let mut kept_back: Vec<(Option<usize>, Problem)> = Vec::new();
     for error in body["errors"].as_array().into_iter().flatten() {
         let message = error["message"]
             .as_str()
@@ -153,9 +214,14 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
             matches!(code, "not_found" | "missing_scope" | "saml" | "forbidden")
                 && body["data"]
                     .get(format!("r{n}"))
-                    .is_some_and(Value::is_null)
+                    .is_some_and(|field| field.is_null() || code == "not_found")
         }) {
             missing.push((n, problem()));
+            continue;
+        }
+        // One of several by their ids that is deleted: it is null there, and the
+        // others are as good as ever.
+        if code == "not_found" && error["path"][0] == "nodes" && body["data"]["nodes"].is_array() {
             continue;
         }
         let partial = matches!(code, "missing_scope" | "saml" | "forbidden");
@@ -164,6 +230,11 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
         }
         if !problems.iter().any(|p| p.message == message) {
             problems.push(problem());
+        }
+        // One message for each of a hundred checks is said once.
+        let kept = (one_of, problem());
+        if !kept_back.contains(&kept) {
+            kept_back.push(kept);
         }
     }
     let data = body["data"].take();
@@ -175,14 +246,30 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
         data,
         problems,
         missing,
+        kept_back,
     })
+}
+
+/// What one of the `errors` of an answer says, in this worker's words.
+pub(crate) fn code_of(error: &Value) -> &'static str {
+    let said = |field: &str| error[field].as_str().unwrap_or_default();
+    graphql_code(said("type"), said("message"))
+}
+
+/// Whether an error only says that something isn't there, or not for this login.
+pub(crate) fn is_kept_back(error: &Value) -> bool {
+    matches!(
+        code_of(error),
+        "not_found" | "forbidden" | "saml" | "missing_scope"
+    )
 }
 
 fn graphql_code(kind: &str, message: &str) -> &'static str {
     match kind {
         "INSUFFICIENT_SCOPES" => "missing_scope",
         "NOT_FOUND" => "not_found",
-        "RATE_LIMITED" => "rate_limited",
+        // It sends the one, and documents the other.
+        "RATE_LIMIT" | "RATE_LIMITED" => "rate_limited",
         "FORBIDDEN" if message.contains("SAML") => "saml",
         "FORBIDDEN" => "forbidden",
         _ => text_code(message),
@@ -482,6 +569,53 @@ mod tests {
         assert_eq!(answer.data["viewer"]["login"], "ana");
         let codes: Vec<_> = answer.problems.iter().map(|p| p.code.as_str()).collect();
         assert_eq!(codes, ["missing_scope", "saml"]);
+    }
+
+    #[test]
+    fn what_was_kept_back_says_of_which_repository() {
+        let refused =
+            |path: Value| json!({ "type": "FORBIDDEN", "path": path, "message": "not accessible" });
+        let answer = read_answer(json!({
+            "data": { "r0": { "pullRequest": {} }, "r1": { "pullRequest": {} }, "viewer": null },
+            "errors": [
+                refused(json!(["r1", "pullRequest", "checks", 0])),
+                refused(json!(["r1", "pullRequest", "checks", 1])),
+                refused(json!(["viewer"])),
+            ]
+        }))
+        .unwrap();
+        let places: Vec<_> = answer.kept_back.iter().map(|(at, _)| *at).collect();
+        assert_eq!(places, [Some(1), None]);
+        assert_eq!(answer.problems.len(), 1);
+    }
+
+    /// Asked for several by their ids, and one is deleted.
+    #[test]
+    fn one_that_is_gone_keeps_back_none_of_the_others() {
+        let gone = json!({ "type": "NOT_FOUND", "path": ["nodes", 1], "message": "Could not resolve to a node" });
+        let answer = read_answer(
+            json!({ "data": { "nodes": [{ "id": "a" }, null] }, "errors": [gone.clone()] }),
+        );
+        let answer = answer.unwrap();
+        assert_eq!(answer.data["nodes"][0]["id"], "a");
+        assert!(answer.problems.is_empty());
+        let nothing = read_answer(json!({ "data": { "nodes": null }, "errors": [gone] }));
+        assert_eq!(code(nothing.unwrap_err()), "not_found");
+    }
+
+    #[test]
+    fn one_thing_that_is_gone_does_not_take_the_others_along() {
+        let answer = read_answer(json!({
+            "data": { "r0": { "pullRequest": null }, "r1": { "pullRequest": { "number": 2 } } },
+            "errors": [{ "type": "NOT_FOUND", "path": ["r0", "pullRequest"], "message": "Could not resolve to a PullRequest" }]
+        }))
+        .unwrap();
+        assert_eq!(answer.missing.len(), 1);
+        assert_eq!(
+            (answer.missing[0].0, answer.missing[0].1.code.as_str()),
+            (0, "not_found")
+        );
+        assert_eq!(answer.data["r1"]["pullRequest"]["number"], 2);
     }
 
     #[test]

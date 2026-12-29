@@ -69,15 +69,44 @@ pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
 }
 
+/// The line of a fresh session (`e_fresh_<uuid>`).
+pub fn line_entry_id() -> String {
+    format!("e_fresh_{}", short_uuid())
+}
+
+/// The entry where a chat went back (`e_back_<uuid>`).
+pub fn back_entry_id() -> String {
+    format!("e_back_{}", short_uuid())
+}
+
 /// The marker entry of a harness switch (`e_switch_<uuid>`).
 pub fn switch_entry_id() -> String {
     format!("e_switch_{}", short_uuid())
+}
+
+/// The entry a merged fork leaves in its source chat (`e_merge_<uuid>`).
+pub fn merge_entry_id() -> String {
+    format!("e_merge_{}", short_uuid())
 }
 
 /// The assistant message of a generate step: `e_<turn_id>_<step>_assistant`.
 /// A resumed step streams into this same entry rather than appending a second.
 pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_assistant")
+}
+
+/// The row of a card for a secret that the person opened.
+pub fn secret_card_entry_id(question_id: &str) -> String {
+    format!("e_{}", sanitize(question_id))
+}
+
+/// The turn of an [`assistant_entry_id`], `None` for any other id.
+pub fn turn_of_assistant_entry(entry_id: &str) -> Option<&str> {
+    let (turn_id, step) = entry_id
+        .strip_prefix("e_")?
+        .strip_suffix("_assistant")?
+        .rsplit_once('_')?;
+    (!turn_id.is_empty() && step.parse::<u64>().is_ok()).then_some(turn_id)
 }
 
 /// A function_result entry: `e_<turn_id>_<function_call_id>`. Used by both a
@@ -102,6 +131,12 @@ pub fn compaction_entry_id(turn_id: &str, step: u64) -> String {
 /// `e_<turn_id>_<step>_notice_<index>`.
 pub fn notice_entry_id(turn_id: &str, step: u64, index: usize) -> String {
     format!("{}{index}", notice_entry_prefix(turn_id, step))
+}
+
+/// What the `post_call_batch` hook told the model after a step's calls:
+/// `e_<turn_id>_<step>_batch_<index>`, so a redelivered step adds none twice.
+pub fn call_batch_entry_id(turn_id: &str, step: u64, index: usize) -> String {
+    format!("e_{turn_id}_{step}_batch_{index}")
 }
 
 /// The id prefix every notice of one step shares.
@@ -147,6 +182,12 @@ pub fn transient_resume_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
 /// call or text: `e_<turn_id>_<step>_length_cut`.
 pub fn length_cut_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_length_cut")
+}
+
+/// The notice that step `step` was answered without the pictures its provider
+/// refused: `e_<turn_id>_<step>_pictures_left_out`.
+pub fn pictures_left_out_entry_id(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_pictures_left_out")
 }
 
 /// User-visible lifecycle entries for one transient recovery attempt.
@@ -215,6 +256,46 @@ fn sanitize(s: &str) -> String {
     encoded
 }
 
+/// The harness's lines of `contracts/entry-ids.json`: what the console reads from an entry's id.
+#[cfg(test)]
+pub(crate) mod contract {
+    use serde_json::Value;
+
+    pub(crate) fn lines(list: &str) -> Vec<Value> {
+        let contract: Value =
+            serde_json::from_str(include_str!("../contracts/entry-ids.json")).unwrap();
+        let lines = contract[list].as_array().unwrap().iter();
+        lines
+            .filter(|line| line["maker"] == "harness")
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `list` has `id`, a random part written as zeros.
+    pub(crate) fn has(list: &str, id: &str) -> bool {
+        let random = |part: &str| part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit());
+        let id: Vec<String> = id
+            .split('_')
+            .map(|part| match random(part) {
+                true => "0".repeat(32),
+                false => part.to_string(),
+            })
+            .collect();
+        let id = id.join("_");
+        lines(list).iter().any(|line| line["entry_id"] == id)
+    }
+
+    /// The id of the notice that `turn` was stopped.
+    pub(crate) fn stopped(turn: &str) -> String {
+        let lines = lines("stopped");
+        let [line] = &lines[..] else {
+            panic!("one form of a stop")
+        };
+        let own = line["turn"].as_str().unwrap();
+        line["entry_id"].as_str().unwrap().replace(own, turn)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +345,50 @@ mod tests {
             "e_idem_~FF",
         ] {
             assert_eq!(idem_key_of(id), None, "{id}");
+        }
+    }
+
+    /// The ids made elsewhere are held by `observer_deliver.rs`, `ext_turn_tests.rs` and
+    /// `send_delivery_tests.rs`.
+    #[test]
+    fn the_ids_the_console_reads_are_those_of_the_contract() {
+        let sent = contract::lines("sent");
+        let keyed: Vec<_> = sent.iter().filter(|line| line["key"].is_string()).collect();
+        assert!(!keyed.is_empty());
+        for line in keyed {
+            let key = line["key"].as_str().unwrap();
+            assert_eq!(idem_user_entry_id(key), line["entry_id"], "{key}");
+        }
+        assert!(contract::has("sent", &queued_entry_id(&new_queued_id())));
+        assert!(contract::has("replies", &assistant_entry_id("t_1", 0)));
+        for id in [
+            validation_nudge_entry_id("t_1", 1),
+            length_cut_entry_id("t_1", 2),
+            transient_recovery_entry_id("t_1", 1, "recovered"),
+            compaction_started_entry_id("cmp_1"),
+            compaction_outcome_entry_id("cmp_1"),
+        ] {
+            assert!(contract::has("neither", &id), "{id}");
+        }
+    }
+
+    /// `contracts/typed-messages.json`: readers tell a person's message by its entry id.
+    #[test]
+    fn typed_messages_get_the_entry_ids_of_the_contract() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../contracts/typed-messages.json")).unwrap();
+        for (list, typed) in [("typed", true), ("not_typed", false)] {
+            let messages = contract[list].as_array().unwrap();
+            assert!(!messages.is_empty());
+            for message in messages {
+                let key = message["key"].as_str().unwrap();
+                assert_eq!(idem_user_entry_id(key), message["entry_id"], "{key}");
+                let has = |forms: &str| {
+                    let mut forms = contract[forms].as_array().unwrap().iter();
+                    forms.any(|form| key.starts_with(form.as_str().unwrap()))
+                };
+                assert_eq!(has("prefixes") && !has("except"), typed, "{key}");
+            }
         }
     }
 

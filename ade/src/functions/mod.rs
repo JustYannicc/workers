@@ -5,11 +5,18 @@
 //! that returns the runtime knobs the worker booted with, the
 //! injectable-UI debug surface (`ade::ui-manifest`), and the workspace
 //! layout functions (`ade::workspace::*`) that let an agent show a
-//! screen to the human.
+//! screen to the human, the colour themes (`ade::themes::*`), and what the
+//! rows of the chat list show (`ade::chat-rows::*`).
 
+pub mod chat_panels;
+pub mod chat_rows;
+mod doorbell;
 pub mod mentions;
+mod showing;
 pub mod status;
 pub mod subscribe;
+pub mod themes;
+pub mod traces_filter;
 pub mod working_directory;
 pub mod workspace;
 
@@ -30,31 +37,66 @@ use status::{StatusInput, StatusOutput};
 /// Register every `ade::*` function. Called once from `main` after
 /// `register_worker` (and after `ui_assets::start`, which hosts the
 /// `ade::ui::*` functions). Hooks are set by id before each observable
-/// function registers (`workspace::register` for
-/// `ade::workspace::on-changed`, `compose::register` for
-/// `ade::compose::on-changed`). Each handler captures the live runtime
-/// state without re-parsing the YAML.
+/// function registers (`doorbell::register` for
+/// `ade::workspace::on-changed`, `ade::themes::on-changed` and
+/// `ade::chat-rows::on-changed`,
+/// `compose::register` for `ade::compose::on-changed`). Each handler
+/// captures the live runtime state without re-parsing the YAML.
 pub fn register_all(
     iii: &Arc<IIIClient>,
     port: PortCell,
     engine_url: &str,
     ui: Option<Arc<UiRegistry>>,
     workspace: Arc<WorkspaceStore>,
+    copy_id: Option<String>,
 ) {
     register_status(iii, port, engine_url);
+    register_copy_id(iii, copy_id);
     register_ui_manifest(iii, ui.clone());
     register_ui_serve(iii, ui);
     working_directory::register(iii);
     working_directory::observe_hooks(iii);
     crate::onboarding::register(iii, workspace.clone());
     crate::context_tracking::register(iii, workspace.clone());
+    crate::saved_views::register(iii, workspace.clone());
+    let showing = Arc::new(showing::Showing::new());
+    themes::register(iii, workspace.clone(), showing.clone());
+    chat_rows::register(iii, showing);
+    crate::texts::register(iii);
     workspace::register(iii, workspace);
     subscribe::register(iii);
     crate::conversations::register(iii);
     crate::compose::register(iii);
     mentions::register(iii);
     tracing::info!(
-        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+        "registered ade::status, ade::copy-id, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::saved-views::{{list,save,change,delete}}, ade::texts::{{issue,comment,review,pull-request}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::themes::{{list,set,read,save,delete,shown}}, ade::chat-rows::{{arrange,read,shown}}, ade::workspace::on-changed, ade::themes::on-changed, ade::chat-rows::on-changed and ade::compose::on-changed"
+    );
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CopyIdInput {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CopyIdOutput {
+    /// `null` when this ADE has no data directory it can write to.
+    pub id: Option<String>,
+}
+
+/// `ade::copy-id` — whose chats a browser saves ([`crate::copy_id`]), over the
+/// engine: only an id that came by the same connection as the chats says that
+/// they are this one's.
+fn register_copy_id(iii: &Arc<IIIClient>, id: Option<String>) {
+    iii.register_function(
+        "ade::copy-id",
+        RegisterFunction::new_async(move |_: CopyIdInput| {
+            let id = id.clone();
+            async move { Ok::<_, Error>(CopyIdOutput { id }) }
+        })
+        .description(
+            "Internal: the id the console keeps this browser's saved chat list under. \
+             It changes with the ADE's data directory, the engine's address and the namespace.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
     );
 }
 
@@ -100,7 +142,7 @@ fn register_ui_manifest(iii: &Arc<IIIClient>, ui: Option<Arc<UiRegistry>>) {
         })
         .description(
             "List the injected console UI assets currently loadable: path, kind \
-             (script/style), content hash, and style-lint warnings.",
+             (script, style, module or form), content hash, and style-lint warnings.",
         )
         // console-only plumbing.
         .metadata(serde_json::json!({ "internal": true })),

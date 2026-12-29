@@ -11,14 +11,35 @@ use serde_json::{Value, json};
 
 pub mod replays;
 
-/// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
-/// `mcp-client/tests/support/mod.rs`.
+/// How long a test waits for something: 5 s, or what `ACP_TEST_PATIENCE_S`
+/// says, as a real agent takes longer than the made-up one.
+fn patience() -> Duration {
+    let seconds = std::env::var("ACP_TEST_PATIENCE_S").ok();
+    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
+    Duration::from_secs(seconds.unwrap_or(5))
+}
+
+/// `id`, once the contract with the console (`harness/contracts/entry-ids.json`) has it for
+/// acp-client in `list`, with its turn `t_1` named `turn`.
+pub fn contract_id(list: &str, id: &str, turn: &str) -> String {
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../harness/contracts/entry-ids.json")).unwrap();
+    let mut lines = contract[list].as_array().unwrap().iter();
+    assert!(
+        lines.any(|line| line["maker"] == "acp-client" && line["entry_id"] == id),
+        "{id}"
+    );
+    id.replace("t_1", turn)
+}
+
+/// Polls `check` every 10 ms for as long as the test waits, then panics with
+/// `what`. Copied from `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)
 where
     F: Fn() -> Fut,
     Fut: Future<Output = bool>,
 {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + patience();
     while !check().await {
         assert!(Instant::now() < deadline, "timed out waiting: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -69,6 +90,9 @@ struct StateFault {
     /// Waits this long first; then fails when `fail`.
     delay: Duration,
     fail: bool,
+    /// The write lands after `delay` also when its caller is gone, as one the engine
+    /// already has.
+    lands: bool,
 }
 
 type AnswerFn = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
@@ -184,6 +208,9 @@ impl FakeHost {
                         message["stop_reason"] = reason.clone();
                         message.as_object_mut().unwrap().remove("streaming");
                     }
+                    if let Some(why) = payload.get("error_message") {
+                        message["error_message"] = why.clone();
+                    }
                 }
                 _ => {}
             }
@@ -228,6 +255,7 @@ impl FakeHost {
             times,
             delay: Duration::ZERO,
             fail: true,
+            lands: false,
         });
     }
 
@@ -269,6 +297,13 @@ impl FakeHost {
         self.state().faults.clear();
     }
 
+    /// The next `state::set` on `scope` is sent, and stored only after `delay`, whether
+    /// or not its caller still waits for that.
+    pub fn send_slowly(&self, scope: &str, delay: Duration) {
+        self.delay_state("state::set", scope, delay, 1);
+        self.state().faults.last_mut().unwrap().lands = true;
+    }
+
     /// The next `times` calls of `function` on `scope` wait `delay` first.
     pub fn delay_state(&self, function: &str, scope: &str, delay: Duration, times: u32) {
         self.state().faults.push(StateFault {
@@ -279,6 +314,7 @@ impl FakeHost {
             times,
             delay,
             fail: false,
+            lands: false,
         });
     }
 }
@@ -349,10 +385,21 @@ impl Host for FakeHost {
                         return None;
                     }
                     f.times -= 1;
-                    Some((f.delay, f.fail))
+                    Some((f.delay, f.fail, f.lands))
                 })
         };
-        if let Some((delay, fail)) = fault {
+        if let Some((delay, _, true)) = fault {
+            let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
+            let (at, value) = ((text("scope"), text("key")), payload["value"].clone());
+            let state = self.state.clone();
+            let landed = tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                state.lock().unwrap().store.insert(at, value);
+            });
+            landed.await.unwrap();
+            return Ok(json!({}));
+        }
+        if let Some((delay, fail, _)) = fault {
             tokio::time::sleep(delay).await;
             if fail {
                 return Err(format!("{function_id} failed (injected)"));
@@ -469,7 +516,10 @@ pub fn fast_run() -> RunTimings {
     RunTimings {
         rpc: Duration::from_secs(3),
         resume: Duration::from_secs(3),
+        model_listed: Duration::from_millis(500),
         cancel_grace: Duration::from_millis(500),
+        cancel_hold: Duration::from_millis(200),
+        reply_check: Duration::from_millis(200),
         stop_grace: Duration::from_millis(300),
         stream_batch: Duration::from_millis(100),
         progress_every: Duration::from_millis(200),
@@ -479,6 +529,7 @@ pub fn fast_run() -> RunTimings {
         quiet: Duration::from_millis(300),
         shutdown: Duration::from_secs(8),
         render_timeout: Duration::from_millis(300),
+        hooks_restart: Duration::from_millis(300),
     }
 }
 
@@ -609,8 +660,8 @@ pub async fn boot_with_options(
         merge(&mut entry["env"], env);
     }
     merge(&mut entry, entry_extra);
-    // Permission requests are allowed by default; tests boot with the cards
-    // on, and the tests of the switch set it in `top`.
+    // The chat's permission mode decides by default; tests boot with the
+    // cards on, and the tests of the switch set it in `top`.
     let mut config = json!({"agents": {"fake": entry}, "auto_allow": false});
     merge(&mut config, top);
     let raw = RawConfig::from_value(&config);
@@ -730,6 +781,18 @@ pub mod fake_agent {
     use serde_json::{Value, json};
 
     pub const BIN: &str = env!("CARGO_BIN_EXE_fake-acp-agent");
+
+    /// The fake agent under the name of another program, which is what an
+    /// agent's habits go by: what its entry adds, and the folder that holds
+    /// the program.
+    #[cfg(unix)]
+    pub fn as_program(name: &str) -> (tempfile::TempDir, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(name);
+        std::os::unix::fs::symlink(BIN, &file).unwrap();
+        let entry = json!({"command": file});
+        (dir, entry)
+    }
 
     /// A folder with the agent's script and the log of every frame it received.
     pub struct Scripted {

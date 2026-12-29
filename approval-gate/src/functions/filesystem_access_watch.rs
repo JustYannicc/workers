@@ -223,16 +223,26 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
         arguments_excerpt: redact(&call.arguments),
+        each_time: false,
+        summary: None,
         pending_at: now_ms(),
         session_title,
         session_description,
         session_metadata,
         depth: input.depth,
         assistant_excerpt: None,
+        policy_reason: None,
         kind: PendingKind::FilesystemAccess,
         access_request: Some(hint),
         approved: false,
+        arguments_complete: None,
+        held_by: None,
+        arguments: None,
+        held_by_gate: None,
     };
+    // An allow of a folder request issues no receipt.
+    deps.held
+        .forget(&record.session_id, &record.function_call_id);
 
     match pending::put(iii, &record).await {
         Err(e) => {
@@ -545,15 +555,22 @@ mod tests {
                 namespace: None,
                 implicit_namespace: None,
                 arguments_excerpt: json!({ "path": "/a/b" }),
+                each_time: false,
+                summary: None,
                 pending_at: 100,
                 session_title: None,
                 session_description: None,
                 session_metadata: None,
                 depth: 0,
                 assistant_excerpt: None,
+                policy_reason: None,
                 kind: PendingKind::Function,
                 access_request: None,
                 approved: false,
+                arguments_complete: None,
+                held_by: None,
+                arguments: None,
+                held_by_gate: None,
             };
             state_set(
                 &stack.iii,
@@ -593,15 +610,22 @@ mod tests {
             namespace: Some("laptop".into()),
             implicit_namespace: Some("default".into()),
             arguments_excerpt: json!({ "path": "/a/b" }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
         };
         state_set(
             &stack.iii,

@@ -1,0 +1,860 @@
+{
+  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case.",
+  "requests": [
+    {
+      "function_id": "camera::capture",
+      "name": "nothing said means the back camera",
+      "request": {},
+      "result": "ok",
+      "means": {
+        "camera": "back"
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "as the engine delivers it",
+      "request": {
+        "camera": "front",
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "ok",
+      "means": {
+        "camera": "front"
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a field nobody knows is left alone",
+      "request": {
+        "flash": true
+      },
+      "result": "ok",
+      "means": {
+        "camera": "back"
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a camera nobody knows",
+      "request": {
+        "camera": "left"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "location::current",
+      "name": "measured now",
+      "request": {
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "location::current",
+      "name": "a minute old is good enough",
+      "request": {
+        "max_age_ms": 60000
+      },
+      "result": "ok",
+      "means": {
+        "max_age_ms": 60000
+      }
+    },
+    {
+      "function_id": "location::current",
+      "name": "an age below zero",
+      "request": {
+        "max_age_ms": -1
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an id and a title",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 0,
+        "title": "Done",
+        "silent": false
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "everything",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": 3,
+        "body": "The report is there.",
+        "silent": true,
+        "session_id": "chat-12"
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 3,
+        "title": "Done",
+        "silent": true,
+        "body": "The report is there.",
+        "session_id": "chat-12"
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a link is one of the fields nobody here knows",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "url": "https://iii.dev/report"
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 0,
+        "title": "Done",
+        "silent": false
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "the highest revision",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": 9007199254740991
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 9007199254740991,
+        "title": "Done",
+        "silent": false
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "no id",
+      "request": {
+        "title": "Done"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an empty id",
+      "request": {
+        "id": "",
+        "title": "Done"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an id of 129 characters",
+      "request": {
+        "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "title": "Done"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "no title",
+      "request": {
+        "id": "build-7",
+        "body": "Done"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an empty title",
+      "request": {
+        "id": "build-7",
+        "title": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a title of 101 characters",
+      "request": {
+        "id": "build-7",
+        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a text of 1001 characters",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a revision below zero",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": -1
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a revision too high for JSON",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": 9007199254740992
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a revision in words",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": "3"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "silent in words",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "silent": "yes"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an empty chat",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "session_id": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "by its id",
+      "request": {
+        "id": "build-7",
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7"
+      }
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "no id",
+      "request": {},
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "an empty id",
+      "request": {
+        "id": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "up to a revision",
+      "request": {
+        "id": "build-7",
+        "revision": 3
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 3
+      }
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "a revision below zero",
+      "request": {
+        "id": "build-7",
+        "revision": -1
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "a revision too high for JSON",
+      "request": {
+        "id": "build-7",
+        "revision": 9007199254740992
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "an app",
+      "request": {
+        "app": "com.android.settings",
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "ok",
+      "means": {
+        "app": "com.android.settings"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a web link",
+      "request": {
+        "url": "https://iii.dev/docs?a=b#c",
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "ok",
+      "means": {
+        "url": "https://iii.dev/docs?a=b#c"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a web link in capitals",
+      "request": {
+        "url": "HTTPS://iii.dev"
+      },
+      "result": "ok",
+      "means": {
+        "url": "HTTPS://iii.dev"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a server on the device itself",
+      "request": {
+        "url": "http://localhost:3000/"
+      },
+      "result": "ok",
+      "means": {
+        "url": "http://localhost:3000/"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "neither",
+      "request": {
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "both",
+      "request": {
+        "app": "com.android.settings",
+        "url": "https://iii.dev"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a link of an app's own",
+      "request": {
+        "url": "shop://buy?item=1"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a call",
+      "request": {
+        "url": "tel:+15550100"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a message",
+      "request": {
+        "url": "sms:+15550100?body=hi"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "an intent of Android",
+      "request": {
+        "url": "intent://pay#Intent;scheme=shop;end"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a script",
+      "request": {
+        "url": "javascript:alert(1)"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a file",
+      "request": {
+        "url": "file:///etc/hosts"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "no host",
+      "request": {
+        "url": "https:///path"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a space in front",
+      "request": {
+        "url": " https://iii.dev"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a backslash",
+      "request": {
+        "url": "https:\\\\iii.dev"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "no scheme",
+      "request": {
+        "url": "iii.dev"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a host with a port",
+      "request": {
+        "url": "https://iii.dev:8443/x"
+      },
+      "result": "ok",
+      "means": {
+        "url": "https://iii.dev:8443/x"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "an IPv6 address",
+      "request": {
+        "url": "http://[::1]:3000/"
+      },
+      "result": "ok",
+      "means": {
+        "url": "http://[::1]:3000/"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a name with an umlaut",
+      "request": {
+        "url": "https://m\u00fcller.com/"
+      },
+      "result": "ok",
+      "means": {
+        "url": "https://m\u00fcller.com/"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a name that is an emoji",
+      "request": {
+        "url": "https://\ud83c\udf55.com/"
+      },
+      "result": "ok",
+      "means": {
+        "url": "https://\ud83c\udf55.com/"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a name before the host",
+      "request": {
+        "url": "https://example.org@example.com/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a password before the host",
+      "request": {
+        "url": "https://a:b@example.com/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a port and no host",
+      "request": {
+        "url": "https://:8443/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a port that is none",
+      "request": {
+        "url": "https://iii.dev:x/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a character nobody sees",
+      "request": {
+        "url": "https://iii\u200b.dev/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "one that turns the direction",
+      "request": {
+        "url": "https://iii.dev/\u202egpj.exe"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "nothing",
+      "request": {
+        "url": ""
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "an app without an id",
+      "request": {
+        "app": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a link in place of an app",
+      "request": {
+        "app": "shop://buy"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "null in place of the other",
+      "request": {
+        "app": "com.android.settings",
+        "url": null
+      },
+      "result": "invalid"
+    }
+  ],
+  "responses": [
+    {
+      "function_id": "location::current",
+      "name": "a place",
+      "response": {
+        "latitude": 47.37,
+        "longitude": 8.54,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "location::on-changed",
+      "name": "the event is the same place",
+      "response": {
+        "latitude": 47.37,
+        "longitude": 8.54,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "location::current",
+      "name": "no word on how exact",
+      "response": {
+        "latitude": 47.37,
+        "longitude": 8.54,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a photo",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": "/9j/"
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a photo outside an image block",
+      "response": {
+        "data": "/9j/",
+        "mime": "image/jpeg",
+        "width": 1,
+        "height": 1,
+        "taken_at_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "notification::show",
+      "name": "shown",
+      "response": {
+        "shown": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "apps::open",
+      "name": "nothing opens it",
+      "response": {
+        "opened": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "apps::open",
+      "name": "no answer",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "notification::show",
+      "name": "notifications of the app are off",
+      "response": {
+        "shown": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "taken back",
+      "response": {
+        "withdrawn": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "not there any more",
+      "response": {
+        "withdrawn": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "no answer to whether",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "location::current",
+      "name": "the South Pole, at the edge of the map",
+      "response": {
+        "latitude": -90,
+        "longitude": 180,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "location::current",
+      "name": "further north than the North Pole",
+      "response": {
+        "latitude": 90.1,
+        "longitude": 8.54,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": false
+    },
+    {
+      "function_id": "location::current",
+      "name": "further around than half the world",
+      "response": {
+        "latitude": 47.37,
+        "longitude": -180.1,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": false
+    },
+    {
+      "function_id": "location::current",
+      "name": "more exact than exact",
+      "response": {
+        "latitude": 47.37,
+        "longitude": 8.54,
+        "accuracy_m": -1,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "the most a photo may take",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": {
+              "repeat": "A",
+              "times": 200000
+            }
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a photo of 200001 characters",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": {
+              "repeat": "A",
+              "times": 200001
+            }
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an empty photo",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": ""
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a PNG",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/png",
+            "data": "/9j/"
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "two photos",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": "/9j/"
+          },
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": "/9j/"
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no photo",
+      "response": {
+        "content": [],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    }
+  ]
+}

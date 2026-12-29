@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use crate::builtin::{iii_cli_env, missing_adapter};
 use crate::cache::{AgentCache, field};
+use crate::checked::Checked;
 use crate::manager::Manager;
 use crate::probe::{
     Failure, MAX_DETAIL_CHARS, TEMP_PREFIX, call, no_answer, refuse, temp_folder, with_stderr,
@@ -119,6 +120,10 @@ impl Manager {
             },
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
+        let checked = match Checked::of(&entry, self.host().as_ref()).await {
+            Ok(checked) => checked,
+            Err(unstarted) => return Ok(failed(unstarted.why)),
+        };
         let spec = SpawnSpec {
             command: &entry.command,
             args: &entry.args,
@@ -129,6 +134,7 @@ impl Manager {
             path: agent_path.as_deref(),
             cwd,
             also: &[],
+            checked: &checked,
         };
         let mut cache = self.cache(key).await.unwrap_or_else(|| AgentCache::new(""));
         let stop_grace = self.options.probe.stop_grace;
@@ -167,8 +173,8 @@ impl Manager {
         };
         let answer = match outcome {
             Ok(answer) => answer,
-            Err(Failure::SignIn) => SessionsResponse::SignIn {
-                message: cache.sign_in_detail(&entry.command, &entry.args),
+            Err(Failure::SignIn(said)) => SessionsResponse::SignIn {
+                message: crate::sign_in::needed(&entry, &cache, said.as_deref()),
             },
             Err(Failure::Other(e)) => {
                 let detail = with_stderr(&mut agent, e, stop_grace).await;

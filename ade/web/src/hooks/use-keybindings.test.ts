@@ -103,6 +103,51 @@ describe('createKeyDispatcher', () => {
     expect(seen).toEqual(['create', 'select 2', 'palette'])
   })
 
+  it('goes to another chat while typing, but not behind a dialog', () => {
+    const inside = (dialog: boolean) =>
+      ({
+        tagName: 'TEXTAREA',
+        dataset: {},
+        closest: (selector: string) =>
+          dialog && selector.includes('dialog') ? {} : null,
+      }) as unknown as EventTarget
+    const press = (platform: 'mac' | 'other', dialog = false) => {
+      const seen: string[] = []
+      const dispatcher = createKeyDispatcher(
+        () => ({
+          'chat.next': () => seen.push('next'),
+          'chat.previous': () => seen.push('previous'),
+          'chat.selectByIndex': (index) => seen.push(`chat ${index}`),
+          'workspace.selectByIndex': (index) => seen.push(`tab ${index}`),
+          'panel.split': () => seen.push('split'),
+          'panel.next': () => seen.push('panel'),
+        }),
+        platform,
+      )
+      const target = inside(dialog)
+      const mac = platform === 'mac'
+      const step = mac
+        ? { ctrlKey: true, metaKey: true, target }
+        : { ctrlKey: true, shiftKey: true, target }
+      dispatcher.onKeyDown(
+        key(mac ? ']' : '}', { ...step, code: 'BracketRight' }),
+      )
+      dispatcher.onKeyDown(
+        key(mac ? '[' : '{', { ...step, code: 'BracketLeft' }),
+      )
+      dispatcher.onKeyDown(
+        mac
+          ? key('#', { ctrlKey: true, shiftKey: true, target, code: 'Digit3' })
+          : key('#', { altKey: true, shiftKey: true, target, code: 'Digit3' }),
+      )
+      return seen
+    }
+    for (const platform of ['mac', 'other'] as const) {
+      expect(press(platform)).toEqual(['next', 'previous', 'chat 2'])
+      expect(press(platform, true)).toEqual([])
+    }
+  })
+
   it('goes to a page on one ⌃⌘ chord', () => {
     const seen: string[] = []
     const dispatcher = createKeyDispatcher(
@@ -297,6 +342,19 @@ describe('createKeyDispatcher', () => {
       dispatcher.onKeyDown(key('l', { target: field }))
       dispatcher.onKeyDown(key('Escape', { target: field }))
       expect(seen).toEqual(['line', 'stop'])
+    })
+
+    it('leaves a key to the input method, however the browser marks it', () => {
+      const seen: string[] = []
+      const dispatcher = createKeyDispatcher(
+        () => ({ 'workspace.create': () => seen.push('create') }),
+        'mac',
+      )
+      dispatcher.onKeyDown(key('t', { ctrlKey: true, isComposing: true }))
+      dispatcher.onKeyDown(key('t', { ctrlKey: true, keyCode: 229 }))
+      expect(seen).toEqual([])
+      dispatcher.onKeyDown(key('t', { ctrlKey: true }))
+      expect(seen).toEqual(['create'])
     })
 
     it('leaves a key a component already answered alone', () => {

@@ -13,9 +13,28 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+/// The envelope a handler receiving an iii_sdk::Observed deserializes.
+pub fn observed(function_id: &str, event: &Value) -> Value {
+    json!({
+        "observer_id": "observer-1",
+        "activation_id": "activation-1",
+        "function_id": function_id,
+        "invocation_id": "source-1",
+        "status": "success",
+        "started_at_ms": 1,
+        "duration_ms": 0.5,
+        "input": event,
+        "output": event,
+    })
+}
+
 /// What the engine answers, and what it was asked.
 pub struct Bus {
     pub configuration: Mutex<Value>,
+    /// The settings of other workers, by id.
+    others: Mutex<HashMap<String, Value>>,
+    /// Simulate a write between the startup read and observer activation.
+    pub speech_at_activation: Mutex<Option<Value>>,
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
     /// See [`Self::answer_when`].
@@ -28,6 +47,10 @@ pub struct Bus {
     /// An engine that has started again has the configuration without its
     /// schema.
     lost_the_schema: Mutex<bool>,
+    /// What somebody else stores right before the next one does.
+    pub stored_first: Mutex<Option<Value>>,
+    /// It starts again right after that next one is stored.
+    pub then_loses_the_schema: Mutex<bool>,
     /// What somebody saves right after the next look at the settings.
     pub changes_to: Mutex<Option<Value>>,
     registered: Mutex<HashSet<String>>,
@@ -85,8 +108,15 @@ impl Bus {
         self.answer(function_id, json!({ "fails": why }));
     }
 
-    /// Answers `answer` when it is asked with this field so, else as before.
-    pub fn answer_when(&self, function_id: &str, (field, value): (&str, &str), answer: Value) {
+    /// Answers `answer` when it is asked with this field so (null: without it),
+    /// else as before.
+    pub fn answer_when(
+        &self,
+        function_id: &str,
+        (field, value): (&str, impl Into<Value>),
+        answer: Value,
+    ) {
+        let value: Value = value.into();
         let when = json!({ "field": field, "value": value, "answer": answer });
         let mut whens = self.whens.lock().unwrap();
         whens.insert(function_id.to_string(), when);
@@ -160,8 +190,9 @@ impl Bus {
             .filter(|(source, _, events)| source == function_id && hears(events, &event));
         let mut heard = 0;
         for (_, target, _) in targets {
-            let activation = json!({ "input": event, "output": event });
-            self.call_as(Value::Null, target, activation).await;
+            let activation = observed(function_id, &event);
+            let answer = self.call_as(Value::Null, target, activation).await;
+            assert!(answer["error"].is_null(), "{target}: {answer}");
             heard += 1;
         }
         heard
@@ -172,7 +203,35 @@ impl Bus {
         asked.push((function_id.to_string(), data.clone()));
         let mut configuration = self.configuration.lock().unwrap();
         let mut lost_the_schema = self.lost_the_schema.lock().unwrap();
+        // The entry of another worker: there once somebody set it.
+        if let Some(id) = data["id"].as_str().filter(|id| *id != "voice")
+            && let "configuration::get" | "configuration::set" = function_id
+        {
+            let mut others = self.others.lock().unwrap();
+            if function_id == "configuration::set" {
+                others.insert(id.to_string(), data["value"].clone());
+                return Ok(json!({ "ok": true }));
+            }
+            let missing = json!({ "code": "NOT_FOUND", "message": "no such entry" });
+            return others
+                .get(id)
+                .map(|it| json!({ "value": it }))
+                .ok_or(missing);
+        }
         match function_id {
+            "configuration::get"
+                if data["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("voice-speech-")) =>
+            {
+                let speech = self.speech_at_activation.lock().unwrap();
+                if self.observes("configuration::on-updated")
+                    && let Some(value) = speech.as_ref()
+                {
+                    return Ok(json!({"value": {"speech": value}}));
+                }
+                Ok(json!({"value": {"speech": {}}}))
+            }
             // As the engine: with its variables in their places, unless asked raw.
             "configuration::get" if data["raw"] != true => {
                 let read = configuration.to_string().replace("${SECRET}", SECRET);
@@ -190,8 +249,14 @@ impl Bus {
                 Err(json!({ "code": "SCHEMA_UNAVAILABLE", "message": "no schema yet" }))
             }
             "configuration::set" => {
-                *configuration = data["value"].clone();
-                Ok(json!({ "ok": true }))
+                if let Some(theirs) = self.stored_first.lock().unwrap().take() {
+                    *configuration = theirs;
+                    *lost_the_schema =
+                        std::mem::take(&mut *self.then_loses_the_schema.lock().unwrap());
+                }
+                let value = data["value"].clone();
+                let replaced = std::mem::replace(&mut *configuration, value.clone());
+                Ok(json!({ "old_value": replaced, "new_value": value }))
             }
             _ => {
                 if let Some(when) = self.whens.lock().unwrap().get(function_id)
@@ -214,12 +279,16 @@ impl Bus {
     pub async fn start(configuration: Value) -> (Arc<Self>, String) {
         let bus = Arc::new(Self {
             configuration: Mutex::new(configuration),
+            others: Mutex::default(),
+            speech_at_activation: Mutex::default(),
             answers: Mutex::default(),
             whens: Mutex::default(),
             asked: Mutex::default(),
             slow: Mutex::default(),
             takes: Mutex::default(),
             lost_the_schema: Mutex::default(),
+            stored_first: Mutex::default(),
+            then_loses_the_schema: Mutex::default(),
             changes_to: Mutex::default(),
             registered: Mutex::default(),
             observers: Mutex::default(),
@@ -303,6 +372,7 @@ impl Bus {
                 let mut observers = self.observers.lock().unwrap();
                 let events = frame["source"]["filters"]["input.event"].to_string();
                 observers.insert((of("source"), of("target"), events));
+                return Some(json!({"type":"observeresult","id":frame["id"],"state":"active"}));
             }
             "invocationresult" => {
                 let mut answered = self.answered.lock().unwrap();

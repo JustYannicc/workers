@@ -9,7 +9,10 @@ import {
   useState,
 } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
+import { TitleText } from '@/components/ui/TitleText'
 import { TAB_LABEL, tabIndexForKey } from '@/components/workspace/TabStrip'
+import { claimEscape } from '@/lib/claim-escape'
+import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 
 /** One tab as the strip draws it. */
@@ -221,7 +224,7 @@ export function PaneTabStrip({
   useEffect(() => {
     if (!dragging) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') endDrag(false)
+      if (claimEscape(event)) endDrag(false)
     }
     // Non-passive so a touch drag moves the tab, not the page.
     const onTouchMove = (event: TouchEvent) => event.preventDefault()
@@ -416,7 +419,9 @@ export function PaneTabStrip({
                 active ? 'text-ink-faint' : 'text-ink-ghost',
               )}
             />
-            <span className={TAB_LABEL}>{tab.label}</span>
+            <span className={TAB_LABEL} dir={textDirection(tab.label)}>
+              <TitleText title={tab.label} />
+            </span>
             {/* The close shows on the tab on show, and on a pointer over
                 (or focus in) any other; a finger always sees it. */}
             <span

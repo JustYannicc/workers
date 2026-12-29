@@ -1,24 +1,41 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
   PanelDialogContent,
   PanelDialogDescription,
   PanelDialogHeader,
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
+import { EngineText } from '@/components/workspace/EngineAddress'
 import { getDefaultBackend } from '@/lib/backend'
-import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
+import {
+  bootEngineId,
+  forgetEngineStorage,
+  takeWaitingEngine,
+} from '@/lib/engine-storage'
 import {
   cancelSwitch,
+  confirmSwitch,
+  finishSwitch,
+  getSwitchState,
   stayAfterSwitch,
   switchEngine,
   useEngineSwitch,
 } from '@/lib/engine-switch'
-import { HOME_ENGINE_ID, removeSavedEngine, takeArriving } from '@/lib/engines'
+import {
+  activeSavedEngine,
+  type EngineChoice,
+  engineChoices,
+  HOME_ENGINE_ID,
+  removeSavedEngine,
+  shownAddress,
+  takeArriving,
+} from '@/lib/engines'
 import { getIiiClient } from '@/lib/iii-client'
 import { AddEngineDialog } from './AddEngineDialog'
-import { EngineList, useEngineChoices } from './EngineList'
+import { EngineList, openEnginesPage, useEngineChoices } from './EngineList'
 import { EngineOverlayCard } from './EngineOverlayCard'
 import { engineUi, useEngineUi } from './engine-ui'
 import { RemoveEngineDialog } from './RemoveEngineDialog'
@@ -69,6 +86,26 @@ export function useHomeAddress(enabled = true): string | undefined {
 }
 
 /**
+ * Take an engine out of the list. The one this tab is on moves the tab home.
+ * `false` when the browser refused to keep the change.
+ */
+export function forgetEngine(
+  engine: EngineChoice,
+  choices: readonly EngineChoice[],
+): boolean {
+  if (engine.id === bootEngineId()) {
+    // Kept until the move home succeeds: a failed check leaves this tab on
+    // the engine, still in the list.
+    const home = choices.find((c) => c.id === HOME_ENGINE_ID)
+    if (home) void switchEngine(home, { removing: engine.id })
+    return true
+  }
+  if (!removeSavedEngine(engine.id)) return false
+  forgetEngineStorage(engine.id)
+  return true
+}
+
+/**
  * Everything the engine switcher opens over the page, in one place: the
  * engines dialog (the list outside the header), the add form, the remove
  * confirmation, and the overlay a switch shows. Mounted once by each shell.
@@ -115,6 +152,10 @@ export function EngineHost({
               }}
               onRemove={engineUi.askRemove}
               onAdd={engineUi.openAdd}
+              onManage={() => {
+                engineUi.closeList()
+                openEnginesPage()
+              }}
             />
           </div>
         </PanelDialogContent>
@@ -129,22 +170,56 @@ export function EngineHost({
         engine={remove}
         current={removingCurrent}
         onClose={engineUi.closeRemove}
-        onRemoved={(engine) => {
-          if (removingCurrent) {
-            // Kept until the move home succeeds: a failed check leaves this
-            // tab on the engine, still in the list.
-            const homeChoice = choices.find((c) => c.id === HOME_ENGINE_ID)
-            if (homeChoice) {
-              void switchEngine(homeChoice, { removing: engine.id })
-            }
-            return
-          }
-          removeSavedEngine(engine.id)
-          forgetEngineStorage(engine.id)
-        }}
+        onRemoved={(engine) => forgetEngine(engine, choices)}
       />
+      <OpenEngineQuestion />
       <EngineSwitchOverlay />
     </>
+  )
+}
+
+/** The question before an engine is opened at an address for the first time. */
+function OpenEngineQuestion() {
+  const state = useEngineSwitch()
+  const target = state.phase === 'asking' ? state.target : null
+  // Stays readable while the dialog closes.
+  const [shown, setShown] = useState(target)
+  if (target && target !== shown) setShown(target)
+
+  // This tab was on an engine that got another address: it waits on home.
+  useEffect(() => {
+    const id = takeWaitingEngine()
+    const choice = engineChoices().find((c) => c.id === id)
+    if (choice) void switchEngine(choice)
+  }, [])
+
+  return (
+    <ConfirmDialog
+      open={target !== null}
+      onOpenChange={(open) => {
+        const now = getSwitchState()
+        // A yes has moved on by the time the dialog closes, or asks again
+        // about an address that changed under the question.
+        if (!open && now.phase === 'asking' && now.target === target) {
+          cancelSwitch()
+        }
+      }}
+      title={`Open ${shown?.name ?? 'this engine'}?`}
+      description={
+        <>
+          <span
+            dir="ltr"
+            className="my-3 block text-lg font-medium text-foreground wrap-anywhere"
+          >
+            {shown?.saved ? shownAddress(shown.saved) : null}
+          </span>
+          This tab moves to the engine at this address. Continue only if you
+          trust it.
+        </>
+      }
+      confirmLabel="Open"
+      onConfirm={confirmSwitch}
+    />
   )
 }
 
@@ -156,15 +231,37 @@ export function EngineHost({
 function EngineSwitchOverlay() {
   const state = useEngineSwitch()
   const arriving = useArriving()
+  // Nobody has a pointer everywhere: a tap or Enter shows it as well.
+  const about = (text: string) => (
+    <EngineText
+      nested={false}
+      text={text}
+      address={
+        state.phase === 'idle' ? activeSavedEngine()?.url : state.target.address
+      }
+    />
+  )
 
+  // The question is a dialog of its own, and nothing may cover it.
+  if (state.phase === 'asking') return null
   if (state.phase === 'checking') {
     return (
       <EngineOverlayCard
         overlay="switching"
         activity="thinking"
-        title={`Switching to ${state.target.name}`}
-        detail={`Connecting to ${state.target.address}.`}
-      />
+        title={about(`Switching to ${state.target.name}`)}
+        detail={
+          state.carry
+            ? 'Taking your message along.'
+            : about(`Connecting to ${state.target.address}.`)
+        }
+      >
+        {state.carry ? (
+          <Button type="button" variant="secondary" onClick={cancelSwitch}>
+            Stay here
+          </Button>
+        ) : null}
+      </EngineOverlayCard>
     )
   }
   if (state.phase === 'starting') {
@@ -172,7 +269,7 @@ function EngineSwitchOverlay() {
       <EngineOverlayCard
         overlay="starting"
         activity="thinking"
-        title={`Starting ${state.target.name}`}
+        title={about(`Starting ${state.target.name}`)}
         detail="iii Cloud is starting the computer. This takes about a minute."
       >
         <Button type="button" variant="secondary" onClick={cancelSwitch}>
@@ -186,7 +283,7 @@ function EngineSwitchOverlay() {
       <EngineOverlayCard
         overlay="switched"
         activity="finished"
-        title={`Connected to ${state.target.name}`}
+        title={about(`Connected to ${state.target.name}`)}
         detail={
           state.stuck
             ? 'The page didn’t reload. Reload it to finish, or stay on this engine.'
@@ -198,7 +295,7 @@ function EngineSwitchOverlay() {
             <Button type="button" variant="secondary" onClick={stayAfterSwitch}>
               Stay here
             </Button>
-            <Button type="button" onClick={() => window.location.reload()}>
+            <Button type="button" onClick={finishSwitch}>
               Reload
             </Button>
           </>
@@ -213,8 +310,8 @@ function EngineSwitchOverlay() {
         overlay="switch-failed"
         activity="error"
         urgent
-        title={`Couldn’t switch to ${target.name}`}
-        detail={state.message}
+        title={about(`Couldn’t switch to ${target.name}`)}
+        detail={about(state.message)}
       >
         <Button type="button" variant="secondary" onClick={cancelSwitch}>
           Stay here
@@ -225,8 +322,7 @@ function EngineSwitchOverlay() {
             variant="destructive"
             onClick={() => {
               cancelSwitch()
-              removeSavedEngine(target.id)
-              forgetEngineStorage(target.id)
+              if (removeSavedEngine(target.id)) forgetEngineStorage(target.id)
             }}
           >
             Remove from list
@@ -236,8 +332,9 @@ function EngineSwitchOverlay() {
             type="button"
             onClick={() => {
               const start = state.startable === true
+              const { removing, carry } = state
               cancelSwitch()
-              void switchEngine(target, { start })
+              void switchEngine(target, { start, removing, carry })
             }}
           >
             {state.startable ? 'Start and switch' : 'Try again'}
@@ -251,7 +348,7 @@ function EngineSwitchOverlay() {
       <EngineOverlayCard
         overlay="arriving"
         activity="thinking"
-        title={`Connecting to ${arriving}`}
+        title={about(`Connecting to ${arriving}`)}
         detail="Loading its chats and projects."
       />
     )

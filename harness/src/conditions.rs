@@ -107,6 +107,13 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
         let allowed = condition_allowed(&policy, &condition.function_id).and_then(|()| {
             crate::limits::still_runs(now.as_ref(), &condition.function_id, &Value::Null)
         });
+        let allowed = match allowed {
+            Ok(()) => {
+                let id = &condition.function_id;
+                Box::pin(crate::page_only::check(&deps.iii, id, None, &Value::Null)).await
+            }
+            refused => refused,
+        };
         if let Err(e) = allowed {
             return Err(Skip::new(
                 "condition-policy",
@@ -120,6 +127,16 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             "binding": { "id": binding.id, "fires": binding.fires },
             "context": { "owner_session_id": binding.owner.session_id },
         });
+        let session_id = &binding.owner.session_id;
+        let id = &condition.function_id;
+        let off = crate::tool_switches::unattended_refusal(deps, session_id, id, &payload);
+        if let Some(e) = off.await {
+            return Err(Skip::new(
+                "condition-policy",
+                format!("`{}`: {e}", condition.function_id),
+                false,
+            ));
+        }
         if let Err(e) = crate::functions::observe::approval_allows_unattended(
             deps,
             &condition.function_id,

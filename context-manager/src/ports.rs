@@ -5,7 +5,7 @@
 //! deterministic fakes. Handlers receive everything through [`Deps`],
 //! so the full `context::*` surface is testable without an engine.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,8 @@ use tokio::sync::RwLock;
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::types::{
-    AgentFunction, AgentMessage, Failure, FailureKind, Model, ProviderOptions, ThinkingLevel,
+    AgentFunction, AgentMessage, Failure, FailureKind, Model, ModelCall, ProviderOptions,
+    ThinkingLevel,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +68,66 @@ pub trait ModelResolver: Send + Sync {
 #[async_trait]
 pub trait Summarizer: Send + Sync {
     async fn summarize(&self, req: SummarizeRequest) -> Result<String, SummarizeError>;
+
+    /// Send a conversation's own request, whose last message asks for the
+    /// summary, and return the text of the reply. A reply that calls a
+    /// function instead is `Failed`.
+    async fn continue_chat(&self, _req: ContinueChat) -> Result<String, SummarizeError> {
+        Err(SummarizeError::Unavailable(
+            "this summariser cannot continue a conversation".into(),
+        ))
+    }
+}
+
+/// A conversation's last `router::chat` request with the summary asked for
+/// in one more message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContinueChat {
+    /// The fields the provider's cache depends on, as they were sent.
+    pub request: serde_json::Map<String, serde_json::Value>,
+    pub model: String,
+    pub provider: Option<String>,
+    pub provider_options: Option<ProviderOptions>,
+    /// Where the summariser notes the call.
+    pub log: CallLog,
+}
+
+/// The calls one summary took, noted while it is written: they were spent also
+/// when no summary came of them, or the time ran out halfway.
+#[derive(Debug, Clone, Default)]
+pub struct CallLog(Arc<Mutex<Vec<Vec<ModelCall>>>>);
+
+impl CallLog {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Vec<ModelCall>>> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// A call goes out. Until [`CallLog::ended`] its usage is not known.
+    pub fn began(&self, provider: Option<&str>, model: &str) -> usize {
+        let mut calls = self.lock();
+        calls.push(vec![ModelCall {
+            provider: provider.map(str::to_string),
+            model: model.to_string(),
+            usage: None,
+        }]);
+        calls.len() - 1
+    }
+
+    /// What `call` came to: several when the router tried again, none when it
+    /// never reached a model.
+    pub fn ended(&self, call: usize, came_to: Vec<ModelCall>) {
+        self.lock()[call] = came_to;
+    }
+
+    pub fn calls(&self) -> Vec<ModelCall> {
+        self.lock().iter().flatten().cloned().collect()
+    }
+}
+
+impl PartialEq for CallLog {
+    fn eq(&self, other: &Self) -> bool {
+        self.calls() == other.calls()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +140,8 @@ pub struct SummarizeRequest {
     /// The caller's `router::chat` `provider_options` (e.g. the
     /// conversation's account), forwarded verbatim.
     pub provider_options: Option<ProviderOptions>,
+    /// Where the summariser notes the call.
+    pub log: CallLog,
 }
 
 /// Why a summariser call produced no summary.

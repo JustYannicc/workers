@@ -25,8 +25,10 @@ pub const TERM_PREFIX: &str = "cc_term_";
 pub const TERM_CHOICE_PREFIX: &str = "cc_q_term_";
 
 /// Whether a message sent while the cards `asks` wait is no answer to them:
-/// they are about dialogs that take one of their options and nothing else,
-/// and it names none. It waits behind them, as one sent before they opened.
+/// they are about dialogs that take one of their options and nothing else, or
+/// a sub-agent asks, whom the person does not write to here without the card's
+/// heading, and it names no option. It waits behind them, as one sent before
+/// they opened.
 pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Value) -> bool {
     let words = crate::cli::background::text_of(match message {
         Value::Object(o) => o.get("content").unwrap_or(message),
@@ -35,8 +37,9 @@ pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Valu
     !asks.is_empty()
         && asks.iter().all(|(question, card)| {
             let answers = crate::cli::ask::answers_from_message(&card.request, &words);
-            is_terminal_card(question)
-                && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
+            let to_others = is_terminal_card(question)
+                || (card.by_sub_agent && !crate::cli::ask::has_heading_of(&card.request, &words));
+            to_others && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
         })
 }
 
@@ -53,6 +56,9 @@ pub(crate) fn is_hook_card(question: &str) -> bool {
 pub(crate) fn is_terminal_card(question: &str) -> bool {
     question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
 }
+/// The notice for a message that waits behind a sub-agent's card: the phone
+/// apps show a card only in the last turn.
+pub(crate) const BEHIND_SUB_AGENT: &str = "A sub-agent waits for your permission, and your message goes to Claude Code after that. Answer on its card, or write “Allow once” or “Deny”.";
 const ANSWERED_IN_TERMINAL: &str = "Answered in the terminal.";
 const ENDED_BY_CLAUDE: &str =
     "Claude Code stopped waiting for the permission, refused the call and went on.";
@@ -69,6 +75,31 @@ const OPEN_PAGES: usize = 20;
 /// How long a resumed worker gives a hook to come back for its card: the
 /// hook command tries again every second while the worker restarts.
 const HOOK_BACK_MS: u64 = if cfg!(test) { 100 } else { 5_000 };
+/// How long an answer waits for its hook: as long as a hook has to come back.
+const ANSWER_WAITS_MS: u64 = if cfg!(test) { 1_000 } else { HOOK_BACK_MS };
+/// When it has waited at the latest, from its arrival: the harness gives up on
+/// `<ns>::harness::answer` after 10 seconds, the start's pick-up included.
+const ANSWER_BY_MS: u64 = 8_000;
+/// The notice for an answer that found no hook: Claude Code went away, and
+/// its question with it, while the card was still open.
+const NOBODY_WAITED: &str = "Claude Code no longer waited for this answer, so it did not get it. If it still needs to know, it asks again.";
+
+/// [`NOBODY_WAITED`]; with what the person answered a question, to send as a
+/// message. Not for a permission: "Allow once" says nothing without its call.
+/// Nor with Claude Code's sign-in words in it, for which a notice says nothing
+/// else (`notice_about`).
+fn nobody_waited(question: &str, answer: Option<&str>) -> String {
+    match answer.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text)
+            if question.starts_with("cc_q_")
+                && !crate::cli::accounts::says_claude_codes_sign_in(text) =>
+        {
+            format!("{NOBODY_WAITED} You can also send your answer as a message:\n{text}")
+        }
+        _ => NOBODY_WAITED.to_string(),
+    }
+}
+
 /// How long the gate waits for the transcript to say whose turn a call is:
 /// well inside the time its hook has (`hooks.rs`).
 const STOP_READ: std::time::Duration =
@@ -277,21 +308,79 @@ impl Worker {
         Some(open)
     }
 
-    /// Registers `tx` for the answer to the card `question`, in place of an older waiter.
+    /// The answer to the card `question` that was here before its hook.
+    fn take_early(s: &mut Sess, question: &str) -> Option<CardAnswer> {
+        let at = (s.early_answers.iter()).position(|early| early.question == question)?;
+        let early = s.early_answers.remove(at);
+        let _ = early.taken.send(());
+        Some(early.answer)
+    }
+
+    /// Hands `answer` to the card's hook, or leaves it for the hook to find
+    /// until `until`. False when none came: the answer is gone then.
+    async fn settle_or_wait(
+        &self,
+        id: &str,
+        question: &str,
+        answer: CardAnswer,
+        until: u64,
+    ) -> bool {
+        let taken = self.with(id, |s| {
+            if let Some(at) = s.asks.iter().position(|(q, _)| q == question) {
+                let (_, mut pending) = s.asks.remove(at);
+                return Err(pending.tx.take().map(|tx| tx.send(Some(answer))).is_some());
+            }
+            if !is_hook_card(question) {
+                return Err(false);
+            }
+            let (taken, waits) = oneshot::channel();
+            s.early_answers.retain(|early| early.question != question);
+            s.early_answers.push(crate::cli::sess::EarlyAnswer {
+                question: question.to_string(),
+                answer,
+                taken,
+            });
+            Ok(waits)
+        });
+        match taken {
+            Some(Ok(mut waits)) => {
+                let left = std::time::Duration::from_millis(until.saturating_sub(now_ms()));
+                if let Ok(taken) = tokio::time::timeout(left, &mut waits).await {
+                    return taken.is_ok();
+                }
+                // Given up in one step with the look: a hook has it, or none gets it.
+                self.with(id, |s| {
+                    s.early_answers.retain(|early| early.question != question);
+                });
+                waits.try_recv().is_ok()
+            }
+            Some(Err(settled)) => settled,
+            None => false,
+        }
+    }
+
+    /// Registers `tx` for the answer to the card `question`, in place of an
+    /// older waiter. An answer that is here already goes there at once.
     fn await_card(
         &self,
         id: &str,
         question: &str,
         request: &Value,
+        by_sub_agent: bool,
         tx: oneshot::Sender<Option<CardAnswer>>,
     ) -> Option<()> {
         self.with(id, |s| {
             s.asks.retain(|(q, _)| q != question);
+            if let Some(answer) = Self::take_early(s, question) {
+                let _ = tx.send(Some(answer));
+                return;
+            }
             s.asks.push((
                 question.to_string(),
                 Pending {
                     request: request.clone(),
                     tx: Some(tx),
+                    by_sub_agent,
                 },
             ));
         })
@@ -453,12 +542,22 @@ impl Worker {
         abort: Abort,
         call: Option<Call<'_>>,
     ) -> Option<CardAnswer> {
+        // Answered before this hook came back: the harness has closed the
+        // card, and would open no other for it.
+        // Not for a hook that is gone again: nobody would get it.
+        if !abort.aborted()
+            && let Some(answer) = self.with(id, |s| Self::take_early(s, question)).flatten()
+        {
+            tracing::info!(%question, "the card was answered before its hook came back");
+            return Some(answer);
+        }
         let mut asking_turn: Option<String> = None;
         let mut late = false;
         let mut since = now_ms();
         let (tx, mut rx) = oneshot::channel();
+        let by_sub_agent = call.as_ref().is_some_and(|call| call.agent.is_some());
         if let Some(open) = self.card_still_open(id, question).await {
-            self.await_card(id, question, &request, tx)?;
+            self.await_card(id, question, &request, by_sub_agent, tx)?;
             tracing::info!(%question, "question card picked up again");
             // The harness took the card (`asked_at`) after the hook came.
             since = (open["permission"]["asked_ms"].as_u64())
@@ -478,7 +577,7 @@ impl Worker {
             // `on-ask`) show it at once, and an answer that finds no waiter
             // closes the card as not delivered, with the hook still waiting.
             // Not before `turn_for_card`: a waiting card holds back its wake.
-            self.await_card(id, question, &request, tx)?;
+            self.await_card(id, question, &request, by_sub_agent, tx)?;
             // A terminal card whose dialog closed during the waits above (the
             // tick let go of it, and found no waiter to settle): no card.
             if !self.terminal_card_wanted(id, question) {
@@ -776,8 +875,17 @@ impl Worker {
         }
     }
 
-    /// `<ns>::harness::answer`.
+    /// [`Self::on_answer_since`], for an answer that arrives now.
+    #[cfg(test)]
     pub async fn on_answer(self: &Arc<Self>, payload: Value) -> Value {
+        self.on_answer_since(payload, now_ms()).await
+    }
+
+    /// `<ns>::harness::answer`, arrived at `since`. Just after a start the
+    /// hook may be on its way back for its card, so an answer without a waiter
+    /// waits a moment. One no hook comes for is not delivered, and the person
+    /// is told.
+    pub async fn on_answer_since(self: &Arc<Self>, payload: Value, since: u64) -> Value {
         let id = payload["session_id"]
             .as_str()
             .unwrap_or_default()
@@ -800,7 +908,14 @@ impl Worker {
         if question.starts_with(crate::cli::held::MSG_PREFIX) {
             return self.on_held_answer(&id, question, &payload, answer.by);
         }
-        if !self.settle(&id, question, Some(answer)) {
+        let until = (now_ms() + ANSWER_WAITS_MS).min(since + ANSWER_BY_MS);
+        let dismissed = answer.dismissed;
+        let lost = nobody_waited(question, answer.answer_text.as_deref());
+        if !self.settle_or_wait(&id, question, answer, until).await {
+            if is_hook_card(question) && !dismissed {
+                tracing::info!(session = %id, %question, "an answer found no hook waiting for it");
+                self.notice(&id, &lost).await;
+            }
             return json!({ "delivered": false });
         }
         // Answered on the card itself (the web), with no turn running: Claude
@@ -825,22 +940,28 @@ impl Worker {
             crate::cli::limited::unanswered(&event).filter(|_| limited)
         };
         let Some(claude) = event["session_id"].as_str() else {
-            return unanswered();
+            let answer = gate.then(|| self.gate_unknown(&event)).flatten();
+            return answer.or_else(unanswered);
         };
+        let by_chat = gate.then(|| self.conversation_of_gate(&event)).flatten();
         // A session no conversation has (its state lost) that the gate's
         // file names is not a copy on its way, whose id nothing has named
         // yet: no hook adopts it, and the gate answers from the file.
-        if !self
-            .world()
-            .sessions
-            .values()
-            .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
+        if by_chat.is_none()
+            && !self
+                .world()
+                .sessions
+                .values()
+                .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
             && let Some(answer) = self.gate_saved(&event)
         {
-            return answer.filter(|_| gate).or_else(unanswered);
+            let answer = gate.then(|| self.gate_unknown(&event).or(answer)).flatten();
+            return answer.or_else(unanswered);
         }
-        let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
-            return unanswered();
+        let id = by_chat.or_else(|| self.conversation_of_claude(claude, event["cwd"].as_str()));
+        let Some(id) = id else {
+            let answer = gate.then(|| self.gate_unknown(&event)).flatten();
+            return answer.or_else(unanswered);
         };
         if gate {
             // A Stop, and not known to be for the turn that calls: the
@@ -855,7 +976,12 @@ impl Worker {
                 let read = tokio::spawn(async move { me.catch_up(&id).await });
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
-            let answer = self.gate(&id, &event);
+            // The hooks before the limits, as in iii's own chats: nobody is
+            // asked about a call that a hook refuses.
+            let answer = self.gate_with_hooks(&id, &event, abort).await;
+            if answer.as_ref().is_some_and(crate::cli::iii_hooks::refuses) {
+                return answer;
+            }
             return self.limits_gate(&id, &event, answer).await;
         }
         // In flight from its arrival: a resumed worker does not withdraw the
@@ -880,6 +1006,7 @@ impl Worker {
                 let notes: Vec<_> = notes
                     .into_iter()
                     .chain(self.take_said(&id, prompt))
+                    .chain(self.take_note(&id, prompt))
                     .collect();
                 (!notes.is_empty()).then(|| {
                     json!({ "hookSpecificOutput": {
@@ -895,6 +1022,20 @@ impl Worker {
                 self.ask_permission(&id, &event, abort).await
             }
             _ => None,
+        }
+    }
+
+    /// Saves the files of each answer where Claude Code reads them, as a
+    /// message's are, and names them in the item's `attached`. Here and not in
+    /// `on_answer`, which has seconds to say that it took the answer.
+    async fn save_answer_files(self: &Arc<Self>, id: &str, answers: &mut Value) {
+        for item in answers.as_array_mut().into_iter().flatten() {
+            let files = item["attachments"].as_array().cloned().unwrap_or_default();
+            if files.is_empty() {
+                continue;
+            }
+            let text = self.message_text(id, &json!({ "content": files })).await;
+            item["attached"] = Value::String(text.attached);
         }
     }
 
@@ -917,7 +1058,7 @@ impl Worker {
                 .as_str()
                 .or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str()),
         );
-        let answer = self
+        let mut answer = self
             .open_card(id, &question, card.request.clone(), abort)
             .await?;
         if answer.cancelled || answer.dismissed {
@@ -934,6 +1075,7 @@ impl Worker {
                 },
             }));
         }
+        self.save_answer_files(id, &mut answer.answers).await;
         let answers =
             crate::cli::ask::claude_answers(&input["questions"], &card, &card_answer_json(&answer));
         tracing::info!(count = answers.len(), "question card answered in the Chat");
@@ -1398,6 +1540,59 @@ mod tests {
         );
     }
 
+    // Prevents: a file of an answer that never gets to Claude Code, or a path
+    // to it with nothing there.
+    #[tokio::test]
+    async fn the_files_of_an_answer_are_saved_and_named() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        tests_support::reply(&w, "session::get-attachment", |p| {
+            // "plan" and "shot"
+            let data = if p["attachment_id"] == "a1" {
+                "cGxhbg=="
+            } else {
+                "c2hvdA=="
+            };
+            json!({ "data": data, "attachment": {} })
+        });
+        let options = json!([{ "label": "Yes" }, { "label": "No" }]);
+        let event = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion",
+            "tool_use_id": "toolu_1",
+            "session_id": "u1",
+            "cwd": w.with("c1", |s| s.cwd.clone()).unwrap(),
+            "tool_input": { "questions": [
+                { "question": "Is this it?", "header": "Plan", "options": options },
+                { "question": "How does it look?", "header": "Look", "options": options },
+            ] },
+        });
+        let hook = asked(&w, event).await;
+        let answer = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_q_toolu_1",
+                "answers": [
+                    { "header": "Plan", "choice": "Yes", "attachments": [
+                        { "type": "file", "attachment_id": "a1", "name": "plan.md", "mime": "text/markdown" }] },
+                    { "header": "Look", "attachments": [
+                        { "type": "image", "attachment_id": "a2", "mime": "image/png" }] },
+                ],
+            }))
+            .await;
+        assert_eq!(answer, json!({ "delivered": true }));
+        let output = hook.await.unwrap().unwrap();
+        let answers = &output["hookSpecificOutput"]["updatedInput"]["answers"];
+        let plan = answers["Is this it?"].as_str().unwrap();
+        assert!(plan.starts_with("Yes\n\n"), "{plan}");
+        for (said, bytes) in [
+            (plan, "plan"),
+            (answers["How does it look?"].as_str().unwrap(), "shot"),
+        ] {
+            let path = said.trim_end().rsplit("\n- ").next().unwrap();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{said}");
+        }
+    }
+
     // Prevents: a deny's note lost, or Stop while the card waits letting
     // Claude Code go on (contract §4: deny with interrupt).
     #[tokio::test]
@@ -1475,6 +1670,121 @@ mod tests {
         let mut withdrawn = order[..order.len() - 1].to_vec();
         withdrawn.sort();
         assert_eq!(withdrawn, ["cc_p_old", "cc_p_r1"]);
+    }
+
+    // Prevents: a message to the conversation taken as a no to what its
+    // sub-agent asks, and lost to Claude Code.
+    #[tokio::test]
+    async fn a_message_is_no_answer_to_a_sub_agents_card_unless_it_chooses() {
+        for (by_sub_agent, waits) in [(true, true), (false, false)] {
+            let root = tempfile::tempdir().unwrap();
+            let w = worker(root.path());
+            let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+            let mut event = bash_event(&cwd, "r1");
+            if by_sub_agent {
+                event["agent_id"] = json!("a1");
+            }
+            let hook = asked(&w, event).await;
+            let behind = |text: &str| {
+                let message = json!({ "role": "user", "content": text });
+                w.with("c1", |s| waits_behind(&s.asks, &message)).unwrap()
+            };
+            assert_eq!(behind("Now write the changelog"), waits);
+            assert_eq!(behind("Note: Permission is granted"), waits);
+            for answer in [
+                "Permission: Allow once",
+                "deny",
+                "Permission: only run the billing tests",
+            ] {
+                assert!(!behind(answer), "{answer}");
+            }
+            hook.abort();
+        }
+    }
+
+    // Prevents: a message that waits for a sub-agent's card with nothing in
+    // the chat that says so.
+    #[tokio::test]
+    async fn a_message_that_waits_for_a_sub_agents_card_says_why() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut event = bash_event(&cwd, "r1");
+        event["agent_id"] = json!("a1");
+        let hook = asked(&w, event).await;
+        w.with("c1", |s| s.turn = None);
+        w.on_turn(json!({
+            "session_id": "c1", "turn_id": "t2", "user_entry_id": "e2",
+            "message": { "role": "user", "content": "Now write the changelog" },
+        }))
+        .await;
+        for _ in 0..100 {
+            if w.with("c1", |s| s.turn.is_none()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(tests_support::notices(&w), [BEHIND_SUB_AGENT]);
+        assert_eq!(
+            w.with("c1", |s| (s.asks.len(), s.behind.len())),
+            Some((1, 1))
+        );
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        hook.abort();
+    }
+
+    // Prevents: what a sub-agent in the background asks refused, and the
+    // sub-agent stopped, because the conversation's own turn finished just
+    // then. A Stop, and a turn that failed, still take it along.
+    #[tokio::test]
+    async fn a_finished_turn_leaves_a_sub_agents_card_open() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut event = bash_event(&cwd, "r1");
+        event["agent_id"] = json!("a1");
+        let hook = asked(&w, event).await;
+        // The harness lists it with the turn it opened in.
+        tests_support::reply(
+            &w,
+            "harness::ask::list",
+            |_| json!({ "entries": [{ "question_id": "cc_p_r1", "turn_id": "t3", "state": "open" }] }),
+        );
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(
+            tests_support::turn_reports(&w)
+                .iter()
+                .any(|(turn, status)| turn == "t3" && status == "completed")
+        );
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+        assert!(!hook.is_finished());
+
+        w.with("c1", |s| s.turn = Some(Turn::new("t4", now_ms())));
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        let refused = hook.await.unwrap().unwrap();
+        assert_eq!(
+            refused["hookSpecificOutput"]["decision"]["behavior"],
+            "deny"
+        );
+        assert!(!calls_to(&w, "harness::ask::withdraw").is_empty());
+    }
+
+    // Prevents: an agent told that its sub-agent finished while a card of
+    // that sub-agent's waits, after which it takes no other task.
+    #[tokio::test]
+    async fn the_end_of_an_agents_sub_agent_leaves_no_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.with("c1", |s| s.delegated = true);
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut event = bash_event(&cwd, "r1");
+        event["agent_id"] = json!("a1");
+        let hook = asked(&w, event).await;
+        w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(hook.await.unwrap().is_some());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(0));
     }
 
     // Prevents: one withdrawal the harness is slow to answer using up the
@@ -2109,6 +2419,78 @@ mod tests {
                 ("cc_q_gone".to_string(), "hook_gone".to_string())
             ]
         );
+    }
+
+    // Prevents: an answer given right after a restart, before the hook is back
+    // for its card, that Claude Code never gets.
+    #[tokio::test]
+    async fn an_answer_that_is_there_before_its_hook_reaches_it() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        // As after a restart: no turn runs, and the harness, which took the
+        // answer first, lists the card no more and opens no other for it.
+        w.with("c1", |s| s.turn = None);
+        tests_support::reply(&w, "harness::ask::list", |_| json!({ "entries": [] }));
+        tests_support::reply(
+            &w,
+            "harness::ask::open",
+            |_| json!({ "__error": "ask.question_closed" }),
+        );
+        let answer = {
+            let w = w.clone();
+            tokio::spawn(async move {
+                w.on_answer(json!({
+                    "session_id": "c1", "question_id": "cc_p_r1",
+                    "answers": [{ "header": "Permission", "choice": DENY }], "dismissed": false,
+                }))
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!answer.is_finished());
+        let hook = w
+            .on_hook(bash_event(&cwd, "r1"), Abort::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            hook["hookSpecificOutput"]["decision"]["behavior"], "deny",
+            "{hook}"
+        );
+        assert_eq!(answer.await.unwrap()["delivered"], true);
+        assert!(tests_support::notices(&w).is_empty());
+        assert!(calls_to(&w, "harness::ask::open").is_empty());
+        assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
+    }
+
+    // Prevents: an answer lost without a word when Claude Code went away with
+    // its question and the card is not withdrawn yet.
+    #[tokio::test]
+    async fn an_answer_no_hook_comes_for_says_so_in_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let answer = |question: &str, dismissed: bool| {
+            json!({
+                "session_id": "c1", "question_id": question, "answers": [],
+                "answer_text": "Color: Blue", "dismissed": dismissed,
+            })
+        };
+        let given = w.on_answer(answer("cc_q_gone", false)).await;
+        assert_eq!(given["delivered"], false);
+        // What was answered stays there to send again; a permission does not.
+        let said = tests_support::notices(&w);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with(NOBODY_WAITED), "{said:?}");
+        assert!(said[0].ends_with("as a message:\nColor: Blue"), "{said:?}");
+        w.on_answer(answer("cc_p_gone", false)).await;
+        assert_eq!(tests_support::notices(&w)[1..], [NOBODY_WAITED]);
+        let sign_in = nobody_waited("cc_q_gone", Some("Next: Please run /login"));
+        assert_eq!(sign_in, NOBODY_WAITED);
+        assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
+        for told in [answer("cc_q_gone", true), answer("cc_trust_x", false)] {
+            assert_eq!(w.on_answer(told).await["delivered"], false);
+        }
+        assert_eq!(tests_support::notices(&w).len(), 2);
     }
 
     // Prevents: a card withdrawn without a reason when Claude Code's hook

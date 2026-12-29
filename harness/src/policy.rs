@@ -3,11 +3,12 @@
 //! hooks run only after they pass.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde_json::{Value, json};
 
+use crate::tool_switches::SwitchedOff;
 use crate::types::content::ContentBlock;
 use crate::types::message::AssistantMessage;
 use crate::types::model::AgentFunction;
@@ -235,8 +236,8 @@ impl Globs {
 }
 
 /// A compiled policy. Fail-closed: a call runs only when it matches an
-/// `allow` glob, no `deny` glob and no `ask_each` glob; a policy that reaches
-/// nothing denies everything. A `<namespace>/<glob>` pattern holds only in
+/// `allow` glob, no `deny` glob and no `ask_each` glob, and its MCP server is
+/// not switched off; a policy that reaches nothing denies everything. A `<namespace>/<glob>` pattern holds only in
 /// that namespace; a bare glob holds in every namespace.
 #[derive(Clone, Default)]
 pub struct CompiledPolicy {
@@ -245,6 +246,8 @@ pub struct CompiledPolicy {
     ask_each: Globs,
     deny: Globs,
     asks: bool,
+    /// What a person switched off for the turn.
+    switched_off: Option<Arc<SwitchedOff>>,
 }
 
 impl CompiledPolicy {
@@ -259,7 +262,46 @@ impl CompiledPolicy {
             ask_each: Globs::build(&policy.ask_each)?,
             deny: Globs::build(&policy.deny)?,
             asks: policy.asks(),
+            switched_off: None,
         })
+    }
+
+    /// This policy, which also refuses the functions of the MCP servers that
+    /// are off.
+    pub(crate) fn with_switched_off(self, off: SwitchedOff) -> Self {
+        Self {
+            switched_off: Some(Arc::new(off)),
+            ..self
+        }
+    }
+
+    /// This policy as it is with nothing switched off.
+    pub(crate) fn with_all_switched_on(&self) -> Self {
+        Self {
+            switched_off: None,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn switched_off(&self) -> Option<&SwitchedOff> {
+        self.switched_off.as_deref()
+    }
+
+    /// Why `function_id` is refused, when its MCP server is off.
+    pub(crate) fn server_refusal(&self, function_id: &str) -> Option<String> {
+        self.switched_off()?.server_refusal(function_id)
+    }
+
+    /// Why this call is refused, when it reaches an MCP server that is off:
+    /// by its own function, or by a call that its payload names.
+    pub(crate) fn switch_refusal(
+        &self,
+        namespace: &str,
+        function_id: &str,
+        payload: &Value,
+    ) -> Option<String> {
+        self.switched_off()?
+            .call_refusal(namespace, function_id, payload)
     }
 
     /// [`FunctionPolicy::asks`].
@@ -285,6 +327,7 @@ impl CompiledPolicy {
     pub fn verdict(&self, namespace: &str, function_id: &str) -> Verdict {
         let runs = self.allow.hit(namespace, function_id);
         if self.deny.names(namespace, function_id)
+            || self.server_refusal(function_id).is_some()
             || !(runs || self.ask.hit(namespace, function_id))
         {
             Verdict::Refuse
@@ -622,12 +665,13 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
 /// JSON (`_invalid`).
 const DEGRADED_MARKERS: [&str; 3] = ["_partial", "_raw", "_invalid"];
 
-/// `harness::set-description`, `harness::todo` and the two that read a side
-/// chat's source are tools of their own in every mode: their arguments are never a wrapper's.
+/// `harness::todo`, `harness::message` and the two that read a side chat's
+/// source are tools of their own in every mode: their arguments are never a
+/// wrapper's.
 fn is_own_tool(function_id: &str) -> bool {
     matches!(
         function_id,
-        crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
+        crate::todo::TODO_ID | crate::functions::message::ID
     ) || crate::side_chat::consult::is_source(function_id)
 }
 
@@ -1852,11 +1896,6 @@ mod tests {
         let envelope = json!({ "description": "d", "payload": { "x": 1 } });
         for block in [
             // The harness's own tools and the output contract.
-            call(
-                "c",
-                crate::description::SET_DESCRIPTION_ID,
-                envelope.clone(),
-            ),
             call("c", crate::todo::TODO_ID, envelope.clone()),
             call("c", SUBMIT_RESULT_NAME, envelope.clone()),
             // Real wrappers, under both names.

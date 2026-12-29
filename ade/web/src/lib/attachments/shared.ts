@@ -8,6 +8,8 @@
  * spreadsheet, or a text file the browser read directly.
  */
 
+import { errText } from '@/lib/errors'
+import { askTwice } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 /** Opening of an attachment block; the header ends at the first `>`. */
@@ -58,15 +60,19 @@ export type CallFn = (
   payload: Record<string, unknown>,
 ) => Promise<unknown>
 
-/** The live call, or the caller's stand-in. */
+/**
+ * The live call, or the caller's stand-in. An expander only reads, so it asks
+ * again when the answer was lost with the connection: the message would go
+ * out without what it refers to.
+ */
 export function callOr(invoke: CallFn | undefined): CallFn {
-  return (
+  const call: CallFn =
     invoke ??
     (async (functionId, payload) => {
       const client = await getIiiClient()
       return client.call(functionId, payload)
     })
-  )
+  return (functionId, payload) => askTwice(() => call(functionId, payload))
 }
 
 /**
@@ -138,7 +144,10 @@ export function failureBlock(
 
 /** Whether a rejection says the worker is not running. */
 export function isWorkerMissing(err: unknown): boolean {
-  return /not registered|NOT_FOUND|function .* not found/i.test(messageOf(err))
+  // `session/not_found` comes from a worker that is there.
+  return /not registered|(?:^|[^/])NOT_FOUND|function .* not found/i.test(
+    errText(err),
+  )
 }
 
 /**
@@ -149,40 +158,8 @@ export function describeWorkerFailure(err: unknown, worker: string): string {
   if (isWorkerMissing(err)) {
     return `the ${worker} worker is not running — install it with \`iii call compose::add worker=${worker}\``
   }
-  const message = messageOf(err)
+  const message = errText(err)
   return message.length > 160 ? `${message.slice(0, 157)}…` : message
-}
-
-/**
- * The readable half of whatever a rejection carried.
- *
- * The browser SDK rejects with a plain object, not an `Error`, so `String(err)`
- * produces the literal text `[object Object]` — which is what the chip and the
- * warn notice showed the first time a document failed to convert. Dig for the
- * fields a bus error actually carries, and fall back to JSON rather than to a
- * sentence that says nothing.
- */
-function messageOf(err: unknown): string {
-  if (err instanceof Error) return err.message
-  if (typeof err === 'string') return err
-  if (err && typeof err === 'object') {
-    const record = err as Record<string, unknown>
-    for (const key of ['message', 'error', 'reason', 'detail']) {
-      const value = record[key]
-      if (typeof value === 'string' && value.length > 0) return value
-      if (value && typeof value === 'object') {
-        const nested = (value as Record<string, unknown>).message
-        if (typeof nested === 'string' && nested.length > 0) return nested
-      }
-    }
-    if (typeof record.code === 'string') return record.code
-    try {
-      return JSON.stringify(err)
-    } catch {
-      return 'the worker returned an error with no message'
-    }
-  }
-  return String(err)
 }
 
 /** The file's extension, lowercased, without the dot. Empty when it has none. */

@@ -1,3 +1,4 @@
+import { noteTurnStart } from '@/lib/turn-starts'
 /**
  * iii-browser-sdk + harness turn kickoff. Deployment permission rules live in
  * the `approval-gate` configuration entry; the console derives the harness
@@ -19,24 +20,43 @@ import type {
   FinishedChecklist,
 } from '@/components/chat/checklist/checklist'
 import {
-  type PlacedFileBlock,
-  placeFileBlocks,
-} from '@/lib/attachments/placement'
+  parseWaitingList,
+  type WaitingList,
+} from '@/components/chat/waiting/waiting-list'
+import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
-import { errText } from '@/lib/errors'
+import {
+  CONNECTION_LOST,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
+import { errText, toError } from '@/lib/errors'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
+import { thisDevice } from '@/lib/sent-from'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { parseMessageSender } from '@/lib/sessions/sender'
+import { CLEAR_COMMAND } from '@/lib/slash-commands'
+import { SKILL_PREFIX } from '@/lib/slash-search'
+import { timeZoneOption } from '@/lib/time-zone'
+import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
-import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
-  acceptPendingApprovalRevision,
   listPendingApprovals,
-  pendingApprovalKey,
   startApprovalEventsSubscription,
+  watchPendingApprovals,
 } from './approval-events-live'
 import { loadApprovalGateDefaults } from './approval-gate-config'
+import {
+  askBackend,
+  askerOf,
+  askPhase,
+  canDismissAsk,
+  dismissAsk,
+  listAskRows,
+} from './ask-questions'
 import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
 import {
@@ -44,14 +64,18 @@ import {
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
   type HarnessSendRequest,
+  type HarnessSendResponse,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
   isTurnActive,
+  predictedUserEntryId,
   sendTurn,
   stopTurn,
   toSkillOptions,
   toSystemPromptOptions,
 } from './harness-send'
+import { type HeldCardsReply, heldCallOf } from './held-calls'
+import { listNeedsYou, startNeedsYouSubscription } from './needs-you'
 import {
   disposeSessionObserver,
   listSessionObservers,
@@ -69,17 +93,28 @@ import {
   startAskEventsSubscription,
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
+  startResumeEventsSubscription,
   startTurnEventsSubscription,
+  startWaitingChangedSubscription,
 } from './turn-events-live'
 import type {
   ApprovalStreamEvent,
   ApprovalWatchOptions,
+  AskCardState,
   ChatBackend,
   ChatStreamOptions,
   CompactResult,
   ContextUsageReport,
+  GoBackPlace,
+  GoBackResult,
   HarnessSwitchResult,
+  HeldCall,
   QueuedMessagePreview,
+  ResumeOptions,
+  ResumeState,
+  SentNow,
+  SteeredMessage,
+  SteeredState,
   StreamEvent,
 } from './types'
 
@@ -107,7 +142,15 @@ export const FALLBACK_FUNCTION_POLICY: HarnessFunctionPolicy = {
 }
 
 export function toHarnessSendError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(errText(err))
+  // The harness wrote these refusals for the person.
+  const refusal = parseProjectError(err)
+  if (
+    (refusal?.code === 'clear_refused' || refusal?.code === 'goal_refused') &&
+    refusal.message
+  ) {
+    return new Error(refusal.message)
+  }
+  return toError(err)
 }
 
 export function resolveRunParams(model: ModelId): RunParams {
@@ -210,6 +253,7 @@ export function buildMessageInput(
   attachedBlocks: string[],
   attachedImages: HarnessImageBlock[] = [],
   attachedFiles: PlacedFileBlock[] = [],
+  harness: string = DEFAULT_HARNESS_ID,
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -218,22 +262,27 @@ export function buildMessageInput(
   ) {
     return prompt
   }
-  // A reference whose chip sat inside the words goes between the text blocks
-  // at that point, so the transcript keeps where it was (placement.ts); the
-  // harness turns each into its `<attachment>` note in place.
-  const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
+  // An attachment whose chip sat inside the words goes between the text blocks
+  // at that point, a picture right behind its reference: the transcript keeps
+  // where it was (placement.ts), and the model sees each picture where it is
+  // spoken of.
+  const { lead, rest } = placeBlocks(prompt, attachedFiles, attachedImages)
+  const blocks = attachedBlocks.map((text) => ({ type: 'text' as const, text }))
+  // Another harness's agent reads a message that starts with `/` as a command
+  // of its own, and `/skill:` is none: the skill's text goes first there. In
+  // iii's own chats the words stay first, for the chat is named after them.
+  const skillLeads =
+    harness !== DEFAULT_HARNESS_ID &&
+    prompt.trimStart().startsWith(SKILL_PREFIX)
   return {
     role: 'user' as const,
     content: [
-      // Images last: the text says what was asked, and a provider that trims
-      // content to fit its own window should drop pixels before the question.
-      // The other file references sit between: they cost the model nothing
-      // (the harness strips them) and belong with the text that describes
-      // the same files.
+      ...(skillLeads ? blocks : []),
+      // The sentence stays together, then what was read from its files. What
+      // has no place goes last.
       ...lead,
-      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...(skillLeads ? [] : blocks),
       ...rest,
-      ...attachedImages,
     ],
     timestamp: Date.now(),
   }
@@ -280,6 +329,7 @@ async function buildSendRequest(
     opts?.attachedBlocks ?? [],
     opts?.attachedImages ?? [],
     opts?.attachedFiles ?? [],
+    opts?.harness,
   )
 
   return {
@@ -297,17 +347,23 @@ async function buildSendRequest(
       ...toSkillOptions(opts?.skills),
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
+      ...(opts?.modelOptions ? { model_options: [...opts.modelOptions] } : {}),
       ...(reasoning ? { reasoning } : {}),
+      ...timeZoneOption(),
+      ...(opts?.compactFirst ? { compact_first: true } : {}),
+      hold_on_restart: true,
+      ...(opts?.afterTurn ? { after_turn: true } : {}),
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
+      from: thisDevice(),
     },
   }
 }
 
 /**
- * A side chat's send on an engine with side chats: the message and the
- * tracing ids only. Everything the lock holds is left out, so the harness
- * fills it from the lock (and the first request reads the conversation's
- * prompt cache).
+ * A side chat's send on an engine with side chats: the message, the time
+ * zone, the tracing ids and what a restart does with it. Everything the lock
+ * holds is left out, so the harness fills it from the lock (and the first
+ * request reads the conversation's prompt cache).
  */
 export function buildLockedSendRequest(
   prompt: string,
@@ -322,11 +378,17 @@ export function buildLockedSendRequest(
       opts?.attachedBlocks ?? [],
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
+      opts?.harness,
     ),
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
     options: {
+      ...timeZoneOption(),
+      ...(opts?.compactFirst ? { compact_first: true } : {}),
+      hold_on_restart: true,
+      ...(opts?.afterTurn ? { after_turn: true } : {}),
       metadata: { session_id: sessionId, message_id: messageId },
+      from: thisDevice(),
     },
   }
 }
@@ -346,7 +408,7 @@ async function realQueueMessage(
   const sessionId = opts?.sessionId ?? newSessionId()
   const messageId = opts?.messageId ?? newMessageId()
   const req = await buildSendRequest(prompt, model, sessionId, messageId, opts)
-  await sendTurn(client, req)
+  await answerOf(messageId, sendTurn(client, req))
 }
 
 /**
@@ -362,7 +424,6 @@ function realWatchApprovals(
 
   let disposed = false
   let stop = () => {}
-  const seenPending = new Map<string, string>()
   const emit = (event: TurnSourceEvent) => {
     if (disposed) return
     for (const streamEvent of translateTurnSource(event)) {
@@ -386,28 +447,22 @@ function realWatchApprovals(
       const subscriptionSessionId = opts.approvalSessionMatcher
         ? undefined
         : opts.sessionId
-      const emitPending = (record: PendingApprovalRecord) => {
-        if (!matcher(record)) return
-        if (!acceptPendingApprovalRevision(seenPending, record)) return
-        emit({ kind: 'approval-created', record })
-      }
-
-      stop = startApprovalEventsSubscription(client, subscriptionSessionId, {
-        onCreated: emitPending,
-        onResolved: (event) => {
-          if (matcher(event)) {
-            seenPending.delete(pendingApprovalKey(event))
-            emit({ kind: 'approval-resolved', event })
-          }
+      stop = watchPendingApprovals(client, subscriptionSessionId, {
+        onPending: (record) => {
+          if (matcher(record)) emit({ kind: 'approval-created', record })
         },
-      })
-      void listPendingApprovals(client, subscriptionSessionId)
-        .then((records) => records.forEach(emitPending))
-        .catch((err) => {
+        onResolved: (event) => {
+          if (matcher(event)) emit({ kind: 'approval-resolved', event })
+        },
+        onListed: (held) => {
+          if (!disposed) onEvent({ kind: 'approvals-listed', held })
+        },
+        onListFailed: (err) => {
           if (import.meta.env.DEV) {
             console.warn('[real-backend] approval::list-pending recovery', err)
           }
-        })
+        },
+      })
     })
     .catch((err) => {
       if (import.meta.env.DEV) {
@@ -489,6 +544,31 @@ async function* realStream(
         })
       : () => {}
 
+  // The turn may have ended while the connection was gone, and its last event
+  // with it. Only once the send was answered: before, the status is of an
+  // earlier turn. How it ended is in the transcript.
+  let sent = false
+  const offReturned = onEngineReturned(() => {
+    if (!sent) return
+    void getTurnStatus(client, sessionId).then(
+      (status) => {
+        if (!status?.turn_id || isTurnActive(status.status)) return
+        // Ours may still be waiting its turn.
+        if (status.queued?.length) return
+        push({
+          kind: 'turn-completed',
+          event: {
+            session_id: sessionId,
+            turn_id: status.turn_id,
+            status: status.status === 'cancelled' ? 'cancelled' : 'completed',
+            timestamp: Date.now(),
+          },
+        })
+      },
+      () => undefined,
+    )
+  })
+
   const onAbort = () => wake()
   signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -524,16 +604,19 @@ async function* realStream(
       messageId,
       opts,
     )
-    void sendTurn(client, sendRequest)
-      .then((response) => push({ kind: 'send-resolved', response }))
+    void answerOf(messageId, sendTurn(client, sendRequest))
+      .then((response) => {
+        sent = true
+        opts?.onSendEnded?.(null)
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
-        kickoffCode = errorCode(err)
+        kickoffCode = isConnectionLost(err) ? CONNECTION_LOST : errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
-        // After a Stop nobody reads this stream any more.
-        if (signal?.aborted) opts?.onSendFailed?.(kickoffError)
+        opts?.onSendEnded?.(kickoffError)
         wake()
       })
 
@@ -566,6 +649,7 @@ async function* realStream(
     }
   } finally {
     signal?.removeEventListener('abort', onAbort)
+    offReturned()
     stopTurnEvents()
     stopApprovalEvents()
   }
@@ -574,13 +658,16 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/observer notifications.
+ * messages queued by other tabs and subagent/observer notifications. A read
+ * that fails rejects: a queue nobody could read is not an empty one.
  */
 async function realListQueued(
   sessionId: string,
+  onSteered?: (steered: SteeredMessage[]) => void,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
+  onSteered?.(steeredOf(status))
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
     text: (row.message.content ?? [])
@@ -590,17 +677,143 @@ async function realListQueued(
     queuedAt: row.queued_at,
     channel: row.channel,
     origin: row.origin,
+    sender: parseMessageSender(row.sender) ?? undefined,
+    held: row.held,
+    canHold: row.hold_on_restart,
+    afterTurn: row.after_turn || row.alone?.compact,
+    aloud: row.voice ? true : undefined,
+    unconfirmed: row.held && row.held_for === 'unconfirmed',
+    forEdit: row.held && row.held_for === 'edit' ? true : undefined,
+    forLimit: row.held && row.held_for === 'limit' ? true : undefined,
+    plain:
+      row.message.content?.length === 1 &&
+      typeof row.message.content[0].text === 'string',
   }))
 }
 
+const STEERED: ReadonlySet<string> = new Set<SteeredState>([
+  'joined',
+  'waiting',
+  'read',
+  'unconfirmed',
+])
+
+/** A state of a newer harness is no mark. */
+function steeredOf(status: HarnessStatusReport | null): SteeredMessage[] {
+  return (status?.steered ?? [])
+    .filter((row) => STEERED.has(row.state))
+    .map((row) => ({ id: row.entry_id, state: row.state as SteeredState }))
+}
+
+/** `harness::resume_queued` — send what the harness holds. */
+async function realResumeQueued(sessionId: string): Promise<number> {
+  const client = await getIiiClient()
+  const res = await client.call<{ resumed?: number } | null>(
+    'harness::resume_queued',
+    { session_id: sessionId },
+    { timeoutMs: 30_000 },
+  )
+  return res?.resumed ?? 0
+}
+
+async function realResumeState(sessionId: string): Promise<ResumeState> {
+  const client = await getIiiClient()
+  const res = await client.call<{
+    how?: ResumeState['how']
+    why_not?: string
+    turn_id?: string
+    until_ms?: number
+  } | null>(
+    'harness::resume::get',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return {
+    how: res?.how ?? null,
+    turnId: res?.turn_id ?? null,
+    untilMs: res?.until_ms ?? null,
+    passing: ['running', 'needs_you', 'not_connected'].includes(
+      res?.why_not ?? '',
+    ),
+  }
+}
+
+async function realResumeTurn(
+  sessionId: string,
+  { turnId, model, thinkingLevel, speed }: ResumeOptions,
+): Promise<void> {
+  const client = await getIiiClient()
+  const asked = Date.now()
+  const level = toThinkingLevel(thinkingLevel)
+  const run = model ? resolveRunParams(model) : undefined
+  const native = run && toProviderOptions(run.provider, thinkingLevel, speed)
+  const res = await client.call<{ turn_id?: string } | null>(
+    'harness::resume',
+    {
+      session_id: sessionId,
+      ...(turnId ? { turn_id: turnId } : {}),
+      ...run,
+      ...(level ? { thinking_level: level } : {}),
+      ...(native ? { provider_options: native } : {}),
+    },
+    { timeoutMs: 30_000 },
+  )
+  // No message of the person's starts it, so its reply is timed from here.
+  if (res?.turn_id) noteTurnStart(res.turn_id, asked)
+}
+
+async function realConnected(): Promise<void> {
+  await whenConnected(await getIiiClient())
+}
+
+/** Messages whose send lost its answer to a break in the connection. */
+const lostAnswers = new Set<string>()
+
+/** `sent`, and remembers `messageId` when only its answer may be lost. */
+async function answerOf<T>(messageId: string, sent: Promise<T>): Promise<T> {
+  try {
+    return await sent
+  } catch (err) {
+    if (errorCode(err) === 'TIMEOUT')
+      lostAnswers.add(predictedUserEntryId(messageId))
+    throw err
+  }
+}
+
+/** How often a message with a lost answer is looked for, and how far apart. */
+const LOST_ANSWER_TRIES = 5
+const LOST_ANSWER_AGAIN_MS = 2_000
+
 /**
- * The queue first, then the transcript: a message only ever moves that way,
- * so one that moves in between is still found.
+ * Whether the harness has the message. After a break it may still be at work
+ * on it (it reads the agent and the folder's rules before it writes the
+ * message down), so "nobody wrote it" counts only when it stays that way.
  */
 async function realHasMessage(
   sessionId: string,
   entryId: string,
 ): Promise<boolean | undefined> {
+  const tries = lostAnswers.has(entryId) ? LOST_ANSWER_TRIES : 1
+  let there: boolean | undefined
+  for (let asked = 0; asked < tries; asked += 1) {
+    if (asked > 0)
+      await new Promise((resolve) => setTimeout(resolve, LOST_ANSWER_AGAIN_MS))
+    const where = await whereIsMessage(sessionId, entryId)
+    there = where && where !== 'nowhere'
+    if (there !== false) break
+  }
+  lostAnswers.delete(entryId)
+  return there
+}
+
+/**
+ * Where a message is. The queue first, then the transcript: it only ever moves
+ * that way, so one that moves in between is still found.
+ */
+async function whereIsMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<'queue' | 'chat' | 'nowhere' | undefined> {
   const timeoutMs = 5_000
   try {
     const client = await getIiiClient()
@@ -609,20 +822,32 @@ async function realHasMessage(
       { session_id: sessionId, verbose: true },
       { timeoutMs },
     )
-    if (status?.queued?.some((row) => row.entry_id === entryId)) return true
+    if (status?.queued?.some((row) => row.entry_id === entryId)) return 'queue'
     await fetchTranscriptRange(
       sessionId,
       { entryIds: [entryId] },
       { timeoutMs },
     )
-    return true
+    return 'chat'
   } catch (err) {
     const reason = errText(err)
     // Nobody wrote it; on another branch, somebody did.
-    if (reason.includes('session/entry_not_found')) return false
-    if (reason.includes('session/invalid_cursor')) return true
+    if (reason.includes('session/entry_not_found')) return 'nowhere'
+    if (reason.includes('session/invalid_cursor')) return 'chat'
     return undefined
   }
+}
+
+/**
+ * What a chat holds: the input the provider billed for its last request (the
+ * harness's `total` can still be an estimate) and the answer it brought.
+ */
+function heldTokens(
+  context: NonNullable<HarnessStatusReport['context']>,
+): number {
+  const { input, cache_read, cache_write, output } = context.usage ?? {}
+  const billed = (input ?? 0) + (cache_read ?? 0) + (cache_write ?? 0)
+  return (billed > 0 ? billed : context.total) + (output ?? 0)
 }
 
 /**
@@ -645,7 +870,18 @@ async function realContextUsage(
   )
     return null
   const autocompact = parseSnapshotAutocompact(context.autocompact)
-  return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
+  const cacheExpiresAt = context.cache_expires_at_ms
+  return {
+    total,
+    usable,
+    free,
+    tokens: heldTokens(context),
+    ...(typeof context.timestamp === 'number'
+      ? { takenAt: context.timestamp }
+      : {}),
+    ...(typeof cacheExpiresAt === 'number' ? { cacheExpiresAt } : {}),
+    ...(autocompact ? { autocompact } : {}),
+  }
 }
 
 const CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'completed'])
@@ -698,18 +934,48 @@ async function realChecklist(sessionId: string): Promise<ChecklistState> {
   }
 }
 
-/** `harness::unqueue` — pull a still-parked message back out of the queue.
- *  `false` when it was no longer parked (it already went to the agent). */
+/** How long one `harness::unqueue` may take, and how often it is tried. */
+const UNQUEUE_TIMEOUT_MS = 5_000
+const UNQUEUE_TRIES = 2
+
+/**
+ * `harness::unqueue` — pull a still-parked message back out of the queue.
+ * `false` when it was no longer parked (it already went to the agent).
+ *
+ * The harness can take it out and only the answer be lost. A call that fails
+ * therefore says nothing: the harness is asked where the message is. In
+ * neither the queue nor the transcript, this call took it out; still in the
+ * queue, the call is made again. So is one answered with a no while the message
+ * still waits: it was moved or edited in that moment. Rejects when nobody can tell.
+ */
 async function realRemoveQueued(
   sessionId: string,
   entryId: string,
 ): Promise<boolean> {
   const client = await getIiiClient()
-  const res = await client.call<{ removed?: boolean } | null>(
-    'harness::unqueue',
-    { session_id: sessionId, entry_id: entryId },
-  )
-  return res?.removed !== false
+  let failure: unknown
+  for (let tries = 0; tries < UNQUEUE_TRIES; tries += 1) {
+    if (tries > 0) await new Promise((resolve) => setTimeout(resolve, 1_000))
+    // A call made while the connection is down could go out much later, when
+    // nobody waits for its answer any more.
+    await realConnected()
+    try {
+      const res = await client.call<{ removed?: boolean } | null>(
+        'harness::unqueue',
+        { session_id: sessionId, entry_id: entryId },
+        { timeoutMs: UNQUEUE_TIMEOUT_MS },
+      )
+      if (res?.removed !== false) return true
+    } catch (err) {
+      failure = err
+    }
+    await realConnected()
+    const where = await whereIsMessage(sessionId, entryId)
+    if (where === 'chat') return false
+    // Gone: by a call of ours whose answer was lost, or by somebody else.
+    if (where === 'nowhere') return failure !== undefined
+  }
+  throw failure ?? new Error('the queued message kept changing')
 }
 
 /** `harness::move_queued` — reorder a still-parked message (before another
@@ -731,10 +997,42 @@ async function realMoveQueued(
   return res?.moved === true
 }
 
+/** `harness::send_queued` — send one still-parked message at once. */
+async function realSendQueued(
+  sessionId: string,
+  entryId: string,
+): Promise<SentNow> {
+  const client = await getIiiClient()
+  const res = await client.call<{ sent: SentNow }>(
+    'harness::send_queued',
+    { session_id: sessionId, entry_id: entryId },
+    { timeoutMs: 30_000 },
+  )
+  return res.sent
+}
+
+/** `harness::hold_queued` — keep one in the queue while it is edited. */
+async function realHoldQueued(
+  sessionId: string,
+  entryId: string,
+  held: boolean,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ held?: boolean } | null>(
+    'harness::hold_queued',
+    { session_id: sessionId, entry_id: entryId, held },
+    { timeoutMs: 30_000 },
+  )
+  return res?.held === true
+}
+
 /**
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
  * does (string sugar, or structured with `#file(...)` expansions).
+ *
+ * The answer can be lost and the edit be saved: it is made once more, which
+ * changes nothing then. Rejects when that does not settle it either.
  */
 async function realEditQueued(
   sessionId: string,
@@ -745,18 +1043,34 @@ async function realEditQueued(
     attachedImages?: HarnessImageBlock[]
     attachedFiles?: PlacedFileBlock[]
   },
-): Promise<void> {
+): Promise<boolean> {
   const client = await getIiiClient()
-  await client.call('harness::edit_queued', {
-    session_id: sessionId,
-    entry_id: entryId,
-    message: buildMessageInput(
-      prompt,
-      opts?.attachedBlocks ?? [],
-      opts?.attachedImages ?? [],
-      opts?.attachedFiles ?? [],
-    ),
-  })
+  const save = () =>
+    client.call<{ updated?: boolean } | null>(
+      'harness::edit_queued',
+      {
+        session_id: sessionId,
+        entry_id: entryId,
+        message: buildMessageInput(
+          prompt,
+          opts?.attachedBlocks ?? [],
+          opts?.attachedImages ?? [],
+          opts?.attachedFiles ?? [],
+        ),
+        // The words are this device's now.
+        from: thisDevice(),
+      },
+      { timeoutMs: UNQUEUE_TIMEOUT_MS },
+    )
+  let failure: unknown
+  try {
+    return (await save())?.updated === true
+  } catch (err) {
+    failure = err
+  }
+  if ((await save())?.updated === true) return true
+  // Gone by now: with the old words or the new ones, nobody can tell.
+  throw failure
 }
 
 /**
@@ -770,15 +1084,71 @@ function realOnQueuedMessage(
 ): () => void {
   let disposed = false
   let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
       off = startQueuedEventsSubscription(client, sessionId, () => onEvent())
+      // What was queued while the connection was down rang nobody.
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
     })
     .catch(() => {})
   return () => {
     disposed = true
     off?.()
+    offConn?.()
+  }
+}
+
+async function realWaitingList(sessionId: string): Promise<WaitingList> {
+  const client = await getIiiClient()
+  const askedAt = Date.now()
+  const answer = await client.call(
+    'harness::waiting::list',
+    { session_id: sessionId },
+    { timeoutMs: 15_000 },
+  )
+  return parseWaitingList(answer, askedAt)
+}
+
+async function realStopWaiting(
+  sessionId: string,
+  id: string,
+  asked: boolean,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const answer = await client.call<{ stopped?: boolean } | null>(
+    'harness::waiting::stop',
+    { session_id: sessionId, id, asked },
+    { timeoutMs: 30_000 },
+  )
+  return answer?.stopped === true
+}
+
+/** The same shape as `realOnObserversChanged`: read again when the connection
+ *  is back, for what rang meanwhile. */
+function realOnWaitingChanged(
+  sessionId: string,
+  onEvent: () => void,
+): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startWaitingChangedSubscription(client, sessionId, onEvent)
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConn?.()
   }
 }
 
@@ -815,70 +1185,62 @@ function realOnObserversChanged(
   }
 }
 
-/** `harness::on-observers-changed` for every session, with the same
- *  reconnect catch-up as `realOnObserversChanged`. */
-function realOnAnyObserversChanged(onEvent: () => void): () => void {
-  let disposed = false
-  let off: (() => void) | null = null
-  let offConn: (() => void) | null = null
-  getIiiClient()
-    .then((client) => {
-      if (disposed) return
-      off = startAnyObserversChangedSubscription(client, onEvent)
-      offConn = client.addConnectionStateListener((state) => {
-        if (state === 'connected') onEvent()
+/** A doorbell for every session, with the same reconnect catch-up as
+ *  `realOnObserversChanged`. */
+function everySessionDoorbell(
+  start: (
+    client: Awaited<ReturnType<typeof getIiiClient>>,
+    onEvent: () => void,
+  ) => () => void,
+): (onEvent: () => void) => () => void {
+  return (onEvent) => {
+    let disposed = false
+    let off: (() => void) | null = null
+    let offConn: (() => void) | null = null
+    getIiiClient()
+      .then((client) => {
+        if (disposed) return
+        off = start(client, onEvent)
+        offConn = client.addConnectionStateListener((state) => {
+          if (state === 'connected') onEvent()
+        })
       })
-    })
-    .catch(() => {})
-  return () => {
-    disposed = true
-    off?.()
-    offConn?.()
+      .catch(() => {})
+    return () => {
+      disposed = true
+      off?.()
+      offConn?.()
+    }
   }
+}
+
+const realOnAnyObserversChanged = everySessionDoorbell(
+  startAnyObserversChangedSubscription,
+)
+
+const realOnNeedsYouChanged = everySessionDoorbell(startNeedsYouSubscription)
+
+async function realListNeedsYou() {
+  return listNeedsYou(await getIiiClient())
 }
 
 async function realListWaitingSessions() {
   return listWaitingSessions(await getIiiClient())
 }
 
-/** States of a `harness::ask` entry that still wait on the person. */
-const AWAITING_ASK_STATES = new Set(['open', 'expired'])
-
-type AskListReply = {
-  entries?: { session_id?: unknown; question_id?: unknown; state?: unknown }[]
-  cursor?: unknown
-} | null
-
-/** `harness::ask::list` for one session, every page: question id → waiting. */
+/** `harness::ask::list` for one session, every page. */
 async function readAskEntries(
   client: Awaited<ReturnType<typeof getIiiClient>>,
   sessionId: string,
-): Promise<Map<string, boolean>> {
-  const states = new Map<string, boolean>()
-  let cursor: string | undefined
-  do {
-    const reply = await client.call<AskListReply>('harness::ask::list', {
-      session_id: sessionId,
-      limit: 200,
-      ...(cursor ? { cursor } : {}),
-    })
-    if (!reply || !Array.isArray(reply.entries)) {
-      throw new Error('Could not read the session’s questions.')
-    }
-    for (const entry of reply.entries) {
-      if (
-        entry.session_id === sessionId &&
-        typeof entry.question_id === 'string' &&
-        typeof entry.state === 'string'
-      ) {
-        states.set(entry.question_id, AWAITING_ASK_STATES.has(entry.state))
-      }
-    }
-    cursor =
-      typeof reply.cursor === 'string' && reply.cursor
-        ? reply.cursor
-        : undefined
-  } while (cursor)
+): Promise<Map<string, AskCardState>> {
+  const states = new Map<string, AskCardState>()
+  for (const row of await listAskRows(client, sessionId)) {
+    if (typeof row.question_id !== 'string') continue
+    // One that waits on an agent isn't the person's to answer yet.
+    const waiting = askPhase(row) === 'waiting' && row.waits_on !== 'agent'
+    const state = canDismissAsk(askerOf(row)) ? 'waiting' : 'needs-answer'
+    states.set(row.question_id, waiting ? state : 'settled')
+  }
   return states
 }
 
@@ -907,7 +1269,7 @@ async function readAskSettlements(
  */
 async function realAskStates(
   sessionId: string,
-): Promise<ReadonlyMap<string, boolean>> {
+): Promise<ReadonlyMap<string, AskCardState>> {
   const client = await getIiiClient()
   const [entries, settlements] = await Promise.allSettled([
     readAskEntries(client, sessionId),
@@ -917,34 +1279,54 @@ async function realAskStates(
     throw entries.reason
   }
   const states =
-    entries.status === 'fulfilled' ? entries.value : new Map<string, boolean>()
+    entries.status === 'fulfilled'
+      ? entries.value
+      : new Map<string, AskCardState>()
   if (settlements.status === 'fulfilled') {
     for (const id of settlements.value) {
-      if (!states.has(id)) states.set(id, false)
+      if (!states.has(id)) states.set(id, 'settled')
     }
   }
   return states
 }
 
-async function realDismissAsk(
+async function realHeldCalls(
   sessionId: string,
-  questionId: string,
-): Promise<'dismissed' | 'no-entry'> {
+): Promise<ReadonlyMap<string, HeldCall>> {
   const client = await getIiiClient()
-  const entries = await readAskEntries(client, sessionId)
-  const waiting = entries.get(questionId)
-  if (waiting === undefined) return 'no-entry'
-  // Settled meanwhile (another tab answered): nothing left to dismiss.
-  if (!waiting) return 'dismissed'
-  // Never `harness::ask::answer`: that delivers a dismissal message to the
-  // agent. An older harness without `ask::dismiss` rejects, which the
-  // notice reports, rather than messaging the agent.
-  await client.call('harness::ask::dismiss', {
-    session_id: sessionId,
-    question_id: questionId,
+  const held = new Map<string, HeldCall>()
+  let cursor: string | undefined
+  do {
+    const reply = await client.call<HeldCardsReply>('harness::ask::list', {
+      session_id: sessionId,
+      state: 'open',
+      limit: 200,
+      ...(cursor ? { cursor } : {}),
+    })
+    for (const entry of reply?.entries ?? []) {
+      const call = heldCallOf(entry)
+      if (call) held.set(call.id, call.held)
+    }
+    cursor = reply?.cursor || undefined
+  } while (cursor)
+  return held
+}
+
+async function realAnswerHeldCall(
+  call: HeldCall,
+  choice: string,
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call('harness::ask::answer', {
+    session_id: call.sessionId,
+    question_id: call.questionId,
+    answers: [{ header: call.header, choice }],
     by: { channel: 'chat' },
   })
-  return 'dismissed'
+}
+
+async function realDismissAsk(sessionId: string, questionId: string) {
+  return dismissAsk(await getIiiClient(), sessionId, questionId)
 }
 
 async function realSettleAsk(
@@ -962,16 +1344,20 @@ async function realSettleAsk(
   })
 }
 
-/** Ask events for a session, with the same reconnect reseed as
+/** Events for a session, with the same reconnect reseed as
  *  `realOnObserversChanged`. */
-function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
+function reseeded(
+  start: typeof startAskEventsSubscription,
+  sessionId: string,
+  onEvent: () => void,
+): () => void {
   let disposed = false
   let off: (() => void) | null = null
   let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
-      off = startAskEventsSubscription(client, sessionId, onEvent)
+      off = start(client, sessionId, onEvent)
       offConn = client.addConnectionStateListener((state) => {
         if (state === 'connected') onEvent()
       })
@@ -983,6 +1369,12 @@ function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
     offConn?.()
   }
 }
+
+const realOnAskChanged = (sessionId: string, onEvent: () => void) =>
+  reseeded(startAskEventsSubscription, sessionId, onEvent)
+
+const realOnResumeChanged = (sessionId: string, onEvent: () => void) =>
+  reseeded(startResumeEventsSubscription, sessionId, onEvent)
 
 async function realListObservers(
   sessionId: string,
@@ -1022,6 +1414,19 @@ async function realResolveApproval(
 async function realAbortRun(sessionId: string): Promise<void> {
   const client = await getIiiClient()
   await stopTurn(client, sessionId)
+}
+
+async function realStopAndHold(
+  sessionId: string,
+  onTheirWay: string[],
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ held?: boolean } | null>(
+    'harness::stop_and_hold',
+    { session_id: sessionId, on_their_way: onTheirWay },
+    { timeoutMs: 30_000 },
+  )
+  return res?.held !== false
 }
 
 /** Ask the actual assembly pipeline without permitting inference or mutation.
@@ -1106,7 +1511,7 @@ async function realPreviewModelSwitch(
 interface HarnessCompactOutcome {
   session_id: string
   compaction_id: string
-  status: 'ok' | 'busy' | 'empty' | 'failed'
+  status: 'ok' | 'busy' | 'empty' | 'failed' | 'refused'
   /** The outcome as every client shows it. */
   message: string
   tokens_before?: number
@@ -1164,6 +1569,8 @@ async function realCompactSession(
       case 'empty':
         return { status: 'empty' }
       case 'failed':
+      // A hook stopped it; the message carries its reason.
+      case 'refused':
         return { status: 'error', message: outcome.message }
       default:
         return {
@@ -1204,6 +1611,34 @@ async function realSwitchHarness(
   }
 }
 
+async function realGoBack(
+  sessionId: string,
+  place: GoBackPlace,
+  key: string,
+): Promise<GoBackResult> {
+  try {
+    const client = await getIiiClient()
+    await client.call(
+      'harness::go-back',
+      {
+        session_id: sessionId,
+        ...('markerId' in place
+          ? { marker_id: place.markerId }
+          : { before_entry_id: place.beforeEntryId }),
+        idempotency_key: key,
+      },
+      // As for the switch: the agent gets 15 s to let go of its session.
+      { timeoutMs: 60_000 },
+    )
+    return { status: 'went' }
+  } catch (err) {
+    return {
+      status: 'refused',
+      message: parseProjectError(err)?.message ?? errText(err),
+    }
+  }
+}
+
 /**
  * `/compact` typed in the chat: sent through `harness::send` like any message,
  * which runs it as a server-side compaction instead of a turn. It resolves once
@@ -1214,22 +1649,58 @@ async function realSwitchHarness(
  * of their own. A `/compact` sent while another compaction runs writes no row:
  * its `busy` notice takes that id instead. A harness before 1.15 gave the id
  * to the start notice.
+ *
+ * While the agent works the command waits in the queue instead: `queued`.
  */
 async function realSendCompactCommand(
   sessionId: string,
   model: ModelId,
   text: string,
   messageId: string,
-): Promise<void> {
+): Promise<{ queued: boolean }> {
   const { provider, model: modelId } = resolveRunParams(model)
   const client = await getIiiClient()
-  await client.call('harness::send', {
-    session_id: sessionId,
-    message: text,
-    model: modelId,
-    provider,
-    idempotency_key: messageId,
-  })
+  const sent = await answerOf(
+    messageId,
+    client.call<{ queued?: boolean } | null>('harness::send', {
+      session_id: sessionId,
+      message: text,
+      model: modelId,
+      provider,
+      idempotency_key: messageId,
+      options: { hold_on_restart: true },
+    }),
+  )
+  // Its turn may have come before this answer.
+  const waits =
+    sent?.queued === true &&
+    (await whereIsMessage(sessionId, `e_idem_${messageId}`)) === 'queue'
+  return { queued: waits }
+}
+
+async function realClearSession(
+  sessionId: string,
+  key: string,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  try {
+    const { queued } = await client.call<HarnessSendResponse>(
+      'harness::send',
+      {
+        session_id: sessionId,
+        message: CLEAR_COMMAND,
+        idempotency_key: key,
+        options: { hold_on_restart: true },
+      },
+      // The agent's worker lets go of its session first, as in a switch.
+      { timeoutMs: 60_000 },
+    )
+    return queued === true
+  } catch (err) {
+    // The harness wrote its refusal (`clear_refused`) for the person.
+    const reason = parseProjectError(err)?.message
+    throw reason ? new Error(reason) : toHarnessSendError(err)
+  }
 }
 
 export const realBackend: ChatBackend = {
@@ -1237,28 +1708,46 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  resumeQueued: realResumeQueued,
+  resumeState: realResumeState,
+  onResumeChanged: realOnResumeChanged,
+  resumeTurn: realResumeTurn,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
   removeQueued: realRemoveQueued,
   moveQueued: realMoveQueued,
+  sendQueued: realSendQueued,
+  holdQueued: realHoldQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,
   listObservers: realListObservers,
+  waitingList: realWaitingList,
+  onWaitingChanged: realOnWaitingChanged,
+  stopWaiting: realStopWaiting,
   onObserversChanged: realOnObserversChanged,
   listWaitingSessions: realListWaitingSessions,
   onAnyObserversChanged: realOnAnyObserversChanged,
+  listNeedsYou: realListNeedsYou,
+  onNeedsYouChanged: realOnNeedsYouChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
+  heldCalls: realHeldCalls,
+  answerHeldCall: realAnswerHeldCall,
   dismissAsk: realDismissAsk,
   settleAsk: realSettleAsk,
+  questions: askBackend(getIiiClient),
   disposeObserver: realDisposeObserver,
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,
   abortRun: realAbortRun,
+  stopAndHold: realStopAndHold,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  clearSession: realClearSession,
   switchHarness: realSwitchHarness,
+  goBack: realGoBack,
   previewModelSwitch: realPreviewModelSwitch,
 }

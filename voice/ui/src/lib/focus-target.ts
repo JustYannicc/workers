@@ -49,11 +49,14 @@ export function isChatComposer(element: HTMLElement): boolean {
   return element.closest('[data-lexical-editor]') !== null
 }
 
+/** Where a program reads the keys: the console's shared terminal, or a page's own xterm. */
+export const TERMINAL = '.xterm, [data-terminal]'
+
 /** The field's own text before the caret, for spacing; null where the
-    textarea is only a proxy (Monaco, xterm) or there is no plain value. */
+    textarea is only a proxy (Monaco, a terminal) or there is no plain value. */
 function textBefore(element: HTMLElement): string | null {
   if (!(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)) return null
-  if (element.closest('.monaco-editor, .xterm')) return null
+  if (element.closest(`.monaco-editor, ${TERMINAL}`)) return null
   const caret = element.selectionStart ?? element.value.length
   return element.value.slice(0, caret)
 }
@@ -65,7 +68,7 @@ export function typeInto(element: HTMLElement, text: string): boolean {
   // Run on from what is there as speech would: a space after a word, none at the start.
   const spaced = before !== null && before !== '' && !/\s$/.test(before) ? ` ${text}` : text
   element.focus({ preventScroll: true })
-  if (hasEditContext(element) || element.closest('.xterm')) return pasteInto(element, spaced)
+  if (hasEditContext(element) || element.closest(TERMINAL)) return pasteInto(element, spaced)
   // biome-ignore lint/suspicious/noExplicitAny: execCommand is deprecated in the types but is the one API that types like a person
   if ((document as any).execCommand?.('insertText', false, spaced)) return true
   if (pasteInto(element, spaced)) return true
@@ -102,16 +105,15 @@ export function isTouchPointer(event: { pointerType?: string } | undefined): boo
 }
 
 /**
- * Pointer-down on a voice control under a finger. The console cancels
- * pointer-down on the composer toolbar so a tap keeps the caret, but on a
- * phone a tap while the message box still holds focus (keyboard hidden, not
- * blurred) brings the keyboard back. The control takes focus itself: a
- * button raises no keyboard, and focus stays inside the composer, so its
- * toolbar stays shown.
+ * Pointer-down on a voice control under a finger. A tap while the message box
+ * still holds focus (keyboard hidden, not blurred) brings a phone's keyboard
+ * back. The control takes focus itself: a button raises no keyboard, and focus
+ * stays inside the composer, so its toolbar stays shown. The event itself goes
+ * on: WebKit gives no click to a tap whose pointer-down was cancelled, so
+ * whoever keeps the caret in place cancels the mouse-down.
  */
-export function takeFocusOnTouch(event: { pointerType?: string; currentTarget: EventTarget | null; preventDefault(): void } | undefined): void {
+export function takeFocusOnTouch(event: { pointerType?: string; currentTarget: EventTarget | null } | undefined): void {
   if (!event || !isTouchPointer(event)) return
-  event.preventDefault()
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
 }
 

@@ -9,7 +9,9 @@ import type {
 import {
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
+  startResumeEventsSubscription,
   startTurnEventsSubscription,
+  startWaitingChangedSubscription,
 } from './turn-events-live'
 
 function fakeClient() {
@@ -160,6 +162,27 @@ describe('startQueuedEventsSubscription', () => {
   })
 })
 
+describe('startWaitingChangedSubscription', () => {
+  it('observes harness::on-waiting-changed for its session alone', () => {
+    const { client, observers, fire } = fakeClient()
+    const onChanged = vi.fn()
+    startWaitingChangedSubscription(client, 'sess-1', onChanged)
+    expect(observers).toEqual([
+      {
+        source: {
+          function_id: 'harness::on-waiting-changed',
+          filters: sessionFilter('sess-1'),
+        },
+        target: 'iii::console::waiting_changed::console-test',
+      },
+    ])
+    fire('iii::console::waiting_changed', { session_id: 'sess-2' })
+    expect(onChanged).not.toHaveBeenCalled()
+    fire('iii::console::waiting_changed', { session_id: 'sess-1' })
+    expect(onChanged).toHaveBeenCalledOnce()
+  })
+})
+
 describe('startObserversChangedSubscription', () => {
   it('observes harness::on-observers-changed scoped to the session and delivers', () => {
     const { client, observers, fire } = fakeClient()
@@ -198,5 +221,28 @@ describe('startObserversChangedSubscription', () => {
     stop()
     expect(offHandler).toHaveBeenCalledTimes(1)
     expect(disposeObserver).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('startResumeEventsSubscription', () => {
+  it('rings once for the end of this turn, any card and any harness', () => {
+    const { client, observers, fire } = fakeClient()
+    const onChanged = vi.fn()
+    startResumeEventsSubscription(client, 'sess-1', onChanged)
+    expect(observers.map((o) => o.source)).toEqual([
+      {
+        function_id: 'harness::on-turn-completed',
+        filters: { 'input.session_id': { $eq: 'sess-1' } },
+      },
+      'harness::on-needs-you',
+      'harness::harnesses::on-changed',
+      'engine::on-functions-changed',
+    ])
+
+    fire('iii::console::resume_changed', { session_id: 'sess-1' })
+    fire('iii::console::resume_changed', { session_id: 'another' })
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    fire('iii::console::resume_changed_any', { item_id: 'x', op: 'clear' })
+    expect(onChanged).toHaveBeenCalledTimes(2)
   })
 })

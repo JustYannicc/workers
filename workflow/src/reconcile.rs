@@ -171,13 +171,22 @@ async fn submitted_result(
 /// cover a turn it did not check (worker down, hook timeout).
 const MAX_JSON_CORRECTIONS: u32 = 2;
 
+/// The `session` of a send into a node's session that is there: it names the
+/// run its message comes from, and the harness keeps the session as it is. Pure.
+fn sent_by(run_id: &str, title: Option<&str>) -> Value {
+    json!({ "metadata": { "started_by": { "name": title, "id": run_id } } })
+}
+
 /// The `harness::send` payload of correction `n` for a JSON node's session. The
 /// key is deterministic, so resending after a lost reply is a harness no-op. Pure.
-fn correction_payload(session_id: &str, n: u32, reason: &str) -> Value {
+fn correction_payload(session_id: &str, sent_by: Value, n: u32, reason: &str) -> Value {
     json!({
         "session_id": session_id,
+        // Only iii's nodes are corrected: the harness refuses another session.
+        "harness": "iii",
         "idempotency_key": format!("{session_id}#correction{n}"),
         "message": crate::functions::validate_result::RETRY_PROMPT.replace("{reason}", reason),
+        "session": sent_by,
     })
 }
 
@@ -193,6 +202,7 @@ async fn correct_json_node(
     timeout_ms: u64,
 ) -> NodeOutcome {
     let run_id = record.run_id.clone();
+    let sent_by = sent_by(&run_id, record.title.as_deref());
     let Some((cp, sid)) = record
         .nodes
         .get_mut(uid)
@@ -205,7 +215,7 @@ async fn correct_json_node(
     }
     let request = iii_sdk::CallRequest {
         function_id: "harness::send".into(),
-        payload: correction_payload(&sid, cp.corrections, &reason),
+        payload: correction_payload(&sid, sent_by, cp.corrections, &reason),
         action: None,
         timeout_ms: Some(timeout_ms),
     };
@@ -354,11 +364,13 @@ fn still_due(cp: &mut NodeCheckpoint, resp: &Value, timeout_ms: u64, now: i64) -
 /// The `harness::send` payload that continues a node's session. It names no
 /// options, so the turn inherits the session's model, profile, functions and
 /// folder; the key makes a resend after a lost reply a harness no-op. Pure.
-fn continue_payload(session_id: &str) -> Value {
+fn continue_payload(session_id: &str, sent_by: Value) -> Value {
     json!({
         "session_id": session_id,
+        "harness": "iii",
         "idempotency_key": format!("{session_id}#transient-retry"),
         "message": CONTINUE_PROMPT,
+        "session": sent_by,
     })
 }
 
@@ -426,6 +438,7 @@ async fn send_due_retries(
             timeout_ms: Some(cfg.dispatch_timeout_ms),
         })
     };
+    let sent_by = sent_by(&run_id, record.title.as_deref());
     for (uid, sid) in due {
         let status = call(
             "harness::status",
@@ -445,7 +458,7 @@ async fn send_due_retries(
                 continue;
             }
         }
-        let reply = call("harness::send", continue_payload(&sid))
+        let reply = call("harness::send", continue_payload(&sid, sent_by.clone()))
             .await
             .map(|resp| resp["turn_id"].as_str().map(str::to_string))
             .map_err(|e| e.to_string());
@@ -513,6 +526,13 @@ pub(crate) fn observing_flag(resp: &Value) -> Option<bool> {
 /// about to be reseeded. Pure.
 pub(crate) fn session_observing(resp: &Value) -> bool {
     observing_flag(resp).unwrap_or(false)
+}
+
+/// The node's turn failed at its provider's usage limit. The harness may have
+/// waited to start it again (`observing`); a stop ends that and leaves the turn
+/// `failed`, not `cancelled`. Pure.
+fn failed_at_limit(resp: &Value) -> bool {
+    resp["status"] == "failed" && resp["failure"]["code"] == "llm.usage_limit"
 }
 
 /// The outcome a node's `harness::status` reply gives it on a run stopped or not
@@ -607,7 +627,8 @@ fn pollable(record: &WorkflowRunRecord) -> Vec<(String, String, bool)> {
 /// confirming poll `SETTLE_CONFIRM_MS` later (`settle_outcomes`). An attempt that
 /// submitted its result settles despite an active observer; a node settled that way
 /// has the run written, then its session stopped so the observer never fires. A
-/// tolerant node cancelled by a stop of the caller's turn aborts the run
+/// tolerant node cancelled by a stop of the caller's turn, or failed at its usage
+/// limit once that stop ended its wait, aborts the run
 /// (`caller_to_check`); a failed caller poll defers that cancel to the next pass.
 /// A read-only node whose turn failed transiently waits for its continue
 /// (`transient_outcome`) and is not polled (`pollable`) until `send_due_retries`
@@ -623,14 +644,22 @@ pub async fn reconcile_run(
 
     let cfg = deps.cfg().await;
     let timeout_ms = cfg.dispatch_timeout_ms;
-    let (iii, run_id) = (&deps.iii, &record.run_id);
+    let (iii, run_id, abort) = (&deps.iii, &record.run_id, record.abort);
     // A transient/timeout error polling ONE node must NOT abort reconciliation of
     // the rest of the run (which previously bubbled up, failed the whole tick, and
     // dead-lettered). Log and move on — the node stays Running and is re-polled
     // next tick; the timeout sweep is the backstop.
+    let limited = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let limited_at = &limited;
     let poll = move |uid: &str, session_id: &str| {
         let (uid, session_id) = (uid.to_string(), session_id.to_string());
+        let foreign = crate::foreign::runs(def, &uid);
         async move {
+            // Only a node's own session is read.
+            if !crate::functions::advance::is_workflow_session(&session_id) {
+                tracing::warn!(run_id = %run_id, node = %uid, "reconcile: not a node's session; not read");
+                return None;
+            }
             let request = iii_sdk::CallRequest {
                 function_id: "harness::status".into(),
                 payload: json!({ "session_id": session_id, "verbose": true }),
@@ -648,11 +677,20 @@ pub async fn reconcile_run(
                         "reconcile: harness::status poll failed; leaving node Running"
                     )
                 })
+                .inspect(|resp| {
+                    if failed_at_limit(resp) {
+                        limited_at.lock().unwrap().insert(uid.clone());
+                    }
+                })
                 .ok()
+                .map(|reply| match foreign {
+                    true => crate::foreign::as_iii(reply, abort),
+                    false => reply,
+                })
         }
     };
     let confirm = || tokio::time::sleep(std::time::Duration::from_millis(SETTLE_CONFIRM_MS));
-    let outcomes = settle_outcomes(running, record.abort, confirm, poll).await;
+    let outcomes = settle_outcomes(running, abort, confirm, poll).await;
     // Read after the confirm, so node durations include it.
     let now = deps.now_ms();
     let mut cancelled = Vec::new();
@@ -719,6 +757,10 @@ pub async fn reconcile_run(
                         .map(|p| (now - p).max(0) as f64)
                         .unwrap_or(0.0);
                     crate::telemetry::record_node_terminal(false, dur);
+                }
+                // It may have waited for its limit until the caller was stopped.
+                if limited.lock().unwrap().contains(&uid) {
+                    cancelled.push(uid);
                 }
             }
             NodeOutcome::Cancelled => {
@@ -1072,6 +1114,7 @@ mod tests {
             events: std::sync::Arc::new(crate::events::test_support::RecordingDeliverer::new(
                 false,
             )),
+            accepted: Default::default(),
         };
         let mut record: WorkflowRunRecord = serde_json::from_value(json!({
             "run_id": "r", "step": 0, "status": "awaiting_nodes", "def_ref": "r",
@@ -1118,9 +1161,11 @@ mod tests {
 
     #[test]
     fn correction_payload_resends_the_retry_prompt_under_a_key_per_correction() {
-        let payload = correction_payload("wf_r_a@r0", 1, "bad");
+        let payload = correction_payload("wf_r_a@r0", sent_by("r", None), 1, "bad");
         assert_eq!(payload["session_id"], "wf_r_a@r0");
         assert_eq!(payload["idempotency_key"], "wf_r_a@r0#correction1");
+        assert_eq!(payload["harness"], "iii");
+        assert_eq!(payload["session"], sent_by("r", None));
         let message = payload["message"].as_str().unwrap();
         assert!(
             message.contains(": bad.") && !message.contains("{reason}"),
@@ -1403,6 +1448,23 @@ mod tests {
                 ("fail".to_string(), NodeOutcome::Failed("boom".into()), true),
                 ("cancel".to_string(), NodeOutcome::Cancelled, true)
             ]
+        );
+    }
+
+    #[test]
+    fn a_node_that_waits_for_its_usage_limit_is_still_running() {
+        let mut limited = json!({"status": "failed", "result_error": "usage limit reached",
+            "failure": {"code": "llm.usage_limit", "retryable": false}, "observing": true});
+        assert!(failed_at_limit(&limited) && !failed_at_limit(&transient()));
+        assert_eq!(
+            status_outcome(&limited, false, false),
+            NodeOutcome::StillRunning
+        );
+        // The harness no longer waits.
+        limited["observing"] = json!(false);
+        assert_eq!(
+            status_outcome(&limited, false, false),
+            NodeOutcome::Failed("usage limit reached".into())
         );
     }
 
@@ -1820,13 +1882,15 @@ mod tests {
 
     #[test]
     fn continue_payload_names_no_options_under_one_key_per_session() {
-        let payload = continue_payload("wf_r_ro#2@r0");
+        let payload = continue_payload("wf_r_ro#2@r0", sent_by("r", Some("Weekly")));
         assert_eq!(
             payload,
             json!({
                 "session_id": "wf_r_ro#2@r0",
+                "harness": "iii",
                 "idempotency_key": "wf_r_ro#2@r0#transient-retry",
-                "message": CONTINUE_PROMPT
+                "message": CONTINUE_PROMPT,
+                "session": { "metadata": { "started_by": { "name": "Weekly", "id": "r" } } }
             })
         );
     }

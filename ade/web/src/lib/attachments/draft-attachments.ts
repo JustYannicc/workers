@@ -16,21 +16,29 @@
  * - `draftAttachmentsFromMeta` — `SessionMeta.draft_attachments` → chips.
  * - `releaseRemovedDraftAttachments` — which stored chips a change orphaned.
  * - `mergeSyncedAttachments` — fold what the hook learned about a chip (its
- *   server id, its rebuilt bytes) back into the composer's own list.
+ *   server id and name, its rebuilt bytes) back into the composer's own list.
  */
 
-import { deleteAttachment } from '@/lib/sessions/api'
+import { errText } from '@/lib/errors'
+import {
+  deleteAttachment,
+  getAttachment,
+  setSessionDraft,
+} from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment } from '@/types/chat'
 
 /**
- * Why the composer's chip list changed. Only a `remove` may release stored
- * bytes: a `submit` or `edit` clears chips that a message now references, and
- * `hydrate` only adds bytes to chips already known on both sides.
+ * Why the composer's chip list changed. Only a `remove` or a `replace` may
+ * release stored bytes: a `submit` or `edit` clears chips that a message now
+ * references, and `hydrate` only adds bytes to chips already known on both
+ * sides. `replace` puts one file in another's place: the old copy stays until
+ * the new one is stored.
  */
 export type DraftAttachmentChangeReason =
   | 'attach'
   | 'remove'
+  | 'replace'
   | 'submit'
   | 'edit'
   | 'hydrate'
@@ -41,12 +49,15 @@ export interface DraftAttachmentChange {
 
 /** One conversation's live chips, keyed by conversation id. */
 export interface DraftAttachmentStore {
+  has(id: string): boolean
   get(id: string): Attachment[] | undefined
+  /** The chats with a list, also an empty one. */
+  keys(): Iterable<string>
   /**
    * Record the composer's list. Fields the store already learned for a chip
-   * (`attachmentId` from an upload, `file`/`dataUrl` from hydration) are
-   * carried onto the incoming version when it lacks them: the composer
-   * reports its own state, which can lag behind what the store knows.
+   * (`attachmentId` and `name` from an upload, `file`/`dataUrl` from
+   * hydration) are carried onto the incoming version when it lacks them: the
+   * composer reports its own state, which can lag behind what the store knows.
    * Returns the list actually kept.
    */
   set(id: string, attachments: Attachment[]): Attachment[]
@@ -54,7 +65,17 @@ export interface DraftAttachmentStore {
   patch(
     id: string,
     chipId: string,
-    patch: Partial<Pick<Attachment, 'attachmentId' | 'file' | 'dataUrl'>>,
+    patch: Partial<
+      Pick<
+        Attachment,
+        | 'attachmentId'
+        | 'lostAttachmentId'
+        | 'notInDraft'
+        | 'name'
+        | 'file'
+        | 'dataUrl'
+      >
+    >,
   ): Attachment[] | undefined
   delete(id: string): void
 }
@@ -62,7 +83,9 @@ export interface DraftAttachmentStore {
 export function createDraftAttachmentStore(): DraftAttachmentStore {
   const lists = new Map<string, Attachment[]>()
   return {
+    has: (id) => lists.has(id),
     get: (id) => lists.get(id),
+    keys: () => lists.keys(),
     set: (id, attachments) => {
       const merged = mergeSyncedAttachments(attachments, lists.get(id) ?? [])
       lists.set(id, merged)
@@ -122,6 +145,21 @@ export function reconcileDraftAttachments(
   return fromMeta.map((a) => known.get(a.attachmentId as string) ?? a)
 }
 
+/**
+ * A composer that was replaced while it read a picked file reports its own old
+ * list with that file. Only the file counts: the chat's list as it is now with
+ * it, or `undefined` when there is none.
+ */
+export function withLateFiles(
+  now: readonly Attachment[],
+  reported: readonly Attachment[],
+): Attachment[] | undefined {
+  const late = reported.filter(
+    (a) => a.file && !a.attachmentId && !now.some((b) => b.id === a.id),
+  )
+  return late.length > 0 ? [...now, ...late] : undefined
+}
+
 /** Server ids of the chips already stored, in chip order. */
 export function draftAttachmentIds(attachments: Attachment[]): string[] {
   return attachments.flatMap((a) => (a.attachmentId ? [a.attachmentId] : []))
@@ -138,7 +176,7 @@ export function hasUnstoredDraftAttachments(
  * Stored chips a change dropped from the composer, when the user dropped them.
  *
  * A chip present before and gone after was removed by hand only for a
- * `remove`. On `submit`/`edit` the composer empties itself because the chips
+ * `remove`, or gave way to another for a `replace`. On `submit`/`edit` the composer empties itself because the chips
  * went out on a message — deleting them would pull the bytes from under the
  * message that now references them (the store would refuse, but the attempt
  * is still wrong). `attach` and `hydrate` never drop anything.
@@ -148,11 +186,23 @@ export function removedStoredAttachmentIds(
   next: Attachment[],
   reason: DraftAttachmentChangeReason,
 ): string[] {
-  if (reason !== 'remove') return []
+  if (reason !== 'remove' && reason !== 'replace') return []
   const kept = new Set(next.map((a) => a.id))
   return previous.flatMap((a) =>
     a.attachmentId && !kept.has(a.id) ? [a.attachmentId] : [],
   )
+}
+
+/**
+ * A chip that an undo brings back to the draft. Its stored copy was released
+ * when it was removed, so it goes in as a new file and is stored again. One
+ * whose bytes never came back keeps its id: there is nothing to store.
+ */
+export function restoredDraftAttachment(chip: Attachment): Attachment {
+  if (!chip.file || !chip.attachmentId) return chip
+  const { attachmentId, ...unstored } = chip
+  void attachmentId
+  return unstored
 }
 
 /**
@@ -172,8 +222,74 @@ export async function releaseRemovedDraftAttachments(
   }) => Promise<unknown> = deleteAttachment,
 ): Promise<string[]> {
   const removed = removedStoredAttachmentIds(previous, next, reason)
+  await releaseStoredAttachments(sessionId, removed, remove)
+  return removed
+}
+
+/**
+ * Stored copies whose place another file has taken: a picture that was drawn
+ * on, a chip an undo swapped for another. Until that file is stored, the
+ * saved draft goes on naming the copy, so a reload brings back what stood
+ * there. Per conversation, by the chip that took the place.
+ */
+export interface ReplacedCopies {
+  replace(id: string, previous: Attachment[], next: Attachment[]): void
+  /** The server ids a draft with these chips names. */
+  named(id: string, live: Attachment[]): string[]
+  /** Copies whose place is taken for good, or is gone. */
+  free(id: string, live: Attachment[]): string[]
+  forget(id: string, copies: string[]): void
+  has(id: string): boolean
+  delete(id: string): void
+}
+
+export function createReplacedCopies(): ReplacedCopies {
+  const held = new Map<string, Array<{ copy: string; chipId?: string }>>()
+  const waits = (live: Attachment[], chipId?: string) =>
+    hasUnstoredDraftAttachments(live.filter((a) => a.id === chipId))
+  return {
+    replace: (id, previous, next) => {
+      const before = new Set(previous.map((a) => a.id))
+      const chipId = next.find((a) => !before.has(a.id))?.id
+      const kept = new Set(next.map((a) => a.id))
+      const entries = (held.get(id) ?? []).map((entry) =>
+        entry.chipId && kept.has(entry.chipId) ? entry : { ...entry, chipId },
+      )
+      for (const copy of removedStoredAttachmentIds(previous, next, 'replace'))
+        entries.push({ copy, chipId })
+      if (entries.length > 0) held.set(id, entries)
+    },
+    named: (id, live) => [
+      ...draftAttachmentIds(live),
+      ...(held.get(id) ?? []).flatMap(({ copy, chipId }) =>
+        waits(live, chipId) ? [copy] : [],
+      ),
+    ],
+    free: (id, live) =>
+      (held.get(id) ?? []).flatMap(({ copy, chipId }) =>
+        waits(live, chipId) ? [] : [copy],
+      ),
+    forget: (id, copies) => {
+      const rest = (held.get(id) ?? []).filter((e) => !copies.includes(e.copy))
+      if (rest.length > 0) held.set(id, rest)
+      else held.delete(id)
+    },
+    has: (id) => held.has(id),
+    delete: (id) => void held.delete(id),
+  }
+}
+
+/** Delete stored copies nothing refers to any more. Never rejects. */
+export async function releaseStoredAttachments(
+  sessionId: string,
+  attachmentIds: string[],
+  remove: (input: {
+    session_id: string
+    attachment_id: string
+  }) => Promise<unknown> = deleteAttachment,
+): Promise<void> {
   await Promise.all(
-    removed.map((attachmentId) =>
+    attachmentIds.map((attachmentId) =>
       remove({ session_id: sessionId, attachment_id: attachmentId }).catch(
         (err) => {
           if (import.meta.env.DEV) {
@@ -186,16 +302,15 @@ export async function releaseRemovedDraftAttachments(
       ),
     ),
   )
-  return removed
 }
 
 /**
  * Fold what is known about each chip into the composer's own list.
  *
  * The composer is the source of truth for WHICH chips there are; the hook
- * learns things about them later — the server id once the upload lands, the
- * bytes and thumbnail once a restored chip is hydrated. Those fields are
- * copied onto the matching chip only where the composer's copy lacks them;
+ * learns things about them later — the server id and name once the upload
+ * lands, the bytes and thumbnail once a restored chip is hydrated. Those
+ * fields are copied onto the matching chip only where the composer's copy lacks them;
  * chips are never added or removed here. Returns `current` itself when
  * nothing changed, so an effect can bail out without a re-render.
  */
@@ -210,9 +325,16 @@ export function mergeSyncedAttachments(
     const known = byId.get(a.id)
     if (!known) return a
     const patch: Partial<Attachment> = {}
-    if (known.attachmentId && !a.attachmentId) {
+    const lost = known.lostAttachmentId
+    if (lost && lost !== a.lostAttachmentId) patch.lostAttachmentId = lost
+    // A chip made from the server's list is named after its copy, and always
+    // holds that id. Without it an undo brought the chip back, and that copy
+    // is on its way out.
+    if (a.attachmentId ? a.attachmentId === lost : known.attachmentId && known.attachmentId !== a.id) {
       patch.attachmentId = known.attachmentId
+      patch.name = known.name
     }
+    if (known.notInDraft !== a.notInDraft) patch.notInDraft = known.notInDraft
     if (known.file && !a.file) patch.file = known.file
     if (known.dataUrl && !a.dataUrl) patch.dataUrl = known.dataUrl
     if (Object.keys(patch).length === 0) return a
@@ -220,4 +342,54 @@ export function mergeSyncedAttachments(
     return { ...a, ...patch }
   })
   return changed ? next : current
+}
+
+/**
+ * Save a draft. The session refuses a list that names a file it does not have
+ * (any more), and the words along with it: they go again without the list, and
+ * `refused` has the files it lacks. Throws when that stays unknown, as after a
+ * save without an answer: the words are saved, the list has yet to get there.
+ */
+export async function saveDraftWithFiles(
+  id: string,
+  text: string,
+  attachmentIds?: string[],
+): Promise<{ refused?: string[] }> {
+  try {
+    await setSessionDraft(id, text || null, attachmentIds)
+    return {}
+  } catch (error) {
+    const why = errText(error)
+    if (!attachmentIds || !why.includes('session/invalid_request')) throw error
+    await setSessionDraft(id, text || null)
+    const named = /unknown attachment ([^\s;]+)/.exec(why)?.[1]
+    const refused = named ? [named] : await missingFiles(id, attachmentIds)
+    if (refused.length === 0)
+      throw new Error('No file of the draft is missing.')
+    return { refused }
+  }
+}
+
+/** Those of `ids` the session does not have, as it says itself. */
+async function missingFiles(id: string, ids: string[]): Promise<string[]> {
+  const files = await Promise.all(
+    ids.map((attachment_id) =>
+      getAttachment({ session_id: id, attachment_id, include_data: false }),
+    ),
+  )
+  return ids.filter((_, i) => files[i] === null)
+}
+
+/** Why the page can't go before the person has seen to a file, or `null`. */
+export function fileInTheWay(
+  chat: string,
+  attachments: readonly Attachment[],
+): string | null {
+  const file = attachments.find(
+    (a) => !a.attachmentId && (a.file || a.notInDraft),
+  )
+  if (!file) return null
+  return file.file
+    ? `a file in “${chat}” is not stored yet. Send it or remove it first.`
+    : `“${file.name}” is not in the draft of “${chat}” any more. Remove it, and attach it again if you need it.`
 }

@@ -5,12 +5,14 @@ pub(crate) mod browse;
 pub(crate) mod changes;
 pub(crate) mod connect;
 pub(crate) mod drafts;
+mod efforts;
 mod field;
 mod keys;
 mod modes;
 mod outbox;
 mod paste;
 pub(crate) mod preview;
+mod rename;
 mod sessions;
 pub(crate) mod workspace;
 use workspace::PaneRequest;
@@ -53,10 +55,6 @@ const FUNCTION_DENY: &[&str] = &[
 ];
 
 pub const PERMISSION_MODES: [&str; 3] = ["manual", "auto", "full"];
-
-pub const EFFORTS: &[&str] = &[
-    "default", "off", "minimal", "low", "medium", "high", "xhigh",
-];
 
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/compact", "summarise the conversation and free context"),
@@ -615,9 +613,6 @@ pub struct App {
     pub command_line: Option<Composer>,
     register: String,
     register_linewise: bool,
-    /// A conversation this TUI started, titled from its first message once
-    /// `harness::send` has created it.
-    title_for: Option<(String, String)>,
     /// The first Ctrl-C on an empty composer arms quitting for a moment.
     quit_armed: Option<Instant>,
     _global_subs: Vec<Subscription>,
@@ -795,13 +790,24 @@ fn outgoing_message_id(key: Option<String>) -> String {
     key.unwrap_or_else(|| format!("msg-{}", Uuid::new_v4()))
 }
 
+/// The key of the message that answers a question card. Readers count `msg-`
+/// ones as typed (`harness/contracts/typed-messages.json`).
+fn answer_message_id() -> String {
+    format!("tui-answer-{}", Uuid::new_v4())
+}
+
 /// The `session` block of a send. session-manager stores it only when the
 /// send creates the session, so every send can carry it: the folder it
 /// records is the one the conversation was started in, which is how a later
 /// start in that folder finds it again (the console records the same
-/// `fs_scope`).
+/// `fs_scope`). The title a client gives it is its opening words, which
+/// `title_by: "client"` lets the harness replace with a real one.
 fn session_init(cwd: &str) -> Value {
-    json!({ "metadata": { "surface": "tui", "fs_scope": { "root": cwd } } })
+    json!({ "metadata": {
+        "surface": "tui",
+        "title_by": "client",
+        "fs_scope": { "root": cwd },
+    } })
 }
 
 fn err(error: anyhow::Error) -> String {
@@ -921,7 +927,6 @@ impl App {
             register: String::new(),
             register_linewise: false,
             quit_armed: None,
-            title_for: None,
             _global_subs: Vec::new(),
         }
     }
@@ -1073,17 +1078,7 @@ impl App {
     }
 
     pub fn context_window(&self) -> Option<u64> {
-        let key = self
-            .model
-            .as_deref()
-            .or_else(|| self.current_meta().and_then(SessionMeta::model_key))?;
-        let (provider, id) = key.split_once("::")?;
-        self.connection
-            .catalog
-            .models
-            .iter()
-            .find(|m| m.provider == provider && m.id == id)
-            .and_then(|m| m.context_window)
+        self.listed_model()?.context_window
     }
 
     // --------------------------------------------------------------- loads
@@ -1587,7 +1582,7 @@ impl App {
                     continue;
                 };
                 let detail = hit.snippet.as_ref().map_or_else(
-                    || "Title match".into(),
+                    || hit.reason(),
                     |snippet| {
                         self.browse
                             .search_entries
@@ -1724,6 +1719,18 @@ impl App {
                 None => engine.call(function_id, payload).await,
             };
             Reply::Done(result.map(|_| done.to_string()).map_err(err))
+        });
+    }
+
+    fn persist_rename(&self, session_id: String, title: String) {
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = rename::rename(&engine, &session_id, &title).await;
+            Reply::Done(
+                result
+                    .map(|_| "Conversation renamed".to_string())
+                    .map_err(err),
+            )
         });
     }
 
@@ -2023,8 +2030,8 @@ impl App {
     }
 
     /// Send `text` to the conversation shown (a new one when none is).
-    /// `key`: the `msg-` id of a failed send this is a retry of; only the
-    /// person's draft brings one, generated text never does.
+    /// `key`: the id of a failed send this is a retry of, which only the
+    /// person's draft brings, or the one of a card's answer.
     fn send_text(&mut self, text: String, key: Option<String>) {
         let session_id = match &self.current {
             Some(id) => id.clone(),
@@ -2034,7 +2041,6 @@ impl App {
                 self.transcript.loaded = true;
                 self.current = Some(id.clone());
                 self.fresh = true;
-                self.title_for = Some((id.clone(), text::truncate(&text::one_line(&text), 60)));
                 // A user root conversation of this TUI: its status events may
                 // show it before a list read does.
                 self.sessions.created(&id);
@@ -2047,6 +2053,12 @@ impl App {
                 id
             }
         };
+        // Another conversation or agent profile may have brought another model
+        // since the effort was picked.
+        let gone = self.fit_effort();
+        if !gone.is_empty() {
+            self.notify(format!("Model: {}{gone}", self.model_label()), Tone::Info);
+        }
         // No message reaches a new conversation before its chosen mode: while
         // that is pending it waits here, in order, behind the first one. A
         // recorded choice also holds it while approval-gate is not known to
@@ -2272,6 +2284,7 @@ impl App {
         if fresh {
             options["metadata"]["fs_scope"] = json!({ "root": self.cwd });
             request["session"] = session_init(&self.cwd);
+            request["session"]["title"] = json!(text::truncate(&text::one_line(&text), 60));
         }
         // Cloned into the send: the store keeps them for later messages.
         let attached = self.images_for(&text);
@@ -2290,28 +2303,20 @@ impl App {
         if fresh {
             options["agent"] = json!(self.agent);
         }
+        let of_agent = || self.agent_provider().filter(|_| fresh);
         let provider = model.as_ref().map(|(p, _)| p.clone()).or_else(|| {
             self.sessions
                 .row(&session_id)
                 .and_then(SessionMeta::model_key)
                 .and_then(|k| k.split_once("::"))
                 .map(|(p, _)| p.to_string())
+                .or_else(of_agent)
         });
         if let Some((provider, model)) = &model {
             request["provider"] = json!(provider);
             request["model"] = json!(model);
         }
-        match self.effort.as_deref() {
-            Some("default") => options["provider_options"] = json!({}),
-            Some(level) => {
-                options["thinking_level"] = json!(level);
-                if let (Some(provider), false) = (&provider, level == "off") {
-                    options["provider_options"] =
-                        json!({ provider.as_str(): { "reasoning_effort": level } });
-                }
-            }
-            None => {}
-        }
+        efforts::send(&mut options, self.effort.as_deref(), provider.as_deref());
         request["options"] = options;
 
         // Every `/skill:<id>` token is resolved by the directory itself:
@@ -2380,9 +2385,7 @@ impl App {
                 let body = skill.get("body").and_then(Value::as_str).unwrap_or("");
                 skill_blocks.push(json!({
                     "type": "text",
-                    "text": format!(
-                        "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
-                    ),
+                    "text": skill_block(&id, body),
                 }));
             }
             // Images and skills go with the text in one structured message;
@@ -2540,12 +2543,15 @@ impl App {
             payload["instructions"] = json!(instructions);
         }
         self.notify("Compacting the conversation…", Tone::Info);
-        self.act(
-            "harness::compact",
-            payload,
-            "Conversation compacted",
-            Some(SLOW_CALL_TIMEOUT_MS),
-        );
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let call = engine.call_with_timeout("harness::compact", payload, SLOW_CALL_TIMEOUT_MS);
+            Reply::Done(
+                call.await
+                    .map_err(err)
+                    .and_then(|answer| compacted(&answer)),
+            )
+        });
     }
 
     fn fork(&mut self) {
@@ -2574,6 +2580,12 @@ impl App {
                         .map(str::to_string)
                         .ok_or_else(|| "session::fork returned no session id".to_string())
                 });
+            if let Ok(fork) = &result {
+                // Else the harness names it from the first message it shares
+                // with the original. A failed write only costs the "(fork)".
+                let kept = json!({ "session_id": fork, "unset": ["title_by"] });
+                let _ = engine.call("session::patch-meta", kept).await;
+            }
             Reply::Forked { navigation, result }
         });
     }
@@ -2630,26 +2642,6 @@ impl App {
         } else {
             self.open_connect();
         }
-    }
-
-    fn open_efforts(&mut self) {
-        let items = EFFORTS
-            .iter()
-            .map(|e| PickItem {
-                label: (*e).to_string(),
-                detail: if *e == "default" {
-                    "the provider decides".to_string()
-                } else {
-                    String::new()
-                },
-                value: (*e).to_string(),
-            })
-            .collect();
-        self.popup = Some(Popup::Picker(Picker::new(
-            "Reasoning effort",
-            Purpose::Effort,
-            items,
-        )));
     }
 
     fn open_agents(&mut self) {
@@ -2866,10 +2858,7 @@ impl App {
                     Tone::Info,
                 );
             }
-            Purpose::Model => {
-                self.notify(format!("Model: {}", short_model(&value)), Tone::Info);
-                self.model = Some(value);
-            }
+            Purpose::Model => self.use_model(value),
             Purpose::Effort => {
                 self.notify(format!("Reasoning effort: {value}"), Tone::Info);
                 self.effort = Some(value);
@@ -2878,7 +2867,8 @@ impl App {
                 let applies_now = self.current.is_none() || self.fresh;
                 self.agent = value;
                 if applies_now {
-                    self.notify(format!("Agent profile: {}", self.agent), Tone::Info);
+                    let gone = self.fit_effort();
+                    self.notify(format!("Agent profile: {}{gone}", self.agent), Tone::Info);
                 } else {
                     self.notify(
                         format!(
@@ -3002,8 +2992,9 @@ impl App {
         };
         self.dismissed_asks.insert(ask.call_id.clone());
         let message = answers_message(&ask);
-        // Generated text: it never reuses a failed draft's key.
-        self.send_text(message, None);
+        // Generated text: it never reuses a failed draft's key, and its own
+        // says that nobody typed it.
+        self.send_text(message, Some(answer_message_id()));
     }
 
     fn ask_key(&mut self, key: &KeyEvent) -> bool {
@@ -3363,6 +3354,15 @@ impl App {
                     return;
                 }
                 if let Some(entry) = Entry::from_event(event) {
+                    if entry.is_went_back() {
+                        // The chat goes on another way: what is shown here isn't it.
+                        self.browse.tail_generation += 1;
+                        self.browse.jump = None;
+                        self.transcript = Transcript::new(&session_id);
+                        self.items_version = u64::MAX;
+                        self.load_tail(false);
+                        return;
+                    }
                     if self
                         .pending_user
                         .as_ref()
@@ -3503,18 +3503,6 @@ impl App {
         match result {
             Ok(()) => {
                 self.draft_created(&session_id);
-                if let Some((id, title)) = self.title_for.take() {
-                    if id == session_id {
-                        self.act(
-                            "session::set-meta",
-                            json!({ "session_id": id, "title": title }),
-                            "",
-                            None,
-                        );
-                    } else {
-                        self.title_for = Some((id, title));
-                    }
-                }
                 if self.current.as_deref() == Some(session_id.as_str()) {
                     self.load_status();
                     // Started here with no mode picked: the gate's default.
@@ -4062,9 +4050,55 @@ impl App {
     }
 }
 
+/// A picked skill as it goes with the message. acp-client recognizes it by its
+/// bytes (`acp-client/tests/fixtures/skill-blocks.json`).
+fn skill_block(id: &str, body: &str) -> String {
+    format!(
+        "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
+    )
+}
+
+/// What `harness::compact` answered: a call that went through may still have
+/// summarised nothing (a hook refused it, another one runs).
+fn compacted(answer: &Value) -> Result<String, String> {
+    let said = answer["message"].as_str().filter(|text| !text.is_empty());
+    match answer["status"].as_str() {
+        None | Some("ok") => Ok("Conversation compacted".into()),
+        Some(status @ ("empty" | "cancelled")) => Ok(said.unwrap_or(status).to_string()),
+        Some(status) => Err(said.unwrap_or(status).to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skills_block_keeps_to_the_contract() {
+        let contract = include_str!("../../acp-client/tests/fixtures/skill-blocks.json");
+        let contract: Value = serde_json::from_str(contract).unwrap();
+        // This client names no file.
+        let cases = contract["blocks"].as_array().unwrap().iter();
+        let cases: Vec<&Value> = cases.filter(|case| case["path"].is_null()).collect();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let text = |key: &str| case[key].as_str().unwrap();
+            assert_eq!(skill_block(text("id"), text("body")), text("block"));
+        }
+    }
+
+    #[test]
+    fn a_compaction_that_did_nothing_is_not_told_as_done() {
+        let refused = json!({ "status": "refused", "message": "A hook stopped it: not now." });
+        assert_eq!(
+            compacted(&refused),
+            Err("A hook stopped it: not now.".into())
+        );
+        let empty = json!({ "status": "empty", "message": "Nothing to compact." });
+        assert_eq!(compacted(&empty), Ok("Nothing to compact.".into()));
+        let done = json!({ "status": "ok", "message": "Compacted." });
+        assert_eq!(compacted(&done), Ok("Conversation compacted".into()));
+    }
 
     fn approval(session_id: &str, function_call_id: &str) -> Approval {
         Approval {
@@ -4121,6 +4155,20 @@ mod tests {
         press(&mut app, KeyCode::Char('a'));
         assert!(app.deciding.is_empty());
         press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_hint_names_the_keys_the_card_takes() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        for focus in [Focus::Composer, Focus::Transcript] {
+            app.focus = focus;
+            app.approvals = vec![approval("s", "c")];
+            assert!(frame(&mut app, 100, 40).contains("2/a allow for this session · 3/n deny"));
+            app.approvals = vec![folder_approval("/srv/data")];
+            assert!(frame(&mut app, 100, 40).contains("1/y allow · 2/n deny"));
+        }
+        press(&mut app, KeyCode::Char('2'));
         assert_eq!(app.deciding.len(), 1);
     }
 
@@ -4237,7 +4285,11 @@ mod tests {
         let init = session_init("/home/me/project");
         assert_eq!(
             init,
-            json!({ "metadata": { "surface": "tui", "fs_scope": { "root": "/home/me/project" } } })
+            json!({ "metadata": {
+                "surface": "tui",
+                "title_by": "client",
+                "fs_scope": { "root": "/home/me/project" },
+            } })
         );
     }
 
@@ -4341,6 +4393,31 @@ mod tests {
         );
     }
 
+    /// Readers tell what a person typed by the form of the key.
+    #[test]
+    fn messages_go_out_with_the_keys_of_the_contract() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../harness/contracts/typed-messages.json"))
+                .unwrap();
+        for (list, key) in [
+            ("typed", outgoing_message_id(None)),
+            ("not_typed", answer_message_id()),
+        ] {
+            let line = contract[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|line| line["sender"].as_str().unwrap().starts_with("harness-tui"))
+                .unwrap();
+            let (form, uuid) = key.split_at(key.len() - 36);
+            assert!(Uuid::parse_str(uuid).is_ok(), "{key}");
+            assert_eq!(
+                format!("{form}00000000-0000-4000-8000-000000000000"),
+                line["key"]
+            );
+        }
+    }
+
     #[test]
     fn a_generated_answer_gets_its_own_id_and_the_draft_keeps_msg_1() {
         let mut field = Field::default();
@@ -4348,8 +4425,7 @@ mod tests {
         // "Stack: Rust" failed to send and came back as the draft.
         field.restore_failed(&mut composer, "s", "Stack: Rust", "msg-1");
         // The question "Stack" is answered "Rust": the outgoing path
-        // builds the message, and as record_answer passes no key, the
-        // message id is minted.
+        // builds the message, and record_answer mints a key for it.
         let mut ask = AskState::new(
             "c1".to_string(),
             vec![AskQuestion {
@@ -4361,13 +4437,13 @@ mod tests {
         );
         ask.answers.push("Rust".to_string());
         let message = answers_message(&ask);
-        let generated = outgoing_message_id(None);
+        let generated = outgoing_message_id(Some(answer_message_id()));
         // The restored draft, submitted unchanged, still goes out as msg-1.
         let draft = outgoing_message_id(draft_key(&mut field, Some("s"), &composer.text()));
         assert_eq!(
             (
                 message.as_str(),
-                generated != "msg-1" && generated.starts_with("msg-"),
+                generated.starts_with("tui-answer-"),
                 draft.as_str()
             ),
             ("Stack: Rust", true, "msg-1")
@@ -4565,6 +4641,28 @@ mod tests {
             ),
             (1, Some(PICK_NOTICE), 0, true)
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_changed_name_counts_as_typed() {
+        let (mut app, _rx) = reopened_empty(None);
+        let known = SessionMeta {
+            session_id: "s".into(),
+            title: "Mine".into(),
+            ..SessionMeta::default()
+        };
+        let epoch = app.sessions.epoch();
+        app.sessions.list_reply(vec![known], epoch);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.open_rename();
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.session_title("s"), "Mine");
+        app.open_rename();
+        for code in [KeyCode::Char('x'), KeyCode::Enter] {
+            app.on_key(key(code));
+        }
+        assert_ne!(app.session_title("s"), "Mine");
+        assert!(app.popup.is_none());
     }
 
     #[tokio::test]

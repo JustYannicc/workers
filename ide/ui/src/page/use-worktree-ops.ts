@@ -28,6 +28,7 @@ import {
 } from './branch-actions'
 import { gitApplyCommitChanges, gitRestoreFrom } from './git-actions'
 import { basename } from './paths'
+import type { PushTarget } from './push'
 import {
   branchMergeMessage,
   branchOf,
@@ -43,7 +44,6 @@ import {
   mergeBranch,
   mergeMessage,
   mergeWorktree,
-  type PushTarget,
   pruneWorktrees,
   pushBranch,
   pushTarget,
@@ -705,10 +705,11 @@ export function useWorktreeOps(
         onCreated?.()
         // Only the page and the session that asked for it move in.
         if (!page.mounted() || page.root() !== from || page.sessionId() !== origin.sessionId) {
-          return `created ${basename(wt.path)}`
+          return [`created ${basename(wt.path)}`, wt.note].filter(Boolean).join('. ')
         }
         const { moved } = await page.moveIde(await pathIn(current, wt), true)
-        return moved ? undefined : `created ${basename(wt.path)}; it stayed where it was`
+        if (moved) return wt.note
+        return [`created ${basename(wt.path)}; it stayed where it was`, wt.note].filter(Boolean).join('. ')
       }),
     prune: () =>
       perform('prune', async (current) => {

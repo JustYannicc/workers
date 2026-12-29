@@ -358,6 +358,8 @@ function ModelField({
   const storedLevel = thinkingPath ? atPath(context.root, thinkingPath) : undefined
   const thinkingLevel =
     typeof storedLevel === 'string' && storedLevel !== '' ? storedLevel : (field.thinkingDefault ?? 'default')
+  const placeholder = field.placeholder ?? DEFAULT_MODEL_PLACEHOLDER
+  const resetLabel = `Use ${placeholder.toLowerCase()}`
   const error = errorFor(context.errors, path) ?? (thinkingPath ? errorFor(context.errors, thinkingPath) : undefined)
   const id = fieldId(path)
   const errorId = error ? `${id}-error` : undefined
@@ -457,10 +459,11 @@ function ModelField({
                 ? { label: state.automaticLabel, onSelect: () => commit(deleteAtPath(draft.current, path)) }
                 : undefined
             }
-            placeholder={field.placeholder ?? DEFAULT_MODEL_PLACEHOLDER}
+            placeholder={placeholder}
             loading={catalog.loading}
             disabled={catalog.failed}
-            showReasoningEffort={thinkingPath !== undefined}
+            // The level goes with a model: without one, whoever writes has its own.
+            showReasoningEffort={thinkingPath !== undefined && (automatic || model !== null)}
             showRefresh={false}
             showProviderConfiguration={false}
             className="console-worker-config-model-picker console-worker-config-value"
@@ -471,9 +474,9 @@ function ModelField({
               variant="ghost"
               size="sm"
               onClick={() => commit(setAtPath(draft.current, path, null))}
-              aria-label={`Use chat default for ${field.label}`}
+              aria-label={`${resetLabel} for ${field.label}`}
             >
-              Use chat default
+              {resetLabel}
             </Button>
           ) : null}
         </div>
@@ -798,6 +801,7 @@ function StringListField({
                 }
                 action={
                   <IconButton
+                    risky={false}
                     label={`Remove ${label}`}
                     tooltipSide="left"
                     onClick={() => {
@@ -1000,6 +1004,7 @@ function DynamicMapField({
                 }
                 action={
                   <Button
+                    risky={false}
                     type="button"
                     variant="ghost"
                     size="sm"
@@ -1127,6 +1132,7 @@ function FilterListField({
                 }
                 action={
                   <Button
+                    risky={false}
                     type="button"
                     variant="ghost"
                     size="sm"
@@ -1195,6 +1201,7 @@ function StructuredValueField({
           present ? (
             field.optional ? (
               <Button
+                risky={false}
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -1389,6 +1396,7 @@ function StructuredObjectEditor({
           }
           action={
             <Button
+              risky={false}
               type="button"
               variant="ghost"
               size="sm"
@@ -1443,6 +1451,7 @@ function StructuredListEditor({
           }
           action={
             <Button
+              risky={false}
               type="button"
               variant="ghost"
               size="sm"
@@ -1557,7 +1566,14 @@ function PermissionRuleEditor({
       title={`Rule ${index + 1}`}
       description={structured ? functionPattern || 'Advanced permission rule' : String(rule || 'Function shorthand')}
       action={
-        <Button type="button" variant="ghost" size="sm" onClick={onRemove} aria-label={`Remove rule ${index + 1}`}>
+        <Button
+          risky={false}
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onRemove}
+          aria-label={`Remove rule ${index + 1}`}
+        >
           Remove
         </Button>
       }
@@ -1835,6 +1851,7 @@ function PermissionConstraint({
       }
       action={
         <Button
+          risky={false}
           type="button"
           variant="ghost"
           size="sm"
@@ -2178,6 +2195,7 @@ function ObjectListField({
               </Button>
               <span>{itemSummary(items[active], field.summaryPaths, `${field.itemLabel} ${active + 1}`)}</span>
               <Button
+                risky={false}
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -2302,6 +2320,7 @@ function ObjectMapField({
                 className="console-worker-config-map-key"
               />
               <Button
+                risky={false}
                 type="button"
                 variant="ghost"
                 size="sm"

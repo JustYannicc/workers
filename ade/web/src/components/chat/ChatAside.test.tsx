@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { type SideChatQuote, sideChatsMadeHere } from '@/lib/chat-aside'
+import { ChatWindows } from '@/lib/chat-windows'
+import { noDrafts } from '@/lib/chat-windows.testkit'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { PaneVisibleContext } from '@/lib/pane-visibility'
 import type { Conversation } from '@/types/chat'
 import type { AsideRequest } from './ChatAside'
 
@@ -61,9 +65,15 @@ vi.mock('./ChatView', () => ({
 vi.mock('./ChatContextPanel', () => ({
   ChatContextPanel: ({
     active,
+    onChooseSections,
+    onEmptySections,
+    onRestorePullRequest,
     onShowInConversation,
   }: {
     active?: boolean
+    onChooseSections?: (at: { x: number; y: number }) => void
+    onEmptySections?: (ids: ReadonlySet<string>) => void
+    onRestorePullRequest?: (key: string) => void
     onShowInConversation?: (target: { entryId?: string }) => void
   }) => (
     <div data-context-panel data-active={String(active)}>
@@ -72,6 +82,18 @@ vi.mock('./ChatContextPanel', () => ({
         onClick={() => onShowInConversation?.({ entryId: 'e-482' })}
       >
         show target
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          onEmptySections?.(new Set(['links']))
+          onChooseSections?.({ x: 1, y: 1 })
+        }}
+      >
+        right-click
+      </button>
+      <button type="button" onClick={() => onRestorePullRequest?.('o/r#9')}>
+        restore
       </button>
     </div>
   ),
@@ -133,10 +155,36 @@ let pendingQuote: SideChatQuote | null = null
 let phone = false
 let extra: Partial<Parameters<typeof ChatAside>[0]> = {}
 
+let paneVisible = true
+/** Set: the other windows, as this page knows them. */
+let windows: ChatWindows | null = null
+/** From then on `id` is in a window of its own, once the answer is called. */
+function inWindow(id: string): () => void {
+  const channel = { postMessage: () => {}, close: () => {} } as {
+    onmessage?: (event: { data: unknown }) => void
+  }
+  windows = new ChatWindows({
+    own: null,
+    window,
+    openChannel: () => channel as unknown as BroadcastChannel,
+    become: () => {},
+  })
+  return () => channel.onmessage?.({ data: { type: 'start', id, from: 'w2' } })
+}
+function Windows({ children }: { children: ReactNode }) {
+  return windows ? (
+    <ChatWindowsProvider windows={windows} store={noDrafts as never}>
+      {children}
+    </ChatWindowsProvider>
+  ) : (
+    children
+  )
+}
+
 function render(
   request: AsideRequest | null = null,
   conversation: Conversation = main,
-  onAskAgent?: (text: string, send: boolean) => void,
+  onAskAgent?: (text: string, send: boolean, autoFix?: boolean) => void,
 ) {
   if (!container) {
     container = document.createElement('div')
@@ -145,23 +193,27 @@ function render(
   }
   act(() =>
     root?.render(
+      <PaneVisibleContext.Provider value={paneVisible}>
       <TooltipProvider delay={0}>
-        <ChatAside
-          conversation={conversation}
-          side="right"
-          phone={phone}
-          sheetOpen={phone}
-          onSheetOpenChange={() => {}}
-          request={request}
-          observers={[]}
-          onDisposeObserver={() => {}}
-          pendingQuote={pendingQuote}
-          onPendingQuoteChange={pending}
-          onJumpToMessage={() => {}}
-          onAskAgent={onAskAgent}
-          {...extra}
-        />
-      </TooltipProvider>,
+        <Windows>
+          <ChatAside
+            conversation={conversation}
+            side="right"
+            phone={phone}
+            sheetOpen={phone}
+            onSheetOpenChange={() => {}}
+            request={request}
+            observers={[]}
+            onDisposeObserver={() => {}}
+            pendingQuote={pendingQuote}
+            onPendingQuoteChange={pending}
+            onJumpToMessage={() => {}}
+            onAskAgent={onAskAgent}
+            {...extra}
+          />
+        </Windows>
+      </TooltipProvider>
+      </PaneVisibleContext.Provider>,
     ),
   )
   return container
@@ -226,6 +278,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  windows = null
   act(() => root?.unmount())
   container?.remove()
   root = null
@@ -278,6 +331,21 @@ describe('ChatAside side chat', () => {
     mocks.ctx = makeCtx([main, fork])
     const view = render({ seq: 2, tab: 'side-chat' })
     expect(view.querySelector('[data-side-chat="fork-1"]')).not.toBeNull()
+  })
+
+  it('starts another once the one it had was deleted elsewhere', async () => {
+    route(() => Promise.resolve(forked()))
+    mocks.ctx = makeCtx([main])
+    render({ seq: 1, tab: 'side-chat' })
+    await settle()
+    mocks.ctx = makeCtx([main, fork])
+    render({ seq: 1, tab: 'side-chat' })
+    expect(forkCalls()).toHaveLength(1)
+    mocks.ctx = makeCtx([main])
+    render({ seq: 1, tab: 'side-chat' })
+    render({ seq: 2, tab: 'side-chat' })
+    await settle()
+    expect(forkCalls()).toHaveLength(2)
   })
 
   it('deletes a fork whose tag could not be written, and says so', async () => {
@@ -567,6 +635,13 @@ describe('ChatAside context', () => {
     await settle()
     const panel = () => view.querySelector('[data-context-panel]')
     expect(panel()?.getAttribute('data-active')).toBe('true')
+    // Another tab of the same pane comes to the front: this one stays mounted.
+    paneVisible = false
+    render()
+    expect(panel()?.getAttribute('data-active')).toBe('false')
+    paneVisible = true
+    render()
+    expect(panel()?.getAttribute('data-active')).toBe('true')
     act(() => button('collapse Context pane')?.click())
     await settle()
     expect(panel()?.getAttribute('data-active')).not.toBe('true')
@@ -583,11 +658,11 @@ describe('ChatAside context', () => {
     render()
     await settle()
     expect(aside().hasAttribute('data-collapsed')).toBe(true)
-    expect(visible).toHaveBeenLastCalledWith(false)
+    expect(visible).toHaveBeenLastCalledWith(false, false)
     render({ seq: 1, tab: 'context' })
     await settle()
     expect(aside().hasAttribute('data-collapsed')).toBe(false)
-    expect(visible).toHaveBeenLastCalledWith(true)
+    expect(visible).toHaveBeenLastCalledWith(true, false)
   })
 
   it('closes the drawer beside a narrow chat on a hide request', async () => {
@@ -607,13 +682,13 @@ describe('ChatAside context', () => {
       render({ seq: 1, tab: 'context' })
       await settle()
       expect(aside().getAttribute('data-drawer')).toBe('open')
-      expect(visible).toHaveBeenLastCalledWith(true)
+      expect(visible).toHaveBeenLastCalledWith(true, false)
       extra = { hideRequest: 1, onVisibleChange: visible }
       render({ seq: 1, tab: 'context' })
       await settle()
       expect(aside().getAttribute('data-drawer')).toBe('closed')
       expect(aside().hasAttribute('data-collapsed')).toBe(true)
-      expect(visible).toHaveBeenLastCalledWith(false)
+      expect(visible).toHaveBeenLastCalledWith(false, false)
       // And opens again on the next show.
       render({ seq: 2, tab: 'context' })
       await settle()
@@ -632,6 +707,42 @@ describe('ChatAside context', () => {
     ).toContain('links')
     act(() => button('Expand all groups')?.click())
     expect(window.localStorage.getItem('iii-context-collapsed')).toBe('[]')
+  })
+})
+
+it('takes one dismissed pull request off the list of dismissed ones', () => {
+  const ctx = makeCtx([main])
+  mocks.ctx = ctx
+  render(
+    null,
+    chat('main', {
+      sessionMetadata: { context_dismissed_prs: ['o/r#9', 'o/r#3'] },
+    }),
+  )
+  act(() => button('restore')?.click())
+  expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {
+    context_dismissed_prs: ['o/r#3'],
+  })
+})
+
+describe('ChatAside sections', () => {
+  const list = () =>
+    document.querySelector('ul[aria-label="Sections, in panel order"]')
+
+  it('opens the list where the panel asks for it, with what is empty', () => {
+    mocks.ctx = makeCtx([main])
+    render()
+    expect(list()).toBeNull()
+    act(() => button('right-click')?.click())
+    expect(list()?.textContent).toContain('Linksempty')
+    expect(list()?.textContent).not.toContain('Imagesempty')
+  })
+
+  it('opens the same list from its button', () => {
+    mocks.ctx = makeCtx([main])
+    render()
+    act(() => button('Sections')?.click())
+    expect(list()).not.toBeNull()
   })
 })
 
@@ -685,9 +796,11 @@ describe('ChatAside auto-fix rounds', () => {
     await settle()
     expect(ask).toHaveBeenCalledTimes(1)
     expect(ask.mock.calls[0][0]).toContain('https://github.com/o/r/pull/9')
-    expect(ask.mock.calls[0][0]).toContain('a check fails: lint')
+    expect(ask.mock.calls[0][0]).toContain('a check fails: `lint`')
     expect(ask.mock.calls[0][0]).toContain('a new review')
     expect(ask.mock.calls[0][1]).toBe(true)
+    // Said to be auto-fix's: nobody typed it.
+    expect(ask.mock.calls[0][2]).toBe(true)
     expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {
       context_autofix: {
         'o/r#9': {
@@ -730,4 +843,15 @@ describe('ChatAside auto-fix rounds', () => {
     expect(ask).not.toHaveBeenCalled()
     expect(mocks.call).not.toHaveBeenCalled()
   })
+})
+
+it('has no composer for a side chat that is in its own window', async () => {
+  mocks.ctx = makeCtx([main, fork])
+  const seen = inWindow('fork-1')
+  render({ seq: 1, tab: 'side-chat' })
+  await settle()
+  expect(document.querySelector('[data-side-chat]')).not.toBeNull()
+  act(seen)
+  expect(document.querySelector('[data-side-chat]')).toBeNull()
+  expect(document.body.textContent).toContain('This chat is in its own window')
 })

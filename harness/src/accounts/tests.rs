@@ -645,6 +645,10 @@ impl Data {
                 }
                 json!({ "meta": meta })
             }
+            "session::messages" => {
+                let session = p["session_id"].as_str().unwrap_or_default();
+                json!({ "messages": self.entries.get(session).cloned().unwrap_or_default() })
+            }
             "session::append" => {
                 let entries = self.entries.entry(sid).or_default();
                 entries.push(json!({ "entry_id": p["entry_id"], "message": p["message"] }));
@@ -828,6 +832,11 @@ impl Fake {
                     account: Some(account),
                     autocompact: None,
                     skip_permissions: None,
+                    tools: None,
+                    worktree: None,
+                    scripts: None,
+                    new_chats: None,
+                    repositories: None,
                 },
                 None,
             )
@@ -1388,6 +1397,91 @@ async fn an_old_side_chat_lock_takes_the_conversations_resolution_and_keeps_it()
     assert_eq!(shown["account"], "personal");
 }
 
+fn on(id: &str) -> Option<(String, String)> {
+    Some(("claude-code".to_string(), id.to_string()))
+}
+
+// Prevents: a client showing the limits of another account than the one the
+// chat's next turn takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_runs_on_the_account_its_next_turn_would_take() {
+    let fake = Fake::new().await;
+    // Nobody knows the session, or what its next turn runs on.
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+    let fake = Fake::with_accounts(json!({})).await;
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+
+    let project = fake
+        .project(json!({ "mode": "pinned", "account_id": "personal" }))
+        .await;
+    let model = "claude-code::claude-code/claude-opus-4-8";
+    let cases = [
+        (json!({ "model": model }), on("work")),
+        (
+            json!({ "model": model, "project_id": project }),
+            on("personal"),
+        ),
+        (
+            json!({ "model": model, "project_id": project, "claude_account": "global" }),
+            on("work"),
+        ),
+        (
+            json!({ "model": model, "claude_account": "personal" }),
+            on("personal"),
+        ),
+        // Pinned to one that is gone: the turn fails, it takes no other.
+        (json!({ "model": model, "claude_account": "removed" }), None),
+        // An API key, and Codex with no worker that holds its accounts.
+        (
+            json!({ "model": "anthropic::claude-opus-4-8", "claude_account": "personal" }),
+            None,
+        ),
+        (json!({ "model": "openai-codex::codex/gpt-6.1" }), None),
+    ];
+    for (metadata, expected) in cases {
+        fake.session(S, metadata.clone());
+        assert_eq!(chat_account(&fake.deps, S).await, expected, "{metadata}");
+    }
+
+    // A session that names no model runs on its last turn's.
+    fake.session(S, json!({ "claude_account": "personal" }));
+    crate::state::put_turn(&fake.deps.iii, &claude_turn(), TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(chat_account(&fake.deps, S).await, on("personal"));
+    // Nobody can say now.
+    fake.tmux_fails(true);
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_and_a_side_chat_are_asked_about_without_a_change() {
+    let fake = Fake::with_accounts(json!({ "claude_account": "work" })).await;
+    fake.session("s_child", json!({ "claude_account": "work" }));
+    let parent = parent_turn(Some(turn_account("personal", AccountSource::Session, None)));
+    let child = child_of(&parent, "work");
+    for record in [&parent, &child] {
+        crate::state::put_turn(&fake.deps.iii, record, TIMEOUT)
+            .await
+            .unwrap();
+    }
+    assert_eq!(chat_account(&fake.deps, "s_child").await, on("personal"));
+
+    fake.session("s_side", json!({ "side_chat_of": S }));
+    let locked = turn_account("personal", AccountSource::Session, None);
+    save_side_lock(&fake, &side_lock(Some(locked))).await;
+    assert_eq!(chat_account(&fake.deps, "s_side").await, on("personal"));
+    // An old lock names none: its conversation's, and the lock stays as it is.
+    save_side_lock(&fake, &side_lock(None)).await;
+    fake.data.lock().unwrap().calls.clear();
+    assert_eq!(chat_account(&fake.deps, "s_side").await, on("work"));
+    let calls = fake.data.lock().unwrap().calls.clone();
+    let writes = calls.iter().filter(|(function, _)| {
+        function.ends_with("::set") || function.contains("patch") || function.contains("append")
+    });
+    assert_eq!(writes.count(), 0, "{calls:?}");
+}
+
 fn failed_turn(partial: bool) -> TurnRecord {
     let mut record = claude_turn();
     record.turn_id = "t_failed".into();
@@ -1420,6 +1514,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1450,6 +1545,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1476,6 +1572,7 @@ async fn retry_runs_on_the_options_a_plain_send_would_take() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1521,6 +1618,7 @@ async fn a_sub_agents_retry_resolves_from_its_parents_current_turn() {
         RetryRequest {
             session_id: "s_child".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1549,6 +1647,7 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1580,6 +1679,52 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
     });
     let sent = crate::window::build(S, &entries, 0, &Default::default(), None, None).candidate;
     assert_eq!(crate::window::notice_indices(&entries, &sent), [1]);
+
+    // Prevents: the provider's error staying in every later request of the chat.
+    let error = failed_turn(true).result_error.unwrap();
+    assert!(!text.contains(&error), "{text}");
+}
+
+// Prevents: a whole answer that was refused for its form being called cut off.
+#[test]
+fn a_refused_result_is_told_why() {
+    let mut failed = failed_turn(true);
+    failed.result_error = Some("missing `title`".into());
+    failed.failure = Some(crate::types::turn::TurnFailure {
+        code: "harness.output_contract_invalid".into(),
+        retryable: false,
+        details: None,
+    });
+    let nudge = crate::turn_loop::retry_nudge(&failed);
+    assert!(nudge.contains("not accepted: missing `title`"), "{nudge}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_refuses_a_turn_from_before_a_fresh_session() {
+    let fake = Fake::with_accounts(json!({})).await;
+    let failed = failed_turn(false);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let line = json!({ "entry_id": "line", "custom": {
+        "custom_type": "compaction", "data": crate::fresh::line(failed.created_at + 1) } });
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .insert(S.into(), vec![line]);
+    let again = retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+            resume_goal: false,
+        },
+    )
+    .await;
+    let error = again.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("nothing_to_retry"));
+    assert!(fake.calls_to("session::append").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1590,6 +1735,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1606,6 +1752,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1809,6 +1956,10 @@ async fn an_unreadable_ledger_day_is_moved_aside_not_counted_over() {
 
 const PARENT: &str = "s_parent";
 
+fn iii_child(record: &TurnRecord) -> crate::child_report::ChildTurn {
+    crate::child_report::ChildTurn::Iii(Box::new(record.clone()))
+}
+
 /// A sub-agent's failed turn, spawned by `PARENT`'s turn `t_p1`, whose
 /// report already fired (no unfired report on it is left).
 async fn failed_child(fake: &Fake) -> TurnRecord {
@@ -1860,6 +2011,7 @@ async fn retry_adds_the_child_report_again() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1883,7 +2035,7 @@ async fn retry_adds_the_child_report_again() {
     assert_eq!(record.parent, child.parent);
     // An unfired report still stands: no second one.
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );
@@ -1910,6 +2062,7 @@ async fn retry_adds_a_direct_childs_report_again() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1937,6 +2090,7 @@ async fn retry_without_parent_is_unchanged() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: Some(true),
+            resume_goal: false,
         },
     )
     .await
@@ -1950,7 +2104,7 @@ async fn retry_without_parent_is_unchanged() {
         .await
         .unwrap();
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );
@@ -1965,9 +2119,38 @@ async fn report_to_parent_false_skips() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: Some(false),
+            resume_goal: false,
         },
     )
     .await
     .unwrap();
     assert!(reports_of(&fake, PARENT).await.is_empty());
+}
+
+// Prevents: a turn tried again in a project whose repository is still being
+// cloned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_waits_for_the_project_s_repository() {
+    use crate::projects::repository::tests::{is_cloned, waits_for_a_clone};
+    let fake = Fake::with_accounts(json!({})).await;
+    let failed = failed_turn(false);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let (_dir, project) = waits_for_a_clone(&fake.deps, "/w/web").await;
+    fake.session(S, json!({ "project_id": project }));
+    let again = || {
+        let request = RetryRequest {
+            session_id: S.into(),
+            resume_goal: false,
+            report_to_parent: None,
+        };
+        retry(&fake.deps, request)
+    };
+    let code = again().await.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    let record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT).await;
+    assert_eq!(record.unwrap().unwrap().turn_id, failed.turn_id);
+    is_cloned(&fake.deps).await;
+    again().await.unwrap();
 }

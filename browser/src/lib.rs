@@ -3,20 +3,27 @@
 //! surface. The binary (`src/main.rs`) is a thin boot sequence; everything
 //! testable lives here.
 
+pub mod blocked_hosts;
+pub mod appearance;
 pub mod chromium;
 pub mod config;
 pub mod configuration;
+pub mod conversation;
 pub mod deadline;
 pub mod events;
 pub mod functions;
 pub mod html_render;
 pub mod judge;
 pub mod live;
+pub mod local_server;
 pub mod logging;
 pub mod manifest;
 pub mod native_ui;
 pub mod obscura;
+pub mod own_group;
 pub mod pdf_render;
+pub mod profile;
+pub mod request_address;
 pub mod scrapling;
 pub mod session;
 pub mod snapshot;

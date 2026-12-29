@@ -47,8 +47,9 @@ pub fn initialize_params(wire: Wire) -> Value {
                 // ACP's sub-agents: an agent that knows it shows its own
                 // sub-agents as child sessions; one that does not ignores it.
                 "subagents": {},
-                // The agent may send its notices and compaction updates.
-                "session": {"notices": {}, "compaction": {}},
+                // The agent may send its notices, its compaction updates and
+                // the tokens of each model call.
+                "session": {"notices": {}, "compaction": {}, "tokenUsage": {}},
             },
             "clientInfo": client,
         }),
@@ -94,7 +95,8 @@ pub fn set_config_option(
 
 /// The params that reopen the ACP session `session_id`: v1's
 /// `session/resume` or `session/load`, v2's `session/resume`, which replays
-/// the history from the start when `replay` is set.
+/// the history from the start when `replay` is set. `session/fork` takes the
+/// same.
 pub fn reopen_params(wire: Wire, session_id: &str, cwd: &str, replay: bool) -> Value {
     let mut params = json!({"sessionId": session_id, "cwd": cwd, "mcpServers": []});
     if wire == Wire::V2 && replay {
@@ -329,12 +331,12 @@ impl Normalizer {
         };
         if matches!(
             method,
-            "session/new" | "session/resume" | "session/set_config_option"
+            "session/new" | "session/resume" | "session/fork" | "session/set_config_option"
         ) && let Some(options) = result.get_mut("configOptions")
         {
             v1_options(options);
         }
-        if matches!(method, "session/new" | "session/resume") {
+        if matches!(method, "session/new" | "session/resume" | "session/fork") {
             let session = result["sessionId"].as_str().or(session_id);
             let commands = result.get("availableCommands").filter(|c| c.is_array());
             if let (Some(session), Some(commands)) = (session, commands) {
@@ -933,7 +935,7 @@ mod tests {
                     "auth": {"terminal": true},
                     "elicitation": {"form": {}},
                     "subagents": {},
-                    "session": {"notices": {}, "compaction": {}},
+                    "session": {"notices": {}, "compaction": {}, "tokenUsage": {}},
                 },
                 "clientInfo": {"name": "iii-acp-client", "version": version},
             })

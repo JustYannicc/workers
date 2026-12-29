@@ -20,6 +20,8 @@ import type {
   OverlayRegistration,
   PageRegistration,
   ProviderConfigFormProps,
+  SelectionActionRegistration,
+  ReplyActionRegistration,
   SessionChipRegistration,
   SessionTurnSummaryRegistration,
 } from '@/types/injectable-ui'
@@ -52,6 +54,13 @@ export interface RegisteredConfigForm {
   layout: ConfigFormLayout
   scope: string
   path: string
+  /**
+   * Only on a `form` asset whose script has not run: imports it. The script
+   * registers the real form, which takes this one's place, so `component`
+   * draws nothing. Resolves to false when no form came of it; call it again
+   * to retry.
+   */
+  load?: () => Promise<boolean>
 }
 
 export interface RegisteredProviderConfigForm {
@@ -85,12 +94,11 @@ export interface RegisteredContextSection extends ContextSectionRegistration {
 /**
  * The Context panel's own sections in their default order (chat-projects
  * D11): the agent's finished Checklists, then the common ones every
- * surface shows — Subagents, Pull requests, Links, Attachments, Images —
- * then the ADE's own.
+ * surface shows — Related chats, Pull requests and issues, Links, Attachments,
+ * Images — then the ADE's own.
  */
 export const CONTEXT_PANEL_GROUPS = [
   'checklists',
-  'sidechats',
   'subagents',
   'prs',
   'links',
@@ -101,6 +109,11 @@ export const CONTEXT_PANEL_GROUPS = [
   'changes',
   'tickets',
   'observers',
+  // Later ones: appended, so that the others keep the ranks a worker's
+  // `order` is placed against. `context-groups` says where they go.
+  'servers',
+  'limits',
+  'context',
 ] as const
 
 export interface RegisteredComposerAction extends ComposerActionRegistration {
@@ -109,6 +122,11 @@ export interface RegisteredComposerAction extends ComposerActionRegistration {
 }
 
 export interface RegisteredComposerControl extends ComposerControlRegistration {
+  scope: string
+  path: string
+}
+
+export interface RegisteredReplyAction extends ReplyActionRegistration {
   scope: string
   path: string
 }
@@ -127,6 +145,12 @@ export interface RegisteredMessageBlockRenderer
 
 /** Unwrapped: the preview card scopes it and falls back to the generic card. */
 export interface RegisteredMentionRenderer extends MentionRendererRegistration {
+  scope: string
+  path: string
+}
+
+/** `icon` and `run` come wrapped by the loader: neither can throw. */
+export interface RegisteredSelectionAction extends SelectionActionRegistration {
   scope: string
   path: string
 }
@@ -205,9 +229,11 @@ const contextSectionsStore = createStore<RegisteredContextSection>()
 let lastContextSectionRegistration = 0
 const composerActionsStore = createStore<RegisteredComposerAction>()
 const composerControlsStore = createStore<RegisteredComposerControl>()
+const replyActionsStore = createStore<RegisteredReplyAction>()
 const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
 const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
+const selectionActionsStore = createStore<RegisteredSelectionAction>()
 const uiAssetsStatusStore = createValueStore<UiAssetsStatus>('unavailable')
 
 /**
@@ -328,6 +354,22 @@ export function registerExtComposerControl(
   return composerControlsStore.add(entry)
 }
 
+/** Duplicate action id: last registration wins under a reply. */
+export function registerExtReplyAction(
+  entry: RegisteredReplyAction,
+): () => void {
+  const duplicate = replyActionsStore
+    .get()
+    .find((action) => action.id === entry.id)
+  if (duplicate && duplicate.path !== entry.path) {
+    console.warn(
+      `[iii-ui] duplicate reply action id '${entry.id}' - ` +
+        `'${entry.path}' overrides '${duplicate.path}'`,
+    )
+  }
+  return replyActionsStore.add(entry)
+}
+
 /** Duplicate overlay id: last registration wins in the overlay layer. */
 export function registerExtOverlay(entry: RegisteredOverlay): () => void {
   const duplicate = overlaysStore.get().find((o) => o.id === entry.id)
@@ -370,6 +412,13 @@ export function registerExtMessageBlockRenderer(
     )
   }
   return messageBlockRenderersStore.add(entry)
+}
+
+/** Duplicate id from one script: last registration wins; two scripts share it. */
+export function registerExtSelectionAction(
+  entry: RegisteredSelectionAction,
+): () => void {
+  return selectionActionsStore.add(entry)
 }
 
 export function getExtPages(): readonly RegisteredPage[] {
@@ -461,6 +510,23 @@ export function getUiAssetsStatus(): UiAssetsStatus {
   return uiAssetsStatusStore.get()
 }
 
+/** Resolves once the workers' scripts are in, or won't come. */
+export function whenUiAssetsSettled(timeoutMs: number): Promise<void> {
+  if (getUiAssetsStatus() !== 'loading') return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const unsubscribe = uiAssetsStatusStore.subscribe(() => {
+      if (getUiAssetsStatus() === 'loading') return
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    })
+    const timer = setTimeout(() => {
+      unsubscribe()
+      reject(new Error('The workers’ pages did not load.'))
+    }, timeoutMs)
+  })
+}
+
 export function setUiAssetsStatus(status: UiAssetsStatus): void {
   uiAssetsStatusStore.set(status)
 }
@@ -524,6 +590,10 @@ export function useExtMessageBlockRenderers(): ReadonlyMap<
 
 export function useExtPages(): readonly RegisteredPage[] {
   return useSyncExternalStore(pagesStore.subscribe, pagesStore.get, () => EMPTY)
+}
+
+export function getExtRenderers(): readonly RegisteredRenderer[] {
+  return renderersStore.get()
 }
 
 export function useExtRenderers(): readonly RegisteredRenderer[] {
@@ -631,6 +701,12 @@ export function registerExtContextSection(
   })
 }
 
+/** Whether a worker's section shows only once the person ticks it. */
+export function isExtContextSectionOffAtFirst(id: string): boolean {
+  const all = contextSectionsStore.get().filter((entry) => entry.id === id)
+  return all.at(-1)?.offAtFirst === true
+}
+
 /** Workers' Context panel sections deduplicated by id; last registration wins. */
 export function useExtContextSections(): readonly RegisteredContextSection[] {
   const sections = useSyncExternalStore(
@@ -686,6 +762,24 @@ export function useExtComposerControls(): readonly RegisteredComposerControl[] {
   return useMemo(() => dedupeComposerControls(controls), [controls])
 }
 
+const REPLY_ACTION_ORDER = 100
+
+/** Buttons under a reply, in their order; of one id the last registration. */
+export function useExtReplyActions(): readonly RegisteredReplyAction[] {
+  const actions = useSyncExternalStore(
+    replyActionsStore.subscribe,
+    replyActionsStore.get,
+    () => EMPTY,
+  )
+  return useMemo(() => {
+    const byId = new Map(actions.map((action) => [action.id, action]))
+    return [...byId.values()].sort(
+      (a, b) =>
+        (a.order ?? REPLY_ACTION_ORDER) - (b.order ?? REPLY_ACTION_ORDER),
+    )
+  }, [actions])
+}
+
 export function useExtComposerActions(): readonly RegisteredComposerAction[] {
   const actions = useSyncExternalStore(
     composerActionsStore.subscribe,
@@ -693,6 +787,34 @@ export function useExtComposerActions(): readonly RegisteredComposerAction[] {
     () => EMPTY,
   )
   return useMemo(() => dedupeComposerActions(actions), [actions])
+}
+
+function orderSelectionActions(
+  actions: readonly RegisteredSelectionAction[],
+): readonly RegisteredSelectionAction[] {
+  const byScript = new Map<string, RegisteredSelectionAction>()
+  for (const action of actions) {
+    byScript.set(`${action.path} ${action.id}`, action)
+  }
+  // The path decides between equal ids, so a reloaded script keeps its place.
+  return [...byScript.values()].sort(
+    (a, b) => a.id.localeCompare(b.id) || a.path.localeCompare(b.path),
+  )
+}
+
+/** Workers' entries of the selection bar, ordered by id. */
+export function getExtSelectionActions(): readonly RegisteredSelectionAction[] {
+  return orderSelectionActions(selectionActionsStore.get())
+}
+
+/** Workers' entries of the selection bar, ordered by id. */
+export function useExtSelectionActions(): readonly RegisteredSelectionAction[] {
+  const actions = useSyncExternalStore(
+    selectionActionsStore.subscribe,
+    selectionActionsStore.get,
+    () => EMPTY,
+  )
+  return useMemo(() => orderSelectionActions(actions), [actions])
 }
 
 /** The injected form override for one configuration id (last wins). */

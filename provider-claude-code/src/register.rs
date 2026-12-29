@@ -11,14 +11,13 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::observe_router_ready;
-use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
+    PROMPT_CACHE_TTL_KEY, ProviderDeclaration, ProviderDefaults, ProviderLocality,
+    ProviderReadyAck, RouterReadyEvent,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +35,10 @@ pub fn declaration() -> ProviderDeclaration {
         defaults: Some(ProviderDefaults {
             api_url: Some(DEFAULT_API_URL.into()),
             max_tokens: Some(DEFAULT_MAX_TOKENS),
-            extra: BTreeMap::new(),
+            extra: crate::wire::cache::conversation_ttl_ms()
+                .map(|ttl| (PROMPT_CACHE_TTL_KEY.to_string(), ttl.into()))
+                .into_iter()
+                .collect(),
         }),
         config_schema: None, // the router's default {api_url, max_tokens}
         // The authenticated /v1/models endpoint is reconciled after
@@ -57,11 +59,14 @@ pub fn declaration() -> ProviderDeclaration {
             "claude-code/claude-haiku-5-5".into(),
             "claude-code/claude-haiku-4-5".into(),
         ]),
-        default_thinking_level: Some(ThinkingLevel::Minimal),
+        // None: a chat that names no level runs at the model's own default.
+        default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
         models: None,
         // Self-reported; availability mapping only, never authorization.
         worker_id: Some("provider-claude-code".into()),
@@ -203,7 +208,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+        typed_stream(
+            declaration(),
             make_stream(
                 iii.clone(),
                 http.clone(),
@@ -213,10 +219,13 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             ),
             invalid_request_from_serde,
             invalid_request_from_serde,
-            &[],
+            surface::INPUTS,
         )
         .description(surface::STREAM_DESC)
-        .metadata(json!({ "internal": true })),
+        .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+            json!({ "internal": true }),
+            surface::INPUTS,
+        )),
     );
     iii.register_function(
         surface::ABORT_ID,
@@ -285,7 +294,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                 },
                 |e: serde_json::Error| invalid_request(format!("bad CountTokensRequest: {e}")),
                 |e: serde_json::Error| invalid_request(format!("bad CountTokensRequest: {e}")),
-                &[],
+                surface::INPUTS,
             )
             .description(surface::COUNT_TOKENS_DESC)
             .metadata(json!({ "internal": true })),
@@ -317,6 +326,13 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::declaration;
+
+    /// The harness puts a declared level on a new chat that names none, so none
+    /// is declared: "Default" is the model's own.
+    #[test]
+    fn a_new_chat_is_given_no_level() {
+        assert_eq!(declaration().default_thinking_level, None);
+    }
 
     /// OAuth-only: no credential env var (contrast provider-anthropic, which
     /// sets ANTHROPIC_API_KEY). API keys are rejected in config.rs.

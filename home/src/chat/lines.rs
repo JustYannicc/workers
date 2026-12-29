@@ -210,6 +210,8 @@ const READ: &[&str] = &[
     "tailscale::dns::status",
     "tailscale::serve::list",
     "tailscale::exit-node::list",
+    "tailscale::egress::exit-nodes::list",
+    "tailscale::egress::status",
     "tailscale::accounts::list",
     // Values in, values out.
     "fp::get",
@@ -247,6 +249,8 @@ const ACT: &[&str] = &[
     "cron::schedules::pause",
     "cron::schedules::skip",
     "harness::unobserve",
+    // A line of text on the chat it is said in, for the person; it goes away by itself.
+    "harness::waiting::needs-person",
     "github::run::cancel",
     "github::pr::viewed",
 ];
@@ -299,6 +303,7 @@ const EACH_TIME: &[&str] = &[
     "judge*::evaluate",
     "harness::compact",
     "harness::retry",
+    "harness::usage-limits::carry-on",
     "harness::turn*",
     "harness::side-chat::*",
     "harness::budget::raise",
@@ -373,6 +378,10 @@ const EACH_TIME: &[&str] = &[
     "github::issue::comment",
     "github::issue::close",
     "github::issue::reopen",
+    "github::gist::create",
+    "github::gist::edit",
+    "github::gist::comment",
+    "github::gist::comment::edit",
     "email::send",
     "slack::assistant::*",
     "slack::bookmarks::add",
@@ -416,15 +425,25 @@ const EACH_TIME: &[&str] = &[
     "tailscale::devices::*::set",
     "tailscale::devices::rename",
     "tailscale::disconnect",
+    "tailscale::dns::config::set",
     "tailscale::drive::share",
+    "tailscale::egress::routes::set",
+    "tailscale::egress::use",
     "tailscale::exit-node::set",
     "tailscale::file::send",
     "tailscale::keys::create",
     "tailscale::log*",
+    "tailscale::policy::rollback",
+    "tailscale::policy::set",
     "tailscale::prefs::set",
     "tailscale::serve::add",
     "tailscale::share",
+    "tailscale::tailnet::settings::set",
     "tailscale::update",
+    "tailscale::users::approve",
+    "tailscale::users::restore",
+    "tailscale::users::role::set",
+    "tailscale::users::suspend",
     // Runs what it is given, now or later: the card shows what that is. An
     // observer calls or wakes this chat at every event from then on, and a
     // redrive runs what the dead jobs name.
@@ -775,12 +794,17 @@ mod tests {
         }
     }
 
-    /// The functions that the repository keeps the schema of, each with its
-    /// line. One that is new or moved shows in the diff of this file, which is
-    /// the time to ask whether a person would mind finding it done. (Of what
-    /// says "asks", the harness refuses some to every agent.)
+    /// `lines.txt` has the functions that the repository keeps the schema of,
+    /// each with its line: one that moves to another line shows in its diff. (Of
+    /// what says "asks", the harness refuses some to every agent.)
+    ///
+    /// A function that is not in it yet, or that is gone, is no failure: it comes
+    /// with a pull request about another worker, which does not run this, and
+    /// many of them are open at once. `.github/scripts/new_for_home.py` asks there
+    /// whether it belongs in [`EACH_TIME`]. Until somebody writes the list again,
+    /// nothing notices when such a function moves.
     #[test]
-    fn every_function_of_the_repository_has_its_line_written_down() {
+    fn no_function_in_the_list_changes_its_line_unseen() {
         let home = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut known = std::collections::BTreeMap::new();
         for worker in std::fs::read_dir(home.parent().unwrap()).unwrap() {
@@ -793,26 +817,29 @@ mod tests {
                 }
             }
         }
-        assert!(known.len() > 900, "{}", known.len());
-        let now: Vec<_> = known.iter().map(|(id, is)| format!("{id}  {is}")).collect();
-        let now = now.join("\n") + "\n";
         let golden = home.join("tests/golden/lines.txt");
         if std::env::var_os("UPDATE_GOLDENS").is_some() {
+            let now: String = known
+                .iter()
+                .map(|(id, is)| format!("{id}  {is}\n"))
+                .collect();
             std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
-            std::fs::write(&golden, &now).unwrap();
+            std::fs::write(&golden, now).unwrap();
         }
         let before = std::fs::read_to_string(&golden).unwrap_or_default();
-        let new = |line: &&str| !before.lines().any(|known| known == *line);
-        let gone = |line: &&str| !now.lines().any(|known| known == *line);
-        let moved = [
-            now.lines().filter(new).collect::<Vec<_>>(),
-            before.lines().filter(gone).collect(),
-        ];
+        let before = before.lines().filter_map(|line| line.split_once("  "));
+        let both: Vec<_> = before
+            .filter_map(|(id, was)| Some((id, was, *known.get(id)?)))
+            .collect();
+        assert!(both.len() > 500, "{}", both.len());
+        let moved = both.iter().filter(|(_, was, is)| was != is);
+        let moved: Vec<_> = moved
+            .map(|(id, was, is)| format!("{id}: {was}, now {is}"))
+            .collect();
         assert_eq!(
-            moved.concat(),
-            [""; 0],
+            moved, [""; 0],
             "is each in the right one of the lists above? Then \
-             `UPDATE_GOLDENS=1 cargo test every_function_of_the_repository`"
+             `UPDATE_GOLDENS=1 cargo test no_function_in_the_list`"
         );
     }
 

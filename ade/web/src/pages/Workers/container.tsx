@@ -32,7 +32,9 @@ import {
 } from '@/components/shadcn/tabs'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
+import { PrivateText } from '@/components/ui/PrivateText'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
+import { isConnectionLost } from '@/lib/engine-return'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 import { Empty, Notice, SearchBox } from './components/kit'
@@ -504,6 +506,7 @@ function LogTab({
   name: string
   logPath?: string
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const [lines, setLines] = useState<Line[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -578,6 +581,8 @@ function LogTab({
               [...(prev ?? []), ...withIds(own.entries)].slice(-KEEP),
             )
         } catch (cause) {
+          // The connection is back, and the cursor says where to go on.
+          if (isConnectionLost(cause)) continue
           if (!cancelled) setError(errorMessage(cause))
           return
         }
@@ -777,7 +782,9 @@ export function WorkerView({ worker }: { worker: WorkerRow }) {
             {worker.runtime ? <span>{worker.runtime}</span> : null}
             {worker.version ? <span>{worker.version}</span> : null}
             {worker.pid ? <span>pid {worker.pid}</span> : null}
-            {worker.ipAddress ? <span>{worker.ipAddress}</span> : null}
+            {worker.ipAddress ? (
+              <PrivateText value={worker.ipAddress} what="IP address" />
+            ) : null}
           </div>
         </div>
       </div>

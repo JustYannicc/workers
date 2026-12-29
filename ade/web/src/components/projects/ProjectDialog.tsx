@@ -11,7 +11,11 @@ import {
 } from '@/components/ui/FormDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
-import { refreshChatProjects } from '@/hooks/use-chat-projects'
+import {
+  refreshChatProjects,
+  useChatProjects,
+  useProjectIconKinds,
+} from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import {
@@ -23,6 +27,7 @@ import {
 } from '@/lib/autocompact'
 import { getDefaultBackend } from '@/lib/backend'
 import { useClaudeAccounts } from '@/lib/backend/claude-accounts'
+import type { ProjectIconWrite } from '@/lib/backend/project-icon'
 import {
   type ChatProject,
   createProject,
@@ -34,25 +39,64 @@ import {
   type ProjectAccount,
   type ProjectColor,
   parseProjectAccount,
+  parseProjectError,
   projectOf,
   tildePath,
   updateProject,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { errText, isCallTimeout } from '@/lib/errors'
+import { useHarnessCatalog } from '@/lib/harnesses'
+import {
+  type ModelSelection,
+  type ProjectNewChats,
+  parseProjectNewChats,
+} from '@/lib/new-chats'
+import {
+  type ProjectWorktree,
+  parseProjectWorktree,
+  sentProjectWorktree,
+} from '@/lib/chat-worktree'
+import {
+  type MergeMethod,
+  ownSettings,
+  type RepositorySettings,
+  repositorySettings,
+} from '@/lib/repository-settings'
 import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
 } from '@/lib/skip-permissions'
+import {
+  draftPatches,
+  parseToolSwitches,
+  stillOnText,
+  type ToolDraft,
+  type ToolsPatch,
+  withoutName,
+} from '@/lib/tool-switches'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ProjectAccountSection } from './ProjectAccountSection'
+import { ProjectAgentCreditsSection } from './ProjectAgentCreditsSection'
 import {
   type ProjectAutocompactMode,
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectFileNote } from './ProjectFileNote'
+import { ProjectIconGlyph, ProjectIconPreview } from './ProjectIcon'
+import { ProjectIconSection } from './ProjectIconSection'
+import {
+  type ProjectNewChatsMode,
+  ProjectNewChatsSection,
+} from './ProjectNewChatsSection'
+import { ProjectMergeMethodSection } from './ProjectMergeMethodSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import { ProjectToolsSection } from './ProjectToolsSection'
+import { ProjectWorktreeSection } from './ProjectWorktreeSection'
+import { useProjectFile } from './use-project-file'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -100,6 +144,21 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
+  /** The skills and MCP servers whose switch changes; left out when none does. */
+  tools?: ToolsPatch
+  /** Edit: the icon picked; left out, the stored one stays. */
+  icon?: ProjectIconWrite
+  /** New chats in git worktrees; left out on a harness without the setting. */
+  worktree?: ProjectWorktree
+  /** What its new chats start on; left out where the harness keeps none. */
+  newChats?: ProjectNewChats
+  /**
+   * What a merge starts with, only the fields that changed; left out where the
+   * harness has no such settings.
+   */
+  repositories?: {
+    [Name in keyof RepositorySettings]?: RepositorySettings[Name] | null
+  }
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -108,6 +167,8 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
+    worktree?: boolean
+    newChats?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -127,6 +188,15 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.tools ? { tools: input.tools } : {}),
+        ...(input.icon ? { icon: input.icon } : {}),
+        ...(input.worktree && input.changed?.worktree !== false
+          ? { worktree: input.worktree }
+          : {}),
+        ...(input.newChats && input.changed?.newChats !== false
+          ? { new_chats: input.newChats }
+          : {}),
+        ...(input.repositories ? { repositories: input.repositories } : {}),
       })
     : await createProject({
         name: input.name,
@@ -141,6 +211,12 @@ export async function saveProject(input: {
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.tools ? { tools: input.tools } : {}),
+        ...(input.worktree ? { worktree: input.worktree } : {}),
+        ...(input.newChats && input.newChats.mode !== 'inherit'
+          ? { new_chats: input.newChats }
+          : {}),
+        ...(input.repositories ? { repositories: input.repositories } : {}),
       })
   void refreshChatProjects()
   return result
@@ -160,6 +236,12 @@ interface Errors {
   account?: string
   autocompact?: string
   skipPermissions?: string
+  tools?: string
+  /** The project is saved, "off everywhere else" is not. */
+  stillOn?: string
+  icon?: string
+  worktree?: string
+  newChats?: string
   form?: string
 }
 
@@ -172,7 +254,7 @@ interface Errors {
 export function ProjectDialog({
   open,
   onOpenChange,
-  project,
+  project: given,
   projects,
   conversations,
   initialFolders,
@@ -180,6 +262,10 @@ export function ProjectDialog({
   save = saveProject,
   initialSection,
 }: ProjectDialogProps) {
+  // Saved, but the dialog stays open for what is left: saving again changes
+  // that project instead of creating a second one.
+  const [saved, setSaved] = useState<ChatProject | null>(null)
+  const project = saved ?? given
   const editing = Boolean(project)
   // §4.3.6: the account section only on an engine with the whole feature.
   const accounts = useClaudeAccounts(getDefaultBackend().id === 'real' && open)
@@ -207,36 +293,126 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
-  const [name, setName] = useState('')
-  const [color, setColor] = useState<ProjectColor>('blue')
+  // Skills and MCP servers, on a harness that can switch them.
+  const { toolSwitches } = useChatProjects(realBackend && open)
+  const [toolDraft, setToolDraft] = useState<ToolDraft>({})
+  const storedTools = useMemo(
+    () => parseToolSwitches(project?.tools),
+    [project?.tools],
+  )
+  const worktrees = chatSettings.worktrees
+  const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
+  // Null until a person says something: only then may the repository.
+  const [ownName, setName] = useState<string | null>(null)
+  const [ownColor, setColor] = useState<ProjectColor | null>(null)
+  const [freeColor, setFreeColor] = useState<ProjectColor>('blue')
+  // Until then the folders are those of the project before.
+  const [isSeeded, setSeeded] = useState(false)
+  // Only a harness that takes icons gets the row: another drops one silently.
+  const iconKinds = useProjectIconKinds()
+  const [icon, setIcon] = useState<ProjectIconWrite>()
+  // The model its new chats start on, where the harness keeps one.
+  const catalog = useHarnessCatalog(caps.harnesses)
+  const withNewChats = chatSettings.newChats !== null
+  const [newChatsMode, setNewChatsMode] =
+    useState<ProjectNewChatsMode>('inherit')
+  const [newChatsModel, setNewChatsModel] = useState<ModelSelection | null>(
+    null,
+  )
+  // Nothing was picked for a stored one that can't be read yet.
+  const storedNewChats = parseProjectNewChats(project?.new_chats)
+  const newChatsUnreadable =
+    newChatsMode === 'set' &&
+    newChatsModel === null &&
+    storedNewChats.mode === 'set' &&
+    storedNewChats.default === null
+  const repositories = repositorySettings(chatSettings.settings)
+  const [mergeMethod, setMergeMethod] = useState<MergeMethod | null>(null)
+  const [removesCredits, setRemovesCredits] = useState<boolean | null>(null)
   const [folders, setFolders] = useState<string[]>([])
   const [bring, setBring] = useState(true)
   const [errors, setErrors] = useState<Errors>({})
   const [saving, setSaving] = useState(false)
+  // The project is saved and "off everywhere else" on its way: closing now
+  // would hide that it failed.
+  const [finishing, setFinishing] = useState(false)
+  /** What "Try again" still has to do, for the form as it was saved. */
+  const owed = useRef<{
+    form: string
+    project: ChatProject
+    general: ToolsPatch
+    why: string | null
+  } | null>(null)
+  const stillOn = () =>
+    owed.current
+      ? stillOnText(owed.current.general, owed.current.why)
+      : undefined
   const nameRef = useRef<HTMLInputElement>(null)
   const ids = useId()
 
+  // A save's answer belongs to the opening it was sent from: closed or opened
+  // anew, the dialog shows something else by then.
+  const opening = useRef(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: counts each opening and closing
+  useEffect(
+    () => () => {
+      opening.current += 1
+    },
+    [open],
+  )
+  const others = projects.filter((p) => p.id !== project?.id)
+  const holderOf = (wanted: string) =>
+    others.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
+  // A project that is there has both of its own, so this changes a new one only.
+  const file = useProjectFile(folders, open && isSeeded && caps.projectFiles)
+  // A second clone: its name would only be refused.
+  const offered = file?.name && !holderOf(file.name) ? file.name : ''
+  const name = ownName ?? offered
+  const color = ownColor ?? file?.color ?? freeColor
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
+    setSeeded(open)
     if (!open) return
-    setName(project?.name ?? '')
-    setColor(project?.color ?? firstFreeColor(projects))
+    setSaved(null)
+    setToolDraft({})
+    setName(given?.name ?? null)
+    setColor(given?.color ?? null)
+    setFreeColor(firstFreeColor(projects))
+    setIcon(undefined)
     setFolders(
-      project?.folders.map(normalizeFolder) ??
+      given?.folders.map(normalizeFolder) ??
         (initialFolders ?? []).map(normalizeFolder).filter(Boolean),
     )
     setBring(true)
-    setAccount(parseProjectAccount(project?.account))
-    const autocompact = parseAutocompactSetting(project?.autocompact)
+    setAccount(parseProjectAccount(given?.account))
+    const autocompact = parseAutocompactSetting(given?.autocompact)
     const seed =
       autocompact.mode === 'tokens' ? autocompact.tokens : AUTOCOMPACT_START
     setAutocompactMode(autocompact.mode)
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
-    setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    setSkipMode(parseProjectSkipPermissions(given?.skip_permissions).mode)
+    setWorktree(parseProjectWorktree(given?.worktree))
+    const newChats = parseProjectNewChats(given?.new_chats)
+    setNewChatsMode(newChats.mode)
+    setNewChatsModel(newChats.mode === 'set' ? newChats.default : null)
+    const own = ownSettings(given ?? {})
+    setMergeMethod(own.merge_method ?? null)
+    setRemovesCredits(own.remove_agent_credits ?? null)
     setErrors({})
     setSaving(false)
+    setFinishing(false)
+    owed.current = null
   }, [open])
+
+  useEffect(() => {
+    if (!offered || ownName !== null) return
+    // "Name is required" was said before the repository's name came.
+    setErrors((current) => ({ ...current, name: undefined }))
+    // Whoever is about to type writes over it, not behind it.
+    if (document.activeElement === nameRef.current) nameRef.current?.select()
+  }, [offered, ownName])
 
   // Opened on the auto-compact section: bring it into view.
   useEffect(() => {
@@ -272,8 +448,6 @@ export function ProjectDialog({
       !c.projectId && projectOf(c.workingDir, [{ folders: added }]) !== null,
   ).length
 
-  const others = projects.filter((p) => p.id !== project?.id)
-
   const addFolder = (raw: string) => {
     const folder = normalizeFolder(raw)
     if (!folder) return
@@ -302,9 +476,7 @@ export function ProjectDialog({
   const validate = (): Errors => {
     const next: Errors = {}
     const trimmed = name.trim()
-    const taken = trimmed
-      ? others.find((p) => p.name.toLowerCase() === trimmed.toLowerCase())
-      : undefined
+    const taken = trimmed ? holderOf(trimmed) : undefined
     if (!trimmed) next.name = 'Name is required'
     // The engine's copy: the name the existing project has, whatever case
     // was typed (§1.3.2, harness `name_taken`).
@@ -337,11 +509,36 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    const tools = draftPatches(toolDraft)
+    const sentFrom = opening.current
+    const stillHere = () => opening.current === sentFrom
+    let newChats: ProjectNewChats | undefined
+    if (withNewChats) {
+      if (newChatsMode === 'inherit') newChats = { mode: 'inherit' }
+      else if (newChatsModel) newChats = { mode: 'set', default: newChatsModel }
+      // It stays as it is stored: a new name must not wait for a new model.
+      else if (!newChatsUnreadable) {
+        setErrors({ newChats: 'Choose a model' })
+        return
+      }
+    }
+    const own = ownSettings(project ?? {})
+    const ofMerging = {
+      ...(mergeMethod !== (own.merge_method ?? null)
+        ? { merge_method: mergeMethod }
+        : {}),
+      ...(removesCredits !== (own.remove_agent_credits ?? null)
+        ? { remove_agent_credits: removesCredits }
+        : {}),
+    }
     setSaving(true)
+    // Kept as shown: once the new project is in the list, its name is one
+    // another project has, and wouldn't be offered any more.
+    setName(name)
+    setColor(color)
     try {
       const trimmed = name.trim()
-      const result = await save({
-        id: project?.id,
+      const fields = {
         name: trimmed,
         color,
         folders,
@@ -349,53 +546,131 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
-        changed: project
-          ? {
-              name: trimmed !== project.name,
-              color: color !== project.color,
-              folders:
-                folders.join('\n') !==
-                project.folders.map(normalizeFolder).join('\n'),
-              ...(withAccounts
-                ? {
-                    account:
-                      JSON.stringify(account) !==
-                      JSON.stringify(parseProjectAccount(project.account)),
-                  }
-                : {}),
-              ...(autocompact
-                ? {
-                    autocompact: !sameSetting(
-                      autocompact,
-                      parseAutocompactSetting(project.autocompact),
-                    ),
-                  }
-                : {}),
-              ...(withSkipPermissions
-                ? {
-                    skipPermissions:
-                      skipMode !==
-                      parseProjectSkipPermissions(project.skip_permissions)
-                        .mode,
-                  }
-                : {}),
-            }
-          : undefined,
-      })
-      onSaved?.(result.project, result.moved)
+        ...(project && icon ? { icon } : {}),
+        ...(worktrees
+          ? { worktree: sentProjectWorktree(worktree, project?.worktree) }
+          : {}),
+        ...(tools.project ? { tools: tools.project } : {}),
+        ...(newChats ? { newChats } : {}),
+        ...(repositories && Object.keys(ofMerging).length > 0
+          ? { repositories: ofMerging }
+          : {}),
+      }
+      const form = JSON.stringify({ ...fields, bringExisting: bring })
+      const done = owed.current?.form === form ? owed.current.project : null
+      const result = done
+        ? { project: done, moved: 0 }
+        : await save({
+            id: project?.id,
+            ...fields,
+            changed: project
+              ? {
+                  name: trimmed !== project.name,
+                  color: color !== project.color,
+                  folders:
+                    folders.join('\n') !==
+                    project.folders.map(normalizeFolder).join('\n'),
+                  ...(withAccounts
+                    ? {
+                        account:
+                          JSON.stringify(account) !==
+                          JSON.stringify(parseProjectAccount(project.account)),
+                      }
+                    : {}),
+                  ...(autocompact
+                    ? {
+                        autocompact: !sameSetting(
+                          autocompact,
+                          parseAutocompactSetting(project.autocompact),
+                        ),
+                      }
+                    : {}),
+                  ...(withSkipPermissions
+                    ? {
+                        skipPermissions:
+                          skipMode !==
+                          parseProjectSkipPermissions(project.skip_permissions)
+                            .mode,
+                      }
+                    : {}),
+                  ...(worktrees
+                    ? {
+                        worktree:
+                          JSON.stringify(worktree) !==
+                          JSON.stringify(parseProjectWorktree(project.worktree)),
+                      }
+                    : {}),
+                  ...(newChats
+                    ? {
+                        newChats:
+                          JSON.stringify(newChats) !==
+                          JSON.stringify(storedNewChats),
+                      }
+                    : {}),
+                }
+              : undefined,
+          })
+      if (!done) onSaved?.(result.project, result.moved)
+      // After the project: a name that is off everywhere and not yet on here
+      // would be off here too.
+      if (tools.general) {
+        if (stillHere()) setFinishing(true)
+        try {
+          await chatSettings.setTools(tools.general)
+        } catch (err) {
+          if (!stillHere()) return
+          const why = isCallTimeout(err)
+            ? null
+            : (parseProjectError(err)?.message ?? errText(err))
+          owed.current = {
+            form,
+            project: result.project,
+            general: tools.general,
+            why,
+          }
+          setSaved(result.project)
+          setErrors({ stillOn: stillOn() })
+          return
+        }
+      }
+      if (!stillHere()) return
+      // A harness that was set back while this was open keeps the rest and
+      // says nothing of the icon.
+      const kept = result.project.icon?.kind ?? 'none'
+      if (project && icon && icon.kind !== kept) {
+        setErrors({
+          icon: "The harness didn't keep the icon. The rest is saved.",
+        })
+        return
+      }
       onOpenChange(false)
     } catch (err) {
+      if (!stillHere()) return
       const shown = describeProjectError(err, { name, folders: added })
-      setErrors({ [shown.field]: shown.message })
+      setErrors({
+        stillOn: stillOn(),
+        [shown.field]: shown.message,
+      })
+      // Still only suggested: another folder can bring another one. A name that
+      // was refused stays in view.
+      if (ownName === null && shown.field !== 'name')
+        setName((now) => (now === name ? null : now))
+      if (ownColor === null) setColor((now) => (now === color ? null : now))
       if (shown.field === 'name') nameRef.current?.focus()
       if (shown.field === 'autocompact') autocompactFieldRef.current?.focus()
     } finally {
-      setSaving(false)
+      if (stillHere()) {
+        setSaving(false)
+        setFinishing(false)
+      }
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => finishing || onOpenChange(next)}
+    >
       <FormDialogContent
         className="w-[min(32rem,calc(100vw-2rem))] [--dialog-max-width:32rem]"
         initialFocus={
@@ -410,7 +685,7 @@ export function ProjectDialog({
       >
         <form
           noValidate
-          className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-5 overflow-y-auto p-5"
+          className="flex max-h-[min(44rem,calc(100dvh-2rem))] scroll-pb-20 flex-col gap-5 overflow-y-auto p-5"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()
@@ -435,10 +710,18 @@ export function ProjectDialog({
             {/* The field leads with the project's mark, so the colour picked
                 below is seen where it will live: beside the name. */}
             <div className="relative">
-              <ProjectDot
-                color={color}
-                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-              />
+              <span className="pointer-events-none absolute top-1/2 left-3 inline-flex -translate-y-1/2">
+                {project ? (
+                  <ProjectIconPreview
+                    project={{ ...project, name, color }}
+                    picked={icon}
+                  />
+                ) : name.trim() ? (
+                  <ProjectIconGlyph name={name} color={color} />
+                ) : (
+                  <ProjectDot color={color} />
+                )}
+              </span>
               <input
                 ref={nameRef}
                 id={`${ids}-name`}
@@ -450,6 +733,9 @@ export function ProjectDialog({
                 spellCheck={false}
                 aria-invalid={errors.name ? true : undefined}
                 aria-describedby={errors.name ? `${ids}-name-error` : undefined}
+                onFocus={(e) => {
+                  if (offered && ownName === null) e.currentTarget.select()
+                }}
                 onChange={(e) => {
                   setName(e.currentTarget.value)
                   if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
@@ -502,6 +788,19 @@ export function ProjectDialog({
               })}
             </div>
           </div>
+
+          {project && iconKinds.length > 0 ? (
+            <ProjectIconSection
+              project={{ ...project, name, color }}
+              kinds={iconKinds}
+              picked={icon}
+              onPick={(next) => {
+                setIcon(next)
+                if (errors.icon) setErrors((c) => ({ ...c, icon: undefined }))
+              }}
+              error={errors.icon}
+            />
+          ) : null}
 
           <div className="flex flex-col gap-2">
             <span
@@ -558,6 +857,7 @@ export function ProjectDialog({
                 {errors.folders}
               </p>
             ) : null}
+            {editing && file ? <ProjectFileNote file={file} /> : null}
           </div>
 
           {bringable > 0 ? (
@@ -571,6 +871,20 @@ export function ProjectDialog({
                 {`Bring the ${bringable} ${bringable === 1 ? 'conversation' : 'conversations'} already in these folders`}
               </label>
             </div>
+          ) : null}
+
+          {worktrees ? (
+            <ProjectWorktreeSection
+              value={worktree}
+              onChange={(next) => {
+                setWorktree(next)
+                if (errors.worktree) {
+                  setErrors((c) => ({ ...c, worktree: undefined }))
+                }
+              }}
+              global={worktrees}
+              error={errors.worktree}
+            />
           ) : null}
 
           {withAccounts ? (
@@ -588,6 +902,31 @@ export function ProjectDialog({
                 firstRef={accountRef}
               />
             </div>
+          ) : null}
+
+          {withNewChats ? (
+            <ProjectNewChatsSection
+              mode={newChatsMode}
+              onModeChange={(next) => {
+                setNewChatsMode(next)
+                // It starts from what applies now.
+                if (next === 'set' && !newChatsModel)
+                  setNewChatsModel(chatSettings.newChats?.default ?? null)
+                setErrors((c) => ({ ...c, newChats: undefined }))
+              }}
+              selection={newChatsModel}
+              onSelectionChange={(next) => {
+                setNewChatsModel(next)
+                setErrors((c) => ({ ...c, newChats: undefined }))
+              }}
+              catalog={catalog}
+              error={
+                errors.newChats ??
+                (newChatsUnreadable
+                  ? 'The saved model can’t be read, so new chats here have no default. Choose a model or use the global setting.'
+                  : undefined)
+              }
+            />
           ) : null}
 
           {withSkipPermissions ? (
@@ -632,6 +971,49 @@ export function ProjectDialog({
             </div>
           ) : null}
 
+          {toolSwitches.length > 0 ? (
+            <ProjectToolsSection
+              kinds={toolSwitches}
+              stored={storedTools}
+              draft={toolDraft}
+              onChoose={(row, choice) => {
+                setToolDraft((current) => ({
+                  ...current,
+                  [row.key]: { kind: row.kind, name: row.name, choice },
+                }))
+                // Another choice for a name settles what was owed for it alone.
+                const general =
+                  owed.current &&
+                  withoutName(owed.current.general, row.kind, row.name)
+                owed.current =
+                  owed.current && general ? { ...owed.current, general } : null
+                const left = stillOn()
+                setErrors((c) => ({ ...c, tools: undefined, stillOn: left }))
+              }}
+              general={chatSettings.loaded ? chatSettings.tools : undefined}
+              generalFailed={chatSettings.failed}
+              onRetryGeneral={chatSettings.retry}
+              error={errors.tools}
+              stillOn={errors.stillOn}
+              saving={saving}
+            />
+          ) : null}
+
+          {repositories ? (
+            <>
+              <ProjectAgentCreditsSection
+                removes={removesCredits}
+                global={repositories.remove_agent_credits}
+                onChange={setRemovesCredits}
+              />
+              <ProjectMergeMethodSection
+                method={mergeMethod}
+                global={repositories.merge_method}
+                onChange={setMergeMethod}
+              />
+            </>
+          ) : null}
+
           {errors.form ? (
             <p role="alert" className="text-sm text-alert">
               {errors.form}
@@ -643,6 +1025,7 @@ export function ProjectDialog({
               size="lg"
               type="button"
               variant="secondary"
+              disabled={finishing}
               onClick={() => onOpenChange(false)}
             >
               Cancel

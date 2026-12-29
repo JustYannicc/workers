@@ -11,6 +11,7 @@ import type { ChatTarget } from './inbox-model'
 import { MessageBrowser } from './messages'
 import { requestScope, STATUS_LABEL, type Session } from './model'
 import { SessionBadge, SessionDetail } from './session'
+import { STATUS_READ, useTimedRefresh } from './use-timed-refresh'
 
 type Transport = 'native' | 'cloud'
 type View = 'messages' | 'groups' | 'connection'
@@ -59,8 +60,8 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
   const list = useWorkerLive<Session[]>({
     iii: host.iii,
     sources: [{ function_id: 'whatsapp::on-events', filters: { 'input.kind': { $in: SESSION_LIST_KINDS } } }],
-    handlerId: `iii::whatsapp-ui::sessions::${instance}`, pollMs: 5000,
-    fetch: () => host.iii.call<Session[]>('whatsapp::sessions::list'),
+    handlerId: `iii::whatsapp-ui::sessions::${instance}`,
+    fetch: () => host.iii.call<Session[]>('whatsapp::sessions::list', undefined, STATUS_READ),
   })
   // A list request started before deletion may still return the old incarnation.
   const sessions = (list.data ?? []).filter((item) => !removedSessions.has(`${item.session_id}:${item.created_at_ms}`))
@@ -68,11 +69,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
   const connected = session?.status === 'connected' && !list.error
   const accountIdentity = `${selected}:${session?.created_at_ms ?? ''}:${session?.status === 'logged_out' ? 'logged-out' : 'active'}`
 
-  useEffect(() => {
-    if (!list.live) return
-    const timer = window.setInterval(() => { if (!document.hidden) list.refresh() }, 10000)
-    return () => window.clearInterval(timer)
-  }, [list.live, list.refresh])
+  useTimedRefresh(list, list.live ? 10000 : 5000)
   useEffect(() => () => scope.current.invalidate(), [])
   useEffect(() => {
     const strip = shell.current?.querySelector<HTMLElement>('.wa-ui-tab-list')
@@ -266,9 +263,9 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
             {sessionMenuOpen && <DropdownMenuContent align="end" className="wa-ui-session-menu">
               <DropdownMenuItem className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(openCreate)} disabled={creating || !!removing}><Plus size={16} aria-hidden="true" />New session</DropdownMenuItem>
               <DropdownMenuItem className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(list.refresh)} disabled={list.loading}><RefreshCw size={16} aria-hidden="true" />Refresh sessions</DropdownMenuItem>
-              <DropdownMenuItem className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(() => void removeSession())} disabled={!session || !!list.error || creating || !!removing}><Trash2 size={16} aria-hidden="true" />Remove session</DropdownMenuItem>
+              <DropdownMenuItem risky={false} className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(() => void removeSession())} disabled={!session || !!list.error || creating || !!removing}><Trash2 size={16} aria-hidden="true" />Remove session</DropdownMenuItem>
             </DropdownMenuContent>}
-          </DropdownMenu> : <><Button ref={newSessionRef} variant="ghost" onClick={openCreate} disabled={creating || !!removing}><Plus size={16} aria-hidden="true" />New session</Button><IconButton label="Refresh sessions" onClick={list.refresh} disabled={list.loading}><RefreshCw size={16} /></IconButton><IconButton ref={removeSessionRef} label="Remove session" onClick={() => void removeSession()} disabled={!session || !!list.error || creating || !!removing}><Trash2 size={16} /></IconButton></>}</div>
+          </DropdownMenu> : <><Button ref={newSessionRef} variant="ghost" onClick={openCreate} disabled={creating || !!removing}><Plus size={16} aria-hidden="true" />New session</Button><IconButton label="Refresh sessions" onClick={list.refresh} disabled={list.loading}><RefreshCw size={16} /></IconButton><IconButton risky={false} ref={removeSessionRef} label="Remove session" onClick={() => void removeSession()} disabled={!session || !!list.error || creating || !!removing}><Trash2 size={16} /></IconButton></>}</div>
         </div>}
         {list.error && <div className="wa-ui-reader-notice"><StatusPanel role="alert" variant="alert" headline="Could not refresh sessions" detail={list.error} action={<Button variant="ghost" onClick={list.refresh}>Try again</Button>} /></div>}
         {removeFeedback && <div className="wa-ui-reader-notice"><StatusPanel role={removeFeedback.variant === 'alert' ? 'alert' : 'status'} {...removeFeedback} action={<Button variant="ghost" onClick={() => setRemoveFeedback(null)}>Dismiss</Button>} /></div>}

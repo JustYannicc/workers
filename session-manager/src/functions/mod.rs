@@ -1,7 +1,10 @@
-//! The 37 `session::*` functions: 33 session operations (among them
-//! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
-//! mention providers, `session::mention::*` (`@session`) and
+//! The 56 `session::*` functions: 52 session operations (among them
+//! `session::read-attachment`, `session::search`, `session::find`, `session::archive`,
+//! `session::unarchive`, `session::archived`, `session::changes`, `session::settle`, `session::reopen`, `session::snooze`,
+//! `session::unsnooze`, `session::groups::*`, `session::mark-read`,
+//! `session::mark-unread`, `session::pin`, `session::unpin`, `session::sizes`, `session::go-back` and
+//! `session::tool-output::report`) plus the four functions of the two
+//! chat mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
 //! Each `<verb>.rs` holds the request/response types (serde +
@@ -14,33 +17,52 @@
 pub mod append;
 pub mod append_many;
 pub mod archive;
+pub mod archived;
 pub mod attachment_mention;
+pub mod changes;
 pub mod create;
 pub mod delete;
 pub mod delete_attachment;
 pub mod ensure;
+pub mod export;
+pub mod find;
 pub mod fork;
 pub mod get;
 pub mod get_attachment;
 pub mod get_message;
+pub mod go_back;
+pub mod groups_assign;
+pub mod groups_delete;
+pub mod groups_list;
+pub mod groups_save;
+pub mod import;
 pub mod list;
 pub mod list_attachments;
+pub mod mark_read;
+pub mod mark_unread;
 pub mod mention;
 pub mod messages;
 pub mod messages_range;
 pub mod messages_tail;
 pub mod patch_meta;
+pub mod pin;
 pub mod put_attachment;
 pub mod read_attachment;
+pub mod reopen;
 pub mod search;
 pub mod set_active_leaf;
 pub mod set_draft;
 pub mod set_harness;
 pub mod set_meta;
 pub mod set_status;
+pub mod settle;
 pub mod sizes;
+pub mod snooze;
 pub mod store_protocol;
+pub mod tool_output_report;
 pub mod unarchive;
+pub mod unpin;
+pub mod unsnooze;
 pub mod update_message;
 pub mod upload_abort;
 pub mod upload_chunk;
@@ -61,6 +83,8 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::EventSink;
+use crate::reader::Reader;
+use crate::nightly;
 use crate::service::SessionService;
 
 /// Everything a function handler needs. Built fresh per call from the live
@@ -71,6 +95,8 @@ use crate::service::SessionService;
 pub struct Deps {
     pub service: Arc<SessionService>,
     pub sink: Arc<dyn EventSink>,
+    /// Who asks: an agent is told nothing of a draft.
+    pub reader: Reader,
 }
 
 /// Register one typed handler under `id`, mapping `SessionError` into
@@ -131,6 +157,7 @@ fn register_with_metadata<Req, Resp, F, Fut>(
                 Arc::new(Deps {
                     service: rt.service.clone(),
                     sink: rt.sink.clone(),
+                    reader: Reader::calling(),
                 })
             };
             crate::store::request_scope(handler(deps, req))
@@ -172,7 +199,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
+        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc, snoozed_asc, settled_desc), status/kinds/harnesses/roots/metadata/archived/settled/snoozed/grouped/pinned filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );
@@ -200,7 +227,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         archive::FUNCTION_ID,
-        "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. Calls session::on-meta-updated.",
+        "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. The harness pauses the observers that notify the conversation after 60 seconds, and session::unarchive brings them back, however late; an observer with a `target` goes on. Calls session::on-meta-updated.",
         false,
         |d, r| async move { archive::handle(&d, r).await },
     );
@@ -212,11 +239,110 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         false,
         |d, r| async move { unarchive::handle(&d, r).await },
     );
+    // Listed for the same reason: a client offers settling, snooze, groups and
+    // pins only when the engine has them. iii-permissions.yaml denies the
+    // writes to agents.
+    register(
+        iii,
+        state,
+        settle::FUNCTION_ID,
+        "Settle a root conversation: it is done, and still there. Sets metadata.settled under the session's write lock without bumping updated_at; transcript and files stay as they are. It opens again by itself when somebody writes in it, a new turn begins or a turn fails, and while anything in it still works it counts as open. Ends a snooze; an archived one is refused. Settled already: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed once nothing in it works.",
+        false,
+        |d, r| async move { settle::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        reopen::FUNCTION_ID,
+        "Open a settled root conversation again: remove metadata.settled under the session's write lock without bumping updated_at. Not settled: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed unless something in it still worked.",
+        false,
+        |d, r| async move { reopen::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        snooze::FUNCTION_ID,
+        "Put a root conversation to sleep until `until` (epoch ms, after now), or, without it, until session::unsnooze: set metadata.snoozed under the session's write lock without bumping updated_at. Asleep already: the new time counts. Its sub-agents and side chats sleep with it, and an archived one is refused. session::list compares it with now. Calls session::on-meta-updated, and once more when the time has come, with metadata.snoozed.woke_at.",
+        false,
+        |d, r| async move { snooze::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        unsnooze::FUNCTION_ID,
+        "Wake a snoozed root conversation: remove metadata.snoozed under the session's write lock without bumping updated_at. With `since` (epoch ms) a snooze that began later stays. Nothing to end: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { unsnooze::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_list::FUNCTION_ID,
+        "The person's chat groups by position, each with the ids of its conversations, archived and snoozed ones included. A group exists as long as a conversation carries it (metadata.chat_group).",
+        false,
+        |d, r| async move { groups_list::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_save::FUNCTION_ID,
+        "Make a chat group, or change its name, icon, colour or place, for all of its conversations at once; `session_ids` join it. `revision` guards against a change made meanwhile (session/conflict). Calls session::on-meta-updated for each conversation that changed.",
+        false,
+        |d, r| async move { groups_save::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_assign::FUNCTION_ID,
+        "Move root conversations into a chat group, or, without group_id, out of theirs. Calls session::on-meta-updated for each one that moved.",
+        false,
+        |d, r| async move { groups_assign::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_delete::FUNCTION_ID,
+        "End a chat group: take it off its conversations, which stay. Answers with the group and their ids, which session::groups::save takes to bring it back. Calls session::on-meta-updated for each.",
+        false,
+        |d, r| async move { groups_delete::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        mark_read::FUNCTION_ID,
+        "The person has seen a root conversation up to `at` (epoch ms, now without it): move metadata.read_at forward, never back, under the session's write lock without bumping updated_at. It is unread when a turn came to its end (status done, not stopped) after that, by status_since. Seen as far before: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { mark_read::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        mark_unread::FUNCTION_ID,
+        "Mark a root conversation's last result unread: put metadata.read_at right before status_since, without bumping updated_at. Refused without a finished turn. Unread already: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { mark_unread::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        pin::FUNCTION_ID,
+        "Pin a root conversation, or move its pin: set metadata.pinned { at, position } under the session's write lock without bumping updated_at. The lowest position is on top. A new pin goes on top, or right `above` or `below` another pinned conversation. Already pinned there: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { pin::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        unpin::FUNCTION_ID,
+        "Unpin a conversation: remove metadata.pinned under the session's write lock without bumping updated_at. Not pinned: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { unpin::handle(&d, r).await },
+    );
     register(
         iii,
         state,
         "session::set-harness",
-        "Move a session to another harness: store `harness` (a worker name) and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
+        "Move a session to another harness: store `harness` (a worker name), record the one it replaces in `earlier_harnesses` when it ran, and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
         true,
         |d, r| async move { set_harness::handle(&d, r).await },
     );
@@ -232,7 +358,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-status",
-        "Set status idle/working/done/error; calls session::on-status-changed (no-op when unchanged).",
+        "Set status idle/working/done/error, with `reason` in words and, on error, `failure` { code, resets_at_ms? }; calls session::on-status-changed (no-op when unchanged).",
         true,
         |d, r| async move { set_status::handle(&d, r).await },
     );
@@ -311,10 +437,34 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     register(
         iii,
         state,
+        "session::export",
+        "Read a whole session, part by part: every branch with ids and times as stored, and the bytes of the attachments its messages point at. Pass next_cursor back until it is absent; session/changed means the session was written to meanwhile, begin again.",
+        true,
+        |d, r| async move { export::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::import",
+        "Make a new session from the lines of session::export, part by part, on this engine or another. The session exists once the last part is in; calls session::on-created then. The same import_id never makes a second session.",
+        true,
+        |d, r| async move { import::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
         "session::set-active-leaf",
         "Move the active path to end at a given entry (branch switch).",
         true,
         |d, r| async move { set_active_leaf::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::go-back",
+        "End the active path before a message, or bring back what a `went_back` entry left; nothing is deleted. Calls session::on-message-added with the new `went_back` entry.",
+        true,
+        |d, r| async move { go_back::handle(&d, r).await },
     );
     register(
         iii,
@@ -376,7 +526,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list-attachments",
-        "List the metadata of every attachment stored for a session.",
+        "List the metadata of the attachments stored for a session. For an agent, without what waits unsent in the composer.",
         false,
         |d, r| async move { list_attachments::handle(&d, r).await },
     );
@@ -408,9 +558,33 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         search::FUNCTION_ID,
-        "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
+        "Find another chat (session, conversation) by its title, by what was said in it, by a pull request it created or mentions (`#12`, `owner/repo#12` or the link; `pull_request.source` says which), or by the branch it was on at its last turn (the name, or a start or part of it). Fuzzy: word starts and typos match, over user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        changes::FUNCTION_ID,
+        "The sessions that changed since a client last looked, for one that missed events (it was disconnected or asleep): pass the cursor of the last answer as `since`, get the changed sessions as they are now (archived ones too), the ids of deleted ones and the next cursor. `reset: true` means it can't tell (no or an unknown cursor, a restart, too long ago, more changes than `limit`): keep the cursor and read session::list again.",
+        false,
+        |d, r| async move { changes::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        find::FUNCTION_ID,
+        "The messages of one chat that can hold a text, for a reader that finds in a chat it has only partly loaded: user and assistant messages of the active path whose text holds every word of the query (upper and lower case alike, Markdown marks ignored), oldest first, as session::messages-tail items with only their text, in pages that walk backwards with before_entry_id. The caller counts the exact places. To find a chat, use session::search.",
+        false,
+        |d, r| async move { find::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        archived::FUNCTION_ID,
+        "Whether sessions count as archived: for each id `null`, or the archived root it counts with (session_id: itself or an ancestor) and archived_at. Follows parents, so a sub-agent or a side chat of an archived conversation counts too. At most 500 ids; an unknown id is `null`, and one that cannot be read, or whose parent cannot, is left out.",
+        false,
+        |d, r| async move { archived::handle(&d, r).await },
     );
     register(
         iii,
@@ -419,6 +593,22 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "The disk space of each conversation's tree (the session, its sub-agents and side chats): bytes, transcript_bytes (the logs as stored), attachment_bytes and sessions, what deleting the tree frees. At most 500 ids; an unknown id is left out.",
         false,
         |d, r| async move { sizes::handle(&d, r).await },
+    );
+    let engine = Arc::new(nightly::Engine(iii.clone()));
+    register(
+        iii,
+        state,
+        tool_output_report::FUNCTION_ID,
+        "Internal: report what cutting old tool output would free, whether the nightly clean-up is on and how its last pass went. Changes nothing. Reads every chat's whole file, one after the other, so it can take minutes, or hours on a large store: call it with a long timeout. One at a time; refused on a bridged instance, whose chats are in its main.",
+        true,
+        move |d, r| {
+            let engine = engine.clone();
+            async move {
+                let mut report = tool_output_report::handle(&d, r).await?;
+                report.deletion_on = nightly::is_on(engine.as_ref()).await;
+                Ok::<_, SessionError>(report)
+            }
+        },
     );
     // The chat mention provider: plumbing for the console's `@session:` menu
     // and pills, so internal (agents read sessions through session::get).

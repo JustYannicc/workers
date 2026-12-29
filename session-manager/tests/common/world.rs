@@ -28,12 +28,15 @@ use session_manager::config::WorkerConfig;
 use session_manager::error::SessionError;
 use session_manager::events::Emitter;
 use session_manager::functions::{
-    Deps, append, append_many, archive, attachment_mention, create, delete, delete_attachment,
-    ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
-    messages_range, messages_tail, patch_meta, put_attachment, search, set_active_leaf, set_draft,
-    set_harness, set_meta, set_status, sizes, unarchive, update_message, upload_abort,
-    upload_chunk, upload_finish, upload_start, upload_status,
+    Deps, append, append_many, archive, archived, attachment_mention, changes, create, delete,
+    delete_attachment, ensure, export, find, fork, get, get_attachment, get_message, go_back,
+    groups_assign, groups_delete, groups_list, groups_save, import, list, list_attachments,
+    mark_read, mark_unread, mention, messages, messages_range, messages_tail, patch_meta, pin,
+    put_attachment, read_attachment, reopen, search, set_active_leaf, set_draft, set_harness,
+    set_meta, set_status, settle, sizes, snooze, tool_output_report, unarchive, unpin, unsnooze,
+    update_message, upload_abort, upload_chunk, upload_finish, upload_start, upload_status,
 };
+use session_manager::reader::Reader;
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
 
@@ -179,6 +182,7 @@ impl SessionWorld {
         self.deps = Arc::new(Deps {
             service,
             sink: self.emitter.clone(),
+            reader: Reader::Anybody,
         });
     }
 
@@ -196,6 +200,17 @@ impl SessionWorld {
     /// requests, handler errors carry `code: message`.
     pub async fn call_pure(&mut self, function: &str, payload: Value) {
         let result = dispatch(&self.deps, function, payload).await;
+        self.record_outcome(result);
+    }
+
+    /// [`Self::call_pure`] with a call the harness makes for an agent.
+    pub async fn call_as_agent(&mut self, function: &str, payload: Value) {
+        let deps = Deps {
+            service: self.deps.service.clone(),
+            sink: self.deps.sink.clone(),
+            reader: Reader::Agent,
+        };
+        let result = dispatch(&deps, function, payload).await;
         self.record_outcome(result);
     }
 
@@ -255,6 +270,7 @@ fn build_pure_stack() -> PureStack {
     let deps = Arc::new(Deps {
         service,
         sink: emitter.clone(),
+        reader: Reader::Anybody,
     });
     PureStack {
         deps,
@@ -278,6 +294,25 @@ fn out<T: serde::Serialize>(result: Result<T, SessionError>) -> Result<Value, St
         .map_err(|e| e.to_string())
 }
 
+/// An engine with this worker alone: a text file needs no other.
+struct NoOtherWorker;
+
+#[async_trait::async_trait]
+impl read_attachment::Bus for NoOtherWorker {
+    async fn registered(&self, _function_id: &str) -> bool {
+        false
+    }
+
+    async fn call(
+        &self,
+        function_id: &str,
+        _payload: Value,
+        _timeout_ms: u64,
+    ) -> Result<Value, String> {
+        Err(format!("no worker has {function_id}"))
+    }
+}
+
 /// Dispatch by function id to the same `handle` functions the binary
 /// registers — the full production path minus the WebSocket.
 pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Value, String> {
@@ -290,11 +325,35 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::patch-meta" => out(patch_meta::handle(deps, parse(payload)?).await),
         "session::archive" => out(archive::handle(deps, parse(payload)?).await),
         "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
+        "session::changes" => out(changes::handle(deps, parse(payload)?).await),
+        "session::settle" => out(settle::handle(deps, parse(payload)?).await),
+        "session::reopen" => out(reopen::handle(deps, parse(payload)?).await),
+        "session::snooze" => out(snooze::handle(deps, parse(payload)?).await),
+        "session::unsnooze" => out(unsnooze::handle(deps, parse(payload)?).await),
+        "session::groups::list" => out(groups_list::handle(deps, parse(payload)?).await),
+        "session::groups::save" => out(groups_save::handle(deps, parse(payload)?).await),
+        "session::groups::assign" => out(groups_assign::handle(deps, parse(payload)?).await),
+        "session::groups::delete" => out(groups_delete::handle(deps, parse(payload)?).await),
+        "session::archived" => out(archived::handle(deps, parse(payload)?).await),
+        "session::mark-read" => out(mark_read::handle(deps, parse(payload)?).await),
+        "session::mark-unread" => out(mark_unread::handle(deps, parse(payload)?).await),
+        "session::pin" => out(pin::handle(deps, parse(payload)?).await),
+        "session::unpin" => out(unpin::handle(deps, parse(payload)?).await),
         "session::sizes" => out(sizes::handle(deps, parse(payload)?).await),
+        "session::tool-output::report" => {
+            out(tool_output_report::handle(deps, parse(payload)?).await)
+        }
         "session::search" => out(search::handle(deps, parse(payload)?).await),
+        "session::find" => out(find::handle(deps, parse(payload)?).await),
         "session::mention::search" => out(mention::search(deps, parse(payload)?).await),
         "session::attachments::mention::search" => {
             out(attachment_mention::search(deps, parse(payload)?).await)
+        }
+        "session::attachments::mention::get" => {
+            out(attachment_mention::get(deps, parse(payload)?).await)
+        }
+        "session::read-attachment" => {
+            out(read_attachment::handle(deps, &NoOtherWorker, parse(payload)?).await)
         }
         "session::set-harness" => out(set_harness::handle(deps, parse(payload)?).await),
         "session::set-draft" => out(set_draft::handle(deps, parse(payload)?).await),
@@ -308,7 +367,10 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::messages-tail" => out(messages_tail::handle(deps, parse(payload)?).await),
         "session::messages-range" => out(messages_range::handle(deps, parse(payload)?).await),
         "session::fork" => out(fork::handle(deps, parse(payload)?).await),
+        "session::export" => out(export::handle(deps, parse(payload)?).await),
+        "session::import" => out(import::handle(deps, parse(payload)?).await),
         "session::set-active-leaf" => out(set_active_leaf::handle(deps, parse(payload)?).await),
+        "session::go-back" => out(go_back::handle(deps, parse(payload)?).await),
         "session::put-attachment" => out(put_attachment::handle(deps, parse(payload)?).await),
         "session::upload-start" => out(upload_start::handle(deps, parse(payload)?).await),
         "session::upload-chunk" => out(upload_chunk::handle(deps, parse(payload)?).await),

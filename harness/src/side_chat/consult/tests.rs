@@ -10,6 +10,7 @@ use crate::ask_store::{self, AskState};
 use crate::hooks::runner::PreCallOutcome;
 use crate::side_chat::tests::{Fake, MAIN, assistant, code, main_record, user};
 use crate::side_chat::{SIDE_CHAT_FROM, SideChatRequest, open as open_side_chat};
+use crate::types::model::ThinkingLevel;
 use crate::types::turn::{CallCheckpoint, CallState, TurnRecord, TurnStatus};
 
 const FOLDER: &str = "/w/web";
@@ -24,12 +25,15 @@ fn target(side_chats: bool) -> ForeignTarget {
         account_family: Some("claude-code".into()),
         retry: true,
         compact: true,
+        clear: true,
+        go_back: true,
         steer: true,
         said: false,
+        notes: false,
         effort: true,
-        permissions: true,
         delegation: true,
         side_chats,
+        fork: false,
         instructions: false,
         limits: false,
         limits_detail: None,
@@ -150,6 +154,49 @@ async fn it_is_an_iii_session_that_copies_nothing_and_leaves_the_conversation_al
     assert_eq!(kept.conversation_id, MAIN);
 }
 
+/// Prevents: a side chat whose calls the pre-call hooks cannot place, or that
+/// stays without saying who opened it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_is_started_by_who_opens_it() {
+    let fake = claude_code(true).await;
+    let scope = crate::started_in::SCOPE;
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: crate::side_chat::OPEN_ID.into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("browser:1".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let sid = iii_sdk::scope(ctx, Box::pin(consulting(&fake))).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let kept = data.get(scope, &sid);
+        assert_eq!(kept["origin"], "person");
+        assert_eq!(kept["created_at"], data.sessions[&sid]["created_at"]);
+        data.down_scope = Some(scope);
+    }
+    let there = fake.data.lock().unwrap().sessions.len();
+    let request = crate::side_chat::SideChatOpenRequest {
+        session_id: MAIN.into(),
+        entry_id: None,
+        quote: None,
+    };
+    assert!(open_side_chat(&fake.deps, request).await.is_err());
+    assert_eq!(fake.calls_to("session::create").len(), 2);
+    let data = fake.data.lock().unwrap();
+    assert_eq!(data.sessions.len(), there);
+    // Nor does what judges its calls stay.
+    assert_eq!(sid, "s_new1");
+    assert!(!data.get(SCOPE, "s_new1").is_null());
+    assert!(data.get(SCOPE, "s_new2").is_null());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_that_does_not_say_what_its_conversations_may_do_has_none() {
     let fake = claude_code(false).await;
@@ -250,6 +297,29 @@ async fn any_model_of_the_router_consults_and_a_missing_one_is_never_replaced() 
         .unwrap_err();
     assert_eq!(code(&error).as_deref(), Some("side_chat_no_model"));
     assert!(error.to_string().contains("claude-code/claude-haiku-5-5"));
+}
+
+// Prevents: an effort picked in the model picker refused beside the lowest one
+// a side chat takes by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_effort_counts_instead_of_the_lowest() {
+    for (picks, level) in [
+        (
+            json!([{ "id": "effort", "value": "high" }]),
+            Some(ThinkingLevel::High),
+        ),
+        // Nothing picked is the model's default, not its lowest.
+        (json!([]), None),
+    ] {
+        let fake = claude_code(true).await;
+        let sid = consulting(&fake).await;
+        let mut req = agreed("Why?");
+        req["options"]["model_options"] = picks;
+        let sent = fake.send(&sid, req).await.unwrap();
+        assert!(sent.reasoning.is_none());
+        let turn = fake.turn(&sid).await.unwrap();
+        assert_eq!(turn.options.thinking_level, level);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -612,11 +682,21 @@ async fn a_search_runs_without_the_files_the_conversation_may_not_read() {
         fake.data.lock().unwrap().allowed =
             BTreeMap::from([(FOLDER.to_string(), answer(decision))]);
         match judged(&fake, &turn, "coder::search", args.clone()).await {
-            PreCallOutcome::Continue { arguments, .. } if decision == "allow" => {
+            PreCallOutcome::Continue {
+                arguments,
+                changed_by_hook,
+                ..
+            } if decision == "allow" => {
                 assert_eq!(arguments["exclude_globs"], left);
+                assert!(changed_by_hook.input, "other arguments than the chat shows");
             }
-            PreCallOutcome::Hold { arguments, .. } if decision == "ask" => {
+            PreCallOutcome::Hold {
+                arguments,
+                changed_by_hook,
+                ..
+            } if decision == "ask" => {
                 assert_eq!(arguments["exclude_globs"], left);
+                assert!(changed_by_hook.input, "other arguments than the chat shows");
             }
             other => panic!("{other:?}"),
         }

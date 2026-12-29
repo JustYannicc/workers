@@ -124,7 +124,7 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
             "[notification] timer fired",
             json!({"notification": true, "binding": "b1"}),
         ),
-        with_origin("e15", "Check the parser too.", json!({"turn_id": "t2"})),
+        with_origin("e15", "Check the parser too.", json!({"spawn": true})),
         assistant(
             "e16",
             "acp-opencode",
@@ -152,17 +152,19 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
     let answers = HashMap::from([("q_t1_1".to_string(), "Fix: Patch".to_string())]);
     let rendered = render_entries(&entries, "e18", &answers, BUDGET).unwrap();
     assert_eq!(rendered.omitted, None);
+    // e1, e2, e9, e14, e15 and e16; the calls of e2, e4, e6, e16 and e17.
+    assert_eq!((rendered.messages, rendered.calls), (6, 5));
     assert_eq!(
         rendered.text,
         format!(
             "{FRAMING}\n<earlier_conversation>\n\
-[person] e1\nFix the login bug.\nattachment: trace.log\n\n\
+[person] e1\nFix the login bug.\nattachment: trace.log\npicture: image/png, attachment a2\n\n\
 [assistant acp-codex] e2\nLooking.\n\n\
 [call acp-codex] e2\nfunction: agent::execute\ntitle: Run tests\ninput: {{\"command\":\"cargo test\"}}\nresult (error):\n1 failed\n\n\
 [card acp-codex] e4\nquestion: Patch or rewrite?\nanswer: Fix: Patch\n\n\
 [call acp-codex] e6\nfunction: agent::plan\ntitle: Plan\nresult:\n[x] Read the code\n[ ] Fix the bug\n\n\
+[assistant acp-codex, cut off] e9\nhalf a rep\n\n\
 [notice] e10: stopped by user.\n\n\
-[error] e11: agent crashed\n\n\
 [switch] e13: acp-codex -> acp-opencode\n\n\
 [notification] e14\n[notification] timer fired\n\n\
 [teammate message] e15\nCheck the parser too.\n\n\
@@ -218,9 +220,9 @@ fn a_file_goes_by_its_name_and_is_listed_with_its_id() {
 }
 
 // Prevents: the new agent reading, inside the block, that it does not
-// remember the conversation the block gives it.
+// remember the conversation the block gives it, or why another agent failed.
 #[test]
-fn notices_about_the_agent_session_itself_are_left_out() {
+fn notices_about_the_agent_session_itself_and_errors_are_left_out() {
     let entries = [
         person("e1", "go"),
         custom(
@@ -255,10 +257,330 @@ fn notices_about_the_agent_session_itself_are_left_out() {
     assert!(!t.contains("e2") && !t.contains("e3"), "{t}");
     assert!(
         t.contains(
-            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[error] e5: agent crashed\n\n[switch] e6: acp-codex -> acp-opencode\n"
+            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[switch] e6: acp-codex -> acp-opencode\n"
         ),
         "{t}"
     );
+}
+
+// Prevents: half an answer taken for a whole one, now that nothing else says so.
+#[test]
+fn an_answer_that_broke_off_says_so_without_the_error() {
+    let mut half = assistant("e2", "p", json!([{"type": "text", "text": "The first ha"}]));
+    let Some(AgentMessage::Assistant(message)) = &mut half.message else {
+        panic!("an answer");
+    };
+    message.stop_reason = StopReason::Error;
+    message.error_message = Some("529 overloaded".into());
+    let t = text(
+        &[person("e1", "go"), half, person("e3", "next")],
+        "e3",
+        &HashMap::new(),
+    );
+    let said = "[assistant p] e2 (cut off before it was complete)\nThe first ha";
+    assert!(t.contains(said) && !t.contains("529"), "{t}");
+}
+
+// Prevents: a sign-in error or a crash of one agent read by the next as its words.
+#[test]
+fn what_an_acp_agent_failed_on_is_no_part_of_its_answer() {
+    let failed = |id: &str, said: &[&str]| {
+        let blocks: Vec<Value> = said
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
+        let mut answer = assistant(id, "acp-codex", json!(blocks));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = StopReason::Error;
+        answer
+    };
+    // As session-manager answers it: without an origin.
+    let refusal = custom(
+        "e6",
+        "notice",
+        json!({"reason": "refusal", "message": "Refused."}),
+    );
+    let entries = [
+        person("e1", "go"),
+        failed("e2", &["Codex isn't signed in."]),
+        failed("e3", &["The first ha", "codex exited (code 1)."]),
+        failed("e5", &["I can't help with that."]),
+        refusal,
+        person("e7", "next"),
+    ];
+    let t = text(&entries, "e7", &HashMap::new());
+    assert!(!t.contains("signed in") && !t.contains("exited"), "{t}");
+    assert!(!t.contains("e2"), "an answer that only failed: {t}");
+    let half = "[assistant acp-codex] e3 (cut off before it was complete)\nThe first ha";
+    assert!(t.contains(half), "{t}");
+    let whole = "[assistant acp-codex] e5\nI can't help with that.";
+    assert!(t.contains(whole), "{t}");
+}
+
+// Prevents: the last words of an answer taken for its error, or an error read as an
+// answer, because the agent's worker lays it out in another way one day.
+#[test]
+fn an_answer_that_names_its_error_loses_that_and_nothing_else() {
+    let failed = |provider: &str, said: &[&str], why: &str| {
+        let blocks = said
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}));
+        let mut answer = assistant("e2", provider, json!(blocks.collect::<Vec<_>>()));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some(why.into());
+        let entries = [person("e1", "go"), answer, person("e3", "next")];
+        text(&entries, "e3", &HashMap::new())
+    };
+    let half = "e2 (cut off before it was complete)\nThe first ha";
+    // Wherever it stands, and whoever the agent is.
+    for said in [
+        ["The first ha", "It exited."],
+        ["It exited.", "The first ha"],
+    ] {
+        for provider in ["acp-codex", "other"] {
+            let t = failed(provider, &said, "It exited.");
+            assert!(t.contains(half) && !t.contains("exited"), "{t}");
+        }
+    }
+    // Not in the answer's words at all: they stay whole.
+    let t = failed("acp-codex", &["The first ha"], "It exited.");
+    assert!(t.contains(half), "{t}");
+}
+
+#[test]
+fn an_answer_that_ended_early_says_so_and_a_refusal_is_whole() {
+    let ended = |stop_reason| {
+        let mut answer = assistant("e2", "p", json!([{"type": "text", "text": "No"}]));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = stop_reason;
+        let entries = [person("e1", "go"), answer, person("e3", "next")];
+        text(&entries, "e3", &HashMap::new())
+    };
+    for early in [StopReason::Length, StopReason::Aborted] {
+        let half = ended(early);
+        let said = "e2 (cut off before it was complete)\nNo";
+        assert!(half.contains(said), "{half}");
+    }
+    let refusal = ended(StopReason::Error);
+    assert!(refusal.contains("[assistant p] e2\nNo"), "{refusal}");
+}
+
+/// What renders of `hidden` between two messages, nothing being left.
+fn left_of(hidden: LoadedEntry) -> String {
+    let entries = [person("e1", "go"), hidden, person("e9", "now")];
+    let whole = text(&entries, "e9", &HashMap::new());
+    let none = text(
+        &[person("e1", "go"), person("e9", "now")],
+        "e9",
+        &HashMap::new(),
+    );
+    if whole == none { String::new() } else { whole }
+}
+
+// Prevents: the next agent reading what the person never saw: the harness's
+// notes to a model, its bookkeeping, thinking, the agent's own upkeep, and any
+// kind of entry nobody has decided on.
+#[test]
+fn what_the_person_does_not_see_stays_behind() {
+    let secret = "NOT FOR THE NEXT AGENT";
+    let note = |id: &str, origin: Value| with_origin(id, secret, origin);
+    let upkeep = |function_id: &str| {
+        let call = json!([{"type": "function_call", "id": "c1", "function_id": function_id,
+            "arguments": {"description": secret}}]);
+        assistant("e2", "p", call)
+    };
+    let hidden = [
+        // The harness's notes to its model, by their origin and by their id.
+        note("e2", json!({"skill_update": true})),
+        note("e2", json!({"turn_id": "t_1", "validation": true})),
+        person("e_t_1_skills_4", secret),
+        person("e_t_1_nudge_2", secret),
+        person("e_t_1_transient_resume_1", secret),
+        custom(
+            "e2",
+            "model_notice",
+            json!({"text": secret, "kind": "hook"}),
+        ),
+        // Bookkeeping.
+        custom("e2", "message_order", json!({"after": secret})),
+        custom("e2", "runtime_context", json!({"text": secret})),
+        custom("e2", "compaction", json!({"summary": secret})),
+        custom("e2", "superseded_generation", json!({"text": secret})),
+        custom("e2", "observer_fired", json!({"label": secret})),
+        custom("e2", "recovery", json!({"summary": secret})),
+        // What an agent thinks, and its upkeep of the chat's description.
+        assistant("e2", "p", json!([{"type": "thinking", "text": secret}])),
+        upkeep("harness::set-description"),
+        upkeep("harness__set-description"),
+        // Kinds nobody has decided on, as an entry and as a message.
+        custom("e2", "some_new_kind", json!({"message": secret})),
+        entry(
+            json!({"entry_id": "e2", "message": {"role": "custom", "custom_type": "some_new_kind",
+            "content": [{"type": "text", "text": secret}], "details": {"message": secret},
+            "timestamp": 0}}),
+        ),
+    ];
+    for entry in hidden {
+        let what = format!("{entry:?}");
+        assert_eq!(left_of(entry), "", "{what}");
+    }
+}
+
+// Prevents: a person's own message taken for a note of the harness because of
+// how its id reads.
+#[test]
+fn a_persons_message_goes_along_whatever_its_id() {
+    for id in ["e_idem_my_nudge_1", "e_t_1_nudge_", "e_t_1_skills_x"] {
+        assert!(left_of(person(id, "mine")).contains(&format!("[person] {id}\nmine")));
+    }
+}
+
+// Prevents: another agent's words handed on as the person's, or the task it
+// gave left out of a long chat because no person gave it.
+#[test]
+fn only_the_persons_own_words_are_the_persons() {
+    let sent = |id: &str, sender: Value| {
+        entry(
+            json!({"entry_id": id, "sender": sender, "message": {"role": "user",
+            "content": [{"type": "text", "text": "do it"}], "timestamp": 0}}),
+        )
+    };
+    let entries = [
+        sent(
+            "e1",
+            json!({"kind": "session", "session_id": "s_2", "title": "Fix login"}),
+        ),
+        sent("e2", json!({"kind": "some_new_kind"})),
+        person("e3", "mine"),
+        person("e4", "now"),
+    ];
+    let rendered = render_entries(&entries, "e4", &HashMap::new(), BUDGET).unwrap();
+    assert!(
+        rendered.text.contains(
+            "[message from another chat] e1\ndo it\n\n[message from somebody else] e2\ndo it\n\n[person] e3\nmine"
+        ),
+        "{}",
+        rendered.text
+    );
+    let kinds: Vec<Kind> = items(
+        &entries,
+        3,
+        &HashMap::new(),
+        Limits::of(BUDGET),
+        HANDOFF_FRAME.tag,
+    )
+    .iter()
+    .map(|item| item.kind)
+    .collect();
+    assert_eq!(kinds, [Kind::Sent, Kind::Sent, Kind::Sent]);
+}
+
+// Prevents: what the person sent into a running turn, which is written with
+// that turn as its origin, handed on as somebody else's words.
+#[test]
+fn a_message_sent_into_a_running_turn_is_the_persons() {
+    let entries = [
+        with_origin("e1", "And the cap.", json!({"turn_id": "t2"})),
+        with_origin(
+            "e2",
+            "Do this part.",
+            json!({"turn_id": "t2", "spawn": true}),
+        ),
+        person("e3", "now"),
+    ];
+    let t = text(&entries, "e3", &HashMap::new());
+    assert!(
+        t.contains("[person] e1\nAnd the cap.\n\n[teammate message] e2\nDo this part."),
+        "{t}"
+    );
+}
+
+// Prevents: a picture an agent drew, or a tool returned, missing without a
+// word, and with it a reply that is nothing else.
+#[test]
+fn the_agents_pictures_go_by_name() {
+    let picture = json!({"type": "image", "mime": "image/png", "data": "", "attachment_id": "a7"});
+    let reply = assistant(
+        "e2",
+        "p",
+        json!([picture, {"type": "function_call", "id": "c1", "function_id": "agent::execute",
+            "arguments": {"title": "Take a screenshot", "kind": "execute"}}]),
+    );
+    let shot = entry(
+        json!({"entry_id": "e3", "message": {"role": "function_result", "function_call_id": "c1",
+        "function_id": "agent::execute", "content": [{"type": "text", "text": "done"}, picture],
+        "details": null, "is_error": false, "timestamp": 0}}),
+    );
+    let entries = [person("e1", "go"), reply, shot, person("e4", "now")];
+    let rendered = render_entries(&entries, "e4", &HashMap::new(), BUDGET).unwrap();
+    assert!(
+        rendered.text.contains(
+            "[assistant p] e2\npicture: image/png, attachment a7\n\n[call p] e2\nfunction: agent::execute\ntitle: Take a screenshot\nresult:\ndone\npicture: image/png, attachment a7\n"
+        ),
+        "{}",
+        rendered.text
+    );
+    assert_eq!((rendered.messages, rendered.calls), (2, 1));
+}
+
+// Prevents: a value typed into a private card reaching the next agent. A card
+// gives its question and the harness's own words for the answer, nothing else.
+#[test]
+fn a_private_card_gives_its_question_and_never_a_value() {
+    let card = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "q1", "function_id": "harness::ask",
+            "arguments": {"questions": [{"header": "Key", "question": "Which key for Acme?",
+                "secret": {"name": "ACME_KEY", "value": "sk-123"}, "placeholder": "sk-123"}],
+                "secret": {"value": "sk-123"}}}]),
+    );
+    let saved = HashMap::from([("q1".to_string(), "Key: saved".to_string())]);
+    let t = text(
+        &[person("e1", "go"), card, person("e3", "next")],
+        "e3",
+        &saved,
+    );
+    assert!(
+        t.contains("[card p] e2\nquestion: Which key for Acme?\nanswer: Key: saved"),
+        "{t}"
+    );
+    assert!(!t.contains("sk-123"), "{t}");
+}
+
+// Prevents: the entries of a handover, which are messages, dropped or read as
+// somebody's words, and a move that failed told as one that happened.
+#[test]
+fn a_handover_goes_along_as_one_line() {
+    let moved = |id: &str, custom_type: &str| {
+        entry(
+            json!({"entry_id": id, "message": {"role": "custom", "custom_type": custom_type,
+            "content": [{"type": "text", "text": "Handing over."}], "timestamp": 0,
+            "details": {"message": "Handing over.", "from": "acp-codex", "to": "acp-two"}}}),
+        )
+    };
+    let entries = [
+        person("e1", "go"),
+        moved("e2", "harness_switch"),
+        moved("e3", "harness_switch_failed"),
+        person("e4", "now"),
+    ];
+    let rendered = render_entries(&entries, "e4", &HashMap::new(), BUDGET).unwrap();
+    assert!(
+        rendered.text.contains(
+            "[switch] e2: acp-codex -> acp-two\n\n[switch failed] e3: acp-codex -> acp-two\n"
+        ),
+        "{}",
+        rendered.text
+    );
+    assert_eq!((rendered.messages, rendered.calls), (1, 0));
 }
 
 #[test]
@@ -293,6 +615,35 @@ fn nothing_before_the_entry_renders_null() {
         person("e3", "hi"),
     ];
     assert_eq!(render_entries(&dropped_only, "e3", &none, BUDGET), None);
+}
+
+// Prevents: the text from before `/clear` coming back through the handoff.
+#[test]
+fn a_fresh_session_is_told_only_what_follows_the_line() {
+    let line = || custom("l1", "compaction", crate::fresh::line(1));
+    let entries = [
+        person("e1", "Old secret"),
+        line(),
+        person("e2", "New topic"),
+        person("e3", "Go on"),
+    ];
+    let rendered = text(&entries, "e3", &HashMap::new());
+    assert!(rendered.contains("New topic") && !rendered.contains("Old secret"));
+    // The message right after the line opens the session: nothing to tell.
+    assert_eq!(
+        render_entries(&entries, "e2", &HashMap::new(), BUDGET),
+        None
+    );
+    // A line drawn later doesn't reach back to a turn before it.
+    assert!(text(&entries, "l1", &HashMap::new()).contains("Old secret"));
+    // An ordinary compaction hides nothing.
+    let summed = custom(
+        "c1",
+        "compaction",
+        json!({"summary": "s", "tail_start_entry_id": null}),
+    );
+    let entries = [person("e1", "Kept"), summed, person("e2", "Next")];
+    assert!(text(&entries, "e2", &HashMap::new()).contains("Kept"));
 }
 
 #[test]
@@ -359,13 +710,14 @@ fn the_close_tag_is_escaped_in_any_case() {
     assert!(t.ends_with(CLOSE_TAG), "{t}");
 }
 
-// Prevents: an images-only message vanishing (and with it the first person
-// message), or a result with no text read as "none recorded".
+// Prevents: an images-only message arriving empty (or vanishing, and with it
+// the first person message), or a result with no text read as "none recorded".
 #[test]
-fn empty_bodies_render_the_header_alone() {
+fn a_picture_is_named_and_an_empty_result_is_no_missing_one() {
     let images = user(
         "e1",
-        json!([{"type": "image", "mime": "image/png", "data": "", "attachment_id": "a1"}]),
+        json!([{"type": "image", "mime": "image/png", "data": "", "attachment_id": "a1"},
+            {"type": "image", "mime": "image/jpeg", "data": "AAAA"}]),
     );
     let call = assistant(
         "e2",
@@ -383,7 +735,7 @@ fn empty_bodies_render_the_header_alone() {
         &HashMap::new(),
     );
     assert!(
-        t.contains("<earlier_conversation>\n[person] e1\n\n[call p] e2\n"),
+        t.contains("<earlier_conversation>\n[person] e1\npicture: image/png, attachment a1\npicture: image/jpeg\n\n[call p] e2\n"),
         "{t}"
     );
     assert!(
@@ -530,6 +882,25 @@ fn a_huge_call_title_does_not_push_out_the_older_items() {
     assert!(line("question: ") <= INPUT_CAP + 16);
 }
 
+// Prevents: the next agent reading that a card for a secret is still shown.
+#[test]
+fn a_card_for_a_secret_says_what_became_of_it() {
+    let asked = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "q1", "function_id": crate::ask_secret::ID,
+        "arguments": {"label": "npm token", "reason": "To publish.",
+            "command": {"command": "npm", "args": ["publish"], "cwd": "/w"},
+            "fields": [{"name": "NPM_TOKEN", "label": "Token"}]}}]),
+    );
+    let entries = [person("e1", "first"), asked, person("e3", "now")];
+    let told = "The user declined to enter the secret.".to_string();
+    let answers = HashMap::from([("q1".to_string(), told)]);
+    let rendered = render_entries(&entries, "e3", &answers, BUDGET).unwrap();
+    let card = "[card p] e2\nasked for a secret: npm token\nanswer: The user declined";
+    assert!(rendered.text.contains(card), "{}", rendered.text);
+}
+
 // Budget 64_000: a text limit of 16_000 bytes. Prevents: one long answer or
 // notice stopping the selection and dropping the items around it.
 #[test]
@@ -605,6 +976,68 @@ fn the_first_message_is_kept_and_one_range_in_the_middle_is_left_out() {
     );
 }
 
+// Prevents: the new agent not knowing what the person asked for last, as long
+// results after it filled the budget. 140 holds the first message (19), the
+// last one (18) and two replies (49 each).
+#[test]
+fn the_persons_last_message_is_kept_before_what_is_newest() {
+    let x = "x".repeat(30);
+    let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
+    let entries = |asked: usize| {
+        let mut entries = vec![person("e1", "first")];
+        entries.extend(["e2", "e3", "e4", "e5"].map(reply));
+        entries.insert(asked, person("e9", "then"));
+        entries.push(person("e6", "now"));
+        entries
+    };
+    let render = |asked: usize, budget: usize| {
+        render_entries(&entries(asked), "e6", &HashMap::new(), budget).unwrap()
+    };
+    let replies = |ids: &[&str]| {
+        let one = |id: &&str| format!("[assistant p] {id}\n{x}");
+        ids.iter().map(one).collect::<Vec<_>>().join("\n\n")
+    };
+    // Items before it and after it are left out.
+    let rendered = render(2, 140);
+    assert_eq!(
+        rendered.text,
+        format!(
+            "{FRAMING}\n{OPEN_TAG}\n[person] e1\nfirst\n\n[person] e9\nthen\n\n{}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e2 to e3, except the person's last message, which is above).",
+            replies(&["e4", "e5"])
+        )
+    );
+    let omitted = rendered.omitted.unwrap();
+    assert_eq!(omitted.count, 2);
+    assert_eq!(
+        (omitted.from_entry_id, omitted.to_entry_id),
+        ("e2".into(), "e3".into())
+    );
+    // Right after the first one, it is not between those left out.
+    let rendered = render(1, 140);
+    assert!(
+        rendered
+            .text
+            .contains("first\n\n[person] e9\nthen\n\n[assistant p] e4")
+    );
+    assert!(
+        rendered
+            .text
+            .ends_with("left out for size: 2 (entries e2 to e3).")
+    );
+    // Among the newest, it is there once and counts once.
+    let rendered = render(4, 140);
+    assert_eq!(rendered.text.matches("then").count(), 1);
+    assert!(
+        rendered
+            .text
+            .ends_with("left out for size: 2 (entries e2 to e3).")
+    );
+    // Too long even for itself, it goes with the rest.
+    let rendered = render(2, 30);
+    assert!(!rendered.text.contains("then"), "{}", rendered.text);
+    assert_eq!(rendered.omitted.unwrap().count, 5);
+}
+
 // The head is every item up to and including the person's first message:
 // a notification (24) and a teammate message (27) before it stay with it
 // (19). Budget 120 then holds one reply (49). A teammate message is never the
@@ -615,7 +1048,7 @@ fn items_before_the_first_person_message_stay_with_it() {
     let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
     let entries = [
         with_origin("n1", "ping", json!({"notification": true, "binding": "b1"})),
-        with_origin("t1", "hey", json!({"turn_id": "t0"})),
+        with_origin("t1", "hey", json!({"spawn": true})),
         person("e2", "first"),
         reply("e3"),
         reply("e4"),
@@ -667,4 +1100,160 @@ fn a_budget_too_small_for_the_first_message_renders_the_framing_and_the_omitted_
 #[test]
 fn the_render_id_is_under_the_handoff_prefix() {
     assert!(RENDER_ID.starts_with(HANDOFF_PREFIX), "{RENDER_ID}");
+}
+
+// Prevents: a hand-off that tells another agent less for a message another chat
+// sent, or that tells it as the person's.
+#[test]
+fn a_sender_only_changes_who_a_message_is_from() {
+    let mut entries = [
+        person("e1", "Fix the login bug."),
+        assistant(
+            "e2",
+            "p",
+            json!([{"type": "text", "text": "x".repeat(200)}]),
+        ),
+        person("e3", "And the cap."),
+    ];
+    let rendered = |entries: &[LoadedEntry], budget| {
+        render_entries(entries, "none", &HashMap::new(), budget).unwrap()
+    };
+    let (whole, short) = (rendered(&entries, BUDGET), rendered(&entries, 100));
+    assert!(short.omitted.is_some(), "the short one leaves e2 out");
+    entries[0].sender = Some(crate::calling_chat::Sender::session(
+        "s_2",
+        Some("Other".into()),
+    ));
+    for (budget, before) in [(BUDGET, whole), (100, short)] {
+        let after = rendered(&entries, budget);
+        let marked = |text: &str| text.replace("[person] e1\n", "[message from another chat] e1\n");
+        assert_eq!(after.text, marked(&before.text));
+        assert_eq!(after.messages, before.messages);
+    }
+    assert!(crate::side_chat::summary::is_from_the_person(&entries[0]));
+}
+
+// Prevents: the next agent reading a draft cut to a call's input limit, or
+// reading it twice; and a refused message shown as said.
+#[test]
+fn a_sent_message_renders_whole_as_what_the_agent_said() {
+    let draft = "word ".repeat(700);
+    let id = crate::functions::message::ID;
+    let call = |call_id: &str, message: &str| json!([{"type": "function_call", "id": call_id, "function_id": id, "arguments": {"message": message}}]);
+    let entries = [
+        person("e1", "Draft the note."),
+        assistant("e2", "openai", call("c1", &draft)),
+        assistant("e3", "openai", json!([{"type": "text", "text": draft}])),
+        result("e4", "c1", id, "shown", false),
+        assistant("e5", "openai", call("c2", "refused draft")),
+        result("e6", "c2", id, "denied", true),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert_eq!(text.matches(draft.trim()).count(), 1, "{text}");
+    assert!(text.contains("[assistant openai] e3"), "{text}");
+    assert!(!text.contains("[call openai] e2"), "{text}");
+    assert!(text.contains("[call openai] e5"), "{text}");
+}
+
+// Prevents: the next agent reading a question before the draft it is about.
+#[test]
+fn a_sent_message_is_told_before_a_question_asked_in_the_same_reply() {
+    let id = crate::functions::message::ID;
+    let of = |mut entry: LoadedEntry, origin: Value| {
+        entry.origin = Some(origin);
+        entry
+    };
+    let mut draft = assistant(
+        "e2",
+        "openai",
+        json!([{"type": "text", "text": "The draft"}]),
+    );
+    if let Some(AgentMessage::Assistant(message)) = &mut draft.message {
+        message.native_stop_reason = Some(id.into());
+    }
+    let entries = [
+        of(
+            assistant(
+                "e1",
+                "openai",
+                json!([
+                    {"type": "function_call", "id": "c1", "function_id": id, "arguments": {"message": "The draft"}},
+                    {"type": "function_call", "id": "c2", "function_id": "harness::ask",
+                        "arguments": {"questions": [{"question": "Publish it?"}]}}]),
+            ),
+            json!({"turn_id": "t_1"}),
+        ),
+        of(draft, json!({"turn_id": "t_1", "call_id": "c1"})),
+        result("e3", "c1", id, "shown", false),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    let (draft, question) = (text.find("The draft"), text.find("Publish it?"));
+    assert!(draft.is_some() && draft < question, "{text}");
+    assert_eq!(text.matches("The draft").count(), 1, "{text}");
+}
+
+// Prevents: a call missing from the hand-off because a later turn's message
+// came with the same call id, which a provider keeps unique only within a turn.
+#[test]
+fn a_message_hides_no_other_call_that_had_its_id() {
+    let id = crate::functions::message::ID;
+    let call = |function_id: &str, arguments: Value| json!([{"type": "function_call", "id": "c1", "function_id": function_id, "arguments": arguments}]);
+    let wrapped = |function: &str, payload: Value| {
+        call(
+            "agent_call",
+            json!({"function": function, "payload": payload}),
+        )
+    };
+    let entries = [
+        person("e1", "Clean up."),
+        assistant("e2", "kimi", call("shell::exec", json!({"command": "ls"}))),
+        result("e3", "c1", "shell::exec", "files", false),
+        assistant(
+            "e4",
+            "kimi",
+            wrapped("shell::exec", json!({"command": "pwd"})),
+        ),
+        result("e5", "c1", "shell::exec", "/repo", false),
+        assistant("e6", "kimi", call(id, json!({"message": "Done"}))),
+        assistant("e7", "kimi", wrapped(id, json!({"message": "Done"}))),
+        assistant("e8", "kimi", json!([{"type": "text", "text": "Done"}])),
+        result("e9", "c1", id, "shown", false),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert!(text.contains("[call kimi] e2"), "{text}");
+    assert!(text.contains("[call kimi] e4"), "{text}");
+    assert!(!text.contains("[call kimi] e6"), "{text}");
+    assert!(!text.contains("[call kimi] e7"), "{text}");
+}
+
+// Prevents: a message the person refused missing from the hand-off, or told as
+// shown, because a later turn's message came with the same call id.
+#[test]
+fn a_refused_message_stays_when_a_later_turn_reuses_its_id() {
+    let id = crate::functions::message::ID;
+    let of = |mut entry: LoadedEntry, turn: &str| {
+        entry.origin = Some(json!({ "turn_id": turn }));
+        entry
+    };
+    let call = |entry_id: &str, message: &str| {
+        assistant(
+            entry_id,
+            "kimi",
+            json!([{"type": "function_call", "id": "c1", "function_id": id, "arguments": {"message": message}}]),
+        )
+    };
+    let entries = [
+        of(call("e1", "first draft"), "t_1"),
+        of(result("e2", "c1", id, "denied by the person", true), "t_1"),
+        of(call("e3", "second draft"), "t_2"),
+        of(result("e4", "c1", id, "shown", false), "t_2"),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert!(text.contains("[call kimi] e1"), "{text}");
+    assert!(text.contains("first draft"), "{text}");
+    assert!(
+        text.contains("result (error):\ndenied by the person"),
+        "{text}"
+    );
+    assert!(!text.contains("[call kimi] e3"), "{text}");
 }

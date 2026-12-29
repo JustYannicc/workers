@@ -185,6 +185,15 @@ describe('parseWorkspaceTabs', () => {
   })
 })
 
+describe('a fresh workspace', () => {
+  // `default_tabs` in `ade/src/functions/workspace.rs` answers the same.
+  it('is one tab with the chat alone', () => {
+    expect(defaultTabs()).toEqual([
+      { id: 'tab-home', columns: 1, screens: ['chat'] },
+    ])
+  })
+})
+
 describe('tabColumns', () => {
   it('prefers the explicit count, falls back to the screen count', () => {
     expect(tabColumns({ id: 't', columns: 2, screens: [] })).toBe(2)
@@ -239,6 +248,7 @@ describe('screen mapping + labels', () => {
 
   it('resolves deep links to screens and ignores everything else', () => {
     expect(deepLinkScreen('#/workers')).toBe('workers')
+    expect(deepLinkScreen('#/chat')).toBe('chat')
     // `#/traces` is a standalone surface, never a workspace deep link.
     expect(deepLinkScreen('#/traces')).toBeNull()
     // The bare hash is what a consumed deep link leaves behind: not a link.
@@ -292,8 +302,16 @@ describe('resolveActiveTab', () => {
     expect(resolveActiveTab([solo, named], undefined)).toBe(named)
   })
 
-  it('falls back to the first tab when no chat+traces tab exists', () => {
+  it('lands on the chat alone too, which a fresh workspace has', () => {
+    const [home] = defaultTabs()
+    expect(resolveActiveTab([solo, home], undefined)).toBe(home)
+    expect(resolveActiveTab([solo, home], 'closed')).toBe(home)
+  })
+
+  it('falls back to the first tab when no default tab exists', () => {
+    const board: WorkspaceTab = { id: 'b', screens: ['chat', 'workers'] }
     expect(resolveActiveTab([solo], undefined)).toBe(solo)
+    expect(resolveActiveTab([solo, board], undefined)).toBe(solo)
   })
 })
 

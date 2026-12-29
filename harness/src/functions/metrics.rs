@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::clients::session::{LoadedEntry, Projection, SessionClient};
+use crate::clients::session::{LoadedEntry, OriginAndEnd, Projection, SessionClient};
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -287,6 +287,10 @@ pub struct SessionUsageV1 {
     /// harness (which counted the copied history in the counters).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked: Option<ForkedUsageV1>,
+    /// Another harness runs the session. For this process only: what the
+    /// harness reports to iii leaves such a session's tokens and cost out.
+    #[serde(skip)]
+    pub other_harness: bool,
 }
 
 /// The usage of the history a fork copied (chat-ux W1.6). A counter no
@@ -433,6 +437,8 @@ struct SessionRead {
     /// The latest turn is terminal and nothing will notify the session. With
     /// no iii turn record, see [`foreign_settled`].
     settled: bool,
+    /// See [`SessionUsageV1::other_harness`].
+    other_harness: bool,
 }
 
 /// Usage of a session as of its last entry, kept while the session is
@@ -495,11 +501,23 @@ impl UsageCache {
             }
         }
     }
+
+    fn forget(&self, session_id: &str) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.remove(session_id);
+        }
+    }
 }
 
 fn usage_cache() -> &'static UsageCache {
     static CACHE: OnceLock<UsageCache> = OnceLock::new();
     CACHE.get_or_init(UsageCache::default)
+}
+
+/// The chat went to another way: the entry its usage was read up to isn't on it,
+/// so the next read starts from the beginning instead of failing there first.
+pub(crate) fn forget_usage(session_id: &str) {
+    usage_cache().forget(session_id);
 }
 
 /// Observe `entries` on top of `usage`; the last entry read becomes the new
@@ -576,7 +594,11 @@ fn read_session(
         let session_id = session_id.as_str();
         // A fork (a side chat) counts the history it copied apart: its
         // source already counted it.
-        let Some((forked_at, agent_ended)) = session.forked_at_and_agent_ended(session_id).await?
+        let Some(OriginAndEnd {
+            forked_at,
+            agent_ended,
+            other_harness,
+        }) = session.origin_and_end(session_id).await?
         else {
             return Ok(None);
         };
@@ -586,6 +608,7 @@ fn read_session(
             context: None,
             read_back: false,
             settled: false,
+            other_harness,
         };
         // The turn that was latest, and settled, when the turn record was read.
         let mut settled_turn: Option<String> = None;
@@ -673,11 +696,11 @@ fn read_session(
         // read left entries in it: settled only if what settled it still does.
         if let Some(before) = foreign {
             let agent_ended = session
-                .forked_at_and_agent_ended(session_id)
+                .origin_and_end(session_id)
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|(_, ended)| ended);
+                .is_some_and(|session| session.agent_ended);
             read.settled = foreign_settled(deps, session_id, agent_ended).await == Some(before);
         }
         read.usage = usage;
@@ -777,6 +800,7 @@ pub async fn handle(
         total.merge(&read.usage);
         let mut row = read.usage.finish_session(node, read.context);
         row.forked = read.forked.map(UsageAccumulator::finish_forked);
+        row.other_harness = read.other_harness;
         by_session.push(row);
     }
     // One state read per session whose record carried no snapshot — collected
@@ -946,8 +970,8 @@ type ForeignEnd = Option<String>;
 
 /// Whether a session with no iii turn record is settled, and by what: its
 /// turn in another harness ended, is not held for a retry and left no message
-/// queued (a drain that failed is tried again, and starts a turn). With no
-/// such record either (the sub-agent an agent of another harness started
+/// queued but held ones (a drain that failed is tried again, and starts a
+/// turn). With no such record either (the sub-agent an agent of another harness started
 /// itself), whether the worker that owns its status wrote that it ended
 /// (`agent_ended`).
 ///
@@ -965,7 +989,7 @@ async fn foreign_settled(deps: &Deps, session_id: &str, agent_ended: bool) -> Op
             let timeout = deps.cfg().await.session_timeout_ms;
             let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await;
             queued
-                .is_ok_and(|queued| queued.is_empty())
+                .is_ok_and(|queued| queued.iter().all(|row| row.held))
                 .then_some(Some(record.turn_id))
         }
         Ok(None) => agent_ended.then_some(None),
@@ -1160,6 +1184,8 @@ impl UsageAccumulator {
 
     fn observe(&mut self, message: &AgentMessage) {
         match message {
+            // Said through a function: no generation of its own.
+            message if super::message::is_sent(message) => {}
             AgentMessage::Assistant(assistant) => {
                 self.steps.observe(assistant);
                 self.by_model
@@ -1228,6 +1254,7 @@ impl UsageAccumulator {
             by_model: Self::finish_by_model(self.by_model),
             context,
             forked: None,
+            other_harness: false,
         }
     }
 
@@ -1446,6 +1473,22 @@ mod tests {
         assert_eq!(totals.output_tokens, Some(2));
         assert_eq!(totals.cost_usd, Some(0.1));
         assert_eq!(totals.cache_read_tokens, None);
+    }
+
+    #[test]
+    fn a_sent_message_is_no_generation() {
+        let mut usage = UsageAccumulator::default();
+        usage.observe(&message(json!({
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "draft" }],
+            "stop_reason": "function_call",
+            "native_stop_reason": crate::functions::message::ID,
+            "model": "model",
+            "provider": "provider",
+            "timestamp": 1
+        })));
+        let totals = usage.finish_totals(1);
+        assert_eq!((totals.turns, totals.unreported_generations), (0, 0));
     }
 
     fn generation(usage: serde_json::Value) -> AgentMessage {
@@ -1711,6 +1754,8 @@ mod tests {
             message,
             custom: None,
             origin: None,
+            sender: None,
+            from: None,
         }
     }
 

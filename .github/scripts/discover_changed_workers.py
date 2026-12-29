@@ -13,6 +13,7 @@ Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     traces_ui                     : bool, must the traces-ui package job run
     native_ui_docs                : bool, must the native-ui web host + docs site job run
     ade_web                       : bool, must the ADE console's vitest job run
+    ade_lists                     : bool, must the console's lists run in a browser
     any                           : bool, any worker or crate change
 
 With --draft (a draft pull request) only changed_workers and source_changed, what
@@ -53,12 +54,16 @@ IGNORE_DIRS = {".git", ".github", "registry", "target", "node_modules"}
 # The integration suite boots this stack directly. Its path gate is separate
 # from the per-worker matrices, which only contain directly changed workers.
 INTEGRATION_WORKERS = {
+    "acp-client",
     "harness",
     "queue",
     "session-manager",
     "context-manager",
     "iii-directory",
     "state",
+    "ide",
+    "system",
+    "approval-gate",
     "ade",
 }
 INTEGRATION_DOC_GLOBS = (
@@ -144,6 +149,10 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
+    "acp-client/tests/fixtures/skill-blocks.json": ("harness-tui",),
+    "harness/tests/fixtures/shell_work.json": ("ide",),
+    # Both read a repository's address, and have to mean the same one.
+    "ide/tests/fixtures/repository-addresses.json": ("harness",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
@@ -154,11 +163,42 @@ SHARED_TEST_SUPPORT = {
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
+    # identity-oidc's run the real identity and secrets workers.
     "rbac-proxy/": ("identity",),
-    "secrets/": ("identity",),
+    "secrets/": ("identity", "identity-oidc"),
+    "identity/": ("identity-oidc",),
+    # Who sends and who reads messages by the form of their key. The ADE does too
+    # (ADE_WEB_PREFIXES), and harness-tui, which has a workflow of its own.
+    "harness/contracts/": ("provider-claude-code", "wrapped"),
+    # harness's app picture test stands in for the browser worker with its schema, and for
+    # mcp-client with what that one registers.
+    "browser/tests/golden/schemas/browser.render-html.json": ("harness",),
+    "mcp-client/tests/fixtures/server_with_an_app.json": ("harness",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # The format of <worker>::items::*: each worker that answers it runs the shared
+    # schema and vectors on its own answers.
+    "docs/sops/items-for-pages/": ("github",),
+    # workflow/tests/harness_callers_engine.rs starts its engine with it.
+    "harness/tests/support/engine.rs": ("workflow",),
+    # usage compiles in which models may be named, and holds its stand-in's answer
+    # against the harness's schema.
+    "packages/public-models/": ("usage",),
+    "harness/tests/golden/schemas/harness.metrics.usage.json": ("usage",),
+    # harness/tests/archive_engine.rs runs the harness against these three.
+    "queue/src/": ("harness",),
+    "session-manager/src/": ("harness",),
+    "state/src/": ("harness",),
+    # The entry ids the ADE reads: the workers that make them test against the file.
+    "harness/contracts/entry-ids.json": (
+        "acp-client",
+        "ade",
+        "claude-code",
+        "devin",
+        "provider-claude-code",
+        "session-manager",
+    ),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
@@ -180,6 +220,7 @@ BUNDLED_PACKAGES = (
     "editor-prefs",
     "terminal-font",
     "agent-terminal-ui",
+    "draw",
 )
 
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
@@ -227,15 +268,26 @@ NATIVE_UI_DOCS_PATHS = {"biome.json"}
 # crates.
 ADE_WEB_PREFIXES = (
     "ade/web/",
+    # Their messages and grading are tested with the console.
+    "ade/evals/",
     "packages/traces-ui/",
     "packages/console-ui/",
     "packages/editor-prefs/",
     "packages/terminal-font/",
+    "packages/draw/",
     "crates/mention-contract/fixtures/",
+    "harness/src/side_chat/consult/mask.cases.json",
+    "harness/contracts/",
     "judge/assets/marks/",
 )
-# The agents that need a logo (logo-conformance.test.tsx).
-ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
+ADE_WEB_PATHS = {
+    # The agents that need a logo (logo-conformance.test.tsx).
+    "acp-client/src/builtin.rs",
+    # The block of a picked skill (slash-commands.test.ts).
+    "acp-client/tests/fixtures/skill-blocks.json",
+    # The pieces of a running reply that both sides are tested with (streamed.test.ts).
+    "session-manager/tests/golden/streamed-replies.json",
+}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
@@ -474,6 +526,12 @@ def ade_web_changed(files: list[str]) -> bool:
     )
 
 
+def ade_lists_changed(files: list[str]) -> bool:
+    """Only the console's own sources: a worker's UI is not on the lists' page,
+    and a pull request that leaves ade/web alone gets no browser job for it."""
+    return any(f.startswith("ade/web/") for f in files)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--base", required=True, help="base git ref")
@@ -574,6 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     traces_ui = traces_ui_changed(files)
     native_ui_docs = native_ui_docs_changed(files)
     ade_web = ade_web_changed(files)
+    ade_lists = ade_lists_changed(files)
     by_language: dict[str, list[str]] = {"rust": [], "go": [], "node": [], "python": []}
     for w in changed:
         lang = language_of(worker_specs[w])
@@ -586,7 +645,7 @@ def main(argv: list[str] | None = None) -> int:
         by_language = {lang: [] for lang in by_language}
         provider_contract, changed_crates = [], []
         integration_changed = llm_router_integration = False
-        native_ui = traces_ui = native_ui_docs = ade_web = False
+        native_ui = traces_ui = native_ui_docs = ade_web = ade_lists = False
 
     payload = {
         "changed_workers": changed,
@@ -600,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
         "traces_ui": traces_ui,
         "native_ui_docs": native_ui_docs,
         "ade_web": ade_web,
+        "ade_lists": ade_lists,
     }
     print(json.dumps(payload))
 
@@ -627,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"traces_ui={'true' if traces_ui else 'false'}\n")
             f.write(f"native_ui_docs={'true' if native_ui_docs else 'false'}\n")
             f.write(f"ade_web={'true' if ade_web else 'false'}\n")
+            f.write(f"ade_lists={'true' if ade_lists else 'false'}\n")
             f.write(f"any={'true' if any_change else 'false'}\n")
 
     return 0

@@ -13,6 +13,18 @@
 //! whose folder is the longest prefix of it (equal, or followed by `/`). A
 //! folder may sit in only one project; a folder nested inside another
 //! project's folder is allowed.
+//!
+//! A project can come from a repository's address or from nothing: what it
+//! keeps about that is in [`repository`], what is asked of the `ide` worker in
+//! [`ide`], and how far its clone is in [`clones`].
+
+pub mod address;
+pub mod clones;
+pub mod ide;
+pub mod repository;
+
+pub mod icon;
+mod letters;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -25,6 +37,8 @@ use tokio::sync::Mutex;
 
 use crate::error::HarnessError;
 use crate::json_file;
+use crate::new_chats::setting as new_chats;
+use crate::tool_switches::ToolsPatch;
 use crate::types::message::AgentMessage;
 
 const STORE_VERSION: u32 = 2;
@@ -92,6 +106,56 @@ pub struct Project {
     #[serde(default = "crate::skip_permissions::default_project_setting")]
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,
+    /// The skills and MCP servers that are not as everywhere, by name:
+    /// `{skills: {<name>: true | false}, servers: {<name>: true | false}}`.
+    /// Absent while none differs. Kept whole, whatever fields it carries.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<crate::tool_switches::ToolSwitches>")]
+    pub tools: Value,
+    /// Whether a new chat in the project gets a git worktree of its own:
+    /// `{mode: "inherit" | "on" | "off", base?, from_remote?}`. `inherit`
+    /// follows the Chat setting's `worktrees.new_chats`. The worktree starts
+    /// from `base` (absent: the repository's default branch). `from_remote`
+    /// says whether that is fetched first; absent, the Chat setting's
+    /// `worktrees.from_remote` decides, for `on` as for `inherit`.
+    #[serde(default = "crate::project_worktrees::default_worktree")]
+    #[schemars(with = "Map<String, Value>")]
+    pub worktree: Value,
+    /// The project's scripts: `{id, name, command, icon?,
+    /// on_worktree_create?, wait?, on_done?}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<Map<String, Value>>")]
+    pub scripts: Vec<Value>,
+    /// The model the project's new chats start with: `{mode: "inherit"}` (the
+    /// default: the Chat setting) or `{mode: "set", default}`.
+    #[serde(default = "crate::new_chats::setting::default_project_setting")]
+    #[schemars(with = "Map<String, Value>")]
+    pub new_chats: Value,
+    /// Where its repository came from, for a project made with
+    /// `harness::projects::clone` or `create-new`, and what the person has to
+    /// know about it.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<repository::Repository>")]
+    pub repository: Value,
+    /// How far its clone is; absent once it is done. No turn starts in the
+    /// project before that. Only in answers, never in the store.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<ide::CloneStatus>")]
+    pub clone: Value,
+    /// The icon a person set: `{kind: "emoji", emoji}`, `{kind: "symbol",
+    /// name}` or `{kind: "letters", text}` (both drawn in `color`), `{kind:
+    /// "folder"}` (the folder in `color`) or `{kind: "picture", version}`,
+    /// whose bytes `harness::projects::icon` answers. Absent: automatic, the
+    /// icon in its repository, else letters from its name.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub icon: Value,
+    /// What a merge from the console starts with in this project
+    /// (`crate::repositories`): `{merge_method?: "merge" | "squash" |
+    /// "rebase"}`. A field that is missing follows the Chat setting.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub repositories: Value,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     /// Fields a later harness wrote; kept on every write.
@@ -116,6 +180,10 @@ pub struct ProjectsDocument {
     pub revision: u64,
     #[serde(default)]
     pub projects: Vec<Project>,
+    /// Clones of deleted projects that the `ide` worker still has to stop and
+    /// clear away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped_clones: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -126,6 +194,7 @@ impl Default for ProjectsDocument {
             version: STORE_VERSION,
             revision: 0,
             projects: Vec::new(),
+            dropped_clones: Vec::new(),
             extra: Map::new(),
         }
     }
@@ -374,18 +443,22 @@ pub fn check_folders_free(
             .filter(|project| Some(project.id.as_str()) != own_id)
             .find(|project| project.folders.contains(folder))
         {
-            return Err(HarnessError::rejected(
-                "folder_taken",
-                format!("{} is already in “{}”", tilde(folder, home), other.name),
-                json!({
-                    "folder": folder,
-                    "project_id": other.id,
-                    "project_name": other.name,
-                }),
-            ));
+            return Err(folder_taken(folder, other, home));
         }
     }
     Ok(())
+}
+
+pub fn folder_taken(folder: &str, other: &Project, home: Option<&str>) -> HarnessError {
+    HarnessError::rejected(
+        "folder_taken",
+        format!("{} is already in “{}”", tilde(folder, home), other.name),
+        json!({
+            "folder": folder,
+            "project_id": other.id,
+            "project_name": other.name,
+        }),
+    )
 }
 
 /// `folder` with the home folder written `~`, as the clients show it.
@@ -477,6 +550,14 @@ pub struct NewProject {
     /// `{mode: "inherit"}` (the default), `{mode: "on"}` or `{mode: "off"}`
     /// (claude-code-skip-permissions §2).
     pub skip_permissions: Option<Value>,
+    /// `{skills, servers}` ([`crate::tool_switches::ToolsPatch`]).
+    pub tools: Option<Value>,
+    pub worktree: Option<Value>,
+    pub scripts: Option<Vec<Value>>,
+    /// `{mode: "inherit"}` (the default) or `{mode: "set", default}`.
+    pub new_chats: Option<Value>,
+    /// Changes to `repositories`, field by field; `null` takes one away.
+    pub repositories: Option<Value>,
 }
 
 /// The fields an update changes; `None` keeps the stored value.
@@ -489,6 +570,15 @@ pub struct ProjectPatch {
     pub accounts: Option<BTreeMap<String, Value>>,
     pub autocompact: Option<Value>,
     pub skip_permissions: Option<Value>,
+    /// Only the names it changes; `null` takes one away.
+    pub tools: Option<Value>,
+    pub worktree: Option<Value>,
+    pub scripts: Option<Vec<Value>>,
+    pub new_chats: Option<Value>,
+    /// `{kind: "none"}` takes the person's choice away.
+    pub icon: Option<Value>,
+    /// Changes to `repositories`, field by field; `null` takes one away.
+    pub repositories: Option<Value>,
 }
 
 /// What a write did.
@@ -541,6 +631,26 @@ impl ProjectsStore {
             .map(crate::skip_permissions::validate_project_setting)
             .transpose()?
             .unwrap_or_else(crate::skip_permissions::default_project_setting);
+        let tools = input.tools.as_ref().map(ToolsPatch::parse).transpose()?;
+        let worktree = input
+            .worktree
+            .as_ref()
+            .map(crate::project_worktrees::validate_worktree)
+            .transpose()?
+            .unwrap_or_else(crate::project_worktrees::default_worktree);
+        let scripts = crate::project_worktrees::validate_scripts(
+            input.scripts.as_deref().unwrap_or_default(),
+        )?;
+        let new_chats = input
+            .new_chats
+            .as_ref()
+            .map(new_chats::validate_project_setting)
+            .transpose()?
+            .unwrap_or_else(new_chats::default_project_setting);
+        let repositories = match &input.repositories {
+            Some(patch) => crate::repositories::merged(&Value::Null, patch)?,
+            None => Value::Null,
+        };
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -556,6 +666,14 @@ impl ProjectsStore {
             accounts: Value::Null,
             autocompact,
             skip_permissions,
+            tools: tools.unwrap_or_default().merge_into(&Value::Null),
+            worktree,
+            scripts,
+            new_chats,
+            repository: Value::Null,
+            clone: Value::Null,
+            icon: Value::Null,
+            repositories,
             created_at_ms: now,
             updated_at_ms: now,
             extra: Map::new(),
@@ -599,6 +717,23 @@ impl ProjectsStore {
             .as_ref()
             .map(crate::skip_permissions::validate_project_setting)
             .transpose()?;
+        let tools = patch.tools.as_ref().map(ToolsPatch::parse).transpose()?;
+        let worktree = patch
+            .worktree
+            .as_ref()
+            .map(crate::project_worktrees::validate_worktree)
+            .transpose()?;
+        let scripts = patch
+            .scripts
+            .as_deref()
+            .map(crate::project_worktrees::validate_scripts)
+            .transpose()?;
+        let new_chats = patch
+            .new_chats
+            .as_ref()
+            .map(new_chats::validate_project_setting)
+            .transpose()?;
+        let icon = patch.icon.as_ref().map(icon::validate).transpose()?;
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -612,6 +747,7 @@ impl ProjectsStore {
         }
         if let Some(folders) = &folders {
             check_folders_free(folders, &document.projects, Some(id), home)?;
+            repository::check_clone_kept(&document.projects[index], folders)?;
         }
         let project = &mut document.projects[index];
         let mut added_folders = Vec::new();
@@ -641,6 +777,24 @@ impl ProjectsStore {
         }
         if let Some(skip_permissions) = skip_permissions {
             project.skip_permissions = skip_permissions;
+        }
+        if let Some(tools) = tools {
+            project.tools = tools.merge_into(&project.tools);
+        }
+        if let Some(worktree) = worktree {
+            project.worktree = worktree;
+        }
+        if let Some(scripts) = scripts {
+            project.scripts = scripts;
+        }
+        if let Some(new_chats) = new_chats {
+            project.new_chats = new_chats;
+        }
+        if let Some(icon) = icon {
+            project.icon = icon;
+        }
+        if let Some(patch) = &patch.repositories {
+            project.repositories = crate::repositories::merged(&project.repositories, patch)?;
         }
         if *project == before {
             let project = project.clone();
@@ -675,6 +829,9 @@ impl ProjectsStore {
             .position(|project| project.id == id)
             .ok_or_else(|| not_found(id))?;
         let project = document.projects.remove(index);
+        if let Some(unfinished) = repository::Unfinished::of(&project) {
+            document.dropped_clones.push(unfinished.clone_id);
+        }
         document.revision += 1;
         json_file::persist(&path, &document)
             .await
@@ -702,6 +859,14 @@ mod tests {
             accounts: Value::Null,
             autocompact: default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            tools: Value::Null,
+            worktree: crate::project_worktrees::default_worktree(),
+            scripts: Vec::new(),
+            new_chats: crate::new_chats::setting::default_project_setting(),
+            repository: Value::Null,
+            clone: Value::Null,
+            icon: Value::Null,
+            repositories: Value::Null,
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -928,6 +1093,11 @@ mod tests {
                     account: Some(pinned.clone()),
                     autocompact: None,
                     skip_permissions: None,
+                    tools: None,
+                    worktree: None,
+                    scripts: None,
+                    new_chats: None,
+                    repositories: None,
                 },
                 None,
             )
@@ -944,6 +1114,11 @@ mod tests {
                     account: Some(json!({ "mode": "pinned" })),
                     autocompact: None,
                     skip_permissions: None,
+                    tools: None,
+                    worktree: None,
+                    scripts: None,
+                    new_chats: None,
+                    repositories: None,
                 },
                 None,
             )
@@ -1006,6 +1181,11 @@ mod tests {
                     account: None,
                     autocompact: None,
                     skip_permissions: None,
+                    tools: None,
+                    worktree: None,
+                    scripts: None,
+                    new_chats: None,
+                    repositories: None,
                 },
                 None,
             )
@@ -1085,6 +1265,11 @@ mod tests {
             account: None,
             autocompact,
             skip_permissions: None,
+            tools: None,
+            worktree: None,
+            scripts: None,
+            new_chats: None,
+            repositories: None,
         };
         let created = store
             .create(
@@ -1176,6 +1361,41 @@ mod tests {
         assert_eq!(inherit.project.autocompact, json!({ "mode": "inherit" }));
     }
 
+    /// An update sets the icon and takes it away, one without it keeps it, and
+    /// a refused one changes nothing.
+    #[tokio::test]
+    async fn an_update_sets_keeps_and_takes_away_the_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        let file = path.to_str().unwrap();
+        let store = ProjectsStore::default();
+        let document = ProjectsDocument {
+            projects: vec![project("prj_1", "acme-web", &["/w/acme"])],
+            ..Default::default()
+        };
+        json_file::persist(&path, &document).await.unwrap();
+        let update = async |patch: ProjectPatch| store.update(file, "prj_1", patch, None).await;
+        let icon = |icon: Value| ProjectPatch {
+            icon: Some(icon),
+            ..Default::default()
+        };
+
+        let duck = json!({ "kind": "emoji", "emoji": "🦆" });
+        let set = update(icon(duck.clone())).await.unwrap();
+        assert_eq!(set.project.icon, duck);
+        let renamed = ProjectPatch {
+            name: Some("acme".into()),
+            ..Default::default()
+        };
+        assert_eq!(update(renamed).await.unwrap().project.icon, duck);
+        assert!(update(icon(json!({ "kind": "video" }))).await.is_err());
+        assert_eq!(store.list(file).await.unwrap().projects[0].icon, duck);
+
+        update(icon(json!({ "kind": "none" }))).await.unwrap();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert!(!stored.contains("\"icon\""), "{stored}");
+    }
+
     /// claude-code-skip-permissions §2: create and update take
     /// `skip_permissions`, refuse any other shape with `bad_setting`
     /// (`field: "skip_permissions"`), an update without it keeps it, and
@@ -1194,6 +1414,11 @@ mod tests {
             account: None,
             autocompact: None,
             skip_permissions,
+            tools: None,
+            worktree: None,
+            scripts: None,
+            new_chats: None,
+            repositories: None,
         };
         let plain = store
             .create(file_str, input("plain", "/w/plain", None), None)
@@ -1251,6 +1476,7 @@ mod tests {
                     &skips.project.id,
                     ProjectPatch {
                         skip_permissions: Some(bad.clone()),
+                        repositories: None,
                         ..ProjectPatch::default()
                     },
                     None,
@@ -1360,6 +1586,68 @@ mod tests {
         );
     }
 
+    /// A record from before reads as inherit without scripts, and an update
+    /// that names neither keeps both.
+    #[tokio::test]
+    async fn the_worktree_default_and_the_scripts_stay_until_they_are_sent() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("harness-projects.json");
+        let file_str = file.to_str().unwrap();
+        let store = ProjectsStore::default();
+        let input = NewProject {
+            name: "acme".into(),
+            color: "teal".into(),
+            folders: vec!["/w/acme".into()],
+            account: None,
+            autocompact: None,
+            skip_permissions: None,
+            tools: None,
+            worktree: None,
+            scripts: None,
+            new_chats: None,
+            repositories: None,
+        };
+        let id = store
+            .create(file_str, input, None)
+            .await
+            .unwrap()
+            .project
+            .id;
+        let mut raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        raw["projects"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("worktree");
+        std::fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let old = store.list(file_str).await.unwrap().projects.remove(0);
+        assert_eq!(old.worktree, json!({ "mode": "inherit" }));
+        assert!(old.scripts.is_empty());
+
+        let setup = json!({ "id": "setup", "name": "Setup", "command": "make" });
+        let set = ProjectPatch {
+            worktree: Some(json!({ "mode": "on", "base": "dev" })),
+            scripts: Some(vec![setup.clone()]),
+            ..ProjectPatch::default()
+        };
+        store.update(file_str, &id, set, None).await.unwrap();
+        let rename = ProjectPatch {
+            name: Some("acme-web".into()),
+            ..ProjectPatch::default()
+        };
+        let kept = store.update(file_str, &id, rename, None).await.unwrap();
+        assert_eq!(
+            kept.project.worktree,
+            json!({ "mode": "on", "base": "dev" })
+        );
+        assert_eq!(kept.project.scripts, [setup]);
+        let clear = ProjectPatch {
+            scripts: Some(Vec::new()),
+            ..ProjectPatch::default()
+        };
+        let cleared = store.update(file_str, &id, clear, None).await.unwrap();
+        assert!(cleared.project.scripts.is_empty());
+    }
+
     #[tokio::test]
     async fn a_folder_catalogue_not_moved_yet_reads_as_an_empty_store() {
         let root = tempfile::tempdir().unwrap();
@@ -1375,5 +1663,57 @@ mod tests {
             .unwrap();
         assert_eq!(document.revision, 0);
         assert!(document.projects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_project_keeps_its_own_repository_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("harness-projects.json");
+        let file_str = file.to_str().unwrap();
+        let store = ProjectsStore::default();
+        let created = store
+            .create(
+                file_str,
+                NewProject {
+                    name: "acme".into(),
+                    color: "teal".into(),
+                    folders: vec!["/home/dev/acme".into()],
+                    account: None,
+                    autocompact: None,
+                    skip_permissions: None,
+                    repositories: None,
+                    tools: None,
+                    worktree: None,
+                    scripts: None,
+                    new_chats: None,
+                },
+                None,
+            )
+            .await
+            .unwrap()
+            .project;
+        // It follows the Chat setting, and says nothing of it.
+        assert!(
+            serde_json::to_value(&created)
+                .unwrap()
+                .get("repositories")
+                .is_none()
+        );
+        let update = async |patch: Value| {
+            let patch = ProjectPatch {
+                repositories: Some(patch),
+                ..ProjectPatch::default()
+            };
+            store.update(file_str, &created.id, patch, None).await
+        };
+        let own = json!({ "merge_method": "rebase" });
+        assert_eq!(update(own.clone()).await.unwrap().project.repositories, own);
+        assert!(update(json!({ "merge_method": "octopus" })).await.is_err());
+        assert_eq!(
+            store.list(file_str).await.unwrap().projects[0].repositories,
+            own
+        );
+        let gone = update(json!({ "merge_method": null })).await.unwrap();
+        assert_eq!(gone.project.repositories, Value::Null);
     }
 }

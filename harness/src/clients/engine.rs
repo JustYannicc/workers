@@ -10,6 +10,8 @@ use iii_sdk::IIIClient;
 use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use serde_json::{Value, json};
 
+use crate::error::HarnessError;
+
 /// The message a dispatch interrupted by an engine restart resolves with —
 /// it becomes the synthesized error `function_result` that closes the call
 /// in the transcript (iii-hq/workers#507).
@@ -110,10 +112,24 @@ impl std::fmt::Display for DispatchError {
 /// `metadata`, sees the session id.
 pub const SESSION_STAMP: &str = "__harness_session";
 
+/// The call-metadata key beside [`SESSION_STAMP`] on a call that session's
+/// agent made itself. The stamp alone says only whom a call is for: the
+/// harness also makes calls for a session that somebody else asked for
+/// (`harness::function::call`, a binding's delivery).
+pub const AGENT_STAMP: &str = "__harness_agent_call";
+
 /// The call metadata of a call made for `session_id`.
 pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
 }
+
+/// The call-metadata key naming the chat whose OWN turn makes the call. Only
+/// this harness's turn loop sets it ([`EngineClient::in_own_turn`]), so a
+/// function may let the chat act on what is its own.
+pub const OWN_TURN_STAMP: &str = "__harness_own_turn";
+
+/// The functions that get [`OWN_TURN_STAMP`]: those that read it.
+const OWN_TURN_FUNCTIONS: &[&str] = &["shell::servers::stop-own"];
 
 #[derive(Clone)]
 pub struct EngineClient {
@@ -122,6 +138,10 @@ pub struct EngineClient {
     compose: ComposeScope,
     /// The session [`Self::dispatch`] calls for, stamped on each call.
     session: Option<String>,
+    /// See [`Self::for_agent_call`].
+    agent_call: bool,
+    /// The call is made by that session's own turn, see [`OWN_TURN_STAMP`].
+    own_turn: bool,
 }
 
 impl EngineClient {
@@ -137,7 +157,34 @@ impl EngineClient {
             timeout_ms,
             compose: ComposeScope::from_env(),
             session: None,
+            agent_call: false,
+            own_turn: false,
         }
+    }
+
+    /// This client, dispatching a call that the session's own agent made: its
+    /// send and its stop then name that chat ([`crate::calling_chat`]). Only
+    /// for code that got the call from the agent, as the turn loop and the
+    /// release of a held call do. Never for a call another worker hands in
+    /// with a session id: it could name any chat.
+    pub fn for_agent_call(&self) -> Self {
+        Self {
+            agent_call: true,
+            ..self.clone()
+        }
+    }
+
+    /// This client, for a call the turn loop makes: a turn's own call, or one
+    /// of them that a hook held and a person released.
+    pub fn in_own_turn(&self) -> Self {
+        Self {
+            own_turn: true,
+            ..self.clone()
+        }
+    }
+
+    pub fn is_agent_call(&self) -> bool {
+        self.agent_call
     }
 
     /// This client, dispatching for `session_id`.
@@ -184,7 +231,14 @@ impl EngineClient {
         // Target the resolved namespace; the SDK defaults it when none is named.
         let mut request = request.namespace(target_namespace);
         if let Some(session) = &self.session {
-            request = request.metadata(session_stamp(session));
+            let mut stamp = session_stamp(session);
+            if self.agent_call {
+                stamp[AGENT_STAMP] = json!(true);
+            }
+            if self.own_turn && OWN_TURN_FUNCTIONS.contains(&function_id) {
+                stamp[OWN_TURN_STAMP] = json!(session);
+            }
+            request = request.metadata(stamp);
         }
         let call = self.iii.call(request);
         let result = match baseline {
@@ -232,12 +286,12 @@ impl EngineClient {
             .ok()
     }
 
-    /// List registry function descriptors (best-effort; empty on failure).
-    pub async fn functions_list(&self) -> Vec<FunctionDescriptor> {
+    /// List registry function descriptors. `None` on failure, so the caller
+    /// keeps its previous list instead of declaring every function gone.
+    pub async fn functions_list(&self) -> Option<Vec<FunctionDescriptor>> {
         self.list(json!({}))
             .await
             .map(|v| parse_descriptor_list(&v))
-            .unwrap_or_default()
     }
 
     /// Whether the approval gate can approve a call in another namespace. A
@@ -314,6 +368,24 @@ impl EngineClient {
             return None;
         }
         descriptor_of(&resp)
+    }
+
+    /// Whether `function_id` names `field` among its inputs, in the namespace that
+    /// a call without one goes to: the harness's own. Read afresh, and for an
+    /// internal function too, whose inputs the snapshot leaves out.
+    pub async fn takes(&self, function_id: &str, field: &str) -> Result<bool, HarnessError> {
+        let info = self
+            .iii
+            .call(CallRequest {
+                function_id: "engine::functions::info".into(),
+                payload: json!({ "function_id": function_id, "namespace": own_namespace() }),
+                action: None,
+                timeout_ms: Some(self.timeout_ms),
+            })
+            .await
+            .map_err(|e| HarnessError::Dependency(format!("engine::functions::info: {e}")))?;
+        let inputs = descriptor_of(&info).and_then(|function| function.parameters);
+        Ok(inputs.is_some_and(|inputs| inputs["properties"].get(field).is_some()))
     }
 
     /// Read several descriptors of `namespace` in ONE `engine::functions::info`
@@ -715,6 +787,13 @@ fn descriptor_id(v: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// The parameters schema of a descriptor, under any of the names engines give it.
+pub(crate) fn parameters_of(v: &Value) -> Option<&Value> {
+    ["parameters", "request_format", "request_schema"]
+        .iter()
+        .find_map(|name| v.get(name))
+}
+
 /// Extract id + namespace (`default` when absent) + description + parameters schema from a descriptor in the
 /// shapes engines return (`function_id` or `id`; parameters at the top level,
 /// under `request_format`, or `request_schema`).
@@ -729,11 +808,7 @@ fn descriptor_of(v: &Value) -> Option<FunctionDescriptor> {
         .get("description")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let parameters = v
-        .get("parameters")
-        .or_else(|| v.get("request_format"))
-        .or_else(|| v.get("request_schema"))
-        .cloned();
+    let parameters = parameters_of(v).cloned();
     Some(FunctionDescriptor {
         function_id,
         namespace,
@@ -1132,7 +1207,9 @@ mod tests {
                 if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
                     continue;
                 }
-                let result = if msg["function_id"] == "svc::work" {
+                let result = if msg["function_id"] == "svc::work"
+                    || msg["function_id"] == OWN_TURN_FUNCTIONS[0]
+                {
                     seen.lock().unwrap().push(msg.clone());
                     json!({})
                 } else {
@@ -1160,12 +1237,40 @@ mod tests {
             .await
             .unwrap();
         engine.dispatch("svc::work", None, json!({})).await.unwrap();
+        // The mark survives `for_session`, whichever comes first.
+        engine
+            .for_agent_call()
+            .for_session("s_1")
+            .dispatch("svc::work", None, json!({}))
+            .await
+            .unwrap();
+        // The turn loop's own calls say so, to the one function that asks.
+        let own = engine.in_own_turn().for_session("s_1");
+        let stop = OWN_TURN_FUNCTIONS[0];
+        own.dispatch(stop, None, json!({})).await.unwrap();
+        own.dispatch("svc::work", None, json!({})).await.unwrap();
+        engine
+            .for_session("s_1")
+            .dispatch(stop, None, json!({}))
+            .await
+            .unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent.len(), 6, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
+        assert_eq!(
+            sent[2]["metadata"],
+            json!({ SESSION_STAMP: "s_1", AGENT_STAMP: true })
+        );
+        assert_eq!(
+            sent[3]["metadata"],
+            json!({ SESSION_STAMP: "s_1", OWN_TURN_STAMP: "s_1" })
+        );
+        for other in [&sent[4], &sent[5]] {
+            assert_eq!(other["metadata"], json!({ SESSION_STAMP: "s_1" }));
+        }
     }
 }

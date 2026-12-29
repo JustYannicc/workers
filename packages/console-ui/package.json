@@ -32,13 +32,37 @@
       "types": "./configuration.d.mts",
       "default": "./configuration.mjs"
     },
+    "./chat": {
+      "types": "./chat.d.mts",
+      "default": "./chat.mjs"
+    },
     "./format": {
       "types": "./format.d.mts",
       "default": "./format.mjs"
     },
+    "./row-words": {
+      "types": "./row-words.d.mts",
+      "default": "./row-words.mjs"
+    },
+    "./result-brief": {
+      "types": "./result-brief.d.mts",
+      "default": "./result-brief.mjs"
+    },
     "./hooks": {
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
+    },
+    "./page-from-module": {
+      "types": "./page-from-module.d.mts",
+      "default": "./page-from-module.mjs"
+    },
+    "./private-text": {
+      "types": "./private-text.d.mts",
+      "default": "./private-text.mjs"
+    },
+    "./typed-text": {
+      "types": "./typed-text.d.mts",
+      "default": "./typed-text.mjs"
     },
     "./agent-symbol": {
       "types": "./agent-symbol.d.mts",
@@ -65,15 +89,36 @@
     "ui-classes.d.mts",
     "configuration.mjs",
     "configuration.d.mts",
+    "chat.mjs",
+    "chat.d.mts",
     "format.mjs",
     "date-time.mjs",
     "format.d.mts",
+    "row-words.mjs",
+    "row-words.d.mts",
+    "result-brief.mjs",
+    "result-brief.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
+    "one-read.mjs",
+    "remembered.mjs",
+    "page-from-module.mjs",
+    "page-from-module.d.mts",
+    "private-text.mjs",
+    "private-text.d.mts",
+    "typed-text.mjs",
+    "typed-text.d.mts",
     "agent-symbol.mjs",
     "agent-symbol.d.mts",
     "build-worker-ui.mjs",
     "build-worker-ui.d.mts",
+    "color-rules.mjs",
+    "control-rules.mjs",
+    "root-rule.mjs",
+    "lint-new.mjs",
+    "lint-new.d.mts",
+    "page-modules.mjs",
+    "react-compiler.mjs",
     "lint-worker-ui.mjs",
     "lint-worker-ui.d.mts",
     "tsconfig.worker-ui.json"
@@ -81,9 +126,16 @@
   "devDependencies": {
     "@types/react": "catalog:",
     "esbuild": "catalog:",
+    "oxc-transform-react": "~0.156.0",
     "react": "catalog:"
   },
   "peerDependencies": {
+    "oxc-transform-react": "~0.156.0",
     "react": ">=19"
+  },
+  "peerDependenciesMeta": {
+    "oxc-transform-react": {
+      "optional": true
+    }
   }
 }

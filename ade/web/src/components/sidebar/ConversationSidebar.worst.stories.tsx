@@ -431,18 +431,16 @@ function SidebarCase({ data, width, narrow }: Args) {
           conversations={c.conversations}
           activeId={c.activeId}
           narrow={narrow}
-          toggleGutter={!narrow}
+          toggleGutter={narrow ? undefined : 'right'}
           chatProjects={c.projects}
           finishedUnseen={c.unseen}
           onCreate={fn()}
-          onNewProject={fn()}
           onAddProject={fn()}
           onImport={fn()}
           onCreateInProject={fn()}
           onEditProject={fn()}
           onSaveDetails={async () => {}}
           onMoveToProject={async () => {}}
-          agentSwitch
           onSelect={fn()}
           onRename={fn()}
           onRemove={fn()}

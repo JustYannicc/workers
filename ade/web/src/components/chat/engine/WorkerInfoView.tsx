@@ -5,6 +5,8 @@ import {
   MetaRow,
   StatusPill,
 } from '@/components/chat/sandbox/shared'
+import { useLive } from '@/hooks/use-live-text'
+import { PrivateText } from '@/components/ui/PrivateText'
 import {
   safeParseRequest,
   safeParseResponse,
@@ -120,19 +122,22 @@ export function WorkerInfoView({
 }
 
 function IdentityRow({ worker }: { worker: WorkerInfoResponse['worker'] }) {
+  const connected = useLive(() => formatConnectedFor(worker.connected_at_ms))
   const bits: string[] = []
   bits.push(`id: ${worker.id}`)
-  if (worker.ip_address) bits.push(worker.ip_address)
   if (worker.isolation) bits.push(`isolation: ${worker.isolation}`)
   if (typeof worker.pid === 'number') bits.push(`pid: ${worker.pid}`)
   bits.push(`active: ${worker.active_invocations}`)
   bits.push(`fns: ${worker.function_count}`)
-  bits.push(formatConnectedFor(worker.connected_at_ms))
+  bits.push(connected)
   return (
     <div className="px-3 py-1.5 border-b border-border font-mono text-meta text-ink-faint flex flex-wrap gap-x-3 gap-y-0.5">
       {bits.map((b) => (
         <span key={b}>{b}</span>
       ))}
+      {worker.ip_address ? (
+        <PrivateText value={worker.ip_address} what="IP address" />
+      ) : null}
     </div>
   )
 }

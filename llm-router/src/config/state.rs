@@ -3,14 +3,17 @@
 //!
 //! Request handlers clone the inner `Arc` under a short read lock, so they
 //! never hold the lock while doing async work. Configuration changes replace
-//! the whole snapshot after re-fetching the authoritative stored value.
+//! the whole snapshot after re-fetching the authoritative stored value, and
+//! wake whoever subscribed to the cell.
 use std::collections::BTreeSet;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::provider_scaffold::cache::RESOLVE_TTL;
+use crate::provider_scaffold::http::is_relay;
 use crate::provider_scaffold::router_client::CALL_TIMEOUT;
 use crate::settings::{RouterSettings, parse_settings};
 
@@ -24,6 +27,8 @@ const REPLACED_URL_TTL: Duration = RESOLVE_TTL.saturating_add(CALL_TIMEOUT);
 struct ReplacedUrl {
     provider: String,
     api_url: Option<String>,
+    /// `relay_urls` lists it, before the edit or after.
+    relay: bool,
     at: Instant,
 }
 
@@ -71,12 +76,24 @@ impl ConfigSnapshot {
         self.provider_slice(provider)?.get("api_url")?.as_str()
     }
 
-    /// The stored `api_url`s `provider` may still be calling after an edit.
-    pub fn replaced_api_urls(&self, provider: &str) -> impl Iterator<Item = Option<&str>> {
+    /// The addresses `provider`'s slice lists under `relay_urls`. An entry
+    /// that is not text is left out.
+    pub fn relay_urls(&self, provider: &str) -> Vec<String> {
+        self.provider_slice(provider)
+            .and_then(|slice| slice.get("relay_urls")?.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|url| url.as_str().map(String::from))
+            .collect()
+    }
+
+    /// The stored `api_url`s `provider` may still be calling after an edit, each
+    /// with whether `relay_urls` lists it, before the edit or after.
+    pub fn replaced_api_urls(&self, provider: &str) -> impl Iterator<Item = (Option<&str>, bool)> {
         self.replaced_urls
             .iter()
             .filter(move |old| old.provider == provider && old.at.elapsed() < REPLACED_URL_TTL)
-            .map(|old| old.api_url.as_deref())
+            .map(|old| (old.api_url.as_deref(), old.relay))
     }
 
     fn provider_ids(&self) -> impl Iterator<Item = &String> {
@@ -92,21 +109,30 @@ impl Default for ConfigSnapshot {
 }
 
 /// Live configuration shared by every router handler.
-pub type ConfigCell = Arc<RwLock<Arc<ConfigSnapshot>>>;
+pub type ConfigCell = Arc<watch::Sender<Arc<ConfigSnapshot>>>;
 
 pub fn new_config_cell(value: Value) -> ConfigCell {
-    Arc::new(RwLock::new(Arc::new(ConfigSnapshot::from_value(value))))
+    Arc::new(watch::Sender::new(Arc::new(ConfigSnapshot::from_value(
+        value,
+    ))))
 }
 
 pub fn snapshot(cell: &ConfigCell) -> Arc<ConfigSnapshot> {
-    cell.read().unwrap().clone()
+    cell.borrow().clone()
 }
 
 pub fn apply_config(cell: &ConfigCell, value: Value) {
-    let mut current = cell.write().unwrap();
-    if current.value == value {
-        return;
-    }
+    cell.send_if_modified(|current| {
+        let another = current.value != value;
+        if another {
+            *current = Arc::new(replacing(current, value));
+        }
+        another
+    });
+}
+
+/// The snapshot of `value` that comes after `current`.
+fn replacing(current: &ConfigSnapshot, value: Value) -> ConfigSnapshot {
     let mut next = ConfigSnapshot::from_value(value);
     next.revision = current.revision.wrapping_add(1);
     let at = Instant::now();
@@ -117,6 +143,9 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
         .map(|id| ReplacedUrl {
             provider: id.clone(),
             api_url: current.api_url(id).map(String::from),
+            relay: current.api_url(id).is_some_and(|url| {
+                is_relay(url, &current.relay_urls(id)) || is_relay(url, &next.relay_urls(id))
+            }),
             at,
         });
     next.replaced_urls = current
@@ -126,7 +155,7 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
         .cloned()
         .chain(edited)
         .collect();
-    *current = Arc::new(next);
+    next
 }
 
 #[cfg(test)]
@@ -164,5 +193,15 @@ mod tests {
             json!("new")
         );
         assert!(current.provider_slice("before").is_none());
+    }
+
+    #[test]
+    fn only_another_value_wakes_who_waits_for_one() {
+        let cell = new_config_cell(json!({ "default_provider": "before" }));
+        let edited = cell.subscribe();
+        apply_config(&cell, json!({ "default_provider": "before" }));
+        assert!(!edited.has_changed().unwrap());
+        apply_config(&cell, json!({ "default_provider": "after" }));
+        assert!(edited.has_changed().unwrap());
     }
 }

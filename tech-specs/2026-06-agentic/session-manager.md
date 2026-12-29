@@ -198,6 +198,8 @@ type StatusChangedEvent = {
   status: SessionStatus;
   previous_status: SessionStatus;
   status_reason?: string;       // failure cause on "error", live phase on "working"
+  status_failure?: { code: string; resets_at_ms?: number };  // the cause as a code, on "error" only
+  status_since?: number;       // when the status last changed; not moved by a new reason
   timestamp: number;
 };
 ```
@@ -213,6 +215,7 @@ type MetaUpdatedEvent = {
   description: string;
   metadata?: Record<string, unknown>;
   harness?: string;
+  earlier_harnesses?: { harness: string; message_count: number }[];
   timestamp: number;
 };
 ```
@@ -254,6 +257,8 @@ type SessionMeta = {
   description: string;
   status: SessionStatus;          // "idle" | "working" | "done" | "error"
   status_reason?: string;         // failure cause on "error", live phase on "working"
+  status_failure?: { code: string; resets_at_ms?: number };  // the cause as a code, on "error" only
+  status_since?: number;       // when the status last changed; not moved by a new reason
   metadata?: Record<string, unknown>; // app-defined; the tenancy hook (e.g. { owner: "u_1" })
   forked_from?: string | null;
   created_at: number;
@@ -494,11 +499,12 @@ copy of `entry_id`. The compaction record's `tail_start_entry_id`, and a `messag
 `after` and `moved` ids, are rewritten to the copied entries' ids. After the fork the two sessions are fully independent — mutating or deleting one
 never affects the other. Shared-structure storage is a permitted backend optimisation, not part of
 the contract. Fires `session::created` for the new session (`forked_from` set to the source).
+`draft` is unsent composer text the new session starts with; the source's own draft stays there.
 
 - Invocation: **sync**
 
 ```typescript
-type ForkRequest = { session_id: string; entry_id: string; title?: string };
+type ForkRequest = { session_id: string; entry_id: string; title?: string; draft?: string };
 type ForkResponse = { session_id: string; meta: SessionMeta };
 ```
 

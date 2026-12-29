@@ -6,11 +6,15 @@ import {
   useEngineUi,
 } from '@/components/engine/engine-ui'
 import { Button } from '@/components/shadcn/button'
-import {
-  engineAddress,
-  engineDisplay,
-} from '@/components/workspace/EngineIndicator'
+import { EngineText, engineDisplay } from '@/components/workspace/EngineAddress'
+import { engineAddress } from '@/components/workspace/EngineIndicator'
 import { getDefaultBackend } from '@/lib/backend'
+import {
+  adeWorkerIds,
+  engineReturned,
+  hasUnsavedWork,
+  nothingRestarted,
+} from '@/lib/engine-return'
 import {
   getSwitchState,
   subscribeSwitch,
@@ -22,6 +26,7 @@ import {
   type IIIConnectionState,
   type IiiClient,
 } from '@/lib/iii-client'
+import { reloadReady } from '@/lib/reload-hold'
 
 /** A drop shorter than this heals on its own: no overlay, no reload. */
 export const ENGINE_LOST_GRACE_MS = 1_000
@@ -31,11 +36,15 @@ export const ENGINE_BACK_RELOAD_MS = 700
 export const ENGINE_PROBE_TIMEOUT_MS = 5_000
 /** Wait between probes while the socket is open but the engine is silent. */
 export const ENGINE_PROBE_RETRY_MS = 2_000
+/** The page looks at the clock this often, and slept when it skipped so much. */
+export const ENGINE_TICK_MS = 5_000
+export const ENGINE_SLEPT_MS = 90_000
 /** Wait before asking for the client again after a failed bootstrap. */
 export const ENGINE_CLIENT_RETRY_MS = 2_000
 
 /**
- * A call only the engine answers. An open socket is not proof: the ADE
+ * A call only the engine answers, and whose answer says whether it is the
+ * same one as before (`nothingRestarted`). An open socket is not proof: the ADE
  * worker's `/ws` proxy accepts the browser's socket before it dials the
  * engine, so with the worker up and the engine down every retry opens,
  * reports `connected`, and closes again. Reloading on that would loop.
@@ -45,10 +54,13 @@ const PROBE_FUNCTION = 'engine::workers::list'
 type Phase = 'connected' | 'lost' | 'back'
 
 /**
- * The engine went away after the ADE had it: cover the workspace, wait for
- * the engine, and reload once it answers again, so every page, worker and
- * observer comes back from the engine as it is now. The boot-time case (the
- * ADE opened with no engine) stays with `ConnectionNotice`.
+ * The engine went away after the ADE had it: cover the workspace and wait for
+ * the engine. When only the connection was gone (a network change, a laptop
+ * that slept), the page stays and reads again what it may have missed
+ * (`onEngineReturned`). When the engine or the ADE was started anew, or that
+ * is not certain, it reloads, so every page, worker and observer comes back
+ * from the engine as it is now. The boot-time case (the ADE opened with no
+ * engine) stays with `ConnectionNotice`.
  */
 export function EngineDisconnectOverlay({
   enabled = getDefaultBackend().id === 'real',
@@ -79,19 +91,90 @@ export function EngineDisconnectOverlay({
     let probing = false
     // The engine answered during this outage: no more probes until the next.
     let recovered = false
+    /** The ADE's workers when the engine last answered. */
+    let known: ReadonlySet<string> = new Set()
 
     // A switch owns navigation: its own reload goes to the new engine.
     const switching = () => getSwitchState().phase !== 'idle'
     const reloadSoon = () => {
       window.clearTimeout(reloadTimer)
       if (switching()) return
-      reloadTimer = window.setTimeout(() => {
+      const timer = window.setTimeout(async () => {
+        await reloadReady()
+        // The engine may have gone and come back meanwhile.
+        if (timer !== reloadTimer) return
         if (!cancelled && recovered && !switching()) reloadRef.current()
       }, ENGINE_BACK_RELOAD_MS)
+      reloadTimer = timer
     }
     const offSwitch = subscribeSwitch(() => {
       if (switching()) window.clearTimeout(reloadTimer)
+      // It ended here after all: the engine that is back still needs its reload.
+      else if (recovered) reloadSoon()
     })
+
+    // The files of a saved engine's page come from the ADE that serves this
+    // origin, which that engine's list says nothing about.
+    const canStay = (now: ReadonlySet<string>) =>
+      client?.connection.saved === undefined && nothingRestarted(known, now)
+
+    // After a night asleep a drop looks as short as any: the browser hears of
+    // the lost socket only when it wakes. But the clock went on without this
+    // page. A hidden tab's timers run once a minute, so that is not sleep.
+    let tick = Date.now()
+    let slept = false
+    const look = () => {
+      const now = Date.now()
+      if (now - tick > ENGINE_SLEPT_MS) slept = true
+      tick = now
+    }
+    const ticking = window.setInterval(look, ENGINE_TICK_MS)
+    const justSlept = () => {
+      look()
+      const answer = slept
+      // Told once: the next blink is one.
+      slept = false
+      return answer
+    }
+
+    // A drop shorter than the grace: nothing is covered and nobody asked.
+    // The page only reads again, as soon as the engine answers.
+    const readAgain = () => {
+      if (justSlept()) {
+        lost = true
+        recovered = false
+        probe()
+        return
+      }
+      void client
+        ?.call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
+        .then(
+          (answer) => {
+            if (cancelled || lost || state !== 'connected') return
+            const now = adeWorkerIds(answer)
+            const restarted =
+              client?.connection.saved === undefined &&
+              known.size > 0 &&
+              ![...known].some((id) => now.has(id))
+            if (restarted) {
+              lost = true
+              recovered = true
+              setPhase('back')
+              reloadSoon()
+              return
+            }
+            // With a second ADE it may still be this page's that is new: the
+            // next long break has to see that.
+            if (known.size === 0 || nothingRestarted(known, now)) known = now
+            engineReturned(true)
+          },
+          () => {
+            if (cancelled || lost || state !== 'connected') return
+            window.clearTimeout(probeTimer)
+            probeTimer = window.setTimeout(readAgain, ENGINE_PROBE_RETRY_MS)
+          },
+        )
+    }
 
     const probe = () => {
       if (cancelled || !client || probing || !lost || recovered) return
@@ -99,11 +182,20 @@ export function EngineDisconnectOverlay({
       void client
         .call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
         .then(
-          () => {
+          (answer) => {
             probing = false
             if (cancelled || !lost || recovered) return
-            recovered = true
             window.clearTimeout(probeTimer)
+            const now = adeWorkerIds(answer)
+            // With unsaved work the browser asks before it reloads.
+            if (canStay(now) && !hasUnsavedWork()) {
+              lost = false
+              known = now
+              setPhase('connected')
+              engineReturned()
+              return
+            }
+            recovered = true
             setPhase('back')
             reloadSoon()
           },
@@ -112,6 +204,8 @@ export function EngineDisconnectOverlay({
             if (cancelled || !lost || recovered || state !== 'connected') {
               return
             }
+            // Not covered yet when the computer slept until just now.
+            setPhase('lost')
             window.clearTimeout(probeTimer)
             probeTimer = window.setTimeout(probe, ENGINE_PROBE_RETRY_MS)
           },
@@ -129,8 +223,10 @@ export function EngineDisconnectOverlay({
       void client
         .call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
         .then(
-          () => {
-            if (!cancelled) hasConnected = true
+          (answer) => {
+            if (cancelled) return
+            hasConnected = true
+            known = adeWorkerIds(answer)
           },
           () => undefined,
         )
@@ -145,16 +241,16 @@ export function EngineDisconnectOverlay({
         window.clearTimeout(graceTimer)
         graceTimer = undefined
         if (lost) probe()
+        else if (hasConnected) readAgain()
         else confirmReached()
         return
       }
       // Gone again after it came back: a fresh outage, a fresh recovery.
       if (lost) {
-        if (recovered) {
-          recovered = false
-          window.clearTimeout(reloadTimer)
-          setPhase('lost')
-        }
+        recovered = false
+        window.clearTimeout(reloadTimer)
+        // Also after a sleep that ended just now, when nothing was covered so far.
+        setPhase('lost')
         return
       }
       // Never connected yet: the boot notice speaks for this.
@@ -192,6 +288,7 @@ export function EngineDisconnectOverlay({
       cancelled = true
       off?.()
       offSwitch()
+      window.clearInterval(ticking)
       window.clearTimeout(clientTimer)
       window.clearTimeout(graceTimer)
       window.clearTimeout(probeTimer)
@@ -209,28 +306,35 @@ export function EngineDisconnectOverlay({
     return null
   }
 
+  const address = info ? engineAddress(info) : null
+  const display = address ? engineDisplay(address) : null
   const name = info?.saved
     ? info.saved.name
-    : info
-      ? (() => {
-          const display = engineDisplay(engineAddress(info))
-          return `${display.name}${display.port ? ` · ${display.port}` : ''}`
-        })()
+    : display
+      ? `${display.name}${display.port ? ` · ${display.port}` : ''}`
       : 'the engine'
   const back = phase === 'back'
   return (
     <EngineOverlayCard
       overlay={phase}
-      // The amber orbit while waiting, a green check once the engine answers.
+      // The grey orbit while waiting, a green check once the engine answers.
       activity={back ? 'finished' : 'pending'}
       urgent={!back}
       title={back ? 'Engine is back' : 'Engine disconnected'}
       detail={
-        back
-          ? 'Reloading the ADE.'
-          : offline
-            ? `You are offline, so the ADE can't reach ${name}. It reloads on its own once the engine answers again.`
-            : `The ADE lost ${name}. It reloads on its own once the engine is running again.`
+        back ? (
+          'Reloading the ADE.'
+        ) : (
+          <EngineText
+            nested={false}
+            text={
+              offline
+                ? `You are offline, so the ADE can't reach ${name}. It goes on by itself once the engine answers again.`
+                : `The ADE lost ${name}. It goes on by itself once the engine answers again.`
+            }
+            address={address}
+          />
+        )
       }
     >
       {back ? null : (

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::turn_answer::TurnAnswer;
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -16,6 +17,9 @@ pub struct StatusRequest {
     /// Include the full runtime report and unmodified result.
     #[serde(default)]
     pub verbose: bool,
+    /// Include `answer`, read from the session's messages.
+    #[serde(default)]
+    pub answer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -52,6 +56,11 @@ pub struct StatusReport {
     /// claude-code-skip-permissions §3). Verbose only.
     #[serde(default)]
     pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
+    /// The skills and MCP servers switched off for the turn, each with who
+    /// switched it: `project` or `global` (the Chat settings). A switch
+    /// changed since counts from the next turn. Verbose only.
+    #[serde(default)]
+    pub tools_off: Option<crate::tool_switches::ToolsOff>,
     pub children: Vec<ChildRef>,
     /// The session is observing: it owns an active observer that notifies it
     /// (a one-shot observer without a target, fired or not, until its
@@ -60,7 +69,14 @@ pub struct StatusReport {
     /// NOT the run's outcome — a later turn in this session carries it.
     /// Mirrors the `terminal` flag on `harness::on-turn-completed`
     /// (`observing == !terminal`). Pollers (e.g. workflow reconcile) must
-    /// treat `completed && observing` as still running.
+    /// treat `completed && observing` as still running. Also true while the
+    /// session waits for its usage limit (`waiting_for_limit`), or its provider
+    /// (`waiting_for_provider`), and carries on by itself: a `failed` turn is not the outcome then.
+    ///
+    /// In a session another harness runs, an ended turn is observing while a
+    /// queued message starts next, or while a sub-agent Claude Code started
+    /// itself still works or has just ended: Claude Code then goes on in a turn
+    /// of its own. `terminal` does not know of such a sub-agent.
     ///
     /// Serialized under `observing` and, as a deprecated alias of `observing`
     /// kept for workers built before the rename, under `expects_wake` with the
@@ -90,7 +106,20 @@ pub struct StatusReport {
     /// Messages queued while a step streams, in arrival order; they land in
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
+    /// The messages sent into a running turn of another harness, oldest first, and whether
+    /// its agent has read them. Verbose only.
+    #[serde(default)]
+    pub steered: Option<Vec<crate::steered::SteeredMessage>>,
     pub result: Option<Value>,
+    /// With `answer: true`, on a completed turn of any harness: its one answer
+    /// to the one message it took in. Absent when anything else joined the turn,
+    /// when it said more than one thing or was cut off, or when nobody can say.
+    #[serde(default)]
+    pub answer: Option<TurnAnswer>,
+    /// The turn another harness ran has completed, but its agent's reply could
+    /// not be read: `result` is missing for now, ask again. Verbose only.
+    #[serde(default)]
+    pub reply_unread: bool,
     pub result_error: Option<String>,
     /// Why a `completed` turn stopped when the model did not end it itself
     /// (`max_turns`). Present in the lean report too: a poller that reads
@@ -98,12 +127,26 @@ pub struct StatusReport {
     /// budget from a finished task.
     #[serde(default)]
     pub stop_reason: Option<String>,
+    /// The chat whose agent stopped the turn, `{ kind: "session", session_id,
+    /// title }`; also while the turn is still stopping. Absent when a person
+    /// did, and when nobody knows who. Lean and verbose.
+    #[serde(default)]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// Why a `failed` turn failed: `code`, and `retryable` when the failure is
     /// temporary, so a later send into this session may succeed. Present in the
     /// lean report too, only on a failed turn; its `details` (a usage limit's
     /// window, reset and account) are verbose only.
     #[serde(default)]
     pub failure: Option<TurnFailure>,
+    /// The failed turn hit its provider's usage limit, and the session carries
+    /// on by itself: until when it waits. The turn is then not the run's
+    /// outcome; without this field it is. Lean and verbose.
+    #[serde(default)]
+    pub waiting_for_limit: Option<crate::limit_wait::WaitingForLimit>,
+    /// The same for a provider that gave no answer, or wants a new sign-in, when the
+    /// send asked to be carried on (`options.carry_on`). Lean and verbose.
+    #[serde(default)]
+    pub waiting_for_provider: Option<crate::limit_wait::WaitingForProvider>,
     /// The last generate step's context accounting (budget, categories,
     /// provider-exact usage once it lands) — what a UI meter should show
     /// instead of re-estimating the transcript. Verbose only; absent before
@@ -166,6 +209,7 @@ impl Serialize for StatusReport {
             )?;
             serialize_optional(&mut report, "account", &self.account)?;
             serialize_optional(&mut report, "skip_permissions", &self.skip_permissions)?;
+            serialize_optional(&mut report, "tools_off", &self.tools_off)?;
         }
 
         report.serialize_entry("children", &self.children)?;
@@ -188,6 +232,7 @@ impl Serialize for StatusReport {
             // Deprecated alias of `observers`, kept for workers built before the rename.
             serialize_non_empty(&mut report, "armed_wakes", &self.observers)?;
             serialize_non_empty(&mut report, "queued", &self.queued)?;
+            serialize_non_empty(&mut report, "steered", &self.steered)?;
             serialize_optional(&mut report, "context", &self.context)?;
         }
 
@@ -200,12 +245,18 @@ impl Serialize for StatusReport {
             }
         }
 
+        serialize_optional(&mut report, "answer", &self.answer)?;
+        if self.reply_unread {
+            report.serialize_entry("reply_unread", &true)?;
+        }
+
         if verbose {
             serialize_optional(&mut report, "result_error", &self.result_error)?;
         } else {
             report.serialize_entry("result_error", &self.result_error)?;
         }
         serialize_optional(&mut report, "stop_reason", &self.stop_reason)?;
+        serialize_optional(&mut report, "stopped_by", &self.stopped_by)?;
         if verbose {
             serialize_optional(&mut report, "failure", &self.failure)?;
         } else {
@@ -216,6 +267,12 @@ impl Serialize for StatusReport {
             });
             serialize_optional(&mut report, "failure", &lean)?;
         }
+        serialize_optional(&mut report, "waiting_for_limit", &self.waiting_for_limit)?;
+        serialize_optional(
+            &mut report,
+            "waiting_for_provider",
+            &self.waiting_for_provider,
+        )?;
 
         report.end()
     }
@@ -274,9 +331,31 @@ fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
 pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the read below would
     // answer null and start the repair.
-    if let Some(report) = super::ext_turn::status(deps, &req).await? {
-        return Ok(Some(report));
+    let report = match super::ext_turn::status(deps, &req).await? {
+        Some(report) => Some(report),
+        None => own_status(deps, &req).await?,
+    };
+    let Some(mut report) = report else {
+        return Ok(None);
+    };
+    // One that ran out of steps did not end on an answer.
+    let ended =
+        report.status == TurnStatus::Completed && !report.observing && report.stop_reason.is_none();
+    if req.answer
+        && ended
+        && let Some(turn_id) = &report.turn_id
+    {
+        let session = deps.session().await;
+        report.answer = crate::turn_answer::read(&session, &report.session_id, turn_id).await;
     }
+    Ok(Some(report))
+}
+
+/// The report of a session that iii's own agent works in.
+async fn own_status(
+    deps: &Deps,
+    req: &StatusRequest,
+) -> Result<Option<StatusReport>, HarnessError> {
     let cfg = deps.cfg().await;
     // A read that observes a terminal or missing record re-derives the
     // session's coarse status in the background (see `session_status`).
@@ -287,6 +366,22 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         crate::session_status::spawn_reconcile(deps, &req.session_id);
         return Ok(None);
     };
+    let end = crate::limit_wait::end_noted(
+        deps,
+        &record.session_id,
+        &record.turn_id,
+        record.status,
+        record.failure.as_ref(),
+        record.options.carry_on,
+    )
+    .await?;
+    if end == crate::limit_wait::EndNoted::Since
+        && let Some(again) =
+            crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+                .await?
+    {
+        record = again;
+    }
     // `None` (unreadable store) fails closed, same as `session_observing`.
     let mut active = crate::bindings::active_observers(deps, &record).await;
     // A fired observer retires only after seeding the next turn, so a newer turn here means the observers read missed it.
@@ -367,6 +462,11 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .then(|| active.unwrap_or_default())
         .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
+    let waits =
+        crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
+            .await?;
+    let observing = observing || waits.is_some() || end == crate::limit_wait::EndNoted::NotYet;
+    let (waiting_for_limit, waiting_for_provider) = crate::limit_wait::WaitsFor::fields(waits);
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -394,14 +494,24 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             .flatten(),
         // iii's own loop never runs the claude-code harness.
         skip_permissions: None,
+        tools_off: req
+            .verbose
+            .then(|| record.tools_off.as_deref().cloned().unwrap_or_default()),
         children,
         queued,
+        // In iii's own loop a message waits in the queue until a turn reads it.
+        steered: None,
         result: record.result.clone(),
+        answer: None,
+        reply_unread: false,
         // A turn on the Claude Code provider: its sign-in errors in words
         // that say where Claude Code's sign-ins are managed (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
+        stopped_by: record.stopped_by.clone(),
         failure: record.failure.clone(),
+        waiting_for_limit,
+        waiting_for_provider,
         observing,
         expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,

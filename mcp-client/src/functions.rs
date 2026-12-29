@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use crate::auth;
 use crate::config::{Effects, Issue, check_entry};
-use crate::host::{EventKind, Host, ServerEvent};
+use crate::forms::{AnswerRequest, AnswerResponse, FormsList};
+use crate::found::{self, FoundServers, Homes};
+use crate::host::{EventKind, FormEvent, Host, ServerEvent};
 use crate::managed;
 use crate::server::{LoginStart, Logs, Manager, ServersList, State};
 
@@ -28,7 +30,11 @@ pub const SERVERS_APPROVE: &str = "mcp-client::servers::approve";
 pub const SERVERS_RECONNECT: &str = "mcp-client::servers::reconnect";
 pub const PROCESS_LOGS: &str = "mcp-client::process::logs";
 pub const CONFIG_VALIDATE: &str = "mcp-client::config::validate";
+pub const FOUND_LIST: &str = "mcp-client::found::list";
 pub const ON_SERVERS_CHANGED: &str = "mcp-client::on-servers-changed";
+pub const FORMS_LIST: &str = "mcp-client::forms::list";
+pub const FORMS_ANSWER: &str = "mcp-client::forms::answer";
+pub const ON_FORMS_CHANGED: &str = "mcp-client::on-forms-changed";
 pub const ON_SECRET_CHANGE: &str = "mcp-client::on-secret-change";
 pub const LOGIN_START: &str = "mcp-client::login::start";
 pub const LOGIN_COMPLETE: &str = "mcp-client::login::complete";
@@ -50,8 +56,8 @@ const OPERATOR: Flags = Flags {
 };
 
 /// One row per function `register_all` registers. A function whose payloads
-/// carry a credential is `observable: false`; an event source is `private`.
-const FLAGS: [(&str, Flags); 17] = [
+/// carry a credential or a person's content is `observable: false`; an event source is `private`.
+const FLAGS: [(&str, Flags); 21] = [
     (
         MANAGED_BINDING,
         Flags {
@@ -98,9 +104,37 @@ const FLAGS: [(&str, Flags); 17] = [
         },
     ),
     (CONFIG_VALIDATE, OPERATOR),
+    (
+        FOUND_LIST,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
     (ON_SECRET_CHANGE, OPERATOR),
     (
         ON_SERVERS_CHANGED,
+        Flags {
+            private: true,
+            ..OPERATOR
+        },
+    ),
+    (
+        FORMS_LIST,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
+    (
+        FORMS_ANSWER,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
+    (
+        ON_FORMS_CHANGED,
         Flags {
             private: true,
             ..OPERATOR
@@ -549,9 +583,29 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
             schema_value::<ValidateResponse>(),
         ),
         (
+            FOUND_LIST,
+            schema_value::<EmptyRequest>(),
+            schema_value::<FoundServers>(),
+        ),
+        (
             ON_SERVERS_CHANGED,
             schema_value::<ServerEvent>(),
             schema_value::<ServerEvent>(),
+        ),
+        (
+            FORMS_LIST,
+            schema_value::<EmptyRequest>(),
+            schema_value::<FormsList>(),
+        ),
+        (
+            FORMS_ANSWER,
+            schema_value::<AnswerRequest>(),
+            schema_value::<AnswerResponse>(),
+        ),
+        (
+            ON_FORMS_CHANGED,
+            schema_value::<FormEvent>(),
+            schema_value::<FormEvent>(),
         ),
         (
             ON_SECRET_CHANGE,
@@ -734,10 +788,51 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
     );
     register(
         iii,
+        FOUND_LIST,
+        "The MCP servers in Claude Code's and Codex's own config files on this computer, for a person who asked to import them. Reads only; a value that could be a secret is left out and its place named.",
+        RegisterFunction::new_async(|_: EmptyRequest| async {
+            found::look(Homes::from_env()).await.map_err(Error::Handler)
+        }),
+    );
+    register(
+        iii,
         ON_SERVERS_CHANGED,
         "Private: called by this worker when a server's state, tools, process, sign-in or stderr changes. Observe it to follow the MCP client page.",
         RegisterFunction::new_async(
             |event: ServerEvent| async move { Ok::<ServerEvent, Error>(event) },
+        ),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        FORMS_LIST,
+        "The forms MCP servers wait on before they run a tool: each one's id, server, tool, texts and fields, and when it expires. The texts are the server's, untrusted.",
+        RegisterFunction::new_async(move |_: EmptyRequest| {
+            let m = m.clone();
+            async move { Ok::<FormsList, Error>(m.forms_for_caller().await) }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        FORMS_ANSWER,
+        "Answer an open form as a person decided: accept with its values, decline or cancel. The held call then goes out with the answer, and its outcome is returned: `not_sent` when the answer did nothing.",
+        RegisterFunction::new_async(move |request: AnswerRequest| {
+            let m = m.clone();
+            // A refusal is data: a caller that gets an error instead cannot
+            // know whether the answer went out.
+            async move {
+                let answered = m.answer_form(request).await;
+                Ok::<AnswerResponse, Error>(answered.unwrap_or_else(AnswerResponse::not_sent))
+            }
+        }),
+    );
+    register(
+        iii,
+        ON_FORMS_CHANGED,
+        "Private: called by this worker when a form opens, and when it is answered, expires or is dropped. Carries its id, server and tool only.",
+        RegisterFunction::new_async(
+            |event: FormEvent| async move { Ok::<FormEvent, Error>(event) },
         ),
     );
     let m = manager.clone();

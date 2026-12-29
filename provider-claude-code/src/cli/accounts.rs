@@ -87,6 +87,26 @@ pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
 pub const UNKNOWN_ACCOUNT_CODE: &str = "harness.unknown_account";
 pub const ACCOUNT_UNAVAILABLE_CODE: &str = "harness.accounts_unavailable";
 pub const API_ERROR_CODE: &str = "llm.generation_failed";
+/// The provider is down, overloaded or cut the answer off, or nobody could say where
+/// the account is signed in: the same may work later.
+pub const PROVIDER_DOWN_CODE: &str = "llm.transient";
+pub const RATE_LIMITED_CODE: &str = "llm.rate_limited";
+/// Somebody has to sign in.
+pub const SIGN_IN_CODE: &str = "llm.auth_expired";
+
+/// The code of an API error in Claude Code's transcript, by what its entry calls it
+/// (`error`) and what it says. Any other kind (`invalid_request`, `billing_error`,
+/// `unknown`) may never pass, and stays [`API_ERROR_CODE`].
+pub fn api_error_code(kind: Option<&str>, message: &str) -> &'static str {
+    match kind {
+        _ if sign_in_error(message).is_some() => SIGN_IN_CODE,
+        Some("authentication_failed") => SIGN_IN_CODE,
+        Some("server_error" | "overloaded") => PROVIDER_DOWN_CODE,
+        // Also a plan's limit the proxy didn't see ([`Failure::Limit`]), which lasts longer.
+        Some("rate_limit") => RATE_LIMITED_CODE,
+        _ => API_ERROR_CODE,
+    }
+}
 
 /// The account a conversation runs on: the one the harness named for its
 /// last turn.
@@ -146,13 +166,17 @@ pub enum Failure {
         message: String,
     },
     /// Claude Code wrote an API error in its transcript.
-    Api { message: String },
+    Api {
+        message: String,
+        /// [`api_error_code`].
+        code: &'static str,
+    },
     /// The worker's own words for a turn that failed on Claude Code's
     /// sign-in and did not run again (a restart that held, an account with
     /// no sign-in): final, never read again for Claude Code's sign-in
     /// errors (an account's label may quote their words). Otherwise as
     /// [`Failure::Api`].
-    Written { message: String },
+    Written { message: String, code: &'static str },
 }
 
 impl Failure {
@@ -174,7 +198,7 @@ impl Failure {
             Failure::Limit { .. } => USAGE_LIMIT_CODE,
             Failure::Account { unknown: true, .. } => UNKNOWN_ACCOUNT_CODE,
             Failure::Account { .. } => ACCOUNT_UNAVAILABLE_CODE,
-            Failure::Api { .. } | Failure::Written { .. } => API_ERROR_CODE,
+            Failure::Api { code, .. } | Failure::Written { code, .. } => code,
         }
     }
 
@@ -188,7 +212,7 @@ impl Failure {
                 None => "The Claude Code account reached its usage limit.".to_string(),
             },
             Failure::Account { message, .. } => message.clone(),
-            Failure::Api { message } | Failure::Written { message } => message.clone(),
+            Failure::Api { message, .. } | Failure::Written { message, .. } => message.clone(),
         }
     }
 
@@ -260,7 +284,7 @@ impl Failure {
         }
         match self {
             Failure::Account { .. } => data["phase"] = json!("pre_turn"),
-            Failure::Api { message } | Failure::Written { message } => {
+            Failure::Api { message, .. } | Failure::Written { message, .. } => {
                 data["detail"] = json!(message)
             }
             Failure::Limit { .. } => {}
@@ -608,8 +632,11 @@ pub(crate) enum SignInEnd {
         moved: bool,
         home: Option<PathBuf>,
     },
-    /// It cannot: the turn fails with these words.
+    /// It cannot before somebody signs in: the turn fails with these words.
     Fail(String),
+    /// Nobody could say whether it can (tmux is away, or the account busy): it fails
+    /// with these words, and a later try may find out.
+    Unchecked(String),
     /// tmux no longer lists the conversation's account: the turn fails as
     /// one on any account that is gone (`harness.unknown_account`), which
     /// says to choose another; there is nothing to sign in.
@@ -625,8 +652,16 @@ impl SignInEnd {
         match self {
             SignInEnd::RunAgain { label, .. } => Failure::Written {
                 message: refused_signed_in(&label),
+                code: API_ERROR_CODE,
             },
-            SignInEnd::Fail(message) => Failure::Written { message },
+            SignInEnd::Fail(message) => Failure::Written {
+                message,
+                code: SIGN_IN_CODE,
+            },
+            SignInEnd::Unchecked(message) => Failure::Written {
+                message,
+                code: PROVIDER_DOWN_CODE,
+            },
             SignInEnd::NoSuchAccount(account) => Failure::Account {
                 message: AccountError::UnknownAccount(account.clone()).message(),
                 account,
@@ -652,7 +687,11 @@ pub(crate) fn sign_in_read(
             }));
         }
         Err(error) => {
-            return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
+            let words = accounts_unchecked(&unchecked_why(&error));
+            return Err(match error {
+                AccountError::Busy(_) | AccountError::Unavailable(_) => SignInEnd::Unchecked(words),
+                _ => SignInEnd::Fail(words),
+            });
         }
         Ok(place) => place,
     };
@@ -745,7 +784,7 @@ impl Worker {
                     tracing::info!(account = ?pinned, "tmux did not answer in time about the sign-in: asked once more");
                 }
                 Err(_) => {
-                    return Err(SignInEnd::Fail(accounts_unchecked(&format!(
+                    return Err(SignInEnd::Unchecked(accounts_unchecked(&format!(
                         "tmux did not answer within {} s",
                         SIGNED_IN_CHECK.as_secs()
                     ))));
@@ -775,7 +814,7 @@ impl Worker {
     /// ran again for one). Claude Code's own words ("Please run /login")
     /// never stay.
     pub(crate) async fn turn_failure(&self, id: &str, failure: Failure, retried: bool) -> Failure {
-        let Failure::Api { message } = &failure else {
+        let Failure::Api { message, .. } = &failure else {
             return failure;
         };
         if sign_in_error(message).is_none() {
@@ -1054,6 +1093,7 @@ mod tests {
         );
         let api = Failure::Api {
             message: "API Error: 500".into(),
+            code: API_ERROR_CODE,
         };
         assert_eq!(
             api.report(),
@@ -1061,10 +1101,53 @@ mod tests {
         );
     }
 
+    // Prevents: a schedule that never waits for a provider that is down, or one that
+    // sends a prompt that is too long every hour.
+    #[test]
+    fn an_api_error_says_which_kind_it_is() {
+        for (kind, message, code) in [
+            (Some("server_error"), "API Error: 500", "llm.transient"),
+            (
+                Some("overloaded"),
+                "API Error: 529 Overloaded",
+                "llm.transient",
+            ),
+            (
+                Some("rate_limit"),
+                "API Error: Request rejected (429)",
+                "llm.rate_limited",
+            ),
+            (
+                Some("authentication_failed"),
+                "API Error: 401",
+                "llm.auth_expired",
+            ),
+            (
+                None,
+                "Not logged in · Please run /login",
+                "llm.auth_expired",
+            ),
+            (
+                Some("invalid_request"),
+                "Prompt is too long",
+                "llm.generation_failed",
+            ),
+            (
+                Some("unknown"),
+                "API Error: Connection error.",
+                "llm.generation_failed",
+            ),
+            (None, "API Error: 500", "llm.generation_failed"),
+        ] {
+            assert_eq!(api_error_code(kind, message), code, "{message}");
+        }
+    }
+
     #[test]
     fn what_the_proxy_saw_beats_what_claude_code_wrote() {
         let api = Failure::Api {
             message: "API Error".into(),
+            code: API_ERROR_CODE,
         };
         let limit = Failure::Limit {
             account: None,
@@ -1507,7 +1590,7 @@ mod tests {
         // tmux away: words that say the accounts could not be checked.
         let (w, _) = sign_in_worker(root.path(), Arc::new(std::sync::Mutex::new(None)));
         running(&w, personal, folder("personal"));
-        let SignInEnd::Fail(words) = w.sign_in_end("c1", false).await else {
+        let SignInEnd::Unchecked(words) = w.sign_in_end("c1", false).await else {
             panic!("tmux away runs nothing again");
         };
         assert!(
@@ -1554,6 +1637,7 @@ mod tests {
                     mode_reset: false,
                     waits_ms: None,
                     own_settings: true,
+                    options: Default::default(),
                     limited: false,
                 });
             });
@@ -1608,7 +1692,7 @@ mod tests {
         assert_eq!(report["result_error"], refused_again("Work"));
         assert_eq!(
             report["failure"],
-            json!({ "code": API_ERROR_CODE, "retryable": true })
+            json!({ "code": SIGN_IN_CODE, "retryable": true })
         );
         let row = calls(&w)
             .into_iter()
@@ -1620,6 +1704,27 @@ mod tests {
         assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
         assert!(!sends_into_a_session(&everything_written(&w)));
         assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 1);
+    }
+
+    // Prevents: a kind read from a field Claude Code doesn't write.
+    #[tokio::test]
+    async fn a_failed_turn_reports_the_kind_its_transcript_names() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, _) = sign_in_worker(root.path(), listing_of(Some("work"), &["work"]));
+        running(&w, ("work", "global"), None);
+        record_calls(&w);
+        // As Claude Code 2.1.358 writes it.
+        let mut entry = api_error("API Error: Server error mid-response.");
+        entry["error"] = json!("server_error");
+        w.on_assistant("c1", &entry).await;
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let calls = calls(&w);
+        let report = calls.iter().find(|(f, _)| f == "harness::turn::report");
+        let failure = json!({ "code": PROVIDER_DOWN_CODE, "retryable": true });
+        assert_eq!(report.unwrap().1["failure"], failure);
+        let is_row = |p: &Value| p["custom"]["custom_type"] == "error";
+        let row = calls.iter().find(|(_, p)| is_row(p)).unwrap();
+        assert_eq!(row.1["custom"]["data"]["code"], PROVIDER_DOWN_CODE);
     }
 
     // Prevents: a turn that cannot run again (signed out everywhere, tmux
@@ -2249,6 +2354,45 @@ esac
         .await;
     }
 
+    // Prevents: a new Claude Code session that never hears of the
+    // conversation it starts in: after a fresh start, what still runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_session_hears_of_the_conversation_before_its_first_message() {
+        let live = Live::new();
+        crate::cli::worker::tests_support::reply(
+            &live.w,
+            crate::cli::earlier::RENDER_FN,
+            |asked| json!({ "text": format!("What came before {}.", asked["before_entry_id"]) }),
+        );
+        live.w.on_turn(live.turn("c1", "t1", "Go on.")).await;
+        eventually("the message is typed", || {
+            live.typed() == pasted("What came before \"e_t1\".\n\nGo on.")
+        })
+        .await;
+    }
+
+    // Prevents: a session in Claude Code's window that the Chat doesn't follow,
+    // started by `/clear` or one of its other names.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claude_code_is_never_told_to_start_another_session() {
+        let live = Live::new();
+        live.w.on_turn(live.turn("c1", "t1", "/new")).await;
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(live.report("t1")["status"], "failed");
+        assert_eq!(live.typed(), "");
+
+        let live = Live::new();
+        live.w
+            .on_turn(live.turn("c1", "t1", "/clear the table"))
+            .await;
+        eventually("the sentence is typed", || {
+            live.typed() == pasted("\"/clear\" the table")
+        })
+        .await;
+        let slash = |s: &mut crate::cli::sess::Sess| s.turn.as_ref().map(|t| t.slash);
+        assert_eq!(live.w.with("c1", slash), Some(Some(false)));
+    }
+
     // Prevents: after a voice talk, the person's own words shown to Claude's
     // model as text they pasted, under a record of what was said.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2278,6 +2422,60 @@ esac
         let told = hook("Take the last one off").await;
         assert_eq!(told, Some(json!(SAID)));
         assert_eq!(hook("And now?").await, None);
+    }
+
+    // Prevents: a hook's note told with another message than its own, piling up
+    // with every try, or lost because a card came first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hooks_note_goes_with_its_own_message() {
+        let live = Live::new();
+        let noted = |turn: &str, text: &str, note: &str| {
+            let mut turn = live.turn("c1", turn, text);
+            turn["user_entry_id"] = json!(format!("e_{text}"));
+            turn["note"] = json!(note);
+            turn
+        };
+        let taken = json!({ "accepted": true, "note": true });
+        let first = noted("t1", "Bake bread", "[Note] rye");
+        assert_eq!(live.w.on_turn(first).await, taken);
+        eventually("the message is typed", || {
+            live.typed() == pasted("Bake bread")
+        })
+        .await;
+        let due = || {
+            live.w
+                .with("c1", |s| s.note.as_ref().map(|n| n.due))
+                .flatten()
+        };
+        eventually("the note is due", || due() == Some(true)).await;
+        let told = live.w.take_note("c1", "Bake bread");
+        assert_eq!(told.as_deref(), Some("[Note] rye"));
+        assert_eq!(live.w.take_note("c1", "And now?"), None, "once");
+    }
+
+    // Prevents: the note of a message that still waits going out with a prompt
+    // typed in the terminal, or being dropped by the turns that come between.
+    #[tokio::test]
+    async fn a_note_waits_for_its_message() {
+        use crate::cli::turns::keep_note;
+        let mut session = crate::cli::sess::Sess::new("c1", "/");
+        let turn = |entry: &str, note: &str| json!({ "user_entry_id": entry, "note": note });
+        assert!(keep_note(&mut session, &turn("e1", "[Note] rye"), true));
+        let kept = session.note.clone().unwrap();
+        assert_eq!((kept.entry.as_str(), kept.due), ("e1", false));
+        // One that answers a card, and a retry of the first.
+        assert!(!keep_note(&mut session, &turn("e2", "[Note] plums"), false));
+        assert!(!keep_note(&mut session, &json!({ "retry": true }), true));
+        assert_eq!(session.note, Some(kept));
+        // Another message is typed instead: with a note, and without.
+        assert!(keep_note(&mut session, &turn("e3", "[Note] figs"), true));
+        assert_eq!(session.note.as_ref().unwrap().entry, "e3");
+        assert!(!keep_note(
+            &mut session,
+            &json!({ "user_entry_id": "e4" }),
+            true
+        ));
+        assert_eq!(session.note, None);
     }
 
     // Prevents: a command behind a character nobody sees typed as one, but
@@ -5059,6 +5257,82 @@ esac
             assert_eq!(failure, None);
             assert!(crate::cli::worker::tests_support::turn_reports(&w).is_empty());
             assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+        }
+    }
+
+    // Prevents: a turn the last run left behind, which failed on its sign-in,
+    // that runs again by itself: handed over then, its message was typed
+    // beside that run, or never.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_left_behind_that_failed_on_its_sign_in_ends() {
+        use crate::cli::worker::tests_support::{reply, turn_reports};
+        // Its end comes from the start, or before that from its transcript.
+        for by_the_start in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("work")).unwrap();
+            fake_claude(&root);
+            let during = During::default();
+            let (w, _) = sign_in_worker_with(
+                &root,
+                Arc::new(std::sync::Mutex::new(Some((
+                    Some("work"),
+                    vec!["personal", "work"],
+                )))),
+                None,
+                during.clone(),
+            );
+            running(&w, ("work", "global"), None);
+            // Claude Code left with its error; the harness still runs t1.
+            w.with("c1", |s| {
+                s.turn = None;
+                s.bg = None;
+                s.cwd = root.join("work").to_string_lossy().into_owned();
+            });
+            record_calls(&w);
+            reply(
+                &w,
+                "harness::status",
+                |_| json!({ "status": "running", "turn_id": "t1" }),
+            );
+            w.resume_turns().await;
+            w.with("c1", |s| {
+                s.failure = Some(Failure::Api {
+                    message: NOT_LOGGED_IN.into(),
+                })
+            });
+            // The harness hands it over while tmux is asked where to sign in.
+            let answer = Arc::new(std::sync::Mutex::new(None));
+            let (me, said) = (Arc::downgrade(&w), answer.clone());
+            let runtime = tokio::runtime::Handle::current();
+            *during.lock().unwrap() = Some(Box::new(move || {
+                let w = me.upgrade().unwrap();
+                let turn = json!({ "session_id": "c1", "turn_id": "t1", "message": "again", "user_entry_id": "e1", "account": { "id": "work", "source": "global" } });
+                // On a thread of its own, and waited for: a task spawned here
+                // would only run after tmux's answer is used.
+                let handed_over = std::thread::spawn(move || runtime.block_on(w.on_turn(turn)));
+                *said.lock().unwrap() = handed_over.join().ok();
+            }));
+            w.mark_resumed();
+            if !by_the_start {
+                w.end_turn("c1", "failed", json!({ "reason": "x" }), false)
+                    .await;
+            }
+            eventually("the turn's end is reported", || {
+                !turn_reports(&w).is_empty()
+            })
+            .await;
+            crate::cli::util::sleep_ms(400).await;
+            // Refused: the harness knows the message did not arrive.
+            assert_eq!(
+                answer.lock().unwrap().take(),
+                Some(json!({ "accepted": false }))
+            );
+            assert_eq!(turn_reports(&w), [("t1".into(), "failed".into())]);
+            assert!(everything_written(&w).contains(&refused_signed_in("Work")));
+            assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
+            assert!(!root.join("out/starts").exists(), "nothing starts");
+            w.stop();
         }
     }
 

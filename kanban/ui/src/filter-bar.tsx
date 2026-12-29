@@ -33,7 +33,6 @@ import {
   Clock,
   Columns3,
   Folder,
-  Layers,
   ListFilter,
   List as ListIcon,
   ListTree,
@@ -49,7 +48,6 @@ import {
 import { type KeyboardEvent, type ReactElement, type ReactNode, useId, useRef, useState } from 'react'
 import { coerceGroup, GROUPS, type GroupBy } from './board-state'
 import {
-  ALL_VIEW,
   allLabels,
   EMPTY_FILTERS,
   type Filters,
@@ -587,6 +585,7 @@ function ActiveChip({ f }: { f: Facet }) {
           </ShadcnButton>
         }
       />
+      {/* lint-allow risky-control: only a filter */}
       <button
         aria-label={`Remove ${f.name.toLowerCase()} filter`}
         className="kb-chip__remove"

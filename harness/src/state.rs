@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::accounts_facade::conversations;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::trace_tags::run_hidden;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{IdemRecord, TurnRecord};
@@ -223,7 +224,15 @@ pub async fn get_turn_unhydrated(
 /// The frozen prompt texts go to `harness_prompt` by digest and the stored
 /// record carries only the refs ([`dehydrate`]); `record` itself is untouched.
 /// Bodies are written first, so a stored ref always points at a stored body.
-pub async fn put_turn(
+pub fn put_turn(
+    iii: &IIIClient,
+    record: &TurnRecord,
+    timeout_ms: u64,
+) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    boxed(|| put_turn_unboxed(iii, record, timeout_ms))
+}
+
+async fn put_turn_unboxed(
     iii: &IIIClient,
     record: &TurnRecord,
     timeout_ms: u64,
@@ -844,6 +853,20 @@ pub(crate) async fn cas_value(
     value: Value,
     timeout_ms: u64,
 ) -> Result<Option<Value>, HarnessError> {
+    let swapped = cas_value_told(iii, scope, key, expected, value, timeout_ms).await?;
+    Ok(swapped.0)
+}
+
+/// [`cas_value`], and whether the store forgets all it holds when its worker
+/// stops (`volatile`).
+pub(crate) async fn cas_value_told(
+    iii: &IIIClient,
+    scope: &str,
+    key: &str,
+    expected: Option<Value>,
+    value: Value,
+    timeout_ms: u64,
+) -> Result<(Option<Value>, bool), HarnessError> {
     let mut payload = json!({ "scope": scope, "key": key, "value": value });
     if let Some(expected) = expected {
         payload["expected"] = expected;
@@ -862,11 +885,30 @@ pub(crate) async fn cas_value(
         .map_err(|e| HarnessError::State(format!("{STATE_CAS_ID} {scope}/{key}: {e}")))
     })
     .await?;
-    if resp.get("swapped").and_then(Value::as_bool) == Some(true) {
-        Ok(None)
+    let volatile = resp.get("volatile").and_then(Value::as_bool) == Some(true);
+    let current = if resp.get("swapped").and_then(Value::as_bool) == Some(true) {
+        None
     } else {
-        Ok(Some(resp.get("current").cloned().unwrap_or(Value::Null)))
-    }
+        Some(resp.get("current").cloned().unwrap_or(Value::Null))
+    };
+    Ok((current, volatile))
+}
+
+/// As [`list_bindings`], and how many of the stored records could not be read.
+pub async fn list_bindings_counted(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<(Vec<crate::bindings::Binding>, usize), HarnessError> {
+    let stored = state_list(iii, BINDING_SCOPE, timeout_ms).await?;
+    Ok(bindings_counted(&stored))
+}
+
+fn bindings_counted(stored: &Value) -> (Vec<crate::bindings::Binding>, usize) {
+    let bindings = parse_list(stored);
+    // An older state worker keeps a deleted record's key, with `null` in it.
+    let rows = list_rows(stored).into_iter().filter(|row| !row.is_null());
+    let unread = rows.count() - bindings.len();
+    (bindings, unread)
 }
 
 /// Every live binding — the owner-gone sweep and the per-owner cap read this.
@@ -951,7 +993,7 @@ async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(),
 }
 
 /// Claim the private namespace once at boot, before the first private read
-/// (`delete_session_tree::recover`). Without it that read targets a
+/// (`functions::stop::flag_cut_at_boot`, `held_queue::hold_at_boot`). Without it that read targets a
 /// `harness::state::*` accessor the state worker has not registered yet: the
 /// engine logs the miss as a `Function not found` ERROR before
 /// [`with_private_namespace`] claims and retries. Best-effort: on failure the
@@ -1000,7 +1042,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 13] = [
+const PRIVATE_SCOPES: [&str; 28] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1015,13 +1057,44 @@ const PRIVATE_SCOPES: [&str; 13] = [
     // Foreign turn records: a public state write could start or end a turn
     // that another harness runs.
     crate::functions::ext_turn::SCOPE,
+    // As above: a stop that is noted there ends a turn at the next start.
+    crate::functions::stop::SCOPE,
+    // What a chat says of its move to another harness.
+    crate::handover::SCOPE,
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A public write could point a key at another chat.
+    crate::chat_key::SCOPE,
+    crate::chat_key::FINGERPRINT_SCOPE,
+    // Observers of the pre-call hook decide by them.
+    crate::started_in::SCOPE,
+    crate::started_in::SINCE_SCOPE,
+    // A public state write could start a chat the person stopped.
+    crate::limit_wait::SCOPE,
+    // What the person was told: a public state write could silence what waits
+    // on them.
+    crate::notices::SCOPE,
+    // What an agent says the person has to do is shown as it is: only what
+    // `harness::waiting::needs-person` took gets there.
+    crate::functions::waiting::PERSON_SCOPE,
+    // A picture's border names the server it is from, by this record.
+    crate::app_picture::draw::SCOPE,
+    // Whose apps show is the person's choice alone.
+    crate::app_picture::servers::SCOPE,
+    // When the last clean-up began: an agent could put clean-ups off.
+    crate::worktree_tidy::SCOPE,
+    // A goal makes the agent go on by itself: only a person sets one.
+    crate::goal::SCOPE,
     // What the person always allows in a conversation: no agent adds to it.
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
     crate::said::SCOPE,
+    // How many sub-agents a tree started: an agent that could write it would
+    // start more without the person's yes.
+    crate::subagent::day_count::SCOPE,
+    // Which hooks ran for a folder: a public write could keep one from running.
+    crate::hooks::folder_opened::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1037,9 +1110,20 @@ fn is_written_whole(scope: &str) -> bool {
             scope,
             crate::ask_store::SCOPE
                 | IDEM_SCOPE
+                | crate::functions::stop::SCOPE
                 | crate::todo::SCOPE
+                | crate::chat_key::SCOPE
+                | crate::chat_key::FINGERPRINT_SCOPE
+                | crate::started_in::SCOPE
+                | crate::subagent::day_count::SCOPE
+                | crate::functions::waiting::PERSON_SCOPE
+                | crate::goal::SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
+                | crate::notices::SCOPE
+                | crate::app_picture::draw::SCOPE
+                | crate::app_picture::servers::SCOPE
+                | crate::hooks::folder_opened::SCOPE
         )
 }
 
@@ -1055,7 +1139,14 @@ fn is_deletion_scope(scope: &str) -> bool {
 /// Tolerate the two `state::list` shapes seen across engines: a bare array of
 /// values, or `{ "values": [...] }` / `{ "items": [...] }` / a key→value map.
 pub(crate) fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
-    let candidates: Vec<&Value> = match v {
+    list_rows(v)
+        .into_iter()
+        .filter_map(|c| serde_json::from_value::<T>(c.clone()).ok())
+        .collect()
+}
+
+fn list_rows(v: &Value) -> Vec<&Value> {
+    match v {
         Value::Array(items) => items.iter().collect(),
         Value::Object(map) => {
             if let Some(Value::Array(items)) = map.get("values").or_else(|| map.get("items")) {
@@ -1064,12 +1155,8 @@ pub(crate) fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
                 map.values().collect()
             }
         }
-        _ => return Vec::new(),
-    };
-    candidates
-        .into_iter()
-        .filter_map(|c| serde_json::from_value::<T>(c.clone()).ok())
-        .collect()
+        _ => Vec::new(),
+    }
 }
 
 /// Every key of `scope` (`state::list_keys`).
@@ -1117,7 +1204,7 @@ fn parse_names(v: &Value, field: &str) -> Vec<String> {
 
 /// One message parked while a step was streaming, waiting for the loop's
 /// drain to append it to the transcript (harness.md § Concurrency & steering).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QueuedMessage {
     pub id: String,
     pub session_id: String,
@@ -1127,6 +1214,13 @@ pub struct QueuedMessage {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+    /// The chat whose agent sent it, or the worker that did; absent when
+    /// neither is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::calling_chat::Sender>,
+    /// The device a person wrote it on, as their client said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::sent_from::SentFrom>,
     /// How the message reached the session: `direct` is a person (or a
     /// client acting as one), `notification` an observer or system notice,
     /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
@@ -1134,11 +1228,16 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
-    /// When a person's own message was queued, in ms; absent on any other row.
+    /// When a person's own message was queued, in ms, or released after it was
+    /// held; absent on any other row.
     /// Unlike `queued_at` it stays when the queue is reordered, and it tells a
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// The recordings the person attached, for the turn that takes the row in.
+    /// An edit of the waiting message adds none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<crate::recordings::Attached>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1147,6 +1246,43 @@ pub struct QueuedMessage {
     /// The person said it aloud, in a side chat: what its send said of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// The time zone a worker's message named (a schedule's), for the turn it
+    /// starts if none takes it in ([`crate::today`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// `options.carry_on` of its send, in iii's own loop; another harness's is
+    /// in `turn_opts`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
+    /// Its send asked for it (`options.hold_on_restart`): the harness holds it
+    /// when it starts again and at `harness::stop_and_hold`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_on_restart: bool,
+    /// Held: it keeps its place, and no turn reads it until
+    /// `harness::resume_queued` or the person's next message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// Held, and written for a part of the chat that the person left
+    /// (`harness::go-back`): only `harness::resume_queued` releases it, not their next
+    /// message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_behind: bool,
+    /// What it is held for, or was before it was released. Absent on a message
+    /// that never was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_for: Option<crate::held_queue::HeldFor>,
+    /// It starts a fresh session, so no turn reads past it
+    /// ([`crate::stands_alone`]). Absent on an ordinary message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alone: Option<crate::stands_alone::Alone>,
+    /// It waits for the running turn to end instead of joining it, and gets a turn of
+    /// its own (`options.after_turn`). `harness::send_queued` takes the mark off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_turn: bool,
+    /// What its send picked for that turn, in iii's own loop: any other queued message
+    /// runs on the session's turn options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<crate::stands_alone::Picks>,
     pub queued_at: i64,
 }
 
@@ -1171,10 +1307,17 @@ pub async fn list_queued(
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<Vec<QueuedMessage>, HarnessError> {
-    let mut rows: Vec<QueuedMessage> = parse_list(&state_list(iii, QUEUE_SCOPE, timeout_ms).await?)
-        .into_iter()
-        .filter(|r: &QueuedMessage| r.session_id == session_id)
-        .collect();
+    let mut rows = list_all_queued(iii, timeout_ms).await?;
+    rows.retain(|row| row.session_id == session_id);
+    Ok(rows)
+}
+
+/// The queued messages of every session, in arrival order.
+pub async fn list_all_queued(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let mut rows = parse_list(&state_list(iii, QUEUE_SCOPE, timeout_ms).await?);
     sort_queued(&mut rows);
     Ok(rows)
 }
@@ -1190,6 +1333,17 @@ pub async fn delete_queued(
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
     state_delete(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await
+}
+
+/// Whether the row `id` of the session's queue waits there, held.
+pub(crate) async fn is_queued_held(
+    iii: &IIIClient,
+    session_id: &str,
+    id: &str,
+    timeout_ms: u64,
+) -> Result<bool, HarnessError> {
+    let stored = state_get(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await?;
+    Ok(stored["held"] == true)
 }
 
 /// Swap a queued row for `next` (`None` takes it out) only while it is
@@ -1246,6 +1400,17 @@ pub(crate) async fn claim_queued(
     Ok(Some(guard))
 }
 
+/// `row` as the queue has it now, `None` once it left.
+pub(crate) async fn queued_now(
+    iii: &IIIClient,
+    row: &QueuedMessage,
+    timeout_ms: u64,
+) -> Result<Option<QueuedMessage>, HarnessError> {
+    let key = queue_key(&row.session_id, &row.id);
+    let stored = state_get(iii, QUEUE_SCOPE, &key, timeout_ms).await?;
+    Ok(serde_json::from_value(stored).ok())
+}
+
 fn queue_key(session_id: &str, id: &str) -> String {
     format!("{session_id}:{id}")
 }
@@ -1295,6 +1460,20 @@ pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: "couldn't check what it observes" for good, in every chat, once one observer
+    // was deleted.
+    #[test]
+    fn a_deleted_binding_is_not_one_that_cannot_be_read() {
+        let binding = json!({ "id": "o1", "owner": { "session_id": "s" }, "created_at": 1,
+            "target": { "function_id": "harness::send" } });
+        let counted = |stored: Value| {
+            let (bindings, unread) = bindings_counted(&stored);
+            (bindings.len(), unread)
+        };
+        assert_eq!(counted(json!([binding, null, null])), (1, 0));
+        assert_eq!(counted(json!([binding, null, { "id": 7 }])), (1, 1));
+    }
 
     #[test]
     fn parse_list_handles_array_and_object_shapes() {
@@ -1860,16 +2039,28 @@ mod tests {
     fn queued_messages_sort_by_arrival_then_id() {
         fn row(id: &str, at: i64) -> QueuedMessage {
             QueuedMessage {
+                alone: None,
+                after_turn: false,
+                picks: None,
                 id: id.into(),
                 session_id: "s_1".into(),
                 message: AgentMessage::user_text("hi"),
                 entry_id: format!("e_{id}"),
                 origin: None,
+                sender: None,
+                from: None,
                 channel: None,
                 written_at: None,
+                recordings: Vec::new(),
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
+                carry_on: false,
                 queued_at: at,
+                hold_on_restart: false,
+                held: false,
+                left_behind: false,
+                held_for: None,
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];
@@ -1912,9 +2103,24 @@ mod tests {
             crate::ask_store::SCOPE,
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
+            crate::functions::stop::SCOPE,
+            crate::handover::SCOPE,
             crate::todo::SCOPE,
+            crate::chat_key::SCOPE,
+            crate::chat_key::FINGERPRINT_SCOPE,
+            crate::started_in::SCOPE,
+            crate::started_in::SINCE_SCOPE,
+            crate::limit_wait::SCOPE,
+            crate::notices::SCOPE,
+            crate::functions::waiting::PERSON_SCOPE,
+            crate::app_picture::draw::SCOPE,
+            crate::app_picture::servers::SCOPE,
+            crate::worktree_tidy::SCOPE,
+            crate::goal::SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
+            crate::subagent::day_count::SCOPE,
+            crate::hooks::folder_opened::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),
@@ -1922,6 +2128,8 @@ mod tests {
             );
             assert!(PRIVATE_SCOPES.contains(&scope), "{scope} must be claimed");
         }
+        // Written with `state_set`: the state worker refuses its public functions there.
+        assert!(is_written_whole(crate::hooks::folder_opened::SCOPE));
         for scope in [
             crate::functions::delete_session_tree::OPERATIONS,
             crate::functions::delete_session_tree::GUARDS,

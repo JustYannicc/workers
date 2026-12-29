@@ -34,7 +34,8 @@ const DESCRIBE: &str = "cc::harness::describe";
 const TURN: &str = "cc::harness::turn";
 const CANCEL: &str = "cc::harness::cancel";
 const MODELS: &str = "cc::harness::models";
-const REGISTRY: [&str; 4] = [DESCRIBE, TURN, CANCEL, MODELS];
+const OLDER: &str = "router::models::older";
+const REGISTRY: [&str; 5] = [DESCRIBE, TURN, CANCEL, MODELS, OLDER];
 
 /// The connection id the engine stamps on the fake worker's calls (its
 /// reports).
@@ -166,6 +167,12 @@ impl Store {
                 );
                 Ok(json!({ "session_id": CHILD }))
             }
+            "session::archived" => Ok(json!({ "sessions": data["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
             "session::get" => Ok(self
                 .meta(session_id)
                 .map_or(Value::Null, |meta| json!({ "meta": meta }))),
@@ -185,7 +192,7 @@ impl Store {
                 .get(session_id)
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == data["entry_id"]))
                 .map_or(json!({ "entry": null }), |entry| json!({ "entry": entry }))),
-            "session::set-status" | "session::set-meta" => Ok(json!({})),
+            "session::set-status" | "session::patch-meta" => Ok(json!({})),
             "session::list" => {
                 let parent = &data["metadata"]["parent_session_id"];
                 let sessions: Vec<Value> = self
@@ -205,8 +212,9 @@ impl Store {
             })),
             MODELS => Ok(json!({
                 "providers": [{ "id": "cc", "display_name": "Claude Code" }],
-                "models": [{ "id": "haiku", "provider": "cc" }],
+                "models": [{ "id": "haiku", "provider": "cc" }, { "id": "wren-4", "provider": "cc" }],
             })),
+            OLDER => Ok(json!({ "older": ["wren-4"] })),
             // The fake takes the turn; the test reports its end.
             TURN => Ok(json!({ "accepted": true })),
             CANCEL => {
@@ -743,6 +751,28 @@ async fn a_worker_without_delegation_runs_no_sub_agent() {
     assert!(stack.sent("session::create").is_empty());
 }
 
+// Prevents: another harness's older models that stay in its list for good,
+// since only the router's own rows had the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_harnesss_older_models_are_marked() {
+    let stack = Stack::new(true).await;
+    let list = stack
+        .call("harness::harnesses::models", json!({ "harness": "cc" }))
+        .await
+        .expect("the list answers");
+    assert_eq!(
+        stack.sent(OLDER),
+        vec![json!({ "ids": ["haiku", "wren-4"] })]
+    );
+    assert_eq!(
+        list["models"],
+        json!([
+            { "id": "haiku", "provider": "cc" },
+            { "id": "wren-4", "provider": "cc", "legacy": true },
+        ])
+    );
+}
+
 // Prevents: a parent's Stop that leaves its sub-agent working in the worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_parents_stop_reaches_the_worker() {
@@ -1188,4 +1218,30 @@ async fn a_catch_up_queues_behind_a_running_turn_of_a_gone_worker() {
         .collect();
     assert_eq!(queued.len(), 1, "{queued:?}");
     assert!(queued[0].contains(VALUE), "{queued:?}");
+}
+
+// Prevents: the parent's Stop ending the sub-agent's turn, and what a person wrote to
+// it before starting the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_parents_stop_starts_nothing_that_waits_for_the_sub_agent() {
+    let stack = Stack::new(true).await;
+    let child = stack.spawn(spawn_args()).await.expect("the spawn starts");
+    let waits = json!({ "session_id": CHILD, "message": "and the docs", "idempotency_key": "k1" });
+    let queued = stack.call("harness::send", waits).await;
+    assert_eq!(queued.expect("the send answers")["queued"], true);
+
+    let stopped = stack
+        .call("harness::stop", json!({ "session_id": PARENT }))
+        .await;
+    assert_eq!(stopped.expect("stop answers")["stopping"], true);
+    let ended = json!({ "session_id": CHILD, "turn_id": child.turn_id, "kind": "completed",
+        "status": "cancelled", "_caller_worker_id": FAKE_CONNECTION });
+    // The worker may have said so first. Either way this waits for the session's lock,
+    // so by its answer the turn has ended, and what would follow has started.
+    stack
+        .call(REPORT_ID, ended)
+        .await
+        .expect("the report answers");
+
+    assert_eq!(stack.sent(TURN).len(), 1);
 }

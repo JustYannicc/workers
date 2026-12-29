@@ -1,11 +1,15 @@
 import type * as monacoNs from 'monaco-editor'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
+import { errText } from '@/lib/errors'
+import { useBroadcasting } from '@/lib/broadcast/store'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
+import { isTakenOver } from '@/lib/level-notes'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { centeredScrollTop, clampLine, scrollParentOf } from '@/lib/reveal-line'
+import { useReportTypedText } from '@/lib/typed-text'
 import { cn } from '@/lib/utils'
 import {
   type CodeEditorQuickEdit,
@@ -502,7 +506,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       completions,
       fill = false,
       lineNumbers = false,
-      wordWrap = true,
+      wordWrap: wantsWordWrap = true,
       minimap = false,
       fontSize,
       selectionActions: callerActions,
@@ -513,6 +517,9 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     },
     ref,
   ) => {
+    // A wrapped line is several lines to broadcast mode, which would hide
+    // only a part of a key or miss it.
+    const wordWrap = !useBroadcasting() && wantsWordWrap
     const hostRef = React.useRef<HTMLDivElement>(null)
     const fallbackRef = React.useRef<HTMLTextAreaElement>(null)
     const editorRef = React.useRef<monacoNs.editor.IStandaloneCodeEditor>(null)
@@ -632,8 +639,19 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       minimap,
       fontSize,
     }
+    // In a dialog, a stray click beside it asks whether text was typed. The
+    // editor's own hidden field can't tell, so the editor says it.
+    const reportTypedText = useReportTypedText()
+    const untouchedRef = React.useRef<string | null>(null)
+    React.useEffect(() => {
+      if (untouchedRef.current !== null)
+        reportTypedText(value !== untouchedRef.current)
+    }, [value, reportTypedText])
     const onChangeRef = React.useRef(onChange)
-    onChangeRef.current = onChange
+    onChangeRef.current = (next) => {
+      untouchedRef.current ??= latest.current.value
+      onChange(next)
+    }
     const initialViewStateRef = React.useRef(initialViewState)
     const onViewStateChangeRef = React.useRef(onViewStateChange)
     onViewStateChangeRef.current = onViewStateChange
@@ -882,7 +900,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
               current && {
                 ...current,
                 phase: 'prompt',
-                error: err instanceof Error ? err.message : String(err),
+                error: errText(err),
               },
           )
           requestAnimationFrame(() => quickEditInputRef.current?.focus())
@@ -1089,6 +1107,8 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
         untitleFindButtonsRef.current = null
         editorRef.current?.dispose()
         editorRef.current = null
+        // The next editor is set up like this one was: see the effects below.
+        setReady(false)
       }
     }, [revealLine, revealLines, hideSelectionBar, showSelectionBar])
 
@@ -1325,7 +1345,14 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
               defaultModel={quickEdit?.model}
               thinkingLevel={quickEditState.thinkingLevel}
               onModelChange={(model, thinkingLevel) => {
-                quickEditModelRef.current = { model, thinkingLevel }
+                // The next card starts from it, but not at a level that goes on
+                // by itself: that one is picked each time.
+                quickEditModelRef.current = {
+                  model,
+                  thinkingLevel: isTakenOver(thinkingLevel)
+                    ? thinkingLevel
+                    : 'default',
+                }
                 setQuickEditState(
                   (current) => current && { ...current, model, thinkingLevel },
                 )
@@ -1494,6 +1521,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
           // Native compatibility mouse events still select the tapped text.
           keepBrowserTouch(event)
         }}
+        data-reports-typed-text=""
         onTouchMoveCapture={keepBrowserTouch}
         onTouchEndCapture={finishBrowserTouch}
         onTouchCancelCapture={finishBrowserTouch}
@@ -1573,7 +1601,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
           <textarea
             ref={fallbackRef}
             value={value}
-            onChange={(e) => onChange(e.currentTarget.value)}
+            onChange={(e) => onChangeRef.current(e.currentTarget.value)}
             placeholder={placeholder}
             readOnly={readOnly || disabled}
             disabled={disabled}

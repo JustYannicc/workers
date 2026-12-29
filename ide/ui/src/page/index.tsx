@@ -37,7 +37,6 @@ import {
   PageShell,
   PageSidebar,
   Panel,
-  Toggle,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -61,6 +60,7 @@ import {
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { useFolderOpening } from './use-folder-opening'
 import { ActivityBar, SIDE_VIEWS, type SideView } from './ActivityBar'
 import { selectSideView } from './side-view'
 import { useHead } from './worktree-head'
@@ -78,23 +78,23 @@ import {
   withMissing,
   withMissingPaths,
 } from './missing-files'
-import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceValidate } from './coder'
+import { type CoderInfo, coderInfo, coderStatFiles, joinPath, workspaceHome, workspaceValidate } from './coder'
 import { createTurnCache, loadDiffContents, sameDiffContents } from './diff-load'
 import { type DiffSource, diffSourceFollowsDisk } from './diff-source'
-import { DEFAULT_DIFF_OPTIONS, DiffTab, type DiffOptions, type DiffTabActions, type DiffTabState } from './DiffTab'
+import { DiffTab, type DiffTabActions, type DiffTabState } from './DiffTab'
 import { EditorTabs } from './EditorTabs'
 import { type EditorCache, EditorPane, type ReferenceDelivery, RevisionPane } from './EditorPane'
-import { keepUnsavedEdits, refreshCleanEditorCacheEntry, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
+import { keepUnsavedEdits, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
 import { copyText } from '@iii-dev/console-ui/format'
 import { createEntry, deleteEntry, duplicateFile, duplicateName, renameEntry } from './file-actions'
 import { createObjectUrlRegistry } from './file-bytes'
+import { createFileRefresher } from './file-refresh'
 import { type ExplorerActions, FilesTab } from './FilesTab'
 import { NewWorkerDialog } from './NewWorkerDialog'
 import { entryFile, type ScaffoldResult } from './new-worker'
 import { type GitChange, type GitState, gitChanges } from './git'
 import type { CommitDetails, CommitFile } from './git-log-window'
 import { gitDiscard } from './git-actions'
-import { EDITOR_FULL_READ_BUDGET } from './large-file'
 import { watchGit } from './git-watch'
 import { useWorkspaceChanges } from './live'
 import {
@@ -108,12 +108,15 @@ import {
   pushLocation,
   recentPaths,
 } from './nav-history'
-import { paneScopeToken, paneStateKey } from './pane-scope'
-import { parseShellPanelContext } from './panel-context'
+import { paneScopeToken, paneStateKey, paneStoreKey } from './pane-scope'
+import { contextFilePath, parseShellPanelContext, shownFileContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
+import { isMarkdownPath } from './file-kinds'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
+import { SaveNotice } from './SaveNotice'
+import { useSaveFile } from './save-file'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
 import {
   EMPTY_ROOT_MEMORY,
@@ -155,18 +158,23 @@ import {
   type TabsState,
   tabIdFor,
 } from './tabs'
+import { TERMINAL_KEYS } from './terminal-keys'
 import { createTerminalWorkspace, normalizeTerminalWorkspace, reduceTerminalWorkspace } from './terminal-layout'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
+import type { OpenTerminalFile } from './terminal-files'
 import { queueTerminalStartupCommand } from './terminal-startup'
+import { terminalOpenedByHand } from './terminal-view'
 import { TerminalPanel } from './TerminalPanel'
+import { useChatTerminals } from './use-chat-terminals'
 import { TimelineTab } from './TimelineTab'
 import { TurnReviewBridge } from './TurnReviewBridge'
 import type { TreeChange } from './tree-model'
-import { describeRevert, revertTurn } from './turn-revert'
+import { describeRevert, lastRevertible, revertQuestion, revertTurn } from './turn-revert'
 import { useHarnessTurn, useTurnsChanged } from './turn'
 import { fetchSessionTurns, relativeToRoot, type SessionTurnSummary, turnTitle } from './turns'
 import { useCompareRefs } from './use-compare-refs'
+import { restoredDiffOptions, useDiffOptions } from './use-diff-options'
 import { useSourceControl } from './use-source-control'
 import { useWorkspaceTree } from './use-workspace-tree'
 import { WorkspaceBrowser } from './WorkspaceBrowser'
@@ -233,11 +241,17 @@ export function ShellExplorerPage({
   conversationId,
   commands,
   setDirty,
+  transient,
+  reportShown,
 }: { host: Host; terminalRouter: TerminalOutputRouter } & PageRenderProps) {
   const theme = host.useTheme()
   // Everything this instance keeps for itself is keyed by the pane.
   const paneKey = paneStateKey(tabId, paneId)
   const paneScope = paneScopeToken(paneKey)
+  const storeKey = paneStoreKey(paneKey, transient)
+  // A shell outlives its page, for the page to come back to. A transient one
+  // never does, and its shells would run on with no way to them.
+  const offersTerminal = !transient
   const harnessTurn = useHarnessTurn(host, conversationId, paneScope)
 
   // ── root ──
@@ -339,6 +353,18 @@ export function ShellExplorerPage({
     }
   }, [])
   const terminalStorageKey = `iii::shell-ui::terminal-leases::${paneKey}`
+  // Terminals somebody asked for by folder or command, by pane.
+  const askedForTerminals = useRef(new Set<string>()).current
+  const terminalsReady = useChatTerminals({
+    open: terminalOpen && root !== null,
+    chatRef: conversationIdRef,
+    workspace: terminalWorkspace,
+    dispatch: dispatchTerminalWorkspace,
+    askedFor: askedForTerminals,
+    router: terminalRouter,
+    leaseStore: terminalLeaseStore,
+    storageKey: terminalStorageKey,
+  })
 
   // ── workspace data ──
   // Dot entries are filtered by default (Finder/VS Code convention) —
@@ -380,7 +406,12 @@ export function ShellExplorerPage({
     () => tabs.tabs.flatMap((tab) => (tab.target.kind === 'file' ? [tab.target.path] : [])),
     [tabs.tabs],
   )
-  const [diffOptions, setDiffOptions] = useState<DiffOptions>(DEFAULT_DIFF_OPTIONS)
+  const {
+    options: diffOptions,
+    change: changeDiffOptions,
+    pane: paneDiffOptions,
+    setPane: setPaneDiffOptions,
+  } = useDiffOptions()
   const [fileBump, setFileBump] = useState(0)
   // Open file tabs whose file is gone from disk (`missing-files.ts`), and
   // the persisted folder that was gone when the pane came back.
@@ -505,6 +536,12 @@ export function ShellExplorerPage({
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirtyPaths])
 
+  // ── what is on screen, for the window around a transient page ──
+  const shownPath = activeTab?.target.path
+  useEffect(() => {
+    if (root !== null && shownPath) reportShown?.(shownFileContext(root, shownPath))
+  }, [root, shownPath, reportShown])
+
   // Read at call time: a root change requested by an async action (a
   // worktree merge) must see the edits made while it ran.
   const dirtyPathsRef = useRef(dirtyPaths)
@@ -532,7 +569,7 @@ export function ShellExplorerPage({
       .catch((err: unknown) => {
         if (!cancelled) setInfoError(errorMessage(err))
       })
-    loadTabUiState(host, paneKey, tabId)
+    loadTabUiState(host, storeKey, tabId)
       .then((state) => {
         if (!cancelled) setRestored(state)
       })
@@ -542,7 +579,7 @@ export function ShellExplorerPage({
     return () => {
       cancelled = true
     }
-  }, [host, paneKey, tabId])
+  }, [host, storeKey, tabId])
 
   // Root resolution waits for BOTH. A folder the user picked in this pane
   // outranks the chat's current one (the chat's next move still re-roots
@@ -594,7 +631,7 @@ export function ShellExplorerPage({
       if (slice !== null) setExpanded(slice.expanded)
       setShowHidden(!(restored.hideDotfiles ?? false))
       if (isSideView(restored.sideView)) setSideTab(restored.sideView)
-      if (restored.diffOptions) setDiffOptions({ ...DEFAULT_DIFF_OPTIONS, ...restored.diffOptions })
+      if (restored.diffOptions) setPaneDiffOptions(restoredDiffOptions(restored.diffOptions))
       if (restored.terminalOpen) setTerminalOpen(true)
       if (restored.gitOpen) setGitOpen(true)
       if (restored.gitTab) setGitTab(restored.gitTab)
@@ -840,8 +877,17 @@ export function ShellExplorerPage({
   const activateTabId = useCallback((id: string) => showTab((s) => activateTab(s, id)), [showTab])
   const pinTabId = useCallback((id: string) => setTabs((s) => pinTab(s, id)), [])
 
+  const saving = useSaveFile(host)
+  const saveFile = saving.save
+  const downloadFile = useCallback(
+    (rel: string) => {
+      if (rootRef.current) saveFile(joinPath(rootRef.current, rel))
+    },
+    [saveFile],
+  )
+
   const dropFileCache = useCallback((path: string) => {
-    objectUrlsRef.current.release(cacheRef.current.get(path)?.image)
+    objectUrlsRef.current.release(cacheRef.current.get(path)?.file?.url)
     cacheRef.current.delete(path)
     setRevealLineRequest((pending) => pending?.path === path ? null : pending)
     setPreviewFileRequest((pending) => pending?.path === path ? null : pending)
@@ -964,16 +1010,19 @@ export function ShellExplorerPage({
       const currentRoot = rootRef.current
       if (!currentRoot) return
       const stamp = `${Date.now().toString(36)}`
+      const paneId = `pane-dir-${stamp}`
+      askedForTerminals.add(paneId)
       dispatchTerminalWorkspace({
         type: 'tab-created',
         tabId: `tab-dir-${stamp}`,
-        paneId: `pane-dir-${stamp}`,
+        paneId,
         root: joinPath(currentRoot, dir),
       })
+      terminalOpenedByHand()
       setTerminalOpen(true)
       if (terminalDock === 'editor') setTerminalActive(true)
     },
-    [terminalDock],
+    [askedForTerminals, terminalDock],
   )
 
   /** A new terminal tab at the root with `command` typed into its shell. */
@@ -983,12 +1032,14 @@ export function ShellExplorerPage({
       if (!currentRoot) return
       const stamp = `${Date.now().toString(36)}`
       const paneId = `pane-run-${stamp}`
+      askedForTerminals.add(paneId)
       queueTerminalStartupCommand(paneId, command)
       dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-run-${stamp}`, paneId, root: currentRoot })
+      terminalOpenedByHand()
       setTerminalOpen(true)
       if (terminalDock === 'editor') setTerminalActive(true)
     },
-    [terminalDock],
+    [askedForTerminals, terminalDock],
   )
 
   const findInFolder = useCallback((dir: string) => {
@@ -1019,7 +1070,8 @@ export function ShellExplorerPage({
         if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
         applyTreeChanges([{ rel, kind: 'created', dir: kind === 'folder' }])
         afterDiskChange()
-        if (kind === 'file') openFileTab(rel, { pin: true })
+        // At its first line: to be written, so in its source.
+        if (kind === 'file') openFileTab(rel, { pin: true, line: 1 })
       },
       rename: async (from, to, isDir) => {
         const currentRoot = rootRef.current
@@ -1090,11 +1142,12 @@ export function ShellExplorerPage({
         afterDiskChange()
         openFileTab(to, { pin: true })
       },
-      openTerminal: openTerminalAt,
+      openTerminal: offersTerminal ? openTerminalAt : undefined,
       copyPath: (rel, absolute) => {
         const currentRoot = rootRef.current
         void copyText(absolute && currentRoot ? joinPath(currentRoot, rel) : rel)
       },
+      download: downloadFile,
       compare: (rel) => compareFile(rel),
       findInFolder,
       newWorker: setNewWorkerBase,
@@ -1113,6 +1166,8 @@ export function ShellExplorerPage({
       afterDiskChange,
       openFileTab,
       openTerminalAt,
+      downloadFile,
+      offersTerminal,
       compareFile,
       findInFolder,
       refreshTree,
@@ -1154,35 +1209,51 @@ export function ShellExplorerPage({
     afterDiskChange()
   }, [refreshTree, refreshSessionTurns, turnCache, afterDiskChange])
 
+  // Every way to revert comes through here, so each one asks: the Timeline,
+  // a turn's diff and the command palette. The turns are read through a ref:
+  // a new list must not redraw every turn of the Timeline.
+  const turnsRef = useRef({ sessionTurns, turnTitles })
+  turnsRef.current = { sessionTurns, turnTitles }
   const revertTurnFiles = useCallback(
     async (turnId: string, paths?: readonly string[]) => {
       if (!conversationId || reverting !== null) return
-      if (!(await confirmDiscardAllEdits())) return
+      const turn = turnsRef.current.sessionTurns.find((candidate) => candidate.turn_id === turnId)
+      const title = turnsRef.current.turnTitles.get(turnId)
+      // Only the drafts of what goes back are dropped, and only they lose their mark:
+      // another file without it would close with its edits, and nobody asks.
+      const only = paths?.map((path) => relativeToRoot(path, rootRef.current ?? ''))
+      const goesBack = (rel: string) => only === undefined || only.includes(rel)
+      const unsaved = [...dirtyPathsRef.current].filter(goesBack).length
+      if (!(await confirm(revertQuestion(turn, title, unsaved, paths)))) return
       setReverting(turnId)
       setTimelineNote(null)
       try {
         const result = await revertTurn(host, conversationId, turnId, paths)
-        setTimelineNote(describeRevert(result))
+        const pathOf = (path: string) => relativeToRoot(path, rootRef.current ?? '') ?? path
+        setTimelineNote(describeRevert(result, pathOf))
       } catch (error: unknown) {
         setTimelineNote(`revert failed: ${errorMessage(error)}`)
       } finally {
         setReverting(null)
+        // Only the timeline shows the note, and an undo can start elsewhere.
+        setSideTab('timeline')
+        setCollapsed(false)
         // Reverted files may be open: drop their buffers so the reload
         // shows the restored body instead of the draft.
-        if (paths === undefined) {
+        if (only === undefined) {
           objectUrlsRef.current.releaseAll()
           cacheRef.current.clear()
         } else {
-          for (const path of paths) {
-            const rel = relativeToRoot(path, rootRef.current ?? '')
-            if (rel !== null) dropFileCache(rel)
-          }
+          for (const rel of only) if (rel !== null) dropFileCache(rel)
         }
-        setDirtyPaths((previous) => (previous.size === 0 ? previous : new Set()))
+        setDirtyPaths((previous) => {
+          const rest = [...previous].filter((rel) => !goesBack(rel))
+          return rest.length === previous.size ? previous : new Set(rest)
+        })
         afterRevert()
       }
     },
-    [conversationId, reverting, confirmDiscardAllEdits, host, afterRevert, dropFileCache],
+    [conversationId, reverting, confirm, host, afterRevert, dropFileCache],
   )
 
   // ── diff tab loading (the active diff only; others keep what they had) ──
@@ -1293,30 +1364,42 @@ export function ShellExplorerPage({
   // reads those files again, and keeps every other row's totals.
   const summaryWritesRef = useRef(new Set<string>())
 
-  const reloadActiveFile = useCallback(() => {
+  const pageHereRef = useRef(true)
+  useEffect(() => {
+    pageHereRef.current = true
+    return () => {
+      pageHereRef.current = false
+    }
+  }, [])
+  const refreshFile = useMemo(
+    () =>
+      createFileRefresher({
+        host,
+        cache: cacheRef.current,
+        createObjectUrl: objectUrlsRef.current.create,
+        releaseUrl: objectUrlsRef.current.release,
+      }),
+    [host],
+  )
+  const refreshPath = useCallback((path: string) => {
     const currentRoot = rootRef.current
     const generation = rootGenerationRef.current
+    if (!currentRoot) return
+    const isHere = () => pageHereRef.current && rootGenerationRef.current === generation && rootRef.current === currentRoot
+    void refreshFile(path, joinPath(currentRoot, path), isHere, () => {
+      if (isHere()) setFileBump((n) => n + 1)
+    })
+  }, [refreshFile])
+  const reloadActiveFile = useCallback(() => {
+    const currentRoot = rootRef.current
     const active = activeTabOf(tabsRef.current)
     if (!currentRoot || !active || active.target.kind !== 'file') return
     const path = active.target.path
-    const cached = cacheRef.current.get(path)
-    // An image preview follows the disk through its own render path; a
-    // windowed read has no whole body to refresh.
-    if (cached?.image || cached?.window) return
-    const absPath = joinPath(currentRoot, path)
-    if (!changedAbsRef.current.has(absPath)) return
-    coderReadFile(host, absPath, { maxOutputBytes: EDITOR_FULL_READ_BUDGET })
-      .then((out) => {
-        if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
-        const entry = cacheRef.current.get(path)
-        if (!entry) return
-        if (!refreshCleanEditorCacheEntry(entry, out.content ?? '', out.revision ?? undefined)) return
-        setFileBump((n) => n + 1)
-      })
-      .catch(() => {
-        // A deleted-then-read race resolves through the next tree refresh.
-      })
-  }, [host])
+    const change = changedAbsRef.current.get(joinPath(currentRoot, path))
+    // A file that went keeps its view.
+    if (change === undefined || change === 'deleted') return
+    refreshPath(path)
+  }, [refreshPath])
 
   useWorkspaceChanges(host, root, (event) => {
     if (rootTransitionRef.current) return
@@ -1354,7 +1437,7 @@ export function ShellExplorerPage({
         const entry = cacheRef.current.get(change.rel)
         if (entry === undefined || change.kind === 'deleted' || entry.draft !== entry.savedContent) continue
         if (active?.target.kind === 'file' && active.target.path === change.rel) continue
-        objectUrlsRef.current.release(entry.image)
+        objectUrlsRef.current.release(entry.file?.url)
         cacheRef.current.delete(change.rel)
       }
       // Recorded ahead of the early return below: a turn file under an
@@ -1406,7 +1489,7 @@ export function ShellExplorerPage({
     // never went through closeTabIds: what they held goes here.
     for (const [path, entry] of cacheRef.current) {
       if (openFiles.has(path)) continue
-      objectUrlsRef.current.release(entry.image)
+      objectUrlsRef.current.release(entry.file?.url)
       cacheRef.current.delete(path)
     }
     const openIds = new Set(tabs.tabs.map((tab) => tab.id))
@@ -1428,7 +1511,7 @@ export function ShellExplorerPage({
   )
 
   // ── persistence: any state change after boot writes (debounced) ──
-  const saver = useMemo(() => createTabUiStateSaver(host, paneKey), [host, paneKey])
+  const saver = useMemo(() => createTabUiStateSaver(host, storeKey), [host, storeKey])
   useEffect(() => () => saver.dispose(), [saver])
   const bootedRef = useRef(false)
   useEffect(() => {
@@ -1450,7 +1533,7 @@ export function ShellExplorerPage({
       expanded,
       hideDotfiles: showHidden ? undefined : true,
       sideView: sideTab,
-      diffOptions,
+      diffOptions: paneDiffOptions,
       terminalOpen,
       terminalDock,
       terminalActive,
@@ -1468,7 +1551,7 @@ export function ShellExplorerPage({
     expanded,
     showHidden,
     sideTab,
-    diffOptions,
+    paneDiffOptions,
     terminalOpen,
     terminalDock,
     terminalActive,
@@ -1781,10 +1864,12 @@ export function ShellExplorerPage({
   const pendingOpenRetryTimerRef = useRef<number | null>(null)
   const [pendingOpenError, setPendingOpenError] = useState<string | null>(null)
   const [openBump, setOpenBump] = useState(0)
-  const requestOpen = useCallback((abs: string, line?: number, endLine?: number, column?: number) => {
+  /** A newer opening takes the place of one that still waits for its folder. */
+  const dropPendingOpen = useCallback(() => {
+    // It may be changing the root for that file at this moment.
     if (rootRef.current !== null) rootResolveSeqRef.current += 1
     pendingOpenCaptureSeqRef.current += 1
-    pendingOpenRef.current = { abs, line, endLine, column }
+    pendingOpenRef.current = null
     pendingOpenRootRequestRef.current = null
     pendingOpenWaitingForRetryRef.current = false
     pendingOpenRetryRef.current = 0
@@ -1793,8 +1878,15 @@ export function ShellExplorerPage({
       window.clearTimeout(pendingOpenRetryTimerRef.current)
       pendingOpenRetryTimerRef.current = null
     }
-    setOpenBump((n) => n + 1)
   }, [])
+  const requestOpen = useCallback(
+    (abs: string, line?: number, endLine?: number, column?: number) => {
+      dropPendingOpen()
+      pendingOpenRef.current = { abs, line, endLine, column }
+      setOpenBump((n) => n + 1)
+    },
+    [dropPendingOpen],
+  )
   // biome-ignore lint/correctness/useExhaustiveDependencies: openBump and rootChangeSettledEpoch re-run the pending open
   useEffect(() => {
     const pending = pendingOpenRef.current
@@ -1879,6 +1971,7 @@ export function ShellExplorerPage({
       setSideTab('files')
       if (!uncoverEditor()) setCollapsed(false)
       if (!path.startsWith('/')) {
+        dropPendingOpen()
         openFileTab(path, { pin: true, line, endLine, column })
         return true
       }
@@ -1888,7 +1981,15 @@ export function ShellExplorerPage({
       requestOpen(path, line, endLine, column)
       return true
     },
-    [root, frameEl, openFileTab, requestOpen, uncoverEditor],
+    [root, frameEl, openFileTab, requestOpen, dropPendingOpen, uncoverEditor],
+  )
+  const openTerminalFile = useCallback<OpenTerminalFile>(
+    ({ path, line, column }) => {
+      // The sidebar stays as it is: the terminal is where the person looks.
+      uncoverEditor()
+      requestOpen(path, line, undefined, column)
+    },
+    [requestOpen, uncoverEditor],
   )
 
   // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference goes
@@ -1916,7 +2017,34 @@ export function ShellExplorerPage({
   const openChatBesideRef = useRef(openChatBeside)
   openChatBesideRef.current = openChatBeside
 
+  // A folder named in the chat: unfolded in the tree when it is in this
+  // workspace, else browsed itself.
+  const folder = useFolderOpening({
+    host,
+    root,
+    tree,
+    showHidden,
+    setShowHidden,
+    reveal: revealFolder,
+    changeRoot: (path) => {
+      setSideTab('files')
+      setCollapsed(false)
+      changeRoot(path)
+    },
+    openFile: openContextFile,
+    // A narrow page's sidebar lies over it.
+    showNotice: () => {
+      if (narrowRef.current) setCollapsed(true)
+    },
+  })
+  const { open: openFolder, forget: forgetFolder } = folder
+
   const appliedContextRef = useRef(0)
+  // Asked for with the first `~/` path, and again with the next one after no
+  // answer.
+  const [home, setHome] = useState<{ askedFor: number; path: string | null } | null>(null)
+  /** The `~/` path that couldn't be opened, for want of a home folder. */
+  const [homelessPath, setHomelessPath] = useState<string | null>(null)
   useEffect(() => {
     if (!panelContext || panelContext.id === appliedContextRef.current) return
     const context = parseShellPanelContext(panelContext.context)
@@ -1925,18 +2053,55 @@ export function ShellExplorerPage({
     // root necessarily resolves. Leave file events unapplied until the safe
     // open pipeline can accept them.
     if (context.type === 'file') {
-      if (!openContextFile(context.path, context.line, context.endLine, context.column)) return
+      if (context.homePath !== undefined && !home?.path && home?.askedFor !== panelContext.id) {
+        let current = true
+        void workspaceHome(host).then((path) => {
+          if (current) setHome({ askedFor: panelContext.id, path })
+        })
+        return () => {
+          current = false
+        }
+      }
+      const path = contextFilePath(context, home?.path)
+      // The turn's own change, where this page has that chat's turns.
+      const changed =
+        context.turn?.sessionId === conversationId && path !== null && root !== null ? relativeToRoot(path, root) : null
+      if (context.turn && changed) {
+        uncoverEditor()
+        openDiffTab(changed, { type: 'turn', turnId: context.turn.turnId }, true)
+        setHomelessPath(null)
+        appliedContextRef.current = panelContext.id
+        forgetFolder()
+        return
+      }
+      if (path === null) dropPendingOpen()
+      else if (!openContextFile(path, context.line, context.endLine, context.column)) return
+      setHomelessPath(path === null ? (context.homePath ?? null) : null)
       appliedContextRef.current = panelContext.id
+      forgetFolder()
       return
     }
+    if (context.type === 'folder') {
+      if (root === null) return
+      appliedContextRef.current = panelContext.id
+      dropPendingOpen()
+      openFolder(context.path)
+      return
+    }
+    // Whatever else is asked for, a folder asked for earlier no longer is.
+    forgetFolder()
     if (context.type === 'agent-terminal') {
       // The agent's own CLI is the interface; shell just provides the terminal
       // it wants. An existing terminal keeps the directory it was opened in,
       // so this opens a NEW tab rooted where the run worked.
       appliedContextRef.current = panelContext.id
+      if (!offersTerminal) return
       changeRoot(context.cwd)
       const stamp = `${Date.now().toString(36)}`
-      dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-agent-${stamp}`, paneId: `pane-agent-${stamp}`, root: context.cwd })
+      const paneId = `pane-agent-${stamp}`
+      askedForTerminals.add(paneId)
+      dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-agent-${stamp}`, paneId, root: context.cwd })
+      terminalOpenedByHand()
       setTerminalOpen(true)
       setTerminalActive(true)
       return
@@ -1970,7 +2135,7 @@ export function ShellExplorerPage({
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
+  }, [panelContext, home, host, openContextFile, openFolder, forgetFolder, dropPendingOpen, changeRoot, openDiffTab, uncoverEditor, root, frameEl, askedForTerminals, offersTerminal])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null
@@ -2020,6 +2185,7 @@ export function ShellExplorerPage({
   }, [frameEl])
   const toggleGit = useCallback(() => (gitOpen ? closeGit() : openGit()), [gitOpen, closeGit, openGit])
   const changeTerminalDock = useCallback((next: TerminalDock) => {
+    terminalOpenedByHand()
     setTerminalOpen(true)
     setTerminalDock(next)
     setTerminalActive(next === 'editor')
@@ -2030,6 +2196,7 @@ export function ShellExplorerPage({
   }, [])
   const toggleTerminal = useCallback(() => {
     if (!terminalOpen) {
+      terminalOpenedByHand()
       setTerminalOpen(true)
       setTerminalActive(terminalDock === 'editor')
       return
@@ -2070,6 +2237,8 @@ export function ShellExplorerPage({
     [sideTab, scm.changes, scm.unversioned, newestTurn, openDiffTab],
   )
 
+  const lastTurn = lastRevertible(sessionTurns, harnessTurn.active ? harnessTurn.turnId : null)
+
   // The page's verbs, for the palette and for the keyboard while this pane
   // has the focus. The keys stay clear of the console's own.
   // The commands read the page's latest verbs and state through a ref: they
@@ -2086,7 +2255,7 @@ export function ShellExplorerPage({
     stepChange,
     compareFile,
     conversationId,
-    sessionTurns,
+    lastTurn,
     revertTurnFiles,
   })
   verbsRef.current = {
@@ -2101,7 +2270,7 @@ export function ShellExplorerPage({
     stepChange,
     compareFile,
     conversationId,
-    sessionTurns,
+    lastTurn,
     revertTurnFiles,
   }
   useEffect(
@@ -2197,8 +2366,9 @@ export function ShellExplorerPage({
           keywords: ['pty', 'console', 'command line'],
           // ⌘J like VS Code (Ctrl+` too). Fires from the editor and from the
           // terminal itself, so one key opens it and hides it again.
-          shortcut: { mac: ['Mod+J', 'Ctrl+`'], other: ['Ctrl+`'] },
+          shortcut: TERMINAL_KEYS.toggle,
           firesWhileTyping: true,
+          enabled: () => offersTerminal,
           run: () => verbsRef.current.toggleTerminal(),
         },
         {
@@ -2309,21 +2479,21 @@ export function ShellExplorerPage({
           title: 'Toggle word wrap',
           keywords: ['editor', 'wrap', 'lines', 'diff'],
           shortcut: 'Alt+Z',
-          run: () => setDiffOptions((value) => ({ ...value, wordWrap: !value.wordWrap })),
+          run: () => setPaneDiffOptions((pane) => ({ ...pane, wordWrap: pane.wordWrap === false })),
         },
         {
           id: 'revert-last-turn',
           title: 'Revert the last turn',
-          detail: 'Put every file the last turn changed back',
+          detail: 'Put the files the last turn changed back. New files from commands stay',
           keywords: ['rollback', 'undo', 'turn', 'timeline'],
-          enabled: () => !!verbsRef.current.conversationId && verbsRef.current.sessionTurns.length > 0,
+          enabled: () => !!verbsRef.current.conversationId && verbsRef.current.lastTurn !== null,
           run: () => {
-            const last = verbsRef.current.sessionTurns[0]
+            const last = verbsRef.current.lastTurn
             if (last) void verbsRef.current.revertTurnFiles(last.turn_id)
           },
         },
       ]),
-    [commands, host],
+    [commands, host, offersTerminal],
   )
 
   // ── header ──
@@ -2355,14 +2525,18 @@ export function ShellExplorerPage({
       menu={
         info && root
           ? [
-              {
-                id: 'terminal',
-                label: 'Terminal',
-                icon: <Terminal aria-hidden />,
-                shortcut: '⌘J',
-                checked: terminalOpen,
-                onSelect: toggleTerminal,
-              },
+              ...(offersTerminal
+                ? [
+                    {
+                      id: 'terminal',
+                      label: 'Terminal',
+                      icon: <Terminal aria-hidden />,
+                      shortcut: '⌘J',
+                      checked: terminalOpen,
+                      onSelect: toggleTerminal,
+                    },
+                  ]
+                : []),
               {
                 id: 'git',
                 label: 'Git',
@@ -2779,7 +2953,7 @@ export function ShellExplorerPage({
                     onCompare={compareFile}
                     onShowHistory={showHistory}
                     onDeleteFile={(rel) => explorerActions.remove(rel, false)}
-                    onRunInTerminal={runInTerminal}
+                    onRunInTerminal={offersTerminal ? runInTerminal : undefined}
                     onChanged={afterDiskChange}
                     worktree={worktreeHead ? { top: worktreeHead.worktree, dirty: worktreeHead.dirty } : null}
                   />
@@ -2861,6 +3035,51 @@ export function ShellExplorerPage({
                 </span>
               </Panel>
             ) : null}
+            {folder.notice ? (
+              <Panel className="shui-review-notice warn" role="alert">
+                <span className="shui-review-notice-icon" aria-hidden="true">
+                  <CircleAlert />
+                </span>
+                <span className="shui-review-notice-copy">
+                  <span className="shui-review-notice-title">Folder could not be opened</span>
+                  <span className="shui-review-notice-detail">{folder.notice}</span>
+                </span>
+                <span className="shui-review-notice-actions">
+                  <Button type="button" variant="ghost" size="sm" onClick={folder.forget}>
+                    Dismiss
+                  </Button>
+                </span>
+              </Panel>
+            ) : null}
+            {saving.state !== null ? <SaveNotice state={saving.state} onDismiss={saving.dismiss} /> : null}
+            {homelessPath !== null ? (
+              <Panel className="shui-review-notice warn" role="alert">
+                <span className="shui-review-notice-icon" aria-hidden="true">
+                  <CircleAlert />
+                </span>
+                <span className="shui-review-notice-copy">
+                  <span className="shui-review-notice-title">{homelessPath} could not be opened</span>
+                  <span className="shui-review-notice-detail">
+                    The IDE&apos;s worker doesn&apos;t know the home folder. Start it with HOME set.
+                  </span>
+                </span>
+                <span className="shui-review-notice-actions">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      appliedContextRef.current = 0
+                      setHomelessPath(null)
+                      setHome(null)
+                    }}
+                  >
+                    <RefreshCw aria-hidden="true" />
+                    Retry
+                  </Button>
+                </span>
+              </Panel>
+            ) : null}
             {pendingOpenError ? (
               <Panel className="shui-review-notice warn" role="alert">
                 <span className="shui-review-notice-icon" aria-hidden="true">
@@ -2907,6 +3126,7 @@ export function ShellExplorerPage({
                 onCloseAll={closeAllTabs}
                 onReveal={revealFolder}
                 onCopyPath={explorerActions.copyPath}
+                onDownload={downloadFile}
                 onCompare={compareFile}
                 onOpenFile={openPinnedFile}
               />
@@ -2917,11 +3137,14 @@ export function ShellExplorerPage({
                 state={terminalWorkspace}
                 dispatch={dispatchTerminalWorkspace}
                 root={root}
-                visible
+                visible={terminalsReady}
                 router={terminalRouter}
                 leaseStore={terminalLeaseStore}
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
+                chatRef={conversationIdRef}
+                openFile={openTerminalFile}
+                commands={commands}
                 dock={terminalDock}
                 size={terminalBottomSize}
                 onDockChange={changeTerminalDock}
@@ -2944,7 +3167,10 @@ export function ShellExplorerPage({
                 relPath={activeFilePath}
                 cache={cacheRef.current}
                 cacheEpoch={fileBump}
+                onOutdated={refreshPath}
                 createObjectUrl={objectUrlsRef.current.create}
+                releaseUrl={objectUrlsRef.current.release}
+                richPreview={editorPrefs.renderMarkdown && isMarkdownPath(activeFilePath)}
                 wordWrap={diffOptions.wordWrap}
                 reveal={revealLineRequest?.path === activeFilePath ? revealLineRequest : null}
                 onRevealHandled={onRevealHandled}
@@ -2960,6 +3186,7 @@ export function ShellExplorerPage({
                 onClose={closeActiveTab}
                 onAddToChat={addReferenceToChat}
                 conversationId={conversationId}
+                chatFolder={workingDir}
                 onQuickOpen={openQuickOpen}
               />
             ) : activeDiff !== null ? (
@@ -2971,7 +3198,7 @@ export function ShellExplorerPage({
                 sourceTitle={activeSourceTitle}
                 state={activeDiffState}
                 options={diffOptions}
-                onOptionsChange={setDiffOptions}
+                onOptionsChange={changeDiffOptions}
                 onReload={reloadActiveDiff}
                 onRevealDir={revealFolder}
                 actions={diffActions}
@@ -3049,10 +3276,15 @@ export function ShellExplorerPage({
                   setSideTab('timeline')
                   setCollapsed(false)
                 }}
-                onOpenTerminal={() => {
-                  setTerminalOpen(true)
-                  setTerminalActive(true)
-                }}
+                onOpenTerminal={
+                  offersTerminal
+                    ? () => {
+                        terminalOpenedByHand()
+                        setTerminalOpen(true)
+                        setTerminalActive(true)
+                      }
+                    : undefined
+                }
                 // Browse opens the workspace browser in this pane and shows
                 // the sidebar tree beside it.
                 onOpenFiles={() => {
@@ -3101,11 +3333,14 @@ export function ShellExplorerPage({
                 state={terminalWorkspace}
                 dispatch={dispatchTerminalWorkspace}
                 root={root}
-                visible
+                visible={terminalsReady}
                 router={terminalRouter}
                 leaseStore={terminalLeaseStore}
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
+                chatRef={conversationIdRef}
+                openFile={openTerminalFile}
+                commands={commands}
                 dock={terminalDock}
                 size={terminalDock === 'bottom' ? terminalBottomSize : terminalRightSize}
                 onDockChange={changeTerminalDock}

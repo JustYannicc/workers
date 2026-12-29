@@ -8,56 +8,178 @@ import {
   useRef,
 } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
+import { MOBILE_LAYOUT_QUERY } from '@/hooks/use-media-query'
 import type { Message } from '@/types/chat'
+import { attachToComposer, composerForSession } from './composer-insert'
+import {
+  type DownloadOptions,
+  downloadFile,
+  readFileBlob,
+} from './download-file'
+import { errText } from './errors'
+import type { PanelOpenRequest } from '@/types/injectable-ui'
+import { loadFileLinkTarget } from './file-link-target'
+import { agentFolders } from './agent-folders'
 import type { FileMentionRef } from './file-mention-token'
+import { bringIde, type IdeState, readIdeState } from './ide-setup'
+import { lastChangeOf } from './last-change'
+import {
+  type FileLinkOrigin,
+  leaveFileWindowChat,
+  openFileWindow,
+} from './file-window'
+import { findChatFile, SeveralFilesError } from './find-chat-file'
 import { requestPanelOpen } from './panel-context'
+import { fetchCallArguments } from './sessions/api'
 import { getExtPage } from './ui-slots'
 
 // A newer intent in ANY chat supersedes an older confirmation.
 let latestFileIntent = 0
+/** Lets the click before this one go, which still waits for the IDE. */
+let supersede = () => {}
 
 export const FileNavigationContext = createContext<
   | ((ref: FileMentionRef, messageId?: string) => void | Promise<void>)
   | undefined
 >(undefined)
+/** Whether files can be opened from this conversation at all. */
+export const FileNavigationEnabledContext = createContext(true)
+/** Whether this chat opens files at all: a read-only one doesn't. */
+export const FilesOpenContext = createContext(false)
 export const FileMessageContext = createContext<string | undefined>(undefined)
+
+/** Where a reference points. `relative`: from its message's folder, when the
+    file is in it. */
+export interface FileLinkPlace {
+  path: string
+  relative: string | null
+  /** What a message of the chat calls it: `relative` only while the chat still
+      works in that folder, else it would name a file of the new one. */
+  name: string
+}
+
+/** What the menu of a file link does besides opening the file. */
+export interface FileLinkActions {
+  /** Opens what this chat changed in the file last. Null when it didn't. */
+  findDiff: (
+    ref: FileMentionRef,
+    messageId?: string,
+  ) => Promise<(() => void) | null>
+  /** Puts the file into this chat's message, unsent. False when its message
+      box isn't there to take it. */
+  attach: (file: File) => boolean
+  /** Throws when the reference names no file, or its folder isn't known. */
+  locate: (ref: FileMentionRef, messageId?: string) => FileLinkPlace
+  /** Hands the path to `take`, which reads the file, once it's sure that the
+      person means it. */
+  withFile: (
+    ref: FileMentionRef,
+    messageId: string | undefined,
+    verb: string,
+    take: (path: string) => Promise<void>,
+  ) => Promise<void>
+}
+
+const FileLinkActionsContext = createContext<FileLinkActions | undefined>(
+  undefined,
+)
 
 export interface FileDirectory {
   path: string | null
   recorded: boolean
 }
 
-/** Scope markers are durable transcript facts, unlike the current chat folder.
- * A paged transcript can recover its first segment from previousPath. Missing
- * provenance is kept explicit and requires confirmation, not silent rebasing.
- * Only a complete, uncompacted history proves an unchanged initial folder. */
+/** The turn in the id of a step's entry, `e_<turn>_<step>_assistant`. */
+const TURN_OF_STEP = /^e_(.+)_\d+_assistant(?::|$)/
+
+/**
+ * The folder each message's relative paths are about.
+ *
+ * What the harness recorded with a step counts: for the step itself, and for
+ * the person's message it answers. Markers of a folder change say it for what
+ * lies between, but only while the page is open, they are not saved. Without
+ * either, the chat's current folder is taken only when all of an uncompacted
+ * history is here and nothing in it names another one. Otherwise the person is
+ * asked.
+ */
 export function messageFileDirectories(
   messages: readonly Message[],
   currentDir: string | null,
   historyComplete = false,
 ): Map<string, FileDirectory> {
-  const first = messages.find(
-    (m) => m.role === 'system' && m.kind === 'working-dir' && m.scope,
+  const uncertain = messages.some(
+    (message) =>
+      (message.role === 'system' &&
+        (message.kind === 'compaction' ||
+          (message.kind === 'working-dir' && message.scope))) ||
+      (message.root !== undefined && message.root !== currentDir),
   )
-  const compacted = messages.some(
-    (message) => message.role === 'system' && message.kind === 'compaction',
-  )
-  let directory: FileDirectory =
-    first?.role === 'system' && first.scope
-      ? { path: first.scope.previousPath ?? null, recorded: true }
-      : { path: currentDir, recorded: historyComplete && !compacted }
+  const assumed = { path: currentDir, recorded: historyComplete && !uncertain }
+  const unknown = { path: currentDir, recorded: false }
   const result = new Map<string, FileDirectory>()
+  /** The last folder something named, and whether it was a marker. */
+  let known: { path: string | null; marked: boolean } | undefined
+  let lastStep: { turn: string | undefined; root: string | null } | undefined
+  /** The messages since then, which nothing has settled yet. */
+  let open: Message[] = []
+  const settle = (path: string | null, certain: boolean, thenAsked = false) => {
+    let next = thenAsked ? 'user' : ''
+    for (const message of open.reverse()) {
+      // A message of the person right before another one got no answer: its
+      // turn failed or was stopped, and the folder may have changed since.
+      const unanswered = message.role === 'user' && next === 'user'
+      const guess = unanswered ? unknown : assumed
+      result.set(message.id, certain ? { path, recorded: true } : guess)
+      if (message.role !== 'system') next = message.role
+    }
+    open = []
+  }
   for (const message of messages) {
     if (
       message.role === 'system' &&
       message.kind === 'working-dir' &&
       message.scope
     ) {
-      directory = { path: message.scope.path, recorded: true }
+      const { path, previousPath = known?.path ?? null } = message.scope
+      if (known?.marked) settle(known.path, true)
+      else settle(previousPath, !known || known.path === previousPath)
+      known = { path, marked: true }
+      result.set(message.id, { path, recorded: true })
+    } else if (message.root !== undefined) {
+      const { root } = message
+      const own = { path: root, recorded: true }
+      const turn = TURN_OF_STEP.exec(message.id)?.[1]
+      // The step answers the last message of the person before it.
+      let asked = open.length - 1
+      while (asked >= 0 && open[asked].role === 'system') asked -= 1
+      const answers = open[asked]?.role === 'user'
+      if (answers) {
+        // One sent while this turn moved to another folder was written before
+        // the move, but is only read after it.
+        const moving =
+          turn !== undefined &&
+          lastStep?.turn === turn &&
+          lastStep.root !== root
+        result.set(open[asked].id, moving ? unknown : own)
+        open.splice(asked, 1)
+      }
+      settle(root, known?.path === root, answers)
+      known = { path: root, marked: false }
+      lastStep = { turn, root }
+      result.set(message.id, own)
+    } else {
+      open.push(message)
     }
-    result.set(message.id, directory)
   }
+  if (known) settle(known.path, known.marked || known.path === currentDir)
+  else settle(null, false)
   return result
+}
+
+/** A path that needs no folder. What `~/` stands for, only the IDE's worker
+    knows: it may run on another machine than this console. */
+function standsAlone({ path, inFolder }: FileMentionRef): boolean {
+  return path.startsWith('/') || (path.startsWith('~/') && !inFolder)
 }
 
 /** Validate a local path and its coordinates without bypassing worker-side authorization. */
@@ -90,7 +212,7 @@ export function resolveChatFile(
   ) {
     throw new Error('The file reference has an invalid line range or column.')
   }
-  if (ref.path.startsWith('/')) return ref.path
+  if (standsAlone(ref)) return ref.path
   if (!workingDir?.startsWith('/')) {
     throw new Error(
       'The original folder for this reference is unavailable. Use an absolute file path or select the correct conversation folder and try again.',
@@ -101,29 +223,134 @@ export function resolveChatFile(
   return `${workingDir.replace(/\/+$/, '')}/${ref.path}`
 }
 
-/** The composer and transcript share the same IDE entry point. */
-export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
+/** A folder's path ends in a slash, like `#file(src/)`. */
+function resolveReference(
+  ref: FileMentionRef,
+  workingDir: string | null,
+): { folder: boolean; path: string } {
+  const folder = ref.path.endsWith('/')
+  // Only for a file does the IDE know what `~/` stands for.
+  const named = folder
+    ? { path: ref.path.replace(/\/+$/, ''), inFolder: true }
+    : ref
+  return { folder, path: resolveChatFile(named, workingDir) }
+}
+
+function relativePath(path: string, folder: string | null): string | null {
+  const root = folder?.replace(/\/+$/, '')
+  if (!root || !path.startsWith(`${root}/`)) return null
+  const rest = path.slice(root.length + 1).replace(/^(?:\.\/)+/, '')
+  // `..` can lead out of the folder, or through a link anywhere.
+  return rest.split('/').includes('..') ? null : rest
+}
+
+/** On a phone the panel already fills the screen, a swipe from the chat. */
+function opensInWindow(): boolean {
+  return (
+    loadFileLinkTarget() === 'window' &&
+    !window.matchMedia?.(MOBILE_LAYOUT_QUERY).matches
+  )
+}
+
+/**
+ * The composer and transcript share the same IDE entry point. With `origin`,
+ * the chat the link was clicked in, the file opens where the person chose;
+ * without it, always in the panel.
+ */
+export function openChatFile(
+  ref: FileMentionRef,
+  workingDir: string | null,
+  origin?: FileLinkOrigin,
+) {
   latestFileIntent += 1
-  const path = resolveChatFile(ref, workingDir)
-  requestPanelOpen({
+  const { folder, path } = resolveReference(ref, workingDir)
+  if (folder) {
+    requestPanelOpen({ pageId: 'ide', context: { type: 'folder', path } })
+    return
+  }
+  const homePath = path.startsWith('~/') ? path : undefined
+  const request: PanelOpenRequest = {
     pageId: 'ide',
     context: {
       type: 'file',
-      path,
+      // For an IDE from before `homePath`: it looks where it did.
+      path:
+        homePath && workingDir
+          ? resolveChatFile({ ...ref, inFolder: true }, workingDir)
+          : path,
+      ...(homePath ? { homePath } : {}),
       ...(ref.range ? { line: ref.range.from, endLine: ref.range.to } : {}),
       ...(ref.column ? { column: ref.column } : {}),
     },
-  })
+  }
+  if (origin && opensInWindow()) openFileWindow(request, origin)
+  else requestPanelOpen(request)
+}
+
+/** The worker is more than a viewer: `shell::*` and `coder::*` come with it. */
+const IDE_BRINGS =
+  "With it, this project's agents also get functions to run commands and to read and change files."
+/** Asked before the IDE is added or started for a clicked file. */
+const IDE_OFFER = {
+  absent: {
+    title: 'Add the IDE to open files?',
+    description: `Files open in the IDE beside the chat. Its worker is not in this project yet. It is added to the project and stays there. ${IDE_BRINGS}`,
+    confirmLabel: 'Add the IDE',
+  },
+  stopped: {
+    title: 'Start the IDE to open files?',
+    description: `Files open in the IDE beside the chat. Its worker is in this project, but it is not running. ${IDE_BRINGS}`,
+    confirmLabel: 'Start the IDE',
+  },
+}
+
+/**
+ * Whether the IDE is there to open in, after asking to add or start it where
+ * that is needed. `current` turns false when a newer click took over.
+ */
+async function ideReady(
+  confirm: ReturnType<typeof useConfirm>['confirm'],
+  current: () => boolean,
+  superseded: Promise<void>,
+): Promise<boolean> {
+  let agreed: IdeState | null = null
+  while (!getExtPage('ide')) {
+    let failure: string
+    try {
+      const state = await Promise.race([readIdeState(), superseded])
+      if (!state || !current()) return false
+      // Trying again asks too when it now takes something not agreed to yet.
+      if ((state === 'absent' || state === 'stopped') && state !== agreed) {
+        if (!(await confirm(IDE_OFFER[state])) || !current()) return false
+        agreed = state
+      }
+      await Promise.race([bringIde(state), superseded])
+      return current()
+    } catch (error) {
+      failure = errText(error)
+    }
+    if (!current()) return false
+    const again = await confirm({
+      title: 'The IDE did not open',
+      description: failure,
+      confirmLabel: 'Try again',
+    })
+    if (!again || !current()) return false
+  }
+  return current()
 }
 
 /** Provide message-scoped opening with explicit provenance checks and cancellable confirmation. */
 export function ChatFileNavigation({
+  chatId,
   workingDir,
   enabled,
   messages,
   historyComplete = false,
   children,
 }: {
+  /** The chat the links are in: a file's window closes with it. */
+  chatId?: string
   workingDir: string | null
   enabled: boolean
   messages?: readonly Message[]
@@ -133,6 +360,13 @@ export function ChatFileNavigation({
 }) {
   const { confirm, dialog } = useConfirm()
   const requestSeq = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a changed scope cancels the old confirmation
   useEffect(() => {
     requestSeq.current += 1
@@ -140,31 +374,43 @@ export function ChatFileNavigation({
       requestSeq.current += 1
     }
   }, [workingDir, enabled])
+  useEffect(() => {
+    if (chatId === undefined) return
+    return () => leaveFileWindowChat(chatId)
+  }, [chatId])
   const directories = useMemo(
     () => messageFileDirectories(messages ?? [], workingDir, historyComplete),
     [messages, workingDir, historyComplete],
+  )
+  const directoryOf = useCallback(
+    (messageId?: string): FileDirectory =>
+      messageId && messages
+        ? (directories.get(messageId) ?? { path: null, recorded: true })
+        : { path: workingDir, recorded: messages === undefined },
+    [directories, messages, workingDir],
   )
   const open = useCallback(
     async (ref: FileMentionRef, messageId?: string) => {
       const sequence = ++requestSeq.current
       const intent = ++latestFileIntent
+      supersede()
+      const superseded = new Promise<void>((resolve) => {
+        supersede = resolve
+      })
+      // Read now: the question below takes the focus.
+      const opener = document.activeElement
       if (!enabled)
         throw new Error('File navigation is disabled for this conversation.')
-      if (!getExtPage('ide')) {
-        throw new Error(
-          'The IDE is not available. Enable or reconnect its worker, then click this reference again.',
-        )
-      }
-      const directory =
-        messageId && messages
-          ? (directories.get(messageId) ?? { path: null, recorded: true })
-          : { path: workingDir, recorded: messages === undefined }
-      const path = resolveChatFile(ref, directory.path)
-      if (!ref.path.startsWith('/') && !directory.recorded) {
+      const directory = directoryOf(messageId)
+      const { folder, path } = resolveReference(ref, directory.path)
+      const alone = standsAlone(folder ? { ...ref, inFolder: true } : ref)
+      if (!alone && !directory.recorded) {
         const accepted = await confirm({
           title: 'Confirm the folder for this reference',
-          description: `This message has no recorded working folder. Open ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
-          confirmLabel: 'Open file',
+          description: `This message has no recorded working folder. Open ${path} using the conversation's current folder?${folder ? '' : ' The file is the current disk version, not a historical snapshot.'}`,
+          confirmLabel: folder ? 'Open folder' : 'Open file',
+          // The window takes the focus; the closing question must not take it back.
+          returnFocus: opensInWindow() ? 'cancel' : 'always',
         })
         if (
           !accepted ||
@@ -172,18 +418,105 @@ export function ChatFileNavigation({
           intent !== latestFileIntent
         )
           return
-        if (!getExtPage('ide'))
-          throw new Error(
-            'The IDE disconnected. Reconnect its worker and try again.',
-          )
       }
-      openChatFile(ref, directory.path)
+      // The path is settled: the chat's folder may change while the IDE comes.
+      const current = () => mounted.current && intent === latestFileIntent
+      if (!(await ideReady(confirm, current, superseded))) return
+      let found = path
+      if (!folder && !alone && !ref.path.startsWith('~/') && directory.path) {
+        const worked = () =>
+          agentFolders(messages ?? [], messageId, async (entryIds) =>
+            chatId ? fetchCallArguments(chatId, entryIds) : new Map(),
+          )
+        const one = await findChatFile(
+          ref.path,
+          directory.path,
+          undefined,
+          worked,
+        ).catch((error) => {
+          // Another link was clicked meanwhile: no menu of this one any more.
+          if (!current()) return null
+          // The search looks in the folder the chat has now.
+          if (
+            error instanceof SeveralFilesError &&
+            error.more &&
+            directory.path !== workingDir
+          ) {
+            const { files, root, path } = error
+            throw new SeveralFilesError(files, root, 'elsewhere', path)
+          }
+          throw error
+        })
+        if (one === null || !current()) return
+        found = one
+      }
+      openChatFile(
+        { ...ref, path: folder ? `${found}/` : found },
+        // Only for what an IDE from before `homePath` looks at.
+        found.startsWith('~/') ? directory.path : null,
+        { chatId, workingDir, opener },
+      )
     },
-    [workingDir, enabled, directories, messages, confirm],
+    [chatId, workingDir, enabled, directoryOf, messages, confirm],
   )
+  const actions = useMemo<FileLinkActions>(() => {
+    const locate: FileLinkActions['locate'] = (ref, messageId) => {
+      const directory = directoryOf(messageId)
+      const path = resolveChatFile(ref, directory.path)
+      const relative = relativePath(path, directory.path)
+      const moved = directory.path !== workingDir
+      return { path, relative, name: moved ? path : (relative ?? path) }
+    }
+    return {
+      findDiff: async (ref, messageId) => {
+        if (!enabled || chatId === undefined || !getExtPage('ide')) return null
+        const { path } = locate(ref, messageId)
+        const turn = await lastChangeOf(path, chatId)
+        if (!turn) return null
+        return () =>
+          requestPanelOpen({
+            pageId: 'ide',
+            context: { type: 'file', path, turn: { ...turn } },
+          })
+      },
+      attach: (file) => {
+        const box = chatId === undefined ? null : composerForSession(chatId)
+        if (box === null) return false
+        attachToComposer([file], box)
+        return true
+      },
+      locate,
+      withFile: async (ref, messageId, verb, take) => {
+        if (!enabled)
+          throw new Error('File navigation is disabled for this conversation.')
+        // Its worker reads the bytes, with the same permissions as for opening.
+        if (!getExtPage('ide')) {
+          throw new Error(
+            'The IDE is not available. Enable or reconnect its worker, then try again.',
+          )
+        }
+        const { path } = locate(ref, messageId)
+        if (!standsAlone(ref) && !directoryOf(messageId).recorded) {
+          const accepted = await confirm({
+            title: 'Confirm the folder for this reference',
+            description: `This message has no recorded working folder. ${verb} ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
+            confirmLabel: `${verb} file`,
+          })
+          if (!accepted) return
+        }
+        await take(path)
+      },
+    }
+  }, [chatId, workingDir, enabled, directoryOf, confirm])
   return (
     <FileNavigationContext.Provider value={open}>
-      {children}
+      <FileNavigationEnabledContext.Provider value={enabled}>
+        <FilesOpenContext.Provider value={enabled}>
+          <FileLinkActionsContext.Provider value={actions}>
+            {children}
+          </FileLinkActionsContext.Provider>
+        </FilesOpenContext.Provider>
+      </FileNavigationEnabledContext.Provider>
       {dialog}
     </FileNavigationContext.Provider>
   )
@@ -194,4 +527,36 @@ export function useOpenMessageFile() {
   const open = useContext(FileNavigationContext)
   const messageId = useContext(FileMessageContext)
   return open ? (ref: FileMentionRef) => open(ref, messageId) : undefined
+}
+
+/** The menu's actions, for the message the link is in. */
+export function useFileLinkActions() {
+  const actions = useContext(FileLinkActionsContext)
+  const messageId = useContext(FileMessageContext)
+  return useMemo(
+    () =>
+      actions && {
+        findDiff: (ref: FileMentionRef) => actions.findDiff(ref, messageId),
+        attach: actions.attach,
+        locate: (ref: FileMentionRef) => actions.locate(ref, messageId),
+        /** Saves the file on the computer the browser runs on. */
+        download: (ref: FileMentionRef, options?: DownloadOptions) =>
+          actions.withFile(ref, messageId, 'Download', (path) =>
+            downloadFile(path, options),
+          ),
+        /** The picture's bytes; null when the person said no, or left. */
+        picture: async (
+          ref: FileMentionRef,
+          type: string,
+          options?: DownloadOptions,
+        ) => {
+          let picture: Blob | null = null
+          await actions.withFile(ref, messageId, 'Open', async (path) => {
+            picture = await readFileBlob(path, type, options)
+          })
+          return picture as Blob | null
+        },
+      },
+    [actions, messageId],
+  )
 }

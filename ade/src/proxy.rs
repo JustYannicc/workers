@@ -24,15 +24,15 @@
 //!    here (not just in the SPA) means stale/cached bundles can't pollute
 //!    `engine::functions::list` either.
 //! 3. A `registerfunction` for one of the functions this worker hosts
-//!    (`ade::ui::*`, `ade::workspace::on-changed`,
-//!    `ade::compose::on-changed`) is dropped (see
+//!    (`ade::ui::*` and the `on-changed` of `ade::workspace`, `ade::themes`,
+//!    `ade::chat-rows` and `ade::compose`) is dropped (see
 //!    [`is_provider_registration`]). A function has one host per namespace
 //!    and pages share this worker's: a page that registered
 //!    `ade::ui::asset` first would receive every worker's UI asset
 //!    observer. The SPA never registers these ids, so dropping breaks
 //!    nothing.
 //! 4. A call that changes a secret (`secrets::set`, `access`, `import`,
-//!    `delete`) gets the secrets worker's manager token (see
+//!    `delete`, `once::set`) gets the secrets worker's manager token (see
 //!    [`present_manager_token`]): the page acts for the person, and a page
 //!    cannot read the file the token is in.
 
@@ -219,8 +219,9 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
             return;
         }
     };
+    // `true`: small messages go at once, as on the browser's side (`unheld`).
     let (engine, _resp) =
-        match tokio_tungstenite::connect_async_with_config(request, Some(engine_ws_config), false)
+        match tokio_tungstenite::connect_async_with_config(request, Some(engine_ws_config), true)
             .await
         {
             Ok(pair) => pair,
@@ -483,6 +484,8 @@ fn secret_change(text: &str) -> Option<serde_json::Value> {
 const PROVIDER_FUNCTIONS: &[&str] = &[
     crate::ui_assets::ASSET_FN,
     crate::ui_assets::ON_ASSETS_CHANGED_FN,
+    crate::functions::chat_rows::ON_CHANGED_FN,
+    crate::functions::themes::ON_CHANGED_FN,
     crate::functions::workspace::ON_CHANGED_FN,
     crate::compose::ON_CHANGED_FN,
 ];
@@ -750,12 +753,14 @@ mod tests {
         let frame = |kind: &str, id: &str| {
             serde_json::json!({"type": kind, "function_id": id, "data": {"name": "A"}}).to_string()
         };
-        for id in ["set", "access", "import", "delete"] {
+        for id in ["set", "access", "import", "delete", "once::set"] {
             assert!(secret_change(&frame("invokefunction", &format!("secrets::{id}"))).is_some());
         }
         for (kind, id) in [
             ("invokefunction", "secrets::list"),
             ("invokefunction", "secrets::resolve"),
+            ("invokefunction", "secrets::once::status"),
+            ("invokefunction", "secrets::once::forget"),
             ("invokefunction", "myapp::secrets::set"),
             ("registerfunction", "secrets::set"),
         ] {
@@ -771,6 +776,7 @@ mod tests {
             "ade::ui::on-assets-changed",
             "ade::ui::anything-else",
             "ade::workspace::on-changed",
+            "ade::chat-rows::on-changed",
             "ade::compose::on-changed",
         ] {
             let wire = format!(r#"{{"type":"registerfunction","id":"{id}"}}"#);

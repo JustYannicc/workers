@@ -35,7 +35,7 @@ export type KeybindingHandlers = Partial<
 >
 
 /** Whether the keystroke is going into a field the user is typing in. */
-function isTyping(target: EventTarget | null): boolean {
+export function isTyping(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null
   if (!element) return false
   if (element.isContentEditable) return true
@@ -87,6 +87,7 @@ function focusLost(target: EventTarget | null): boolean {
 
 export type DispatchEvent = KeyEventLike &
   Pick<KeyboardEvent, 'isComposing' | 'repeat' | 'target'> & {
+    keyCode?: number
     defaultPrevented?: boolean
     preventDefault: () => void
   }
@@ -143,20 +144,26 @@ export function createKeyDispatcher(
     }
   }
   const standsDown = (
-    binding: { id: string; firesWhileTyping?: boolean },
+    binding: {
+      id: string
+      firesWhileTyping?: boolean
+      outsideDialogs?: boolean
+    },
     event: DispatchEvent,
     typing: boolean,
     inDialog: boolean,
   ): boolean =>
-    (inDialog && !binding.firesWhileTyping) ||
+    (inDialog && (!binding.firesWhileTyping || binding.outsideDialogs)) ||
     (typing &&
       !binding.firesWhileTyping &&
       !allowsWhileTyping(event.target, binding.id))
 
   const onKeyDown = (event: DispatchEvent): void => {
     // A shortcut must not fire off the keystroke that finishes a character
-    // being composed by an IME, nor one a component already answered.
-    if (event.isComposing || event.repeat || event.defaultPrevented) return
+    // being composed by an IME, nor one a component already answered. Safari
+    // sends that keystroke after the composition, marked only by its code.
+    if (event.isComposing || event.keyCode === 229) return
+    if (event.repeat || event.defaultPrevented) return
     const typing = isTyping(event.target)
     const inDialog = insideDialog(event.target)
 

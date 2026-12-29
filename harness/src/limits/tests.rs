@@ -457,7 +457,7 @@ async fn an_agent_never_sets_what_the_person_is_asked() {
             let request = json!({ "session_id": to, "message": "Go on.",
                 "options": { "functions": functions } });
             let request = serde_json::from_value(request).unwrap();
-            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false).await;
+            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false, None).await;
             let error = sent.expect_err("refused");
             assert_eq!(code(&error).as_deref(), Some("limits_not_yours"));
         }
@@ -492,6 +492,8 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 message: &message,
                 entry_id: Some("e_fired"),
                 origin: None,
+                sender: None,
+                from: None,
                 lineage: &send::TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
@@ -499,7 +501,11 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 budget_ledger: None,
                 written_at: None,
                 voice: None,
+                spoken: false,
                 keyed: false,
+                model_switch: Default::default(),
+                hold_on_restart: false,
+                after_turn: false,
             },
         )
         .await
@@ -967,15 +973,12 @@ async fn what_iiis_own_shell_calls_is_judged_too() {
 async fn the_turns_own_list_asks_nothing() {
     let (fake, mut turn) = limited().await;
     let todo = crate::todo::TODO_ID;
-    let title = crate::description::SET_DESCRIPTION_ID;
     let items = json!({ "items": [] });
     let narrow = serde_json::from_value(json!({ "allow": [LOOK], "ask": [] })).unwrap();
     for limits in [policy(), narrow] {
         turn.options.functions = Some(limits);
-        for own in [todo, title] {
-            let outcome = called(&fake.deps, &turn, own, items.clone()).await;
-            assert!(runs(&outcome), "{own}: {outcome:?}");
-        }
+        let outcome = called(&fake.deps, &turn, todo, items.clone()).await;
+        assert!(runs(&outcome), "{outcome:?}");
     }
     let functions = turn.options.functions.as_mut().unwrap();
     functions.deny.push(todo.into());

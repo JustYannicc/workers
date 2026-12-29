@@ -1,5 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import {
+  SIDE_CHAT_SUMMARY_PROMPT,
+  SideChatQuotesContext,
+  sideChatQuote,
+} from '@/lib/chat-aside'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -89,8 +94,11 @@ describe('MessageList function-call groups', () => {
     expect(html).not.toContain('data-function-display-slot=""')
   })
 
+  // While the turn runs: once it is over its steps are behind one line.
   it('keeps lightweight call shells while mounting only the latest calls', () => {
-    const html = renderToStaticMarkup(<MessageList messages={transcript()} />)
+    const html = renderToStaticMarkup(
+      <MessageList messages={transcript()} turnVisualPhase="answering" />,
+    )
 
     expect(html.match(/data-message-role="function-call"/g)).toHaveLength(2)
     expect(
@@ -352,6 +360,85 @@ describe('MessageList paged history', () => {
     } satisfies FunctionCallMessage
   }
 
+  it('counts a failure whose result is not loaded', () => {
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[
+          { ...unloadedCall('a', 'e_1'), failed: true },
+          unloadedCall('b', 'e_2'),
+        ]}
+      />,
+    )
+    expect(html).toContain('data-failed-count="1"')
+  })
+
+  it('says how long the turn worked once, on its first batch', () => {
+    const step = (n: number, at: number, functionId?: string): Message =>
+      functionId
+        ? {
+            ...call(`e_t_1_${n}_assistant:1`),
+            functionId,
+            createdAt: at,
+          }
+        : {
+            ...assistant(`e_t_1_${n}_assistant:0`, 'text', 'end'),
+            createdAt: at,
+          }
+    const messages: Message[] = [
+      { id: 'e_idem_a', role: 'user', content: 'go', createdAt: 1_000 },
+      step(0, 2_000, 'shell::run'),
+      step(1, 3_000),
+      step(1, 3_000, 'shell::run'),
+      step(2, 49_000),
+    ]
+    const shown = (phase: 'idle' | 'calling') =>
+      renderToStaticMarkup(
+        <MessageList messages={messages} turnVisualPhase={phase} />,
+      ).match(/data-turn-worked="">[^<]*/g)
+    expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
+    expect(shown('calling')).toBeNull()
+  })
+
+  it('says it on a batch that opens with observer records', () => {
+    const fired = (n: number): Message[] => [
+      {
+        id: `e_obsfired_obs_${n}_1`,
+        role: 'system',
+        kind: 'observer-fired',
+        content: 'build · notified this chat',
+        observer: {
+          observer_id: `obs_${n}`,
+          target: 'harness::send',
+          once: false,
+          retired: false,
+          fired_at: 1,
+        },
+        createdAt: 1_000,
+      },
+      {
+        id: `e_fire_obs_${n}_1`,
+        role: 'user',
+        content: '[notification] build: {"ok":true}',
+        createdAt: 1_000,
+        notification: true,
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[
+          ...fired(1),
+          ...fired(2),
+          { ...call('e_t_1_0_assistant:1'), createdAt: 2_000 },
+          {
+            ...assistant('e_t_1_1_assistant:0', 'Done.', 'end'),
+            createdAt: 9_000,
+          },
+        ]}
+      />,
+    )
+    expect(html).toContain('Worked for 8s')
+  })
+
   it('says when earlier messages are loading', () => {
     const html = renderToStaticMarkup(
       <MessageList
@@ -363,12 +450,45 @@ describe('MessageList paged history', () => {
     expect(html).toContain('loading earlier messages…')
   })
 
-  it('marks the beginning of the conversation when nothing is above', () => {
+  it('says nothing at the beginning of the conversation, and keeps the row', () => {
     const html = renderToStaticMarkup(
       <MessageList messages={transcript()} history={{ hasMore: false }} />,
     )
     expect(html).toContain('data-history-edge="beginning"')
-    expect(html).toContain('beginning of conversation')
+    expect(html).not.toContain('beginning of conversation')
+  })
+
+  it('says there who started the chat, once its beginning is loaded', () => {
+    const at = (hasMore: boolean) =>
+      renderToStaticMarkup(
+        <MessageList
+          messages={transcript()}
+          history={{ hasMore }}
+          startedBy="Started by the schedule “Morning check”"
+          onLoadOlder={() => {}}
+        />,
+      )
+    expect(at(false)).toContain('>Started by the schedule “Morning check”<')
+    expect(at(false)).not.toContain('beginning of conversation')
+    expect(at(true)).not.toContain('Started by')
+  })
+
+  it('names there the chat that started it, as a button', () => {
+    const at = (hasMore: boolean) =>
+      renderToStaticMarkup(
+        <MessageList
+          messages={transcript()}
+          history={{ hasMore }}
+          startedBy={{ sessionId: 's_1', title: 'Fix login bug' }}
+          onLoadOlder={() => {}}
+        />,
+      )
+    expect(at(false)).toContain('>Started by <')
+    expect(at(false)).toMatch(
+      /<button[^>]*data-chat-name="s_1"[^>]*>Fix login bug<\/button>/,
+    )
+    expect(at(false)).not.toContain('beginning of conversation')
+    expect(at(true)).not.toContain('Started by')
   })
 
   it('offers a retry when the last page failed', () => {
@@ -430,14 +550,14 @@ describe('MessageList paged history', () => {
     const loading = renderToStaticMarkup(
       <MessageList messages={[]} transcriptHydrated={false} />,
     )
-    expect(loading).not.toContain('What would you like to build?')
+    expect(loading).not.toContain('What should we work on?')
     expect(loading).toContain('data-transcript-opening=""')
     expect(loading).toContain('data-transcript-loading=""')
 
     const hydrated = renderToStaticMarkup(
       <MessageList messages={[]} transcriptHydrated />,
     )
-    expect(hydrated).toContain('What would you like to build?')
+    expect(hydrated).toContain('What should we work on?')
     expect(hydrated).not.toContain('data-transcript-loading=""')
   })
 
@@ -509,5 +629,75 @@ describe('resolveEmptyState', () => {
     expect(
       resolveEmptyState(ctx, 'route', undefined, undefined, true).variant,
     ).toBe('ready')
+  })
+})
+
+describe('two messages in a row', () => {
+  const said = (id: string, extra: Partial<UserMessage> = {}): UserMessage => ({
+    id,
+    role: 'user',
+    content: id,
+    createdAt: 0,
+    ...extra,
+  })
+  const marks = (messages: Message[]) => {
+    const html = renderToStaticMarkup(<MessageList messages={messages} />)
+    return [...html.matchAll(/<div[^>]*data-message-row="([^"]+)"[^>]*>/g)].map(
+      ([tag, id]) =>
+        `${id}${tag.includes('data-after-own') ? ' after' : ''}${tag.includes('data-before-own') ? ' before' : ''}`,
+    )
+  }
+
+  it('of the person belong together', () => {
+    const reply: AssistantMessage = {
+      id: 'reply',
+      role: 'assistant',
+      content: 'Yes.',
+      createdAt: 0,
+    }
+    expect(
+      marks([said('one'), said('two'), said('three'), reply, said('four')]),
+    ).toEqual([
+      'one before',
+      'two after before',
+      'three after',
+      'reply',
+      'four',
+    ])
+  })
+
+  it('do not when one of them is no bubble', () => {
+    // A side chat shows this prompt as one quiet line.
+    const asked = said('asked', { content: SIDE_CHAT_SUMMARY_PROMPT })
+    const html = renderToStaticMarkup(
+      <MessageList sideChat messages={[said('one'), asked, said('two')]} />,
+    )
+    expect(html).not.toContain('data-after-own')
+  })
+
+  it('do not when something stands between them', () => {
+    const quote = { messageId: 'reply', text: 'Twelve boxes.' }
+    const asked = said('asked', { content: `${sideChatQuote(quote.text)}Dry?` })
+    const html = renderToStaticMarkup(
+      <SideChatQuotesContext.Provider value={{ quotes: [quote], jump() {} }}>
+        <MessageList sideChat messages={[said('one'), asked]} />
+      </SideChatQuotesContext.Provider>,
+    )
+    expect(html).toContain('Show the quoted message')
+    expect(html).not.toContain('data-after-own')
+
+    const sending = said('sending', {
+      upload: { phase: 'reading', done: 0, total: 1 },
+    })
+    expect(marks([sending, said('two')])).toEqual(['sending', 'two'])
+    expect(marks([said('one'), sending])).toEqual([
+      'one before',
+      'sending after',
+    ])
+  })
+
+  it('do not when a worker wrote one of them', () => {
+    const spawned = said('task', { spawn: true } as Partial<UserMessage>)
+    expect(marks([spawned, said('one')])).toEqual(['task', 'one'])
   })
 })

@@ -10,6 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sender::{MessageSender, SentFrom};
+
 /// JSON object used for app-defined metadata / origin correlation.
 pub type JsonMap = serde_json::Map<String, Value>;
 
@@ -194,6 +196,34 @@ pub fn metadata_matches(want: &JsonMap, have: Option<&JsonMap>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchivedFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
+/// Which sessions `session::list` keeps by snooze: `exclude` leaves out every
+/// session that is asleep now, `only` keeps only those, `any` (the default)
+/// keeps every session. A session is asleep when it or an ancestor (followed
+/// as for [`ArchivedFilter`]) has a `metadata.snoozed` whose `until` lies
+/// ahead or is absent; one whose time has come is awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SnoozedFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
+/// Which sessions `session::list` keeps by the settled mark: `exclude` leaves
+/// out every settled session, `only` keeps only those, `any` (the default)
+/// keeps every session. A session is settled when it or an ancestor (followed
+/// as for [`ArchivedFilter`]) has `metadata.settled` and nothing in that
+/// conversation has the status `working`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettledFilter {
     Exclude,
     Only,
     #[default]
@@ -543,6 +573,16 @@ impl AgentMessage {
         true
     }
 
+    /// Record why an assistant message failed. Returns false for roles that
+    /// answer nothing.
+    pub fn set_error_message(&mut self, why: String) -> bool {
+        let AgentMessage::Assistant { error_message, .. } = self else {
+            return false;
+        };
+        *error_message = Some(why);
+        true
+    }
+
     /// Mark an assistant message as streaming again (a regeneration over a
     /// finished reply). Returns false for roles that never stream.
     pub fn mark_streaming(&mut self) -> bool {
@@ -648,6 +688,14 @@ pub enum SessionEntry {
         /// Opaque writer-supplied correlation (e.g. `{ turn_id }`).
         #[serde(skip_serializing_if = "Option::is_none")]
         origin: Option<JsonMap>,
+        /// Who sent it, when that is known not to be a person here (the
+        /// harness: another chat). Absent proves nothing about who wrote it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<MessageSender>,
+        /// The device and app a person wrote it on, as their client said
+        /// ([`crate::sender::SentFrom`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Box<SentFrom>>,
         message: Box<AgentMessage>,
     },
     /// Bookkeeping *about* the conversation that is not a message at
@@ -770,6 +818,61 @@ pub fn validate_harness_id(id: &str) -> Result<(), String> {
     }
 }
 
+/// Most entries `SessionMeta.earlier_harnesses` keeps.
+pub const MAX_EARLIER_HARNESSES: usize = 8;
+
+/// A harness that ran a session earlier (`SessionMeta.earlier_harnesses`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EarlierHarness {
+    /// The harness's id, as `SessionMeta.harness` had it.
+    pub harness: String,
+    /// The session's `message_count` when it last left this harness.
+    pub message_count: u64,
+}
+
+/// Longest `StatusFailure.code` kept.
+pub const MAX_FAILURE_CODE_LEN: usize = 128;
+
+/// Why a session's last turn failed, for a client that shows more than the
+/// words of `status_reason`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StatusFailure {
+    /// The failure's code as `harness::status` answers it, such as
+    /// `llm.usage_limit` (a used-up plan) or `llm.auth_expired`.
+    pub code: String,
+    /// When what the turn ran out of is there again, in unix milliseconds:
+    /// for `llm.usage_limit`, the reset of the limit. Absent when nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<u64>,
+}
+
+impl StatusFailure {
+    /// The failure as a session keeps it, field by field, and what of it is no
+    /// failure: a writer hears of that, and never loses its status over it.
+    pub fn read(failure: &serde_json::Value) -> (Option<Self>, Option<String>) {
+        let code = failure.get("code").and_then(serde_json::Value::as_str);
+        let code = code
+            .map(str::trim)
+            .filter(|code| !code.is_empty() && code.chars().count() <= MAX_FAILURE_CODE_LEN);
+        let Some(code) = code else {
+            let problem = format!(
+                "`failure` was left out: its `code` has to be a string of 1 to \
+                 {MAX_FAILURE_CODE_LEN} characters, not only spaces"
+            );
+            return (None, Some(problem));
+        };
+        let reset = failure.get("resets_at_ms").filter(|reset| !reset.is_null());
+        let resets_at_ms = reset.and_then(serde_json::Value::as_u64);
+        let problem = (reset.is_some() && resets_at_ms.is_none()).then(|| {
+            "`failure.resets_at_ms` was left out: it has to be a whole number of milliseconds \
+             since 1970"
+                .to_string()
+        });
+        let code = code.to_string();
+        (Some(Self { code, resets_at_ms }), problem)
+    }
+}
+
 /// A session's metadata record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionMeta {
@@ -780,6 +883,17 @@ pub struct SessionMeta {
     /// Short lifecycle detail retained on `working`, `done`, and `error`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_reason: Option<String>,
+    /// Why the last turn failed, as a code: set with `error` and cleared by
+    /// every other status. Absent when the writer gave none, and on records
+    /// written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_failure: Option<StatusFailure>,
+    /// When the status last changed, in milliseconds since epoch. A new reason
+    /// or failure of the same status, a rename or a message leaves it. Absent
+    /// until the first change, on a fork, and on records written before this
+    /// field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_since: Option<i64>,
     /// Who the session is for (`user` by default, `automation`, `e2e`). Fixed
     /// at creation — `session::set-meta` never changes it. Records written
     /// before this field existed read back as `user`.
@@ -795,6 +909,16 @@ pub struct SessionMeta {
     /// (what `session::list` `harnesses` matches on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// The harnesses that ran the session before `session::set-harness` moved
+    /// it on, each once, in the order they last ran it (oldest first), at most
+    /// 8 (the oldest is dropped). Only a harness that ran is in it: a move
+    /// away before any message was added records nothing. A session that came
+    /// back to an earlier harness has the current one in it too, so a reader
+    /// leaves out the harness it shows as current. Never emptied by a move;
+    /// `session::fork` copies it. Absent when nothing was recorded, which
+    /// includes every move made before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_harnesses: Option<Vec<EarlierHarness>>,
     /// App-defined; the tenancy hook (e.g. `{ "owner": "u_1" }`) that
     /// `session::list` filters on and every session event carries as
     /// `session_metadata`.
@@ -803,6 +927,10 @@ pub struct SessionMeta {
     /// Source session id when created by `session::fork`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// Where `session::fork` cut the source. Absent on sessions it did not
+    /// create, and on forks made before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_point: Option<ForkPoint>,
     /// Unsent composer input parked on the session (`session::set-draft`),
     /// so a client reload restores what the user was typing. Never set by
     /// `session::set-meta`; absent when nothing is parked.
@@ -823,6 +951,17 @@ pub struct SessionMeta {
     pub message_count: u64,
 }
 
+/// The entry a fork was cut at, under both of its ids: a fork's entries get
+/// fresh ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ForkPoint {
+    /// The entry in the source session (`forked_from`).
+    pub source_entry_id: String,
+    /// The fork's own copy of it: what follows it on the active path was
+    /// added in the fork.
+    pub entry_id: String,
+}
+
 impl SessionMeta {
     /// The harness that runs this session: [`SessionMeta::harness`] when it
     /// was recorded; else `metadata.agent`, which agent workers wrote on the
@@ -838,6 +977,57 @@ impl SessionMeta {
             .and_then(Value::as_str)
             .filter(|agent| !agent.is_empty())
             .unwrap_or(DEFAULT_HARNESS)
+    }
+
+    /// Moves the session to `harness` and records the one it leaves in
+    /// [`SessionMeta::earlier_harnesses`], when that one ran: it is another
+    /// harness, and messages were added since the last recorded move. Read
+    /// before `metadata.agent` can be removed, which may be all that names
+    /// the harness being left.
+    pub fn move_to_harness(&mut self, harness: String) {
+        let left = self.harness_id();
+        let earlier = self.earlier_harnesses.as_deref().unwrap_or_default();
+        let counted = earlier.last().map_or(0, |e| e.message_count);
+        // `metadata.agent` is free text: only a harness id is kept.
+        if left != harness && self.message_count > counted && validate_harness_id(left).is_ok() {
+            let mut next: Vec<EarlierHarness> = earlier
+                .iter()
+                .filter(|e| e.harness != left)
+                .cloned()
+                .collect();
+            next.push(EarlierHarness {
+                harness: left.to_string(),
+                message_count: self.message_count,
+            });
+            next.drain(..next.len().saturating_sub(MAX_EARLIER_HARNESSES));
+            self.earlier_harnesses = Some(next);
+        }
+        self.harness = Some(harness);
+    }
+
+    /// [`SessionMeta::earlier_harnesses`] for a fork that copied
+    /// `message_count` messages: the harnesses that ran within them, with no
+    /// count above the fork's own, so its next move still sees which harness
+    /// ran. `None` for a fork without messages.
+    ///
+    /// The counts alone decide, so it can name a harness that never ran in the
+    /// fork, or miss one that did: when a harness ran more than once (only its
+    /// last run is stored), and when the session has branches (the counts
+    /// cover all of them, `message_count` only the copied path).
+    pub fn earlier_harnesses_for_fork(&self, message_count: u64) -> Option<Vec<EarlierHarness>> {
+        if message_count == 0 {
+            return None;
+        }
+        let mut earlier = self.earlier_harnesses.clone()?;
+        let mut before = 0;
+        earlier.retain_mut(|e| {
+            // It took over at or after the fork's last message.
+            let ran = before < message_count;
+            before = e.message_count;
+            e.message_count = e.message_count.min(message_count);
+            ran
+        });
+        Some(earlier)
     }
 }
 
@@ -1121,10 +1311,14 @@ mod tests {
             description: String::new(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
+            status_since: None,
             kind: SessionKind::User,
             harness: None,
+            earlier_harnesses: None,
             metadata: None,
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: 1,
@@ -1134,9 +1328,11 @@ mod tests {
         let v = serde_json::to_value(&meta).unwrap();
         assert_eq!(v["status"], "idle");
         assert!(v.get("status_reason").is_none());
+        assert!(v.get("status_failure").is_none());
         assert!(v.get("metadata").is_none());
         assert!(v.get("forked_from").is_none());
         assert!(v.get("draft").is_none());
+        assert!(v.get("earlier_harnesses").is_none());
         // Always on the wire: consumers switch on it without an `?? "user"`.
         assert_eq!(v["kind"], "user");
     }
@@ -1236,6 +1432,182 @@ mod tests {
             meta_with(None, Some(json!({ "agent": 7 }))).harness_id(),
             "iii"
         );
+    }
+
+    /// What `earlier_harnesses` names, oldest first.
+    fn earlier(meta: &SessionMeta) -> Vec<&str> {
+        meta.earlier_harnesses
+            .iter()
+            .flatten()
+            .map(|e| e.harness.as_str())
+            .collect()
+    }
+
+    /// Moves `meta` to `harness` after `messages` more messages.
+    fn moved(mut meta: SessionMeta, messages: u64, harness: &str) -> SessionMeta {
+        meta.message_count += messages;
+        meta.move_to_harness(harness.into());
+        assert_eq!(meta.harness.as_deref(), Some(harness));
+        meta
+    }
+
+    #[test]
+    fn a_move_records_the_harness_that_ran() {
+        let meta = moved(meta_with(Some("codex"), None), 2, "claude-code");
+        assert_eq!(
+            serde_json::to_value(&meta).unwrap()["earlier_harnesses"],
+            json!([{ "harness": "codex", "message_count": 2 }])
+        );
+        // Oldest first.
+        let meta = moved(meta, 3, "pi");
+        assert_eq!(earlier(&meta), ["codex", "claude-code"]);
+    }
+
+    #[test]
+    fn a_move_before_any_message_records_nothing() {
+        let meta = moved(meta_with(Some("codex"), None), 0, "claude-code");
+        assert_eq!(meta.earlier_harnesses, None);
+        // The one it moved to is the first to run.
+        assert_eq!(earlier(&moved(meta, 1, "pi")), ["claude-code"]);
+    }
+
+    #[test]
+    fn a_harness_passed_through_without_a_message_is_not_recorded() {
+        let picked_wrong = moved(meta_with(Some("codex"), None), 2, "pi");
+        // On to another one, or straight back: pi never ran.
+        assert_eq!(
+            earlier(&moved(picked_wrong.clone(), 0, "claude-code")),
+            ["codex"]
+        );
+        let back = moved(picked_wrong, 0, "codex");
+        assert_eq!(earlier(&back), ["codex"]);
+        assert_eq!(earlier(&moved(back, 2, "claude-code")), ["codex"]);
+    }
+
+    #[test]
+    fn moving_back_keeps_each_harness_once_in_the_order_they_last_ran() {
+        let meta = moved(meta_with(Some("codex"), None), 2, "claude-code");
+        let back = moved(meta, 2, "codex");
+        assert_eq!(earlier(&back), ["codex", "claude-code"]);
+        // Left again without a message, codex still ran, before claude-code.
+        assert_eq!(
+            earlier(&moved(back.clone(), 0, "pi")),
+            ["codex", "claude-code"]
+        );
+        assert_eq!(earlier(&moved(back, 1, "pi")), ["claude-code", "codex"]);
+    }
+
+    #[test]
+    fn moving_to_the_same_harness_records_nothing() {
+        let meta = moved(meta_with(Some("codex"), None), 2, "codex");
+        assert_eq!(meta.earlier_harnesses, None);
+        // Unrecorded, but already read as that harness.
+        let legacy = meta_with(None, Some(json!({ "agent": "claude-code" })));
+        assert_eq!(moved(legacy, 2, "claude-code").earlier_harnesses, None);
+        assert_eq!(
+            moved(meta_with(None, None), 2, "iii").earlier_harnesses,
+            None
+        );
+    }
+
+    #[test]
+    fn a_move_from_an_unrecorded_harness_records_what_it_read_as() {
+        let agent = meta_with(None, Some(json!({ "agent": "claude-code" })));
+        assert_eq!(earlier(&moved(agent, 1, "codex")), ["claude-code"]);
+        assert_eq!(
+            earlier(&moved(meta_with(None, None), 1, "codex")),
+            [DEFAULT_HARNESS]
+        );
+        // `metadata.agent` is free text: a value that is no harness id stays out.
+        let free_text = meta_with(None, Some(json!({ "agent": "My own agent" })));
+        assert_eq!(moved(free_text, 1, "codex").earlier_harnesses, None);
+    }
+
+    #[test]
+    fn earlier_harnesses_are_bounded_and_drop_the_oldest() {
+        let mut meta = meta_with(Some("h0"), None);
+        for i in 1..=MAX_EARLIER_HARNESSES + 2 {
+            meta = moved(meta, 1, &format!("h{i}"));
+        }
+        let kept = earlier(&meta);
+        assert_eq!(kept.len(), MAX_EARLIER_HARNESSES);
+        assert_eq!(kept.first(), Some(&"h2"));
+        assert_eq!(kept.last(), Some(&"h9"));
+    }
+
+    #[test]
+    fn a_fork_leaves_out_a_harness_that_took_over_after_it() {
+        let source = moved(meta_with(Some("codex"), None), 2, "claude-code");
+        let source = moved(source, 3, "pi");
+        assert_eq!(earlier(&source), ["codex", "claude-code"]);
+        let names = |count: u64| -> Vec<String> {
+            let kept = source.earlier_harnesses_for_fork(count);
+            kept.into_iter().flatten().map(|e| e.harness).collect()
+        };
+        assert_eq!(names(2), ["codex"]);
+        assert_eq!(names(3), ["codex", "claude-code"]);
+    }
+
+    #[test]
+    fn a_fork_copies_the_earlier_harnesses_within_its_own_count() {
+        let source = moved(meta_with(Some("codex"), None), 10, "claude-code");
+        let mut fork = source.clone();
+        fork.message_count = 4;
+        fork.earlier_harnesses = source.earlier_harnesses_for_fork(4);
+        assert_eq!(earlier(&fork), ["codex"]);
+        // The count is the fork's, so what runs in it next is still seen.
+        assert_eq!(earlier(&moved(fork.clone(), 0, "pi")), ["codex"]);
+        assert_eq!(earlier(&moved(fork, 1, "pi")), ["codex", "claude-code"]);
+        assert_eq!(source.earlier_harnesses_for_fork(0), None);
+        assert_eq!(
+            meta_with(Some("codex"), None).earlier_harnesses_for_fork(4),
+            None
+        );
+    }
+
+    /// A reader from before the field reads the record as it always did.
+    #[test]
+    fn earlier_harnesses_are_additive_on_the_wire() {
+        #[derive(Deserialize)]
+        struct OlderMeta {
+            harness: Option<String>,
+        }
+        let meta = moved(meta_with(Some("codex"), None), 1, "claude-code");
+        let wire = serde_json::to_value(&meta).unwrap();
+        let older: OlderMeta = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(older.harness.as_deref(), Some("claude-code"));
+        assert_eq!(serde_json::from_value::<SessionMeta>(wire).unwrap(), meta);
+        // A record from before the field.
+        assert_eq!(meta_with(Some("codex"), None).earlier_harnesses, None);
+    }
+
+    #[test]
+    fn a_failure_is_kept_only_with_a_code() {
+        let read = |code: &str| StatusFailure::read(&json!({ "code": code, "resets_at_ms": 7 }));
+        let kept = |code: &str| StatusFailure {
+            code: code.into(),
+            resets_at_ms: Some(7),
+        };
+        assert_eq!(
+            read(" llm.usage_limit "),
+            (Some(kept("llm.usage_limit")), None)
+        );
+        let longest = "é".repeat(MAX_FAILURE_CODE_LEN);
+        assert_eq!(read(&longest), (Some(kept(&longest)), None));
+        let too_long = format!("{longest}x");
+        for unusable in ["", "  ", too_long.as_str()] {
+            let (failure, problem) = read(unusable);
+            assert_eq!(failure, None, "{unusable:?}");
+            assert!(problem.unwrap().contains("1 to 128 characters"));
+        }
+    }
+
+    #[test]
+    fn a_failure_without_a_reset_says_none() {
+        let wire = json!({ "code": "llm.auth_expired" });
+        let failure: StatusFailure = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(failure.resets_at_ms, None);
+        assert_eq!(serde_json::to_value(&failure).unwrap(), wire);
     }
 
     #[test]

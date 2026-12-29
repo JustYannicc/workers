@@ -29,12 +29,13 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import type { SideChatLock } from '@/lib/chat-aside'
+import { type MessageSender, senderKind } from '@/lib/sessions/sender'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { ModelOption } from '@/types/chat'
 import { CATALOG_MODEL_KEY_SEP } from '@/types/chat'
+import { choiceLabel } from './model-picker/lib/iii-models'
 import { formatModelLabel, modelFamily } from './model-picker-presentation'
-import { effortStopLabel } from './ReasoningEffortSlider'
 
 /**
  * The engine side chat's pieces (chat-projects §2.3.2): the pane header, the
@@ -91,10 +92,10 @@ export function lockPresentation(
       ? `Claude ${shortName}`
       : shortName
   // Always named (D97). A lock without `thinking_level` ran at the model's
-  // default effort, which the composer's model menu and effort slider call
-  // "Default" (`effortStopLabel`); the same word is used here.
+  // default effort, which the composer's model picker calls "Default"
+  // (`choiceLabel`); the same word is used here.
   const level = lock ? lock.thinkingLevel : fallback.thinkingLevel
-  const effort = effortStopLabel(level ? level : 'default')
+  const effort = choiceLabel(level ? level : 'default')
   const label = `${name} · ${effort}`
   const short = `${shortName} · ${effort}`
   const meta = lock?.account ? `${label} · ${lock.account}` : label
@@ -105,15 +106,22 @@ export function lockPresentation(
 export function forkStripText({
   at,
   fromUser,
+  sender,
   parentTitle,
   compact,
 }: {
   at: number
   fromUser: boolean
+  /** What sent the message, when it is not the person's. */
+  sender?: MessageSender
   parentTitle: string
   compact: boolean
 }): string {
-  const point = fromUser ? 'your message' : "the agent's reply"
+  const point = sender
+    ? `a message from ${senderKind(sender).toLowerCase()}`
+    : fromUser
+      ? 'your message'
+      : "the agent's reply"
   // The time never breaks across lines ("03:50 / AM"), and the dot after
   // it never starts one.
   const time = clockTime(at).replace(/\s/g, '\u00a0')
@@ -338,7 +346,7 @@ function SideChatPageContent({
       aria-describedby={undefined}
       aria-label={`Sidechat of ${parentTitle}`}
       data-side-chat-page=""
-      className="fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
+      className="fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--panel-duration) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
     >
       {/* The phone chat header's grid: 44px icon columns 12px in from
  each edge (under the app bar's ☰ and search), the title first and
@@ -396,7 +404,7 @@ export function SideChatToast({
         data-side-chat-toast=""
         className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge"
       >
-        <span className="min-w-0 truncate">{toast.text}</span>
+        <span className="line-clamp-2 min-w-0">{toast.text}</span>
         {toast.action ? (
           <Button
             type="button"

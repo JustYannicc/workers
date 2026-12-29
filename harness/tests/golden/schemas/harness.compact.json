@@ -177,9 +177,16 @@
             "type": "string"
           },
           {
-            "description": "A Stop abandoned an automatic compaction: no record was written.",
+            "description": "A Stop ended it: no record was written.",
             "enum": [
               "cancelled"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A `pre_compact` hook refused it: nothing was summarised.",
+            "enum": [
+              "refused"
             ],
             "type": "string"
           }
@@ -213,6 +220,13 @@
             "description": "A turn's assembly, at the model's own limit (as before autocompact).",
             "enum": [
               "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Before the first message after a pause, whose sender asked for it (`options.compact_first`).",
+            "enum": [
+              "return"
             ],
             "type": "string"
           }

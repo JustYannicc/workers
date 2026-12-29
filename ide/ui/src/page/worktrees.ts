@@ -13,13 +13,19 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
+import { READ_ONLY } from './git'
 import { git, run } from './git-actions'
 import { basename } from './paths'
+import { type PushTarget, pushArgs, pushTargetIn, upstreamOf } from './push'
 
 // ponytail: adding or removing a tree, and rebasing, run in the foreground
 // under the worker's cap (max_timeout_ms, 120 s). Move them to
 // shell::exec_bg if worktrees carry build folders too big to delete in that.
 const TREE_TIMEOUT_MS = 120_000
+
+/** Outwaits the worker's own limits: a fetch, a checkout, and taking back one
+    that was stopped. */
+const CREATE_TIMEOUT_MS = 1_260_000
 
 /** `git status` that lists untracked files even where the repository sets
     `status.showUntrackedFiles=no` (they go with the folder all the same), and
@@ -356,12 +362,25 @@ export async function switchPath(host: Host, list: WorktreeList, target: Worktre
   }
 }
 
-/** `wt switch --create`: a worktree for `branch` at `<repo>.<branch>`. It
-    checks out the branch when it exists, and otherwise creates the branch
-    from `from`, or from the default branch. A branch that already has a
-    worktree just gets that worktree back. Starting from a remote branch
-    (`origin/x`) sets it as the new branch's upstream, as `git branch` does. */
-export async function createWorktree(host: Host, list: WorktreeList, branch: string, from?: string): Promise<Worktree> {
+interface CreatedWorktree {
+  path: string
+  branch: string
+  /** One sentence the person should read, such as an unreachable remote. */
+  note?: string
+}
+
+/** `wt switch --create`: a worktree for `branch` at `<repo>.<branch>`, made
+    by the worker. It checks out the branch when it exists, and otherwise
+    creates it from `from`, or from the newest commit the remote has of the
+    default branch. A branch that already has a worktree just gets that
+    worktree back. Starting from a remote branch (`origin/x`) sets it as the
+    new branch's upstream, as `git branch` does. */
+export async function createWorktree(
+  host: Host,
+  list: WorktreeList,
+  branch: string,
+  from?: string,
+): Promise<Worktree & { note?: string }> {
   const name = branch.trim()
   // A branch a stopped rebase or bisect holds has its worktree already.
   const existing = list.worktrees.find((wt) => branchOf(wt) === name)
@@ -371,52 +390,142 @@ export async function createWorktree(host: Host, list: WorktreeList, branch: str
   if (existing) return existing
   const main = list.worktrees[0]
   if (!main) throw new Error('not a git repository')
-  // `<repo>.<branch>` beside a submodule would land in the superproject.
-  if (main.submodule) throw new Error('worktrees of a submodule are not supported')
-  // It expands `@{-1}` and the like into another branch's name: take only
-  // names that stand for themselves.
-  const valid = await run(host, main.path, ['check-ref-format', '--branch', name], 'git check-ref-format')
-  if (valid.stdout.trim() !== name) throw new Error(`${name} is not a plain branch name`)
-  const path = worktreePathFor(main.path, name)
-  const taken = await workspaceValidate(host, path).then(
-    () => true,
-    () => false,
+  const made = await host.iii.call<CreatedWorktree>(
+    'shell::worktree::create',
+    // A start point the person picked is meant as it is here.
+    { path: main.path, branch: name, ...(from === undefined ? {} : { base: from, from_remote: false }) },
+    { timeoutMs: CREATE_TIMEOUT_MS },
   )
-  if (taken) throw new Error(`${path} already exists`)
-  const known = await git(host, main.path, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`])
-  // An existing branch keeps its own history: a start point only makes sense for a new one.
-  if (from !== undefined && known.exit_code === 0) throw new Error(`${name} exists already; open it instead`)
-  const start = from ?? list.defaultBranch ?? 'HEAD'
-  if (from !== undefined) {
-    const valid = await git(host, main.path, [
-      'rev-parse',
-      '--verify',
-      '--quiet',
-      '--end-of-options',
-      `${from}^{commit}`,
-    ])
-    if (from.startsWith('-') || valid.exit_code !== 0) throw new Error(`${from} is not a commit`)
+  return {
+    path: made.path,
+    branch: made.branch,
+    main: false,
+    bare: false,
+    locked: false,
+    prunable: false,
+    dirty: false,
+    ...(made.note === undefined ? {} : { note: made.note }),
   }
-  try {
-    await run(
-      host,
-      main.path,
-      known.exit_code === 0 ? ['worktree', 'add', path, name] : ['worktree', 'add', '-b', name, path, start],
-      'git worktree add',
-      TREE_TIMEOUT_MS,
-    )
-  } catch (err) {
-    // `-b` makes the branch before the folder, so a failed add leaves it
-    // behind. `-d` takes it back, and keeps one that already holds commits.
-    if (known.exit_code !== 0) await git(host, main.path, ['branch', '-d', name])
-    throw err
+}
+
+/** The files in `wt` that git ignores and nothing rebuilds, such as `.env`: a
+    plain `git worktree remove` deletes them without a word. Null when there
+    are none. Packages (`node_modules`) and folders tagged as a cache
+    (`CACHEDIR.TAG`, as Cargo's `target`) don't count. */
+async function ignoredFiles(host: Host, wt: string): Promise<string | null> {
+  const list = [READ_ONLY, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z'] as const
+  // A folder that is ignored as a whole is one entry, with a slash at its end.
+  const all = await run(host, wt, [...list, '--directory', '--no-empty-directory'], 'git ls-files')
+  const entries = all.stdout.split('\0').filter((entry) => entry !== '' && basename(entry) !== 'node_modules')
+  const tags = entries.filter((entry) => entry.endsWith('/')).map((folder) => `:(literal)${folder}CACHEDIR.TAG`)
+  const tagged = new Set<string>()
+  // As many as fit on any system's command line.
+  for (let at = 0; at < tags.length; at += 100) {
+    const found = await run(host, wt, [...list, '--', ...tags.slice(at, at + 100)], 'git ls-files')
+    for (const tag of found.stdout.split('\0')) tagged.add(tag)
   }
-  return { path, branch: name, main: false, bare: false, locked: false, prunable: false, dirty: false }
+  const kept = entries.filter((entry) => !tagged.has(`${entry}CACHEDIR.TAG`))
+  if (kept.length === 0) return null
+  const more = kept.length > 3 ? ` and ${kept.length - 3} more` : ''
+  return `files git ignores (${kept.slice(0, 3).join(', ')}${more})`
+}
+
+const nul = (text: string) => text.split('\0').filter(Boolean)
+
+/** Whatever the worker's own environment says, `namesAfter` is read as meant. */
+const PATHSPECS = {
+  GIT_LITERAL_PATHSPECS: '0',
+  GIT_GLOB_PATHSPECS: '0',
+  GIT_NOGLOB_PATHSPECS: '0',
+  GIT_ICASE_PATHSPECS: '0',
+}
+
+/** Pathspecs for every name git sorts after `last`: what they have in common,
+    then a later character. */
+function namesAfter(last: string): string[] {
+  const specs: string[] = []
+  for (let i = 0; i < last.length; i++) {
+    const start = `:(top)${last.slice(0, i).replace(/[\\*?[]/g, '\\$&')}`
+    // Git compares bytes, so what isn't ASCII is only told apart from ASCII.
+    if (last[i] > '\x7f') return [...specs, `${start}[!\x01-\x7f]*`]
+    specs.push(`${start}[!\x01-\\${last[i]}]*`)
+  }
+  return [...specs, `:(top)${last.replace(/[\\*?[]/g, '\\$&')}?*`]
+}
+
+/** The files in `wt` that git was told to overlook, each behind its flag: `S`
+    for skip-worktree, a small letter for assume-unchanged. `all` is false when
+    the list could not be read to its end. */
+async function flagged(host: Host, wt: string): Promise<{ files: string[]; all: boolean }> {
+  const files = new Set<string>()
+  let from = [':(top)']
+  for (;;) {
+    const out = await git(host, wt, ['ls-files', '-v', '-z', '--', ...from], undefined, { env: PATHSPECS })
+    if (out.exit_code !== 0) throw new Error(out.stderr.trim() || 'git ls-files failed')
+    const entries = out.stdout.split('\0')
+    // Empty, or cut off in the middle of a name.
+    entries.pop()
+    for (const entry of entries) if (/^[a-zS] /.test(entry)) files.add(entry)
+    if (!out.stdout_truncated) return { files: [...files], all: true }
+    // More than the worker passes on at once: go on after the last whole name,
+    // of those short enough to fit into a command line with a pathspec for each
+    // character (32,767 on Windows).
+    const last = entries.filter((entry) => entry.length <= 200).at(-1)
+    const next = last === undefined ? from : namesAfter(last.slice(2))
+    if (next.join() === from.join()) return { files: [...files], all: false }
+    from = next
+  }
+}
+
+/** What is at `path`, which is assume-unchanged, is not what the index has. */
+async function differs(host: Host, wt: string, path: string): Promise<boolean> {
+  // Not UTF-8: git would not find it by this name.
+  if (path.includes('\uFFFD')) return true
+  const literal = '--literal-pathspecs'
+  // `git diff` would bring the index up to date first, and that writes it.
+  const still = ['-c', 'diff.autoRefreshIndex=false', 'diff', '--no-ext-diff', '--no-textconv', '--patch']
+  const diff = await git(host, wt, [literal, ...still, `:0:${path}`, '--', path])
+  if (diff.exit_code === 0) return diff.stdout !== ''
+  // Deleted, so there is nothing to lose, or a folder by now. Without an index
+  // git lists whatever is there.
+  const there = await git(host, wt, [literal, 'ls-files', '--others', '-z', '--', path], undefined, {
+    env: { GIT_INDEX_FILE: 'iii-no-such-index' },
+  })
+  return there.exit_code !== 0 || there.stdout !== ''
+}
+
+/** What would be lost in `wt` of the changed files that git was told to overlook
+    (`update-index --skip-worktree` or `--assume-unchanged`): `git status`
+    leaves them out, and a plain `git worktree remove` deletes them without a
+    word. */
+async function overlookedFiles(host: Host, wt: string): Promise<string[]> {
+  const { files, all } = await flagged(host, wt)
+  const found = new Set<string>()
+  if (files.some((entry) => /^s/i.test(entry))) {
+    // In a sparse checkout, git drops skip-worktree from files that are there.
+    // Said to be in one, its status shows them, and none that are left out.
+    const sparse = ['-c', 'core.sparseCheckout=true', '-c', 'sparse.expectFilesOutsideOfPatterns=false']
+    const status = async (...config: string[]) =>
+      nul((await run(host, wt, [...config, ...STATUS, '-z', '--no-renames'], 'git status')).stdout)
+    const shown = new Set(await status())
+    for (const entry of await status(...sparse)) {
+      if (!shown.has(entry)) found.add(entry.slice(3).replace(/\/$/, ''))
+    }
+  }
+  const assumed = files.filter((entry) => !entry.startsWith('S')).map((entry) => entry.slice(2))
+  // With `core.ignoreStat` that can be every file: too many to look at.
+  const looked = assumed.length <= 100
+  for (const path of assumed) if (!looked || (await differs(host, wt, path))) found.add(path)
+  const rest = all ? [] : ['more files than can be checked for changes git was told to overlook']
+  if (found.size === 0) return rest
+  const more = found.size > 3 ? ` and ${found.size - 3} more` : ''
+  const names = `${[...found].slice(0, 3).join(', ')}${more}`
+  return [`${looked ? 'changed files' : 'files'} git was told to overlook (${names})`, ...rest]
 }
 
 /** Resolves when `wt` can be removed; otherwise throws why not, in a few
-    words. Uncommitted or untracked files throw an error marked
-    `dirty: true`, which only `force` gets past, so the caller can ask
+    words. Uncommitted, untracked, ignored or overlooked files throw an error
+    marked `dirty: true`, which only `force` gets past, so the caller can ask
     before they are deleted. Git's list and status are read afresh: a lock,
     a nested worktree or an edit can be newer than `list`. */
 export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktree, force: boolean): Promise<void> {
@@ -435,12 +544,24 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
       `${where} (${nested.branch ?? 'detached'}) is a worktree inside ${name}; removing ${name} would delete it too`,
     )
   }
-  if (force || now.prunable) return
+  if (now.prunable) return
+  // Nor with force: whoever confirmed it was told nothing of these files. Git
+  // answers this itself, as paths can differ through links.
+  const here = await run(host, wt.path, ['rev-parse', '--is-inside-work-tree', '--show-prefix'], 'git rev-parse')
+  if (here.stdout.trim() !== 'true') {
+    throw new Error(
+      `${name} has a core.worktree setting, so git does not look at its files; remove that first with git -C ${wt.path} config --worktree --unset core.worktree`,
+    )
+  }
+  if (force) return
   // Each of these is lost with the folder, and only --force takes them. They
   // are named together, so a forced removal is confirmed knowing all of it.
   const lost: string[] = []
   const status = await run(host, wt.path, STATUS, 'git status')
   if (status.stdout.trim() !== '') lost.push('uncommitted changes')
+  const ignored = await ignoredFiles(host, wt.path)
+  if (ignored !== null) lost.push(ignored)
+  lost.push(...(await overlookedFiles(host, wt.path)))
   // A detached HEAD (a detached worktree, or one mid-rebase) can hold commits
   // no branch has; the worktree's own HEAD reflog goes with it.
   const head = await git(host, wt.path, ['symbolic-ref', '-q', 'HEAD'])
@@ -803,29 +924,6 @@ export async function renameBranch(host: Host, list: WorktreeList, from: string,
   return branch
 }
 
-export interface Upstream {
-  remote: string
-  /** The branch's ref on the remote, `refs/heads/…`. */
-  ref: string
-  /** Its remote-tracking name, `origin/main`. */
-  name: string
-}
-
-async function upstreamOf(host: Host, cwd: string, branch: string): Promise<Upstream | null> {
-  const out = await run(
-    host,
-    cwd,
-    [
-      'for-each-ref',
-      '--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:short)',
-      `refs/heads/${branch}`,
-    ],
-    'git for-each-ref',
-  )
-  const [remote = '', ref = '', name = ''] = out.stdout.trim().split('\0')
-  return remote !== '' && ref !== '' ? { remote, ref, name } : null
-}
-
 /** Asks for no credentials: a remote that needs them fails at once
     instead of waiting on a prompt nobody sees. */
 async function network(host: Host, cwd: string, args: string[], operation: string): Promise<void> {
@@ -863,27 +961,11 @@ export async function updateBranch(host: Host, list: WorktreeList, branch: strin
   throw new Error(`${branch} and ${up.name} diverged: merge or rebase it in its worktree`)
 }
 
-export interface PushTarget extends Upstream {
-  /** The branch has no upstream yet: the push sets this one. */
-  setUpstream: boolean
-  /** Commits the remote lacks, when its side is known. */
-  ahead: number | null
-}
-
-/** Where `branch` pushes: its upstream, else the same name on `origin`
-    (or the only remote), which then becomes its upstream. */
+/** Where `branch` pushes. */
 export async function pushTarget(host: Host, list: WorktreeList, branch: string): Promise<PushTarget> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
-  const up = await upstreamOf(host, cwd, branch)
-  if (up !== null) {
-    const count = await git(host, cwd, ['rev-list', '--count', `refs/remotes/${up.name}..refs/heads/${branch}`])
-    return { ...up, setUpstream: false, ahead: count.exit_code === 0 ? Number(count.stdout.trim()) : null }
-  }
-  const remotes = (await run(host, cwd, ['remote'], 'git remote')).stdout.split('\n').filter((line) => line !== '')
-  const remote = remotes.includes('origin') ? 'origin' : remotes[0]
-  if (remote === undefined) throw new Error('this repository has no remote to push to')
-  return { remote, ref: `refs/heads/${branch}`, name: `${remote}/${branch}`, setUpstream: true, ahead: null }
+  return pushTargetIn(host, cwd, branch)
 }
 
 /** `git push` of `branch` to `target`, never forced: a remote that moved
@@ -891,12 +973,7 @@ export async function pushTarget(host: Host, list: WorktreeList, branch: string)
 export async function pushBranch(host: Host, list: WorktreeList, branch: string, target: PushTarget): Promise<void> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
-  await network(
-    host,
-    cwd,
-    ['push', ...(target.setUpstream ? ['--set-upstream'] : []), target.remote, `refs/heads/${branch}:${target.ref}`],
-    'git push',
-  )
+  await network(host, cwd, pushArgs(branch, target), 'git push')
 }
 
 /** `git worktree prune`: drops git's entries for worktrees whose folder is

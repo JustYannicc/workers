@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowDownToLine,
+  ChevronDown,
   Copy,
   LoaderCircle,
   Square,
@@ -63,11 +64,11 @@ const ENDED_READ_TRIES = 4
  * to it, loading older pages if it had to), `opened` (a sub-agent's call:
  * its transcript opened), `missing` (not found: the view stays open and says
  * so), `failed` (an older page did not load: the view says so, and the
- * button tries again).
+ * button tries again), `dropped` (the person scrolled on meanwhile).
  */
 export type ShowInTranscript = (
   item: BackgroundItem,
-) => Promise<'shown' | 'opened' | 'missing' | 'failed'>
+) => Promise<'shown' | 'opened' | 'missing' | 'failed' | 'dropped'>
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
@@ -229,6 +230,8 @@ function ViewBody({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      // Nobody waits for the answer any more: it can be asked again.
+      setFinding((now) => (now === 'finding' ? 'idle' : now))
     }
   }, [])
   const showInTranscript = onShowInTranscript
@@ -243,7 +246,7 @@ function ViewBody({
               return
             }
             setFinding('idle')
-            onClose()
+            if (result !== 'dropped') onClose()
           },
           () => {
             if (mountedRef.current) setFinding('missing')
@@ -363,8 +366,8 @@ function ViewFooter({
         disabled={!copyText}
         onClick={() => {
           if (copyText)
-            void copyTextToClipboard(copyText()).then((ok) =>
-              setCopied(ok ? 'copied' : 'failed'),
+            void copyTextToClipboard(copyText(), { showsFailure: true }).then(
+              (ok) => setCopied(ok ? 'copied' : 'failed'),
             )
         }}
       >
@@ -719,7 +722,7 @@ function MonitorFeed({
         {fresh > 0 ? (
           <JumpPill
             className="absolute bottom-2 left-1/2 -translate-x-1/2"
-            icon={<ArrowDown aria-hidden="true" className="size-4" />}
+            icon={<ChevronDown aria-hidden="true" />}
             onClick={() => setFollowing(true)}
           >
             {fresh} new · jump to latest

@@ -35,6 +35,11 @@ pub const STEER_DESC: &str = "Internal: a message sent while a Chat turn runs, t
      Code at once so its model reads it at its next step (chat-harnesses H24); refused, the \
      harness queues it for after the turn.";
 
+pub const RELEASE_ID: &str = "claude-code::harness::release";
+pub const RELEASE_DESC: &str = "Internal: between turns, ends the conversation's Claude Code \
+     background session and forgets it, so the next turn starts a new one; answers busy, and \
+     changes nothing, while something still needs it. Deletes nothing on disk.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -59,6 +64,7 @@ pub const BACKGROUND_LIST_DESC: &str = "Internal: the background shells and moni
      description?, state: running | stopping | exited | stopped | lost, exit_code? (exited only, \
      null when unknown), stopped_by? (stopped only: user | agent | timeout | null), stop_error?, \
      started_at_ms, ended_at_ms?, deadline_ms?, stop_requested_at_ms?, last_line?, bytes, \
+     groups? (names its process groups, as shell::servers::list does), \
      event_count? (monitors), output_gen? (shells: up when the output starts over; drop what was \
      read), rev }], now_ms }, oldest first; now_ms is the worker's clock; rev goes up on every \
      change of an item (apply an on-changed notice only when its rev is above the last applied). \
@@ -432,6 +438,10 @@ pub struct Description {
     pub detail: Option<String>,
     /// The mark the apps draw for it.
     pub mark: String,
+    /// What iii's hooks can do in its conversations, by hook point
+    /// (`iii_hooks.rs`); empty while Claude Code's own hooks don't reach the
+    /// worker.
+    pub hooks: Value,
     pub capabilities: Capabilities,
 }
 
@@ -444,6 +454,11 @@ pub struct Capabilities {
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,
+    /// The chat can start a fresh session (`claude-code::harness::release`).
+    pub clear: bool,
+    /// The person can go back in the chat, by the same function: what was
+    /// picked for it stays either way, and the next session hears what came before.
+    pub go_back: bool,
     /// Each turn runs on the conversation's Claude Code account: the stream
     /// proxy signs its requests.
     pub accounts: bool,
@@ -455,6 +470,9 @@ pub struct Capabilities {
     /// What was said aloud in the conversation reaches Claude Code beside the
     /// next message, as a turn's `said`.
     pub said: bool,
+    /// What a hook of iii's tells Claude Code with a message reaches it beside
+    /// the message, as a turn's `note`.
+    pub notes: bool,
     /// The conversation's background shells and monitors
     /// (`claude-code::background::*`, H26).
     pub background: bool,
@@ -477,6 +495,15 @@ pub struct Capabilities {
     /// its turns) are held to them: `harness::limits::check` judges each
     /// shell command that calls one (chat-harnesses Part 9, H53).
     pub limits: bool,
+}
+
+/// One pick from a model's `option_descriptors`: the option's id, and the id
+/// of the choice or the switch's state.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ModelOptionPick {
+    pub id: String,
+    /// Text or a boolean.
+    pub value: Value,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -503,6 +530,20 @@ pub struct TurnRequest {
     pub provider: Option<String>,
     #[serde(default)]
     pub thinking_level: Option<String>,
+    /// The effort by the model's own name (`max`), or `default`, from a client
+    /// without `model_options`. It comes before `thinking_level`.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// What the person picked for the model, as `[{ id, value }]`: `effort`,
+    /// `ultracode`, `fastMode`, `thinking` and `contextWindow`, as the
+    /// model's `option_descriptors` have them. They come before
+    /// `reasoning_effort` and `thinking_level`; one that is left out is at
+    /// its default, and without the field the conversation keeps what it had.
+    /// An option the model does not have is ignored and an effort it does not
+    /// have is lowered, and the conversation says so; any other wrong value
+    /// fails the turn.
+    #[serde(default)]
+    pub model_options: Option<Vec<ModelOptionPick>>,
     /// The conversation's folder.
     #[serde(default)]
     pub cwd: Option<String>,
@@ -532,6 +573,9 @@ pub struct TurnRequest {
     /// Code to know: never typed.
     #[serde(default)]
     pub said: Option<String>,
+    /// What a hook of iii's tells Claude Code with `message`: never typed.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// Whether the worker took the turn.
@@ -541,6 +585,10 @@ pub struct TurnResponse {
     /// Why it was not taken, as the person reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The turn's `note` goes with its message. Not when the message answers a
+    /// card or waits behind one, or Claude Code has it already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 /// A message sent while the turn `turn_id` runs.
@@ -585,6 +633,38 @@ pub struct CancelRequest {
 pub struct CancelResponse {
     /// The turn was running and Escape was sent.
     pub cancelling: bool,
+}
+
+/// The conversation to let go of.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReleaseRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReleaseResponse {
+    Released,
+    /// Nothing changed.
+    Busy {
+        reason: BusyReason,
+    },
+}
+
+/// What still needs the conversation's Claude Code session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyReason {
+    /// A turn, or Claude Code can't be asked.
+    Turn,
+    /// One of Claude Code's own sub-agents.
+    Subagent,
+    /// A command or a monitor in the background.
+    Background,
+    /// A question or a permission waits for the person.
+    Card,
+    /// A message that waits, the person's or another session's.
+    Message,
 }
 
 /// A question card's answer.
@@ -790,6 +870,10 @@ pub mod background_shape {
         pub last_line: Option<String>,
         /// The output `read` can serve so far.
         pub bytes: u64,
+        /// Names its process groups: a server of `shell::servers::list` with
+        /// one of them as `group` belongs to this command. Absent until its
+        /// processes were found, which does not raise `rev`.
+        pub groups: Option<Vec<String>>,
         /// Monitors only: the events so far.
         pub event_count: Option<u64>,
         /// Up on every change of the item, kept across restarts: apply a
@@ -931,6 +1015,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<NoInput, Description>(DESCRIBE_ID, DESCRIBE_DESC),
         spec::<TurnRequest, TurnResponse>(TURN_ID, TURN_DESC),
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
+        spec::<ReleaseRequest, ReleaseResponse>(RELEASE_ID, RELEASE_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),

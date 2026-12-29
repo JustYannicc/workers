@@ -11,7 +11,7 @@
 //! A single writer task owns each socket's sink and drains an `mpsc`, so the
 //! two pump directions (and synthesized replies) never contend for a sink.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,8 +28,8 @@ use tokio_tungstenite::tungstenite::Message as TungMessage;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame as TungCloseFrame;
 use uuid::Uuid;
 
-use crate::interceptor::{DownstreamAction, Interceptor, UpstreamAction};
-use crate::rbac;
+use crate::interceptor::{DownstreamAction, Interceptor, Settled, UpstreamAction};
+use crate::rbac::{self, ProxySession};
 use crate::server::ProxyState;
 
 /// The close code of a session the proxy ends at `rbac.session_max_age_ms`.
@@ -41,6 +41,12 @@ use crate::server::ProxyState;
 pub const SESSION_EXPIRED_CLOSE_CODE: u16 = 4001;
 /// The close reason sent with [`SESSION_EXPIRED_CLOSE_CODE`].
 pub const SESSION_EXPIRED_REASON: &str = "session expired";
+
+/// The close code of a session ended by `rbac-proxy::end-sessions`: its
+/// credential was taken back, so signing in again is refused.
+pub const SESSION_ENDED_CLOSE_CODE: u16 = 4003;
+/// The close reason sent with [`SESSION_ENDED_CLOSE_CODE`].
+pub const SESSION_ENDED_REASON: &str = "session ended";
 
 /// When a session authenticated at `authenticated` must end under `rbac`:
 /// `None` when no bound is set, or when it lies beyond what the clock can
@@ -122,9 +128,11 @@ pub async fn handle_connection(
     let cfg = state.config.read().await.clone();
     let ip = peer.ip().to_string();
 
+    let since = state.sessions.moment();
+
     // 1. Authenticate (control connection). Reject → error frame + Close,
     //    upstream is never opened.
-    let session = match rbac::resolve_session(
+    let rbac::SignedIn { session, key } = match rbac::resolve_session(
         &state.iii,
         Some(&cfg.rbac),
         &headers,
@@ -135,15 +143,17 @@ pub async fn handle_connection(
     )
     .await
     {
-        Ok(s) => Arc::new(s),
+        Ok(signed_in) => signed_in,
         Err(rej) => {
             reject(client, &rej.code, &rej.message).await;
             return;
         }
     };
+    let session = Arc::new(session);
     // The session's age counts from its authentication: the grants are the
     // auth function's answer of this moment.
     let deadline = session_deadline(&cfg.rbac, Instant::now());
+    let mut entered = state.sessions.enter(key.as_deref(), since);
 
     // 2. Dial the upstream engine listener.
     // Nagle off toward the engine too (small frames, see server.rs).
@@ -178,7 +188,7 @@ pub async fn handle_connection(
     // Interceptor's `reply_tx` — spawning avoids a head-of-line deadlock).
     let (reply_tx, mut reply_rx) = mpsc::channel::<String>(128);
 
-    let pinned = session.registration_namespace.is_some();
+    let admitted = session.clone();
     let interceptor = Arc::new(Interceptor::new(
         state.iii.clone(),
         cfg.clone(),
@@ -260,8 +270,46 @@ pub async fn handle_connection(
     let a_client_out = client_out.clone();
     let a_engine_out = engine_out.clone();
     let client_to_engine = async move {
-        while let Some(msg) = client_rx.next().await {
-            let Ok(msg) = msg else { break };
+        // What waited for the connection's namespace goes before anything the
+        // worker sends next.
+        let mut released = VecDeque::new();
+        loop {
+            let msg = match released.pop_front() {
+                Some(text) => AxumMessage::Text(String::into(text)),
+                None => tokio::select! {
+                    biased;
+                    settled = a_int.settled() => match settled {
+                        Settled::Replay(frames) => {
+                            released.extend(frames);
+                            continue;
+                        }
+                        Settled::Inherited => {
+                            let Some(refused) = a_int.refuse_inherited().await else {
+                                let _ = a_client_out.send(AxumMessage::Close(None)).await;
+                                return true;
+                            };
+                            for frame in refused {
+                                if a_engine_out
+                                    .send(TungMessage::Text(frame.into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    return false;
+                                }
+                            }
+                            continue;
+                        }
+                        Settled::Close => {
+                            let _ = a_client_out.send(AxumMessage::Close(None)).await;
+                            return true;
+                        }
+                    },
+                    msg = client_rx.next() => match msg {
+                        Some(Ok(msg)) => msg,
+                        _ => break,
+                    },
+                },
+            };
             let is_close = matches!(msg, AxumMessage::Close(_));
             match msg {
                 AxumMessage::Text(t) => match a_int.handle_downstream(t.as_str()).await {
@@ -294,6 +342,17 @@ pub async fn handle_connection(
                                 .is_err()
                         {
                             break;
+                        }
+                    }
+                    DownstreamAction::ForwardAll(frames) => {
+                        for frame in frames {
+                            if a_engine_out
+                                .send(TungMessage::Text(frame.into()))
+                                .await
+                                .is_err()
+                            {
+                                return false;
+                            }
                         }
                     }
                     DownstreamAction::Drop => {}
@@ -384,8 +443,8 @@ pub async fn handle_connection(
         tokio::select! {
             closed = client_to_engine => closed,
             _ = engine_to_client => false,
-            _ = called_id_added(&state, &cfg), if pinned => {
-                tracing::info!("a reload changed an id the proxy calls; closing the pinned session");
+            _ = called_id_added(&state, &cfg, &admitted) => {
+                tracing::info!("a reload made the proxy call an id this session may host; closing it");
                 // The engine drops the session's functions with its connection:
                 // that one goes first. `try_send`: a client that stopped reading
                 // must not keep them alive.
@@ -401,6 +460,16 @@ pub async fn handle_connection(
     // The expiry is looked at first on every wake, so neither direction can hold it off.
     let closed_by_proxy = tokio::select! {
         biased;
+        () = entered.ended() => {
+            tracing::info!("the session was ended; closing it");
+            // As at the expiry below: the engine connection goes first.
+            engine_writer.abort();
+            let _ = client_out.try_send(AxumMessage::Close(Some(AxumCloseFrame {
+                code: SESSION_ENDED_CLOSE_CODE,
+                reason: SESSION_ENDED_REASON.into(),
+            })));
+            true
+        }
         _ = session_expired(deadline) => {
             tracing::info!("the session reached rbac.session_max_age_ms; closing it");
             // The engine connection goes first, as above: what the session has
@@ -434,12 +503,16 @@ pub async fn handle_connection(
 }
 
 /// Resolves when a reload makes the proxy call an id that `admitted` does not
-/// name. A pinned session admitted under `admitted` was never refused that id:
-/// it may hold it in its pin, where the middleware of a call into that
-/// namespace resolves, and its stale snapshot would still let it register it.
+/// name and `session` may host. A session admitted under `admitted` was never
+/// refused that id: it may hold it, and its stale snapshot would still let it
+/// register it. Never resolves for any other session.
 /// It subscribes before the first check, so a reload during the upgrade counts.
-// shortcut: the engine drops a closed session's functions a moment after the new ids apply, so a call made in between can still reach one; make the reload wait for these closes if ids are ever renamed under hostile pinned sessions.
-async fn called_id_added(state: &ProxyState, admitted: &crate::config::WorkerConfig) {
+// shortcut: the engine drops a closed session's functions a moment after the new ids apply, so a call made in between can still reach one; make the reload wait for these closes if ids are ever renamed under hostile sessions.
+async fn called_id_added(
+    state: &ProxyState,
+    admitted: &crate::config::WorkerConfig,
+    session: &ProxySession,
+) {
     let mut changes = crate::configuration::config_changes();
     let refused = admitted.called_ids();
     loop {
@@ -447,7 +520,7 @@ async fn called_id_added(state: &ProxyState, admitted: &crate::config::WorkerCon
         if live
             .called_ids()
             .iter()
-            .any(|id| id.is_some() && !refused.contains(id))
+            .any(|id| !refused.contains(id) && id.is_some_and(|id| session.may_host(id)))
         {
             return;
         }
@@ -640,7 +713,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reload_that_adds_a_called_id_ends_the_wait_of_a_pinned_session() {
+    async fn a_reload_that_adds_a_called_id_ends_the_wait_of_a_session_that_may_host_it() {
         use crate::config::WorkerConfig;
         let admitted = WorkerConfig {
             middleware_function_id: Some("mesh::middleware".into()),
@@ -652,8 +725,19 @@ mod tests {
         ));
         let cell = Arc::new(tokio::sync::RwLock::new(Arc::new(admitted.clone())));
         let state = ProxyState::new(cell.clone(), iii);
-        let wait = called_id_added(&state, &admitted);
-        tokio::pin!(wait);
+        let open = ProxySession::permissive("1.2.3.4".into());
+        let caller_only = ProxySession {
+            allow_function_registration: false,
+            ..open.clone()
+        };
+        let prefixed = ProxySession {
+            function_registration_prefix: Some("tenant".into()),
+            ..open.clone()
+        };
+        let wait = called_id_added(&state, &admitted, &open);
+        let no_wait = called_id_added(&state, &admitted, &caller_only);
+        let prefixed_wait = called_id_added(&state, &admitted, &prefixed);
+        tokio::pin!(wait, no_wait, prefixed_wait);
 
         // Dropping an id, or a key that names none, leaves the session open.
         let mut next = admitted.clone();
@@ -672,6 +756,18 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), &mut wait)
             .await
             .expect("the renamed middleware ends the wait");
+
+        // Sessions that cannot register that id stay open.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut no_wait)
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut prefixed_wait)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

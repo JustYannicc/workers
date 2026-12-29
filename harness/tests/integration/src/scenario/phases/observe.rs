@@ -2,6 +2,7 @@ use crate::discovery;
 use crate::runtime::{RunError, RunPhase};
 use crate::services::RunServices;
 use crate::stack::Stack;
+use crate::stand_in_harness::StandInHarness;
 
 use super::super::runner::ScenarioRunner;
 use super::super::state::PreparedRun;
@@ -22,6 +23,15 @@ impl ScenarioRunner<'_> {
             .register_target(&self.run_id, scenario.target.as_ref())
             .map_err(|error| RunError::setup(phase, "register controlled function", error))?;
         probe.register_stand_ins(&self.fixture.stand_in_functions);
+        for id in &self.fixture.stand_in_harnesses {
+            probe
+                .start_stand_in_harness(&stack.ws_url, id)
+                .map_err(|error| RunError::setup(phase, "start stand-in harness", error))?;
+            let turn = StandInHarness::turn_function(id);
+            discovery::wait_for_functions(services.client(), &[&turn], deadline)
+                .await
+                .map_err(|error| RunError::setup(phase, "wait for stand-in harness", error))?;
+        }
 
         // Observe before the harness exists. Observers of the harness's
         // functions stay pending until it registers them; the engine-hosted
@@ -31,6 +41,11 @@ impl ScenarioRunner<'_> {
             .await
             .map_err(|error| RunError::setup(phase, "bind scenario observers", error))?;
 
+        for worker in &self.fixture.extra_workers {
+            stack
+                .spawn_extra_worker(self.bins, worker)
+                .map_err(|error| RunError::setup(phase, format!("spawn {worker}"), error))?;
+        }
         stack
             .spawn_harness(self.bins, &self.fixture.harness_env)
             .map_err(|error| RunError::setup(phase, "spawn harness under test", error))?;
@@ -75,17 +90,24 @@ impl ScenarioRunner<'_> {
     ) -> Result<(), RunError> {
         let phase = RunPhase::Observe;
         for call in &self.fixture.setup_calls {
-            discovery::wait_for_functions(
-                services.client(),
-                &[call.function_id.as_str()],
-                deadline,
-            )
-            .await
-            .map_err(|error| RunError::setup(phase, "wait for a setup function", error))?;
+            let observes = call.function_id == crate::fixtures::OBSERVE_ACTION;
+            if !observes {
+                discovery::wait_for_functions(
+                    services.client(),
+                    &[call.function_id.as_str()],
+                    deadline,
+                )
+                .await
+                .map_err(|error| RunError::setup(phase, "wait for a setup function", error))?;
+            }
             let mut payload = call.payload.clone();
             crate::expand::Placeholders::new(&self.run_id, &self.session_id)
                 .expand_value(&mut payload)
                 .map_err(|error| RunError::runner(phase, "expand setup-call payload", error))?;
+            if observes {
+                super::completion::observe_probe_action(services, &payload, deadline).await?;
+                continue;
+            }
             let output = services
                 .client()
                 .call_until_deadline(&call.function_id, payload, deadline)

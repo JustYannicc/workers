@@ -105,9 +105,57 @@ pub struct AgentWork {
     /// The agent profile of a new chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// The model. A new chat needs one, or a profile that names it.
+    /// The model. A new chat needs one, or a profile that names it. One in
+    /// another harness starts on that harness's default without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What runs a new chat: an id of `harness::harnesses::list`, such as
+    /// `claude-code`. Default `iii`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Where each run goes, for a schedule that names no chat.
+    #[serde(default, skip_serializing_if = "EachRun::is_default")]
+    pub each_run: EachRun,
+    /// Whether a run that finds nothing is to be left alone: its agent is told
+    /// how to say so, and the run is `quiet`. Not in a chat somebody chose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+}
+
+/// Where each run of a schedule goes that starts an agent and names no chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EachRun {
+    /// On in the schedule's own chat: its agent knows what it said before.
+    #[default]
+    SameChat,
+    /// In a new chat: its agent knows nothing of the runs before.
+    NewChat,
+}
+
+impl EachRun {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The harness worker's own loop, which runs a chat that names no other.
+const III: &str = "iii";
+
+impl AgentWork {
+    /// The harness of its new chat, when that is not iii's own.
+    pub fn other_harness(&self) -> Option<&str> {
+        self.harness.as_deref().filter(|harness| *harness != III)
+    }
+}
+
+/// Whether `harness` can be a harness's id: a worker's name.
+fn is_harness_id(harness: &str) -> bool {
+    harness.len() <= 64
+        && harness.starts_with(|c: char| c.is_ascii_lowercase())
+        && harness
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// What to do about fires that passed while nothing could run them.
@@ -121,7 +169,8 @@ pub enum Missed {
     RunOnce,
 }
 
-/// What to do about a fire while a run is still in progress.
+/// What to do about a fire while a run is still in progress, or its agent still
+/// at it in the schedule's own chat.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Overlap {
@@ -231,7 +280,7 @@ impl Definition {
         now: DateTime<Utc>,
     ) -> Result<Self, Refusal> {
         let definition = Self::draft(id, wanted, created_by, now)?;
-        definition.check_future(now)?;
+        definition.check_future(0, now)?;
         Ok(definition)
     }
 
@@ -247,7 +296,7 @@ impl Definition {
         else {
             return refuse(
                 codes::INVALID_SCHEDULE,
-                "a schedule needs a name, an expression and a target",
+                "a schedule needs a name, an expression or at, and a target",
             );
         };
         let default_timeout = match target {
@@ -386,13 +435,11 @@ impl Definition {
             _ if next.target == self.target => self.authority.clone(),
             sent => sent.flatten(),
         };
-        let other_times = next.expression != self.expression || next.timezone != self.timezone;
-        if other_times {
+        if next.expression != self.expression || next.timezone != self.timezone {
             next.times_revision = next.revision;
         }
         let at = next.updated_at;
-        let goes_on = self.is_over(fired, at) && !next.is_over(fired, at);
-        if other_times || goes_on || (next.enabled && !self.enabled) {
+        if self.counts_anew(&next, fired) {
             next.armed_at = at;
         }
         if self.owner() != next.owner() {
@@ -401,14 +448,24 @@ impl Definition {
         next
     }
 
+    /// Whether the fires of `next`, made from this one, count from its change.
+    fn counts_anew(&self, next: &Self, fired: u64) -> bool {
+        let at = next.updated_at;
+        let other_times = next.times_revision != self.times_revision;
+        let goes_on = self.is_over(fired, at) && !next.is_over(fired, at);
+        other_times || goes_on || (next.enabled && !self.enabled)
+    }
+
     /// The schedule, of which `fired` fires ran, with `wanted` over it,
     /// checked.
     pub fn changed(&self, wanted: Wanted, fired: u64, now: DateTime<Utc>) -> Result<Self, Refusal> {
         let next = self.with(wanted, fired, now);
         next.check()?;
         // One that is over may still be renamed.
-        if next.armed_at != self.armed_at {
-            next.check_future(now)?;
+        if self.counts_anew(&next, fired) {
+            next.check_future(fired, now)?;
+        } else if (next.max_fires, next.expires_at) != (self.max_fires, self.expires_at) {
+            next.check_limits(fired, now)?;
         }
         Ok(next)
     }
@@ -436,11 +493,32 @@ impl Definition {
         }
     }
 
-    pub fn check_future(&self, now: DateTime<Utc>) -> Result<(), Refusal> {
-        if self.cadence()?.next(now).is_none() {
+    /// Refuses one with no fire to come, of which `fired` ran.
+    pub fn check_future(&self, fired: u64, now: DateTime<Utc>) -> Result<(), Refusal> {
+        let cadence = self.cadence()?;
+        if cadence.next(now).is_none() {
+            let expression = &self.expression;
+            let why = match cadence.next(DateTime::UNIX_EPOCH) {
+                Some(_) => format!("every time of cron expression '{expression}' has passed"),
+                None => format!("cron expression '{expression}' has no future fire"),
+            };
+            return refuse(codes::NO_FUTURE_FIRE, why);
+        }
+        self.check_limits(fired, now)
+    }
+
+    /// Refuses limits that end it before the only time it has left: it would be
+    /// saved and do nothing at all.
+    fn check_limits(&self, fired: u64, now: DateTime<Utc>) -> Result<(), Refusal> {
+        let cadence = self.cadence()?;
+        let Some(next) = cadence.next(now) else {
+            return Ok(());
+        };
+        if cadence.next(next).is_none() && self.is_over(fired, next.timestamp_millis()) {
             return refuse(
-                codes::NO_FUTURE_FIRE,
-                format!("cron expression '{}' has no future fire", self.expression),
+                codes::INVALID_SCHEDULE,
+                "its limits end it before the one time it has left: send a later expires_at or \
+                 more max_fires with it, or null for none",
             );
         }
         Ok(())
@@ -508,7 +586,53 @@ impl Definition {
                         "target.agent.prompt must say what the agent should do",
                     );
                 }
-                if agent.session_id.is_none() && agent.model.is_none() && agent.profile.is_none() {
+                if let Some(harness) = &agent.harness {
+                    if !is_harness_id(harness) {
+                        return refuse(
+                            codes::INVALID_TARGET,
+                            "target.agent.harness must be an id of harness::harnesses::list",
+                        );
+                    }
+                    if agent.session_id.is_some() {
+                        return refuse(
+                            codes::INVALID_TARGET,
+                            "a chat that is there has its harness: leave out target.agent.harness, \
+                             or target.agent.session_id for a new chat",
+                        );
+                    }
+                }
+                if agent.session_id.is_some() && agent.each_run == EachRun::NewChat {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "each run goes to the chat target.agent.session_id names, or to a new one \
+                         (target.agent.each_run): leave one of them out",
+                    );
+                }
+                if agent.session_id.is_some() && agent.quiet {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.agent.quiet is for a chat of the schedule's own: in one somebody \
+                         chose, the last answer may be to another message",
+                    );
+                }
+                if agent.quiet && agent.prompt.trim_start().starts_with('/') {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.agent.quiet has the agent told how to say that it found nothing, \
+                         and a prompt that starts with / is a command, sent as it is",
+                    );
+                }
+                if agent.other_harness().is_some() && agent.profile.is_some() {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.agent.profile is for iii's own agent: another harness has no profiles",
+                    );
+                }
+                if agent.session_id.is_none()
+                    && agent.model.is_none()
+                    && agent.profile.is_none()
+                    && agent.other_harness().is_none()
+                {
                     return refuse(
                         codes::INVALID_TARGET,
                         "a new chat needs target.agent.model, or a profile that names one",
@@ -675,6 +799,9 @@ mod tests {
                             session_id: None,
                             profile: None,
                             model: None,
+                            harness: None,
+                            each_run: EachRun::default(),
+                            quiet: false,
                         },
                     });
                 },
@@ -711,6 +838,50 @@ mod tests {
     }
 
     #[test]
+    fn a_new_chat_can_run_in_another_harness() {
+        let target = |agent: Value| {
+            serde_json::from_value(json!({ "agent": agent }))
+                .map(|target| {
+                    code(made(Wanted {
+                        target: Some(target),
+                        ..wanted()
+                    }))
+                })
+                .unwrap()
+        };
+        let made_with = |agent: Value| {
+            made(Wanted {
+                target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+                ..wanted()
+            })
+            .is_ok()
+        };
+        // Its default model, or one of its own.
+        assert!(made_with(
+            json!({ "prompt": "Look", "harness": "claude-code" })
+        ));
+        assert!(made_with(
+            json!({ "prompt": "Look", "harness": "acp-codex", "model": "m" })
+        ));
+        // iii's own agent still needs a model.
+        assert!(made_with(
+            json!({ "prompt": "Look", "harness": "iii", "profile": "ops" })
+        ));
+        for refused in [
+            json!({ "prompt": "Look", "harness": "iii" }),
+            json!({ "prompt": "Look", "harness": "" }),
+            json!({ "prompt": "Look", "harness": "Claude Code" }),
+            json!({ "prompt": "Look", "harness": "claude-code", "profile": "ops" }),
+            json!({ "prompt": "Look", "harness": "claude-code", "session_id": "chat-7" }),
+            json!({ "prompt": "Look", "each_run": "new_chat", "session_id": "chat-7" }),
+            json!({ "prompt": "Look", "quiet": true, "session_id": "chat-7" }),
+            json!({ "prompt": " /compact", "quiet": true, "model": "m" }),
+        ] {
+            assert_eq!(target(refused.clone()), "INVALID_TARGET", "{refused}");
+        }
+    }
+
+    #[test]
     fn only_a_persons_schedule_starts_an_agent() {
         let by = |authority: Option<Authority>| {
             made(Wanted {
@@ -720,6 +891,9 @@ mod tests {
                         session_id: None,
                         profile: None,
                         model: Some("acme/small".to_string()),
+                        harness: None,
+                        each_run: EachRun::default(),
+                        quiet: false,
                     },
                 }),
                 authority: Some(authority),
@@ -795,6 +969,53 @@ mod tests {
             ..Wanted::default()
         };
         assert_eq!(code(paused.changed(on, 1, after)), "NO_FUTURE_FIRE");
+    }
+
+    /// Prevents: a schedule for one time that is saved and never runs.
+    #[test]
+    fn one_time_its_limits_leave_out_is_refused() {
+        let at = |day: u32| Some(format!("0 0 9 {day} 1 * 2099"));
+        let time = |day: u32| utc(2099, 1, day, 9, 0, 0).timestamp_millis();
+        let ends = |expires_at: i64| {
+            made(Wanted {
+                expression: at(5),
+                expires_at: Some(Some(expires_at)),
+                ..wanted()
+            })
+        };
+        assert_eq!(code(ends(time(4))), "INVALID_SCHEDULE");
+        assert_eq!(code(ends(time(5))), "INVALID_SCHEDULE", "not in it");
+        let waits = ends(time(5) + 1).unwrap();
+        let ended = |expires_at: i64| Wanted {
+            expires_at: Some(Some(expires_at)),
+            ..Wanted::default()
+        };
+        let sooner = waits.changed(ended(time(4)), 0, now());
+        assert_eq!(code(sooner), "INVALID_SCHEDULE");
+        assert!(waits.changed(ended(time(6)), 0, now()).is_ok());
+        // One that ran, and one that repeats, may still be ended.
+        let after = utc(2099, 1, 5, 10, 0, 0);
+        assert!(waits.changed(ended(time(4)), 1, after).is_ok());
+        let repeats = made(wanted()).unwrap();
+        assert!(repeats.changed(ended(1), 0, now()).is_ok());
+
+        let only = made(Wanted {
+            expression: at(5),
+            max_fires: Some(Some(1)),
+            ..wanted()
+        })
+        .unwrap();
+        let moved = |max_fires| Wanted {
+            expression: at(6),
+            max_fires,
+            ..Wanted::default()
+        };
+        assert!(only.changed(moved(None), 0, now()).is_ok());
+        let ran = only.changed(moved(None), 1, now());
+        assert_eq!(code(ran), "INVALID_SCHEDULE");
+        for more in [Some(2), None] {
+            assert!(only.changed(moved(Some(more)), 1, now()).is_ok());
+        }
     }
 
     #[test]

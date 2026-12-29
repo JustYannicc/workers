@@ -11,14 +11,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::{Listener, ListenerExt};
 use axum::{Json, Router};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
+use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
+use tower_http::compression::{CompressionLayer, CompressionLevel, DefaultPredicate};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use iii_sdk::IIIClient;
@@ -79,6 +83,8 @@ pub struct AppState {
     pub iii: Option<Arc<IIIClient>>,
     /// The iii Cloud account behind `/cloud/*`; `None` leaves them unmounted.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
+    /// Whose chats a browser may show from its own copy ([`crate::copy_id`]).
+    pub copy_id: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -94,7 +100,14 @@ impl AppState {
             ui,
             iii,
             cloud: None,
+            copy_id: None,
         }
+    }
+
+    /// The same state with the id browsers keep their copies under.
+    pub fn with_copy_id(mut self, copy_id: Option<String>) -> Self {
+        self.copy_id = copy_id.map(Arc::from);
+        self
     }
 
     /// The same state with the iii Cloud routes on.
@@ -127,6 +140,7 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
         .route("/ws", get(proxy::ws_proxy))
+        .route("/ws/copy-id", get(copy_id_handler))
         // The doubled `/ws`: the browser SDK appends `/ws/channels/<id>` to
         // its socket address, which is `<origin>/ws`.
         .route("/ws/ws/channels/{channel_id}", get(proxy::channel_proxy));
@@ -158,6 +172,7 @@ pub fn router(state: AppState) -> Router {
     router
         .fallback(not_found)
         .with_state(state)
+        .layer(compression())
         // Every route, so a page that re-points its own name at this machine
         // (DNS rebinding) reaches neither `/probe` nor the sockets.
         .layer(axum::middleware::from_fn(
@@ -191,8 +206,64 @@ pub fn router(state: AppState) -> Router {
         ))
 }
 
+/// Gzip for every answer the browser can take it for and that gets smaller:
+/// pictures and web fonts are compressed already, and below about a kilobyte
+/// the answer fits one packet either way. The sockets pass through untouched.
+///
+/// Level 4, not the usual 6: every request compresses anew, and on a network
+/// that is faster than this the time counts more than the last 2% of the size.
+fn compression() -> CompressionLayer<impl Predicate> {
+    CompressionLayer::new()
+        .quality(CompressionLevel::Precise(4))
+        .compress_when(
+            DefaultPredicate::new()
+                .and(SizeAbove::new(1024))
+                // Covers woff2; a .ttf is plain and does get smaller.
+                .and(NotForContentType::const_new("font/woff"))
+                .and(NotForContentType::const_new("application/font-woff"))
+                .and(NotForContentType::const_new("audio/"))
+                .and(NotForContentType::const_new("video/")),
+        )
+}
+
+/// Whether `If-None-Match` names `hash`. The comparison is the weak one the
+/// header asks for: `W/` in front, which a proxy that compresses adds too,
+/// makes no difference, and the header may list several.
+fn matches_etag(headers: &HeaderMap, hash: &str) -> bool {
+    // With its quotes, so the hash is a whole tag and not the end of another.
+    let tag = format!("\"{hash}\"");
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        // Lossy: another tag in the same line may hold more than ASCII.
+        .map(|value| String::from_utf8_lossy(value.as_bytes()))
+        .any(|value| value.trim() == "*" || value.contains(&tag))
+}
+
 async fn not_found() -> (StatusCode, &'static str) {
     (StatusCode::NOT_FOUND, "not found")
+}
+
+/// `GET /ws/copy-id`: whose chats this browser may show from its own copy, as
+/// one text message (empty: nobody's), then the end.
+///
+/// A socket and not a request, because it is always a new connection. After
+/// another project took over the address, a browser goes on using a connection
+/// to the old one for its requests, and would get the old one's answer.
+/// A page of another site can open a socket too, hence the `Origin` check.
+async fn copy_id_handler(
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> Response {
+    if !crate::origin::socket_admitted(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin WebSocket denied").into_response();
+    }
+    ws.on_upgrade(move |mut socket| async move {
+        let id = state.copy_id.as_deref().unwrap_or_default();
+        let _ = socket.send(Message::Text(id.into())).await;
+        let _ = socket.send(Message::Close(None)).await;
+    })
 }
 
 /// `GET /runtime` — connection settings that cannot be baked into the SPA.
@@ -247,7 +318,8 @@ async fn ui_manifest_handler(State(state): State<AppState>) -> Response {
 }
 
 /// `GET /ui/*path` — current bytes for a registered asset, from the
-/// in-memory registry, with `ETag: "<hash>"` (304 on `If-None-Match`).
+/// in-memory registry, with `ETag: W/"<hash>"` (304 on `If-None-Match`). Weak,
+/// because the same tag stands for the plain and the compressed bytes.
 ///
 /// Only a request that names the current hash may keep the answer. One that
 /// names another (a tab that has not heard of an update yet) still gets the
@@ -265,18 +337,17 @@ async fn ui_asset_handler(
     let Some((content, content_type, hash)) = ui.serve(&path) else {
         return (StatusCode::NOT_FOUND, "unknown ui asset").into_response();
     };
-    let etag = format!("\"{hash}\"");
+    let etag = format!("W/\"{hash}\"");
     let names_this_content = query.as_deref().and_then(|q| q.strip_prefix("v=")) == Some(&hash);
     let cache_control = if names_this_content { KEEP } else { NO_CACHE };
 
-    let if_none_match = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok());
-    if if_none_match == Some(etag.as_str()) {
+    if matches_etag(&headers, &hash) {
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header(header::ETAG, &etag)
             .header(header::CACHE_CONTROL, cache_control)
+            // The full answer gets it from `compression`, an empty one doesn't.
+            .header(header::VARY, "accept-encoding")
             .body(axum::body::Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
@@ -476,6 +547,16 @@ pub async fn bind_listener(http_port: u16) -> anyhow::Result<TcpListener> {
         .with_context(|| format!("binding TCP listener on {addr}"))
 }
 
+/// Sends small messages at once. Otherwise the system may hold one back until
+/// the last is acknowledged, about 40 ms on Linux.
+fn unheld(listener: TcpListener) -> impl Listener<Io = tokio::net::TcpStream, Addr = SocketAddr> {
+    listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "small messages may be held back");
+        }
+    })
+}
+
 /// Spawn a server over an already-bound listener. The same shared app state is
 /// reused when configuration moves the listener to a different port.
 pub fn spawn_server(listener: TcpListener, state: AppState) -> ServerControl {
@@ -487,7 +568,7 @@ pub fn spawn_server(listener: TcpListener, state: AppState) -> ServerControl {
 
     let join = tokio::spawn(async move {
         tracing::info!(addr = %local_addr, "ade http listening");
-        if let Err(error) = axum::serve(listener, app)
+        if let Err(error) = axum::serve(unheld(listener), app)
             .with_graceful_shutdown(async move {
                 let _ = graceful_rx.await;
             })
@@ -522,6 +603,15 @@ pub fn stop_old_server(old: ServerControl) {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn accepted_sockets_hold_no_small_message_back() {
+        let mut listener = unheld(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let address = listener.local_addr().unwrap();
+        let _browser = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (stream, _) = listener.accept().await;
+        assert!(stream.nodelay().unwrap());
+    }
 
     fn state_with_ui() -> (AppState, Arc<UiRegistry>) {
         let ui = Arc::new(UiRegistry::default());
@@ -559,7 +649,7 @@ mod tests {
         );
         assert_eq!(
             response.headers().get(header::ETAG).unwrap(),
-            &format!("\"{hash}\"")
+            &format!("W/\"{hash}\"")
         );
         assert!(
             response
@@ -571,14 +661,83 @@ mod tests {
                 .starts_with("text/javascript")
         );
 
-        let etag = format!("\"{hash}\"");
-        let response = get_response(
-            router(state),
-            "/ui/state/page.js",
-            &[("if-none-match", etag.as_str())],
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        // As sent, as an older console sent it, and among others.
+        for (tag, status) in [
+            (format!("W/\"{hash}\""), StatusCode::NOT_MODIFIED),
+            (format!("\"{hash}\""), StatusCode::NOT_MODIFIED),
+            (format!("\"other\", W/\"{hash}\""), StatusCode::NOT_MODIFIED),
+            ("W/\"other\"".to_string(), StatusCode::OK),
+            (format!("\"other,{hash}\""), StatusCode::OK),
+        ] {
+            let response = get_response(
+                router(state.clone()),
+                "/ui/state/page.js",
+                &[("if-none-match", tag.as_str())],
+            )
+            .await;
+            assert_eq!(response.status(), status, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_tag_is_found_beside_one_that_is_not_ascii() {
+        let mut headers = HeaderMap::new();
+        let value = HeaderValue::from_bytes(b"\"caf\xe9\", W/\"abc\"").unwrap();
+        headers.insert(header::IF_NONE_MATCH, value);
+        assert!(matches_etag(&headers, "abc"));
+        assert!(!matches_etag(&headers, "caf"));
+    }
+
+    #[tokio::test]
+    async fn what_gets_smaller_is_sent_compressed() {
+        use std::io::Read;
+
+        let (state, ui) = state_with_ui();
+        let script = "export const label = 'a worker page';\n".repeat(200);
+        crate::ui_assets::test_support::insert_script(&ui, "state/page.js", &script, "t1");
+        let get = async |uri: &str, headers: &[(&str, &str)]| {
+            let response = get_response(router(state.clone()), uri, headers).await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let encoding = response.headers().get(header::CONTENT_ENCODING).cloned();
+            let vary = response.headers().get(header::VARY).cloned();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (encoding, vary, body)
+        };
+        let gzip = [("accept-encoding", "gzip, deflate, br, zstd")];
+
+        let (encoding, vary, body) = get("/ui/state/page.js", &gzip).await;
+        assert_eq!(encoding.unwrap(), "gzip");
+        // A cache must not hand the compressed copy to who can't read it.
+        assert_eq!(vary.unwrap(), "accept-encoding");
+        assert!(body.len() * 10 < script.len(), "{} bytes", body.len());
+        let hash = ui.serve("state/page.js").unwrap().2;
+        let tag = format!("W/\"{hash}\"");
+        for ask in [
+            &[gzip[0], ("if-none-match", tag.as_str())][..],
+            &[("if-none-match", tag.as_str())],
+        ] {
+            let unchanged = get_response(router(state.clone()), "/ui/state/page.js", ask).await;
+            assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(unchanged.headers()[header::VARY], "accept-encoding");
+        }
+        let mut plain = String::new();
+        flate2::read::GzDecoder::new(&body[..])
+            .read_to_string(&mut plain)
+            .unwrap();
+        assert_eq!(plain, script);
+
+        let (encoding, _, body) = get("/ui/state/page.js", &[]).await;
+        assert_eq!(encoding, None);
+        assert_eq!(body, script);
+
+        let (encoding, _, _) = get("/", &gzip).await;
+        assert_eq!(encoding.unwrap(), "gzip");
+        // Compressed already, and too small to be worth it.
+        for uri in ["/icons/iii-512.png", "/vendor/jsx-runtime.js"] {
+            assert_eq!(get(uri, &gzip).await.0, None, "{uri}");
+        }
     }
 
     #[tokio::test]
@@ -806,6 +965,32 @@ mod tests {
         assert!(value.get("compose_file").is_some());
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
+    }
+
+    #[tokio::test]
+    async fn the_copy_id_socket_answers_its_own_page_alone() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        for id in [Some("garden".to_string()), None] {
+            let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None)
+                .with_copy_id(id.clone());
+            let (_stop, stopped) = oneshot::channel();
+            let (bound, address) = oneshot::channel();
+            tokio::spawn(serve(0, state, stopped, Some(bound)));
+            let port = address.await.unwrap().port();
+            let ask = |origin: String| async move {
+                let url = format!("ws://127.0.0.1:{port}/ws/copy-id");
+                let mut request = url.into_client_request().unwrap();
+                let origin = HeaderValue::from_str(&origin).unwrap();
+                request.headers_mut().insert(header::ORIGIN, origin);
+                tokio_tungstenite::connect_async(request).await
+            };
+            let (mut socket, _) = ask(format!("http://127.0.0.1:{port}")).await.unwrap();
+            let said = socket.next().await.unwrap().unwrap();
+            assert_eq!(said.to_text().unwrap(), id.unwrap_or_default());
+            assert!(ask("https://elsewhere.example".to_string()).await.is_err());
+        }
     }
 
     #[tokio::test]

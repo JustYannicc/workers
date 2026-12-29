@@ -28,6 +28,7 @@ pub struct Deps {
     pub hooks: HookRegistry,
     pub locks: SessionLocks,
     pub cancels: TurnCancels,
+    pub expected_held: crate::functions::stop_and_hold::ExpectedHeld,
     pub topology: Arc<tokio::sync::Mutex<()>>,
     /// Taken before `topology` by a takeover of a held observer id
     /// ([`crate::bindings::gc`]), so only one at a time queues for that lock.
@@ -44,15 +45,31 @@ pub struct Deps {
     /// Bindings, by id, whose delivery runs in this process from its claim to
     /// its retirement; the binding pass leaves those records to the delivery.
     pub deliveries: crate::inflight::InflightSteps,
+    /// Sessions a message is being written into without the session's lock.
+    pub arriving: crate::inflight::InflightSteps,
+    /// Sessions that start afresh ([`crate::fresh`]). Set before `arriving`
+    /// is looked at, as `arriving` is before this: one of the two sees the
+    /// other, so no message lands above the line of the session it is for.
+    pub clearing: crate::inflight::InflightSteps,
+    /// The folders that messages on their way in this process name.
+    pub arriving_folders: crate::worktree_tidy::Arriving,
+    /// Conversations being named in this process ([`crate::titles`]).
+    pub titling: crate::inflight::InflightSteps,
+    pub next_prompts: crate::titles::next_prompt::NextPrompts,
     /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
     /// serialized across concurrent console requests while allowing its
     /// configured file path to hot-reload.
     pub folders: FolderStore,
     /// Harness-owned JSON chat-projects store (`harness::projects`).
     pub projects: ProjectsStore,
+    /// How far the clones of projects are, as last heard; see
+    /// [`crate::projects::clones`].
+    pub clones: crate::projects::clones::Clones,
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
+    /// When each chat's linked items were read last.
+    pub linked_readings: crate::linked_items::refresh::Readings,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -63,29 +80,55 @@ pub struct Deps {
     /// ([`crate::bindings::expiry`]); the binding store cancels a binding's
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
+    /// When the collected events of a standing rule go out, by binding id; see
+    /// [`crate::bindings::brake`].
+    pub collect_timers: crate::timer::OneShots,
+    /// The rules whose collected events wait for the end of a turn; see
+    /// [`crate::bindings::turn_ends`].
+    pub turn_ends: crate::bindings::turn_ends::TurnEnds,
+    /// One writer of a rule's brake at a time, by binding id: a flood would
+    /// lose its compare-and-set again and again.
+    pub brake_locks: SessionLocks,
     pub ask_timers: crate::timer::OneShots,
+    /// What this process knows about archived conversations, the events that
+    /// wait for an Undo among it; see [`crate::bindings::archive`].
+    pub archive: crate::bindings::archive::Archive,
     /// Coalesced signals for the recovery passes the engine's worker
     /// connect/disconnect/announce feed drives; see [`crate::engine_events`].
     pub kicks: crate::engine_events::RecoveryKicks,
     /// Explicit compactions running in this process; see [`crate::compaction`].
     pub compactions: crate::compaction::Compactions,
+    /// Summaries written ahead; see [`crate::compaction::ahead`].
+    pub ahead: crate::compaction::ahead::Ahead,
     /// Harness id to the namespace that runs it, from the last catalogue
     /// read; see [`crate::functions::harnesses::Routes`].
     pub routes: crate::functions::harnesses::Routes,
     /// Timers and registry-absence marks of turns other harnesses run; see
     /// [`crate::functions::ext_turn`].
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
+    /// This harness's own connection, once proven; see [`crate::calling_chat`].
+    pub own_connection: crate::calling_chat::OwnConnection,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// Which chats stand at a usage limit; see [`crate::limit_wait`].
+    pub limit_waits: crate::limit_wait::LimitWaits,
+    /// What the person is told when they aren't looking; see
+    /// [`crate::notices`].
+    pub notices: crate::notices::Notices,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// What this process knows about the chats' goals; see [`crate::goal`].
+    pub goals: crate::goal::Goals,
     /// Which sessions are side chats that consult another harness's
     /// conversation, as read so far; see [`crate::side_chat::consult`].
     pub consults: crate::side_chat::consult::Consults,
     /// The spoken messages whose person stopped speaking; see
     /// [`crate::side_chat::consult::talk`].
     pub settled: crate::side_chat::consult::talk::Settled,
+    /// Which workers say when a chat's commands end, and whose lists named
+    /// them; see [`crate::functions::waiting`].
+    pub ears: crate::functions::waiting::Ears,
 }
 
 impl Deps {
@@ -114,23 +157,41 @@ impl Deps {
             hooks,
             locks: SessionLocks::new(),
             cancels: TurnCancels::new(),
+            expected_held: Default::default(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
+            arriving: crate::inflight::InflightSteps::new(),
+            clearing: crate::inflight::InflightSteps::new(),
+            arriving_folders: crate::worktree_tidy::Arriving::default(),
+            titling: crate::inflight::InflightSteps::new(),
+            next_prompts: Default::default(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
+            clones: crate::projects::clones::Clones::default(),
             context_items: crate::context_items::ContextIndex::default(),
+            linked_readings: crate::linked_items::refresh::Readings::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
+            collect_timers: crate::timer::OneShots::new(),
+            turn_ends: crate::bindings::turn_ends::TurnEnds::default(),
+            brake_locks: SessionLocks::new(),
             ask_timers: crate::timer::OneShots::new(),
+            archive: crate::bindings::archive::Archive::default(),
             kicks: crate::engine_events::RecoveryKicks::default(),
             compactions: crate::compaction::Compactions::default(),
+            ahead: crate::compaction::ahead::Ahead::default(),
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
+            own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            limit_waits: crate::limit_wait::LimitWaits::default(),
+            notices: crate::notices::Notices::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            goals: crate::goal::Goals::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
+            ears: crate::functions::waiting::Ears::default(),
         }
     }
 

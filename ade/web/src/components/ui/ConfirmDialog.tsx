@@ -7,6 +7,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { errText } from '@/lib/errors'
 
 // viewport: phone chrome — shared modal margins, stacked actions and touch targets.
 
@@ -17,9 +18,18 @@ export interface ConfirmDialogProps {
   title: string
   /** One or two plain sentences: what happens, and whether it can be undone. */
   description?: React.ReactNode
+  /** Choices that change what a yes does, under the description. */
+  choices?: React.ReactNode
+  /** A choice that goes with the action, such as one more tick. */
+  children?: React.ReactNode
+  /** Why it can't be confirmed now, which may change while it is open. */
+  blocked?: string | null
   confirmLabel?: string
   cancelLabel?: string
-  /** `danger` paints the confirm control in `destructive` for destructive actions. */
+  /**
+   * `danger` paints the confirm control in `destructive` for destructive
+   * actions, and writes the question on it for whoever acts for a person.
+   */
   tone?: 'default' | 'danger'
   /**
    * The confirmed action. A promise keeps the dialog open while it runs
@@ -44,17 +54,31 @@ export interface ConfirmDialogProps {
   returnFocus?: 'always' | 'cancel'
 }
 
+const AGENT_CONFIRM = 'data-agent-confirm'
+
+/** What the confirm control does, in the words the dialog shows. */
+function sentence(title: string, description: HTMLElement | null): string {
+  // `innerText` keeps two paragraphs apart; jsdom has none.
+  const shown = description?.innerText ?? description?.textContent ?? ''
+  return `${title} ${shown}`.replace(/\s+/g, ' ').trim()
+}
+
 /**
  * The console's one confirmation, in place of `window.confirm`: the shadcn
- * dialog as an alert dialog, with a title, a short description, and the
- * actions on their own band. Nothing else goes in it. Cancel owns initial
- * focus; Escape, the close control, Cancel and a click outside all cancel.
+ * dialog as an alert dialog, with a title, a short description, at most a
+ * choice, and the actions on their own band. Only a choice that belongs to the action may
+ * join them. Cancel
+ * owns initial focus; Escape, the close control, Cancel and a click outside
+ * all cancel.
  */
 export function ConfirmDialog({
   open,
   onOpenChange,
   title,
   description,
+  choices,
+  children,
+  blocked = null,
   confirmLabel = 'Continue',
   cancelLabel = 'Cancel',
   tone = 'default',
@@ -65,10 +89,11 @@ export function ConfirmDialog({
   returnFocus = 'always',
 }: ConfirmDialogProps) {
   const cancelRef = React.useRef<HTMLButtonElement>(null)
+  const descriptionRef = React.useRef<HTMLParagraphElement>(null)
   const confirmedRef = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
   const [ownError, setError] = React.useState<string | null>(null)
-  const error = ownError ?? outsideError
+  const error = blocked ?? ownError ?? outsideError
   const busyRef = React.useRef(false)
   // Each opening starts clean.
   React.useEffect(() => {
@@ -102,7 +127,7 @@ export function ConfirmDialog({
       (reason: unknown) => {
         busyRef.current = false
         setBusy(false)
-        setError(reason instanceof Error ? reason.message : String(reason))
+        setError(errText(reason))
       },
     )
   }
@@ -133,10 +158,15 @@ export function ConfirmDialog({
             {title}
           </DialogTitle>
           {description ? (
-            <DialogDescription className="mt-1.5 break-words text-sm leading-[22px]">
+            <DialogDescription
+              ref={descriptionRef}
+              className="mt-1.5 break-words text-sm leading-[22px]"
+            >
               {description}
             </DialogDescription>
           ) : null}
+          {choices}
+          {children ? <div className="mt-4">{children}</div> : null}
         </section>
         {/* Why the action failed stays in sight, above the actions, however
  far the text above is scrolled; on a very short screen it shrinks
@@ -167,12 +197,22 @@ export function ConfirmDialog({
             type="button"
             size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}
-            disabled={busy}
+            // Read off the dialog once it is drawn: a description can be any
+            // element. Runs again on every render, so it follows a choice.
+            ref={(control) => {
+              if (tone !== 'danger') control?.removeAttribute(AGENT_CONFIRM)
+              else
+                control?.setAttribute(
+                  AGENT_CONFIRM,
+                  sentence(title, descriptionRef.current),
+                )
+            }}
+            disabled={busy || blocked !== null}
             onClick={confirm}
           >
             {busy && busyLabel
               ? busyLabel
-              : error
+              : error && !blocked
                 ? `Retry ${confirmLabel.charAt(0).toLowerCase()}${confirmLabel.slice(1)}`
                 : confirmLabel}
           </Button>
@@ -185,7 +225,12 @@ export function ConfirmDialog({
 export interface ConfirmOptions
   extends Pick<
     ConfirmDialogProps,
-    'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
+    | 'title'
+    | 'description'
+    | 'confirmLabel'
+    | 'cancelLabel'
+    | 'tone'
+    | 'returnFocus'
   > {}
 
 /**
@@ -199,6 +244,11 @@ export function useConfirm(): {
   dialog: React.ReactNode
 } {
   const [options, setOptions] = React.useState<ConfirmOptions | null>(null)
+  // Apart from the options: they still count while the dialog closes.
+  const [open, setOpen] = React.useState(false)
+  // Kept past `options`: the dialog reads it once it has faded out.
+  const [returnFocus, setReturnFocus] =
+    React.useState<ConfirmDialogProps['returnFocus']>()
   const resolveRef = React.useRef<((confirmed: boolean) => void) | null>(null)
   const resolve = (confirmed: boolean) => {
     resolveRef.current?.(confirmed)
@@ -210,6 +260,8 @@ export function useConfirm(): {
         resolveRef.current?.(false)
         resolveRef.current = resolvePromise
         setOptions(next)
+        setOpen(true)
+        setReturnFocus(next.returnFocus)
       }),
     [],
   )
@@ -218,15 +270,14 @@ export function useConfirm(): {
   // only onConfirm/onCancel settle the promise.
   const dialog = (
     <ConfirmDialog
-      open={options !== null}
-      onOpenChange={(open) => {
-        if (!open) setOptions(null)
-      }}
+      open={open}
+      onOpenChange={setOpen}
       title={options?.title ?? ''}
       description={options?.description}
       confirmLabel={options?.confirmLabel}
       cancelLabel={options?.cancelLabel}
       tone={options?.tone}
+      returnFocus={returnFocus}
       onConfirm={() => resolve(true)}
       onCancel={() => resolve(false)}
     />

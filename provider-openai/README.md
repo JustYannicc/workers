@@ -5,8 +5,8 @@ Chat Completions compatibility path for custom gateways.
 Implements the provider protocol from
 `tech-specs/2026-06-agentic/llm-router.md`: `provider::openai::stream`
 (SSE chunks → `AssistantMessageEvent` frames into a router-owned channel),
-`provider::openai::refresh_models` (live `GET /v1/models` filtered to
-chat/reasoning families ∪ curated capability snapshot →
+`provider::openai::refresh_models` (live `GET /v1/models` without
+older generations and the non-chat kinds ∪ curated capability snapshot →
 `router::models::reconcile`), `provider::openai::embed` (batch text
 embeddings behind `router::embed`; the endpoint derives from the configured
 `api_url`, so OpenAI-compatible local servers — llama.cpp `--embeddings`,
@@ -29,6 +29,24 @@ and costs nothing).
   uses Responses items and typed streaming events. An explicitly configured
   endpoint that does not end in `/responses` keeps the Chat Completions wire
   format for compatible gateways that have not migrated.
+- **Audio input:** an `audio` block in a user message, or directly in a
+  function result, goes to `gpt-6.3-astra` as an `input_audio` data URL, on
+  `api.openai.com`'s Responses endpoint only. It can be WAV, MP3, M4A, WebM
+  or Ogg, up to 50 MiB with prefix and base64. Anything else (another model,
+  a custom `api_url`, `audio/pcm`, which needs a sample rate) ends in a
+  permanent error before a request is sent. If `api_url` is a gateway that
+  passes requests on to OpenAI unchanged, list the same address under
+  `relay_urls` in this provider's settings, and it is sent audio too. The
+  list is empty by default, is read again for every request with audio, and
+  makes a listed address on this machine `remote` for `local_only` calls.
+  A redirect is not followed. When such a request fails, the error says what
+  went wrong in this provider's words, with OpenAI's error code when a refused
+  request names one, and none of its text, which could quote the recording.
+  The SDK copies function inputs into traces, recordings included, unless
+  `III_DISABLE_TRACE_PAYLOADS=1` is set for the router, this worker and the
+  caller. OpenAI also limits a recording to 20 minutes and a request to 64 MiB
+  of decoded audio, which it checks itself. `provider::openai::count_tokens`
+  takes no audio.
 - **Identity binding:** the router returns a `registration_token` on first
   registration; it is persisted in state (scope `provider-openai`,
   key `registration_token`) and presented on every later
@@ -41,31 +59,56 @@ and costs nothing).
 - **Liveness:** `ping` at least every 30s of upstream silence; a failed
   channel write (caller gone / `router::abort`) drops the SSE receiver and
   aborts the in-flight HTTP request.
-- **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited` (except
-  `insufficient_quota`, a billing wall → `permanent`; `usage_limit_reached`
-  stays `rate_limited` but is not retried, see below),
+- **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited` (except a
+  billing wall, `insufficient_quota` or a used-up spend cap → `permanent`; a
+  usage limit stays `rate_limited` but is not retried, see below),
   `context_length_exceeded` → `context_overflow`, 5xx/network → `transient`,
   other 4xx → `permanent`. No transport retries here — the router owns
   retry policy.
 - **Usage limits:** a ChatGPT subscription's used-up plan arrives as a 429
   whose error `type` is `usage_limit_reached`, with `resets_at` or
-  `resets_in_seconds`; this provider sees it when `api_url` points at a
-  gateway that forwards a subscription account's answer. It stays
-  `rate_limited` but carries `error_details {usage_limit, resets_at_ms?}`,
-  so the router does not retry it (see llm-router's README). Other 429s are
-  read as listed under Errors.
+  `resets_in_seconds`; this provider sees it when `api_url` points at a gateway
+  that forwards a subscription account's answer. It stays `rate_limited` but
+  carries `error_details {usage_limit, window?, resets_at_ms?}`, so the router
+  does not retry it (see llm-router's README). The same goes for a gateway that
+  has no account left: a 429 whose `Retry-After` is two minutes or more, unless
+  its body names another reason, or one that says `model_cooldown` with such a
+  `reset_seconds`. `Retry-After` counts before any other time: a gateway names
+  there when its first account is back. `limit_window_minutes` gives the
+  window. A used-up spend cap (`spend_limit_reached`,
+  `project_spend_limit_exceeded` and the like) is `permanent`, as an empty
+  balance is: waiting does not help. Other 429s are read as listed under
+  Errors.
 - **Structured output:** native. A `response_format` with a schema maps to
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per OpenAI's rules). Every curated
   record declares `supports_structured_output: true`.
-- **Reasoning:** `thinking_level` maps to the selected transport's reasoning
-  field per model
-  family (`src/reasoning.rs` — the ladders encode real 400s: o1 and
-  chat-tuned variants take no param, pro is high-only, xhigh is gpt-5.2+).
-  Responses reasoning summaries are relayed as thinking blocks. Chat
+- **Reasoning:** request a level with `thinking_level`, or name one of the
+  model's own with `provider_options: {"openai": {"reasoning_effort": "max"}}`,
+  which wins when both are set. Either goes out as `reasoning.effort`
+  (Responses) or `reasoning_effort` (Chat Completions). Which levels a model
+  takes, and whether it can be turned off, comes from its catalog row, which the
+  router fills from its [model
+  file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-levels):
+  OpenAI's `GET /v1/models` lists ids only. A level the model does not take
+  becomes the nearest one it does (below first, never up to `max`), with a
+  warning. A name neither the model nor this worker knows, or a value that is no
+  text, is refused with the levels to choose from. `off` is sent as `none` where
+  the model accepts it, else as its lowest level, with a warning. With no level
+  chosen nothing is sent and the model runs at its own default. OpenAI documents
+  that Chat Completions can refuse `max` for a model that takes it on Responses;
+  it is sent as chosen, and the refusal reaches the caller. A model the file does
+  not name follows the one it is a variant of (`gpt-5.6-cyber` → `gpt-5.6`); the
+  o1 and chat-tuned models, and other models of a compatible server, are sent no
+  level. Responses reasoning summaries are relayed as thinking blocks. Chat
   Completions still exposes only `completion_tokens_details.reasoning_tokens`
-  as `usage.reasoning`. Luna requests with function tools on the legacy path
-  force `reasoning_effort: none`, matching that endpoint's compatibility rule.
+  as `usage.reasoning`. OpenAI's Chat Completions
+  calls functions of models from GPT-5.4 on only with `reasoning_effort: none`,
+  so a request with function tools sends that on the models that take it, with a
+  warning when a named level, or the model's own default, is lost to it. At
+  another endpoint a level somebody named is kept, except on `gpt-6-sol` and the
+  Luna models. An id with the gateway's own prefix (`openai/gpt-5.5`,
+  `openai/gpt-6-sol`) keeps it too and gets no `none` by itself, but for Luna's.
 - **Prompt caching:** automatic on OpenAI's side — no request markers.
   `prompt_cache_key` routes requests that share a prefix to one cache shard:
   a caller's `provider_options.openai.prompt_cache_key` wins, else a key
@@ -91,9 +134,11 @@ and costs nothing).
   so nothing is sent. `prompt_tokens_details.cached_tokens` lands on
   `usage.cache_read`.
 - **Curated snapshot:** `src/curated.rs` carries windows / output ceilings /
-  capability flags / pricing (USD per MTok). Update it against the
+  capability flags / pricing (USD per MTok). Reasoning levels are not in it: they
+  are in the router's `model-manifest.json`. Update it against the
   [official model specifications](https://developers.openai.com/api/docs/models)
-  when OpenAI ships new models — discovery only supplies bare ids.
+  when OpenAI ships new models — its list has ids only. A compatible server's
+  list may say more (vLLM's window, for one), and that wins.
   GPT-5.4 / Pro, GPT-5.5 / Pro, GPT-5.6 / Sol / Terra / Luna,
   GPT-6 Astra / Sol / Luna, GPT-6.1 Sol / Terra, GPT-6.2 Astra / Sol and
   GPT-6.3 Astra have 1,050,000-token context windows; their healthcare
@@ -102,6 +147,12 @@ and costs nothing).
   context windows.
   All of these models have 128,000-token output ceilings. Context-tiered
   pricing is intentionally omitted from the flat-rate catalog fields.
+
+**Upgrading: update `llm-router` together with this worker.** With a router whose
+model file does not have the OpenAI models yet, the console keeps its general
+list of levels, without `max`; every level in it and Off still work, and `max`
+can be sent by name. With an older worker and a newer router, `max` is offered
+but ignored without a warning: the model runs at its own default.
 
 ## Fast mode
 
@@ -114,6 +165,14 @@ the fast card where the standard card is flat; `default` (OpenAI downgraded
 the request during a traffic ramp) keeps standard pricing and adds a
 warning. A 400/403 about the tier is retried once without it. A 429 is not:
 fast and standard traffic share one rate limit.
+
+## Tool choice
+
+The router's `tool_choice` is sent on both API modes whenever the turn has
+tools: `auto`, `none` and `required` as those strings, and `{function_id}`
+as `{type: "function", function: {name}}` on Chat Completions or
+`{type: "function", name}` on Responses, with the function's encoded tool
+name. `count_tokens` sends it to the metering route as the stream does.
 
 ## Image generation
 

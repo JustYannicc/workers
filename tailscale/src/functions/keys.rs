@@ -227,8 +227,9 @@ fn schema<T: JsonSchema>() -> Value {
 
 /// Registers a function whose input may hold a key pasted by mistake: an
 /// observer would get a copy of it, so nobody may observe the function.
+/// `needs_human` as in `register_fn`.
 macro_rules! register_key_fn {
-    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $output:ty, $handler:path) => {{
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $output:ty, $handler:path $(, needs_human: $needs_human:expr)?) => {{
         let api = $api.clone();
         $iii.register_function(
             $id,
@@ -242,7 +243,8 @@ macro_rules! register_key_fn {
             .description($desc)
             .request_format(schema::<$input>())
             .response_format(schema::<$output>())
-            .observable(false),
+            .observable(false)
+            $(.metadata(json!({ "needs_human": $needs_human })))?,
         );
     }};
 }
@@ -257,7 +259,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         CREATE_DESC,
         CreateInput,
         CreateOutput,
-        create
+        create,
+        needs_human: true
     );
     register_key_fn!(
         iii,
@@ -266,7 +269,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         DELETE_DESC,
         KeyInput,
         DeleteOutput,
-        delete
+        delete,
+        needs_human: true
     );
 }
 
@@ -305,8 +309,19 @@ pub async fn get(api: &Api, input: KeyInput) -> Result<Key, String> {
     Key::identified(&body)
 }
 
-/// A new key's value, held only until it is stored: it never prints.
-struct KeyValue(String);
+/// A new key's value, held only until it is stored or used: it never prints.
+pub(crate) struct KeyValue(String);
+
+impl KeyValue {
+    #[cfg(test)]
+    pub(crate) fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
 
 impl std::fmt::Debug for KeyValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -314,17 +329,23 @@ impl std::fmt::Debug for KeyValue {
     }
 }
 
+/// Has the admin API make a key; no value when its answer lacks it. `unsure` ends an error
+/// after which a key may exist.
+pub(crate) async fn mint(
+    api: &Api,
+    body: Value,
+    unsure: &'static str,
+) -> Result<(Key, Option<KeyValue>), String> {
+    let request = Request::post(api.tailnet_path("/keys"), body).if_unsure(unsure);
+    take_value(api.send(request).await?.body, unsure)
+}
+
 /// The new key and its value, taken out of the API's answer.
-fn take_value(answer: Value) -> Result<(Key, KeyValue), String> {
+fn take_value(answer: Value, unsure: &str) -> Result<(Key, Option<KeyValue>), String> {
     let (clean, withheld) = secrets::withhold(answer);
-    let key = Key::identified(&clean).map_err(|error| format!("{error}; {MAY_EXIST}"))?;
-    match withheld.into_iter().find(|taken| taken.path == "/key") {
-        Some(taken) => Ok((key, KeyValue(taken.value))),
-        None => Err(format!(
-            "api_error: key {} was created but the API answered without its value; delete it with keys::delete",
-            key.id
-        )),
-    }
+    let key = Key::identified(&clean).map_err(|error| format!("{error}; {unsure}"))?;
+    let value = withheld.into_iter().find(|taken| taken.path == "/key");
+    Ok((key, value.map(|taken| KeyValue(taken.value))))
 }
 
 pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, String> {
@@ -386,16 +407,26 @@ pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, Strin
     // Before the key exists, so a key is never minted only to be lost.
     secrets::ensure_free(api.engine(), &input.store_as).await?;
     secrets::ensure_storable(api.engine(), &input.consumers).await?;
-    let request = Request::post(api.tailnet_path("/keys"), body).if_unsure(MAY_EXIST);
-    let (key, value) = take_value(api.send(request).await?.body)?;
-    let secret = secrets::store(api.engine(), &input.store_as, &value.0, &input.consumers)
-        .await
-        .map_err(|error| {
-            format!(
-                "{error}; key {} was created: if its value is lost, delete it with keys::delete",
-                key.id
-            )
-        })?;
+    let (key, value) = mint(api, body, MAY_EXIST).await?;
+    let Some(value) = value else {
+        return Err(format!(
+            "api_error: key {} was created but the API answered without its value; delete it with keys::delete",
+            key.id
+        ));
+    };
+    let secret = secrets::store(
+        api.engine(),
+        &input.store_as,
+        value.expose(),
+        &input.consumers,
+    )
+    .await
+    .map_err(|error| {
+        format!(
+            "{error}; key {} was created: if its value is lost, delete it with keys::delete",
+            key.id
+        )
+    })?;
     Ok(CreateOutput { key, secret })
 }
 
@@ -437,8 +468,8 @@ mod tests {
     #[test]
     fn a_new_value_never_prints() {
         let answer = json!({ "id": "k1", "key": "made-up-value" });
-        let taken = take_value(answer).unwrap();
-        assert_eq!(taken.1.0, "made-up-value");
+        let taken = take_value(answer, MAY_EXIST).unwrap();
+        assert_eq!(taken.1.as_ref().unwrap().expose(), "made-up-value");
         let printed = format!("{taken:?}");
         assert!(printed.contains(secrets::WITHHELD), "{printed}");
         assert!(!printed.contains("made-up-value"), "{printed}");

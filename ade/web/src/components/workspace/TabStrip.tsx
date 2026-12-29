@@ -33,7 +33,11 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { claimEscape } from '@/lib/claim-escape'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
+import { TitleText } from '@/components/ui/TitleText'
 import { shortcutChord } from '@/lib/keybindings/chord'
+import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import {
   CHAT_SCREEN,
@@ -141,9 +145,13 @@ const INACTIVE_WASH =
  * it and shows whole, while a squeezed label overflows into the padding
  * (overflow clips at the padding edge) and fades there. The negative
  * margin folds that padding into the gap before the close.
+ *
+ * A title that runs from the right (`dir` on this box) starts at the left
+ * edge like the others while it fits; when it doesn't, its end leaves and
+ * fades on the left, within the gap after the icon.
  */
 export const TAB_LABEL =
-  '-mr-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap pr-3 [mask-image:linear-gradient(to_right,black,black_calc(100%-0.75rem),transparent)]'
+  '-me-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap pe-3 text-left [mask-image:linear-gradient(to_right,black,black_calc(100%-0.75rem),transparent)] rtl:pe-2 rtl:[mask-image:linear-gradient(to_left,black,black_calc(100%-0.5rem),transparent)]'
 
 /**
  * The active tab: the chrome's own fill (the sidebar tone), flared at its feet, so it runs straight down into the
@@ -384,7 +392,7 @@ export function TabStrip({
   useEffect(() => {
     if (!dragging) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') endDrag(false)
+      if (claimEscape(e)) endDrag(false)
     }
     // Non-passive so a touch drag pans the tab, not the page.
     const onTouchMove = (e: TouchEvent) => e.preventDefault()
@@ -669,7 +677,9 @@ export function TabStrip({
                     onCancel={() => setRenamingId(null)}
                   />
                 ) : (
-                  <span className={TAB_LABEL}>{label}</span>
+                  <span className={TAB_LABEL} dir={textDirection(label)}>
+                    <TitleText title={label} />
+                  </span>
                 )}
                 {tabs.length > 1 && renamingId !== tab.id ? (
                   // An inactive tab's close waits for the tab's hover or
@@ -912,13 +922,14 @@ function TabContextMenu({
   onDismiss,
 }: TabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
+  useCloseOnBack(true, onDismiss)
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
       if (menuRef.current?.contains(e.target as Node)) return
       onDismiss()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onDismiss()
+      if (claimEscape(e)) onDismiss()
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
@@ -935,13 +946,14 @@ function TabContextMenu({
     <div
       ref={menuRef}
       role="menu"
+      data-open=""
       style={{
         position: 'fixed',
         top: Math.min(y, window.innerHeight - 96),
         left: Math.min(x, window.innerWidth - 160),
         zIndex: 60,
       }}
-      className="min-w-37.5 rounded-lg bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
+      className="min-w-37.5 rounded-lg glass bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
     >
       <Pressable role="menuitem" className={itemCls} onClick={onRename}>
         Rename

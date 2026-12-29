@@ -65,12 +65,7 @@ type Draft = {
   /** Blocks as the stream builds them, by block index. */
   streamed: Array<ContentBlock | undefined>;
   partialJson: Map<number, string>;
-  /** Stream indexes that reached `content_block_stop`: the SDK reports each of
-   *  those as a complete block. One that never stopped was cut off. */
-  stopped: Set<number>;
-  /** Stopped stream indexes the SDK has reported as complete blocks. Matched
-   *  by event order: the SDK reports a block after its `content_block_stop`,
-   *  so each reported block is the oldest stopped one not yet matched. */
+  /** Stream indexes the SDK has reported as complete blocks. */
   supplied: Set<number>;
   /** Blocks from the SDK's complete assistant messages — authoritative once streaming ends. */
   final: ContentBlock[];
@@ -78,6 +73,9 @@ type Draft = {
   /** The final output count from the stream's message_delta; the SDK's own
    *  usage is a snapshot from the start of the message. */
   outputTokens?: number;
+  /** When the message was complete. Its entry has the time it began until
+   *  then, and this one after, as the harness's own replies do. */
+  finishedAt?: number;
 };
 
 type StreamEvent = {
@@ -88,6 +86,23 @@ type StreamEvent = {
   delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
   usage?: { output_tokens?: number };
 };
+
+/**
+ * The stream index of a block the SDK reports as complete. It reports one just
+ * before the block's `content_block_stop`, when all of it was streamed: so it is
+ * the one with the same content, else the last one of its kind.
+ */
+function streamedAs(draft: Draft, block: ContentBlock): number | undefined {
+  const open = draft.streamed.flatMap((streamed, index) =>
+    streamed?.type === block.type && !draft.supplied.has(index) ? [{ streamed, index }] : [],
+  );
+  const same = open.find(({ streamed }) =>
+    streamed.type === 'function_call'
+      ? block.type === 'function_call' && streamed.id === block.id
+      : 'text' in streamed && 'text' in block && streamed.text === block.text,
+  );
+  return (same ?? open.at(-1))?.index;
+}
 
 function visible(block: ContentBlock | undefined): block is ContentBlock {
   if (!block) return false;
@@ -161,7 +176,6 @@ export class ChildTranscript implements TurnSink {
         return; // arguments render once they parse, at block stop
       } else return;
     } else if (event.type === 'content_block_stop') {
-      draft.stopped.add(index);
       const block = draft.streamed[index];
       const json = draft.partialJson.get(index);
       if (block?.type === 'function_call' && json) {
@@ -174,6 +188,8 @@ export class ChildTranscript implements TurnSink {
     } else if (event.type === 'message_delta') {
       if (typeof event.usage?.output_tokens !== 'number') return;
       draft.outputTokens = event.usage.output_tokens;
+      // Goes with the write a changed count causes, never with one of its own.
+      draft.finishedAt = Date.now();
     } else if (event.type === 'message_stop') {
       draft.streaming = false;
       this.current = undefined;
@@ -189,12 +205,9 @@ export class ChildTranscript implements TurnSink {
   ): void {
     const draft = this.draft(id, model);
     draft.final.push(...content);
-    for (let n = 0; n < content.length; n++) {
-      const next = [...draft.stopped]
-        .sort((a, b) => a - b)
-        .find((index) => !draft.supplied.has(index));
-      if (next === undefined) break;
-      draft.supplied.add(next);
+    for (const block of content) {
+      const index = streamedAs(draft, block);
+      if (index !== undefined) draft.supplied.add(index);
     }
     if (usage) draft.usage = usage;
     if (model) draft.model = model;
@@ -254,7 +267,6 @@ export class ChildTranscript implements TurnSink {
         usage: null,
         streamed: [],
         partialJson: new Map(),
-        stopped: new Set(),
         supplied: new Set(),
         final: [],
         streaming: false,
@@ -268,9 +280,8 @@ export class ChildTranscript implements TurnSink {
    * What a draft shows: the live stream while it runs, the SDK's complete
    * blocks after. A turn that ended mid-stream also keeps the block it was
    * streaming, after the complete ones: blocks stream one at a time, in order,
-   * so a block that never reached `content_block_stop` has no complete
-   * counterpart and follows every block that does. A cut-off tool call is
-   * dropped: it never ran, and its arguments are incomplete.
+   * so a block the SDK never reported follows every block it did. A cut-off tool
+   * call is dropped: it never ran, and its arguments are incomplete.
    */
   private display(draft: Draft): ContentBlock[] {
     const streamed = draft.streamed.filter(visible).map((b) => ({ ...b }));
@@ -314,7 +325,8 @@ export class ChildTranscript implements TurnSink {
     ) {
       return;
     }
-    draft.entry.message = { ...before, content, usage: message.usage };
+    const timestamp = draft.finishedAt ?? before.timestamp;
+    draft.entry.message = { ...before, content, usage: message.usage, timestamp };
     draft.entry.dirty = true;
     if (schedule) this.schedule();
   }
@@ -409,6 +421,7 @@ export class ChildTranscript implements TurnSink {
           session_id: this.sessionId,
           entry_id: entry.entryId,
           content: entry.message.content,
+          timestamp: entry.message.timestamp,
           ...(usage ? { usage } : {}),
         },
         timeoutMs: TIMEOUT_MS,

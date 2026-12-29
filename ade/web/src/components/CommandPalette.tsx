@@ -21,14 +21,17 @@ import {
   Box,
   Circle,
   File,
+  Folder,
   MessageSquareText,
   Search,
+  Settings,
   SquareChevronRight,
   SquareFunction,
   X,
   Zap,
 } from '@iii-workers/icons'
 import {
+  type ComponentProps,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
@@ -86,6 +89,7 @@ import {
   matchRanges,
   type PaletteEntry,
   type PaletteKind,
+  type PaletteLiveAnswer,
   type PaletteLiveSearch,
   parseQuery,
   readEngine,
@@ -103,9 +107,11 @@ const FILTERS: Array<{ id: PaletteKind | 'all'; label: string }> = [
   { id: 'function', label: 'Functions' },
   { id: 'page', label: 'Pages' },
   { id: 'chat', label: 'Chats' },
+  { id: 'project', label: 'Projects' },
   { id: 'workspace', label: 'Workspaces' },
   { id: 'command', label: 'Commands' },
   { id: 'action', label: 'Actions' },
+  { id: 'setting', label: 'Settings' },
   { id: 'file', label: 'Files' },
 ]
 
@@ -129,9 +135,11 @@ const KIND_ACTION: Record<PaletteKind, string> = {
   function: 'Open function',
   page: 'Go to page',
   chat: 'Open chat',
+  project: 'New chat in it',
   workspace: 'Switch workspace',
   command: 'Run command',
   action: 'Run action',
+  setting: 'Open setting',
   file: 'Open file',
   item: 'Open',
 }
@@ -169,9 +177,11 @@ const KIND_ICON = {
   function: SquareFunction,
   page: AppWindow,
   chat: MessageSquareText,
+  project: Folder,
   workspace: AppWindow,
   command: SquareChevronRight,
   action: Zap,
+  setting: Settings,
   file: File,
   item: Circle,
 } as const
@@ -344,6 +354,28 @@ function statusTone(status: string): string {
   return 'bg-warn'
 }
 
+/** What the search and its pages stand in: one dialog, so going from one to
+ *  the other doesn't close it. */
+function PaletteSurface({
+  label,
+  viewportStyle,
+  ...props
+}: Pick<
+  ComponentProps<typeof DialogContent>,
+  'children' | 'initialFocus' | 'onKeyDown'
+> & { label: string; viewportStyle: CSSProperties | undefined }) {
+  return (
+    <DialogContent
+      finalFocus={false}
+      showCloseButton={false}
+      aria-label={label}
+      style={viewportStyle}
+      variant="palette"
+      {...props}
+    />
+  )
+}
+
 export interface CommandPaletteProps {
   open: boolean
   onClose: () => void
@@ -368,12 +400,59 @@ export interface CommandPaletteProps {
   /** First-party rows found on the server as you type (chats by what was
    *  said in them). Must be a stable reference. */
   liveSearch?: PaletteLiveSearch
+  /** A page in place of the search ("Add project"). The search keeps what was
+   *  typed for when it comes back. */
+  page?: { label: string; content: ReactNode; onEscape: () => void } | null
 }
 
 /** Shortest query the live search is asked for: one letter matches half
  *  of every transcript. */
 const LIVE_SEARCH_MIN = 2
-const NO_LIVE_ANSWER = { text: '', entries: [] as PaletteEntry[] }
+const NO_LIVE_ANSWER: PaletteLiveAnswer & { text: string } = {
+  text: '',
+  entries: [],
+  unread: 0,
+}
+
+/** How long nobody types before a screen reader hears what is missing: each
+ *  letter is a query of its own, with an answer of its own. */
+const QUIET_MS = 1_000
+
+/** Matching chats that could not be loaded, and what could not be searched:
+ *  "No results" alone would say that there are none. */
+function UnreadChats({ count, missed }: { count: number; missed?: string }) {
+  const unread =
+    count === 1
+      ? 'Couldn’t load a matching chat.'
+      : `Couldn’t load ${count} matching chats.`
+  const text = [count > 0 ? unread : '', missed ?? ''].filter(Boolean).join(' ')
+  const [heard, setHeard] = useState('')
+  useEffect(() => {
+    // Emptied at once, or the same words for the next query are no news.
+    if (!text) {
+      setHeard('')
+      return
+    }
+    const timer = window.setTimeout(() => setHeard(text), QUIET_MS)
+    return () => window.clearTimeout(timer)
+  }, [text])
+  return (
+    <>
+      <span role="status" className="sr-only">
+        {heard}
+      </span>
+      {text ? (
+        <p
+          aria-hidden
+          data-unread-chats
+          className="shrink-0 px-4 pt-2 text-xs text-muted-foreground"
+        >
+          {text}
+        </p>
+      ) : null}
+    </>
+  )
+}
 
 export function CommandPalette({
   open,
@@ -388,6 +467,7 @@ export function CommandPalette({
   conversationId = null,
   initialQuery = '',
   liveSearch,
+  page = null,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<PaletteKind | 'all'>('all')
@@ -399,10 +479,7 @@ export function CommandPalette({
   const [sourceEntries, setSourceEntries] = useState<PaletteEntry[]>([])
   // Live rows remember the query they answered: rows for "alpha" must not
   // stand in the list once the query reads "beta".
-  const [liveAnswer, setLiveAnswer] = useState<{
-    text: string
-    entries: PaletteEntry[]
-  }>(NO_LIVE_ANSWER)
+  const [liveAnswer, setLiveAnswer] = useState(NO_LIVE_ANSWER)
   const [searching, setSearching] = useState(false)
   const [recents, setRecents] = useState<RecentEntry[]>([])
   const [numbering, setNumbering] = useState(false)
@@ -452,6 +529,12 @@ export function CommandPalette({
       if (opener?.isConnected) opener.focus()
     }
   }, [open, initialQuery])
+
+  // Back from a page, the caret is in the search again.
+  const onPage = page !== null
+  useEffect(() => {
+    if (open && !onPage) inputRef.current?.focus()
+  }, [open, onPage])
 
   const parsed = useMemo(() => parseQuery(query, filter), [query, filter])
   // Sources answer as you type, one query at a time: a new keystroke aborts
@@ -506,12 +589,23 @@ export function CommandPalette({
         .catch(() => {})
         .finally(settle)
       // A live search that fails leaves the local rows standing.
-      const fromLive = askLive
+      const show = (answer: PaletteLiveAnswer) => {
+        if (!controller.signal.aborted) setLiveAnswer({ text, ...answer })
+      }
+      const fromLive: ReturnType<PaletteLiveSearch> = askLive
         ? liveSearch({ text, signal: controller.signal })
-        : Promise.resolve([])
+        : Promise.resolve(NO_LIVE_ANSWER)
       void fromLive
-        .then((entries) => {
-          if (!controller.signal.aborted) setLiveAnswer({ text, entries })
+        .then(async ({ more, ...first }) => {
+          show(first)
+          // Without it the rows above stand as they are.
+          const rest = await more?.catch(() => null)
+          if (!rest) return
+          show({
+            entries: [...first.entries, ...rest.entries],
+            unread: first.unread + rest.unread,
+            missed: rest.missed,
+          })
         })
         .catch(() => {
           if (!controller.signal.aborted) setLiveAnswer(NO_LIVE_ANSWER)
@@ -574,13 +668,13 @@ export function CommandPalette({
   // stand for the query they answered: a cleared query drops them.
   // Only the answer to the query on screen counts; while the next one is
   // in flight, the local title matches stand alone.
-  const live = useMemo(
-    () =>
-      parsed.text.length >= LIVE_SEARCH_MIN && liveAnswer.text === parsed.text
-        ? liveAnswer.entries
-        : [],
-    [liveAnswer, parsed],
-  )
+  const answered =
+    parsed.text.length >= LIVE_SEARCH_MIN && liveAnswer.text === parsed.text
+      ? liveAnswer
+      : NO_LIVE_ANSWER
+  const live = answered.entries
+  const chatsAnswered =
+    !parsed.kinds || parsed.kinds.has('chat') ? answered : NO_LIVE_ANSWER
   const liveIds = useMemo(() => new Set(live.map((entry) => entry.id)), [live])
   const searchable = useMemo(
     () =>
@@ -660,7 +754,7 @@ export function CommandPalette({
     if (!entry) return
     // A source row is one answer to one query; it has no place in recents.
     if (!entry.id.startsWith('source:')) recordRecent(entry.id)
-    onClose()
+    if (!entry.keepOpen) onClose()
     trackCommand(entry)
     entry.run()
   }
@@ -681,6 +775,9 @@ export function CommandPalette({
   // scope: documented in the shortcut overlay, dispatched here, because only
   // one of us is listening at a time.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // These keys are the input method's. Safari ends the composition before
+    // the Enter that finishes it, and marks that one with keyCode 229 only.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === PICK_MODIFIER && !event.repeat) {
       setNumbering(true)
     }
@@ -760,6 +857,29 @@ export function CommandPalette({
     }
   }
 
+  if (page)
+    return (
+      <Dialog
+        open
+        onOpenChange={(next, details) => {
+          if (next) return
+          if (details.reason === 'escape-key') {
+            details.cancel()
+            page.onEscape()
+          } else onClose()
+        }}
+      >
+        <PaletteSurface
+          label={page.label}
+          viewportStyle={viewportStyle}
+          // The page's field takes the caret itself.
+          initialFocus={false}
+        >
+          {page.content}
+        </PaletteSurface>
+      </Dialog>
+    )
+
   let cursor = -1
   const lit = flat[active]
   // The chip in front of the caret is a typed prefix; a Tab filter shows in
@@ -786,12 +906,9 @@ export function CommandPalette({
         if (!next) onClose()
       }}
     >
-      <DialogContent
-        finalFocus={false}
-        showCloseButton={false}
-        aria-label="Command palette"
-        style={viewportStyle}
-        variant="palette"
+      <PaletteSurface
+        label="Command palette"
+        viewportStyle={viewportStyle}
         onKeyDown={onKeyDown}
       >
         {/* The field: a magnifier, the mode chip when a prefix is typed, the
@@ -913,6 +1030,10 @@ export function CommandPalette({
             {registryNotice}
           </div>
         ) : null}
+        <UnreadChats
+          count={chatsAnswered.unread}
+          missed={chatsAnswered.missed}
+        />
         <div
           ref={listRef}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
@@ -1132,7 +1253,7 @@ export function CommandPalette({
             ) : null}
           </span>
         </div>
-      </DialogContent>
+      </PaletteSurface>
     </Dialog>
   )
 }

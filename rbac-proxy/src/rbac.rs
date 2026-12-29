@@ -104,6 +104,18 @@ pub struct RbacConfig {
         deserialize_with = "deserialize_session_max_age"
     )]
     pub session_max_age_ms: Option<u64>,
+    /// Refuse every queued call (`action: enqueue`), as `engine::*` ones
+    /// always are. A queued call runs later on the queue worker's connection:
+    /// the function sees that worker as its caller, not the session, so a
+    /// function that decides by its caller decides about the wrong one. Off
+    /// by default. A change applies to sessions opened after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_calls_only: bool,
+    /// The name of the worker that may call `rbac-proxy::end-sessions`, which
+    /// ends every open session of one key at once: whoever keeps the keys, when
+    /// it takes one back. Unset: nobody may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_ended_by: Option<String>,
 }
 
 /// The smallest `rbac.session_max_age_ms` other than `0`.
@@ -943,6 +955,28 @@ impl ProxySession {
         }
     }
 
+    /// Whether this session can register a function the engine knows as
+    /// `engine_id`: it may register, and its prefix, if any, starts the id.
+    pub fn may_host(&self, engine_id: &str) -> bool {
+        self.allow_function_registration
+            && match &self.function_registration_prefix {
+                Some(prefix) => engine_id
+                    .strip_prefix(prefix.as_str())
+                    .is_some_and(|rest| rest.starts_with("::")),
+                None => true,
+            }
+    }
+
+    /// Whether this session must declare a namespace before it registers:
+    /// its grants leave `default` out, and that is where the engine files the
+    /// functions of a connection that declares none. The proxy declares a pin
+    /// itself.
+    pub fn must_declare_namespace(&self) -> bool {
+        self.registration_namespace.is_none()
+            && !self.namespaces.is_empty()
+            && !self.namespaces.contains_key(DEFAULT_NAMESPACE)
+    }
+
     /// The worker name the engine knows this session's connection by, for
     /// the name it declared on `engine::workers::register`:
     /// `rbac-proxy:<pin>::<declared>` under a `registration_namespace`,
@@ -1147,7 +1181,21 @@ pub struct AuthRejection {
     pub message: String,
 }
 
+/// An authenticated upgrade.
+#[derive(Debug)]
+pub struct SignedIn {
+    pub session: ProxySession,
+    /// What [`crate::sessions::Sessions`] knows it by: the digest of the bearer
+    /// the auth function was given. `None` without an `Authorization` header,
+    /// or without a bearer in it where nobody may end sessions.
+    pub key: Option<String>,
+}
+
 /// Authenticate an upgrade and derive its [`ProxySession`].
+///
+/// An upgrade has one `Authorization` at most, as text, and it holds a bearer
+/// where `rbac.sessions_ended_by` is set: the session is known by it. Any other
+/// is refused before the auth function is asked.
 ///
 /// Invokes `rbac.auth_function_id` **once per upgrade** over the control
 /// connection (`iii.call`), exactly as the engine invokes it via
@@ -1171,13 +1219,26 @@ pub async fn resolve_session(
     ip_address: String,
     peer_address: String,
     endpoint: &str,
-) -> Result<ProxySession, AuthRejection> {
+) -> Result<SignedIn, AuthRejection> {
+    let refused = |message: &str| AuthRejection {
+        code: "AUTH_ERROR".to_string(),
+        message: message.to_string(),
+    };
+    let authorization = crate::sessions::authorization(headers).map_err(refused)?;
+    let key = authorization.and_then(crate::sessions::key_digest);
+    if authorization.is_some()
+        && key.is_none()
+        && rbac.is_some_and(|c| c.sessions_ended_by.is_some())
+    {
+        return Err(refused("the Authorization header holds no bearer"));
+    }
+
     let Some(auth_fn) = rbac.and_then(|c| c.auth_function_id.as_deref()) else {
         // No auth function: a loopback peer gets `rbac.loopback_auth`'s
         // grants when it is set and its upgrade shows no sign of a non-local
         // client; otherwise it is refused exactly like a remote peer.
         if let Some(session) = rbac.and_then(|c| loopback_session(c, &ip_address, headers)) {
-            return Ok(session);
+            return Ok(SignedIn { session, key });
         }
         // Otherwise refuse (unlike the engine's permissive default).
         // The proxy's stored default entry has none, so a lost override must
@@ -1211,7 +1272,10 @@ pub async fn resolve_session(
                             message,
                         });
                     }
-                    Ok(r.into_session(ip_address))
+                    Ok(SignedIn {
+                        session: r.into_session(ip_address),
+                        key,
+                    })
                 }
                 Err(e) => Err(AuthRejection {
                     code: "AUTH_ERROR".to_string(),
@@ -1268,6 +1332,10 @@ pub fn access_allowed(
     function_id: &str,
     metadata: Option<&Value>,
 ) -> bool {
+    // For the worker that keeps the keys only: no grant opens it to a session.
+    if crate::functions::end_sessions::is_end_sessions(function_id) {
+        return false;
+    }
     is_function_allowed(
         function_id,
         namespace,
@@ -2107,6 +2175,7 @@ mod tests {
             "/",
         )
         .await
+        .map(|signed_in| signed_in.session)
     }
 
     #[test]
@@ -2186,6 +2255,7 @@ mod tests {
             "/",
         )
         .await
+        .map(|signed_in| signed_in.session)
     }
 
     /// What a non-loopback peer gets, for comparison.

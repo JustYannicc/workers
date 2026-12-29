@@ -4,7 +4,7 @@
  * The engine decides whether it may run: `GET /runtime` carries a
  * `telemetry` object with the engine's own opt-out result and its device id
  * as the PostHog person (see `ade/src/telemetry.rs`). With telemetry off,
- * posthog-js is never started and nothing here sends.
+ * posthog-js is never loaded and nothing here sends.
  *
  * Events are kept few on purpose (setup wizard steps are reported through
  * the engine instead, see `lib/onboarding/telemetry.ts`):
@@ -18,12 +18,35 @@
  *
  * No text a user wrote is sent: command ids that can hold paths or titles are
  * reduced to their kind, chat screens to `chat`, URLs lose their hash and
- * query string, and session replay masks every text node and input and blocks
- * media. An exception keeps only its error type and stack frames: its message
- * can hold what a user typed.
+ * query string, the page's title is left out, and session replay masks every text node and input, link
+ * addresses and the attributes that hold such text, and blocks media. An
+ * exception keeps only its error type and stack frames: its message can hold
+ * what a user typed.
  */
-import posthog, { type CaptureOptions, type CaptureResult } from 'posthog-js'
+import type { CaptureOptions, CaptureResult, PostHog } from 'posthog-js'
 import { isChatScreen, type TabScreen } from '@/lib/workspace-tabs'
+
+/** Attributes that can hold what a person wrote or named, such as a chat's
+ * title or a file's path. */
+const TEXT_ATTRIBUTES = new Set([
+  'alt',
+  'aria-description',
+  'aria-label',
+  'aria-valuetext',
+  'data-agent-confirm',
+  'data-file-path',
+  'data-reply-file',
+  'data-working-dir-path',
+  'placeholder',
+  'title',
+])
+
+/** An attribute as session replay records it. */
+function maskAttribute(name: string, value: string, element?: Element): string {
+  // A link's address, but not the address of a stylesheet: the replay needs it.
+  const linked = name === 'href' && element?.localName === 'a'
+  return linked || TEXT_ATTRIBUTES.has(name) ? value.replace(/\S/g, '*') : value
+}
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -47,7 +70,8 @@ interface RuntimeTelemetry {
 
 type ScreenUsage = Record<string, { opens: number; ms: number }>
 
-let enabled = false
+/** Set once telemetry runs. */
+let posthog: PostHog | null = null
 /** Setup finished before the settings arrived. */
 let setupPending = false
 let commands: string[] = []
@@ -78,7 +102,10 @@ export function screenKind(screen: TabScreen): string {
 export async function initTelemetry(): Promise<void> {
   const settings = await fetchSettings()
   if (!settings?.enabled || !settings.api_key) return
-  posthog.init(settings.api_key, {
+  // Blocked by an extension, or gone with a server update: no telemetry.
+  const loaded = await import('posthog-js').catch(() => null)
+  if (!loaded) return
+  loaded.default.init(settings.api_key, {
     api_host: settings.host,
     persistence: 'localStorage',
     bootstrap: settings.distinct_id
@@ -107,9 +134,10 @@ export async function initTelemetry(): Promise<void> {
       maskAllInputs: true,
       maskTextSelector: '*',
       blockSelector: 'img, video, canvas, iframe, svg image',
+      maskAttributeFn: maskAttribute,
     },
   })
-  enabled = true
+  posthog = loaded.default
   if (current.length > 0) capture('$pageview', { screens: current })
   window.addEventListener('pagehide', () => flush('sendBeacon'))
   document.addEventListener('visibilitychange', () =>
@@ -125,7 +153,8 @@ export async function initTelemetry(): Promise<void> {
  * cover the initial and session entry ones. */
 const REFERRER_PROPERTY = /referr/
 
-/** The `before_send` hook: no referrer is sent, no URL keeps its query string
+/** The `before_send` hook: no referrer is sent, nor the page's title, which
+ * posthog-js adds to every `$pageview` and which can name a chat, no URL keeps its query string
  * or hash, since any parameter can hold a path or a token
  * (`mask_personal_data_properties` only masks known ad identifiers), and
  * exceptions keep only their type. URLs are found at any depth: web vitals
@@ -135,6 +164,7 @@ export function scrubEvent(event: CaptureResult | null): CaptureResult | null {
   for (const props of [event.properties, event.$set, event.$set_once])
     for (const key of Object.keys(props ?? {}))
       if (REFERRER_PROPERTY.test(key)) delete props?.[key]
+  delete event.properties?.title
   event.properties = stripUrls(event.properties)
   if (event.$set) event.$set = stripUrls(event.$set)
   if (event.$set_once) event.$set_once = stripUrls(event.$set_once)
@@ -203,8 +233,8 @@ export function trackCommand(entry: { id: string; kind: string }): void {
 
 /** Setup finished: run the post-setup schedule, once per device. */
 export function setupCompleted(): void {
-  setupPending = !enabled
-  if (!enabled || read(POST_SETUP_KEY)) return
+  setupPending = !posthog
+  if (!posthog || read(POST_SETUP_KEY)) return
   write(POST_SETUP_KEY, '1')
   startSchedule(POST_SETUP_OFFSETS)
 }
@@ -217,7 +247,7 @@ export function setVisible(next: boolean): void {
 /** Send what happened since the last report, if anything. */
 export function flush(transport?: CaptureOptions['transport']): void {
   settle()
-  if (!enabled || (commands.length === 0 && Object.keys(screens).length === 0))
+  if (!posthog || (commands.length === 0 && Object.keys(screens).length === 0))
     return
   capture(
     'ade_usage',
@@ -264,7 +294,7 @@ function capture(
   properties: Record<string, unknown>,
   options?: CaptureOptions,
 ): void {
-  if (enabled) posthog.capture(name, properties, options)
+  posthog?.capture(name, properties, options)
 }
 
 async function fetchSettings(): Promise<RuntimeTelemetry | null> {

@@ -13,6 +13,35 @@
   background: var(--color-panel);
 }
 
+/* A picture behind the messages, if the person chose one (lib/chat-picture).
+   The page's own colour lies over it, as thick as the text needs. It stays
+   where it is while the messages scroll. In a new chat the box stands in the
+   middle of the greeting, and one picture lies behind both. */
+:root[data-chat-picture]
+  :is(.chat-picture-ground, .chat-conversation-body[data-welcome]) {
+  background:
+    linear-gradient(var(--chat-picture-veil), var(--chat-picture-veil)),
+    var(--chat-picture) center / cover no-repeat;
+}
+
+:root[data-chat-picture]
+  .chat-conversation-body[data-welcome]
+  .chat-picture-ground {
+  background: none;
+}
+
+/* What somebody decides on or has opened lies on a solid card, never on the
+   picture. */
+:root[data-chat-picture]
+  .conversation-transcript
+  .function-call-surface:is(
+    [data-function-status="pending"],
+    [data-expanded="true"]
+  ) {
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
 /* Code panes set their own surface; in the chat it is the canvas. */
 .conversation-surface .code-theme-editor {
   --code-surface: var(--background);
@@ -27,9 +56,29 @@
   font-family: var(--font-code);
 }
 
+/* The room above the first message. What sticks to the top of the list while
+   it scrolls (a code block's header) has to count it out. */
+.conversation-transcript {
+  --chat-list-top: 1.25rem;
+}
+
+@container (min-width: 42rem) {
+  .conversation-transcript {
+    --chat-list-top: 1.5rem;
+  }
+}
+
 .chat-message-stack {
   width: 100%;
-  max-width: 760px;
+  max-width: var(--chat-column);
+}
+
+/* With less motion asked for, index.css gives everything a transition of
+   0.01ms, and that takes until the next frame. The list's own heights must be
+   there at once, or a frame shows empty space under the last row. */
+.chat-message-stack,
+.chat-message-stack > [data-transcript-spacer] {
+  transition-property: none;
 }
 
 .chat-message {
@@ -39,8 +88,8 @@
 
 /* ── the two speakers ─────────────────────────────────────────────── */
 
-/* A reply opens with the agent's name, then the model's logo and its name
-   as a quiet chip, so one line says who answered and with what. */
+/* Where the agent or the model changes, the reply opens with the agent's
+   name, then the model's logo and its name as a quiet chip. */
 .chat-agent-header {
   display: flex;
   min-width: 0;
@@ -65,8 +114,8 @@
   max-width: calc(50% + var(--spacing) * 5.5);
 }
 
-/* The person's message is the bubble; its copy sits on the bubble's top
-   edge, inside the right corner, and shows on hover.
+/* The person's message is the bubble; its copy stands under it and shows
+   on hover.
 
    The row spans the column so the bubble's 80% cap resolves against the
    transcript width. Inside a shrink-to-fit row the percentage resolved
@@ -85,10 +134,30 @@
 }
 
 .chat-user-bubble {
-  padding: 10px 16px;
-  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm)
-    var(--radius-xl);
+  padding: 0.75rem;
+  border-radius: 1rem;
   background: var(--color-surface);
+}
+
+/* Two messages in a row are one thought: they sit close together, and the
+   corners between them say so. */
+.chat-live-row[data-after-own] .chat-user-bubble {
+  border-top-right-radius: 0.375rem;
+}
+
+.chat-live-row[data-before-own] .chat-user-bubble {
+  border-bottom-right-radius: 0.375rem;
+}
+
+/* A long message shows its first lines (`FoldedText`). */
+.chat-user-fold[data-folded] {
+  max-height: 11rem;
+  overflow: hidden;
+  mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - 1.75rem),
+    transparent
+  );
 }
 
 /* The bubble forms out of the composer (composer-handoff): it starts over
@@ -111,29 +180,52 @@
     box-shadow 300ms ease-out 180ms;
 }
 
-/* The bubble's padding is the whole inset: the prose's paragraph margins
-   would otherwise stack on it and float a one-line message in a tall
-   pill. A bubble reads at the tighter 1.5 leading of a speech bubble,
-   not the 1.7 of a long reply. */
-.chat-user-bubble :is(p, ul, ol, pre, blockquote):first-child {
-  margin-block-start: 0;
-}
-
-.chat-user-bubble :is(p, ul, ol, pre, blockquote):last-child {
-  margin-block-end: 0;
-}
-
-/* The bubble is itself `.chat-prose`: the compound selector outranks the
-   shared `.chat-prose :is(p, ul, ol)` 1.7 leading declared below. */
-.chat-user-bubble.chat-prose :is(p, ul, ol) {
-  line-height: 1.5;
-}
-
 /* Dark: the bubble is a wash on the canvas, a fill shape like the light
    one (neither theme draws a line around it). */
 [data-theme="dark"] .chat-user-bubble {
   background: var(--muted);
   color: var(--color-ink);
+}
+
+/* A message that waits for the agent: the bubble it will be, dashed and
+   without its fill. */
+.chat-queued .chat-user-bubble,
+[data-theme="dark"] .chat-queued .chat-user-bubble {
+  border-color: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
+  background: transparent;
+  color: var(--color-ink-faint);
+}
+
+.chat-queued[aria-current] .chat-user-bubble,
+[data-theme="dark"] .chat-queued[aria-current] .chat-user-bubble {
+  border-color: color-mix(in oklab, var(--primary) 60%, transparent);
+  color: var(--color-ink);
+}
+
+/* Prose names its own ink. */
+.chat-queued .chat-user-bubble :is(p, ul, ol) {
+  color: inherit;
+}
+
+.chat-queued[data-dragging] {
+  opacity: 0.5;
+}
+
+/* Where a dragged one would land: a 2px line in the gap on that side. */
+.chat-queued[data-drop]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 20% 0;
+  height: 2px;
+  background: var(--primary);
+}
+
+.chat-queued[data-drop="before"]::before {
+  top: -7px;
+}
+
+.chat-queued[data-drop="after"]::before {
+  bottom: -7px;
 }
 
 /* Phone chat header: it continues the app bar above it on the same canvas,
@@ -155,6 +247,32 @@
   }
 }
 
+/* Under the bubble, at its end. The row takes no room of its own: it lies in the
+   space between two messages, and what stands under a bubble makes room for it. */
+.chat-user-actions {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  gap: calc(var(--spacing) * 0.5);
+}
+
+/* As high as the space between two messages of a narrow pane. */
+.chat-message .chat-user-actions .chat-message-action {
+  height: var(--spacing-control-xs);
+}
+
+/* It says why it can't be used now. */
+.chat-message .chat-user-actions [aria-disabled="true"] {
+  color: var(--color-ink-ghost);
+}
+
+.chat-user-row:not(:last-child) {
+  margin-bottom: calc(var(--spacing) * 4);
+}
+
+/* A message without a bubble has its copy above its first block. */
 .chat-user-copy {
   position: absolute;
   top: -12px;
@@ -180,17 +298,23 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .chat-user-copy {
+  .chat-user-copy,
+  .chat-user-actions {
     opacity: 0;
-    transform: translateY(2px);
     transition:
       opacity 140ms ease-out,
       transform 140ms ease-out,
       color 140ms ease-out;
   }
 
-  .chat-message[data-message-role="user"]:hover .chat-user-copy,
-  .chat-message[data-message-role="user"]:focus-within .chat-user-copy {
+  /* The row under a bubble doesn't rise: at the end of the chat it would make the
+     list longer. */
+  .chat-user-copy {
+    transform: translateY(2px);
+  }
+
+  .chat-message[data-message-role="user"]:is(:hover, :focus-within)
+    :is(.chat-user-copy, .chat-user-actions) {
     opacity: 1;
     transform: none;
   }
@@ -198,84 +322,87 @@
 
 /* A finger has no hover to reveal it, so on a phone or tablet the copy
    would sit on every sent bubble for good. It stays off there; a long
-   press still selects the text. */
+   press still selects the text. Only the last message keeps the way to edit
+   it, under the bubble and large enough for a finger. */
 @media not ((hover: hover) and (pointer: fine)) {
-  .chat-user-copy {
+  .chat-user-copy,
+  .chat-user-actions > :not([data-edit-from-here][data-last]) {
     display: none;
+  }
+
+  .chat-user-actions {
+    position: static;
+    justify-content: flex-end;
+  }
+
+  .chat-message .chat-user-actions .chat-message-action {
+    width: 44px;
+    height: 44px;
+  }
+
+  .chat-user-row:not(:last-child) {
+    margin-bottom: 0;
   }
 }
 
 /* ── the prose ────────────────────────────────────────────────────── */
 
-.chat-prose :is(p, ul, ol) {
+.chat-prose {
   font-family: var(--font-inter);
-  line-height: 1.7;
-  letter-spacing: -0.006em;
+  font-size: 0.875rem;
+  line-height: 1.625;
 }
 
-/* Conversation type reads at 15px. Narrow panes (and phones) step back up
-   to the 16px floor below, alongside the other narrow-container rules. */
+/* Sizes in rem: they follow the text size a person sets in the browser. */
 .chat-prose :is(p, ul, ol) {
-  font-size: 15px;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
 }
 
-.chat-prose p {
-  margin-block: 12px;
+.chat-prose :is(p, ul, ol, .chat-prose-quote) {
+  margin-block: 0.65rem;
 }
 
 .chat-prose :is(h1, h2, h3, h4) {
+  margin: 1.25rem 0 0.5rem;
   font-family: var(--font-inter);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.3;
+  letter-spacing: normal;
   color: var(--color-ink);
   text-wrap: balance;
 }
 
 .chat-prose .chat-prose-h1 {
-  margin: 28px 0 10px;
-  font-size: 22px;
-  line-height: 1.3;
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: -0.02em;
+  font-size: 1.25rem;
 }
 
 .chat-prose .chat-prose-h2 {
-  margin: 26px 0 8px;
-  font-size: 17px;
-  line-height: 1.35;
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: -0.012em;
+  font-size: 1.125rem;
 }
 
 .chat-prose .chat-prose-h3 {
-  margin: 22px 0 6px;
-  font-size: 15px;
-  line-height: 1.4;
-  font-weight: var(--font-weight-semibold);
+  font-size: 1rem;
 }
 
 .chat-prose .chat-prose-h4 {
-  margin: 18px 0 6px;
-  font-size: 14px;
-  line-height: 1.4;
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-ink-faint);
-}
-
-.chat-prose :is(h1, h2, h3, h4):first-child {
-  margin-top: 0;
+  font-size: 0.875rem;
 }
 
 .chat-prose :is(ul, ol) {
   margin-block: 10px;
-  padding-left: 22px;
+  padding-inline-start: 22px;
 }
 
 .chat-prose li {
   margin-block: 5px;
-  padding-left: 2px;
+  padding-inline-start: 2px;
 }
 
-.chat-prose li > :is(ul, ol) {
-  margin-block: 4px;
+.chat-prose li + li {
+  margin-top: 0.25rem;
 }
 
 .chat-prose ul > li::marker {
@@ -291,17 +418,91 @@
   font-weight: var(--font-weight-semibold);
 }
 
+/* Lines under the rows and no frame: the first column starts where the text
+   does. */
+.chat-prose [data-slot="table-container"] {
+  margin-block: 0.65rem;
+  border: 0;
+  border-radius: 0;
+}
+
+.chat-prose [data-slot="table"] :is(th, td) > span {
+  max-width: 24rem;
+}
+
+.chat-prose [data-slot="table"] {
+  font-size: 0.875rem;
+  line-height: 1.625;
+}
+
+.chat-prose [data-slot="table"] :is(th, td) {
+  height: auto;
+  padding: 0.45rem 0.75rem;
+  vertical-align: top;
+}
+
+.chat-prose [data-slot="table"] :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.chat-prose [data-slot="table"] th {
+  padding-block: 0.55rem;
+  font-size: inherit;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-ink);
+}
+
+.chat-prose [data-slot="table"] tr {
+  border-bottom: 1px solid var(--color-edge);
+}
+
+.chat-prose [data-slot="table"] thead tr {
+  background: transparent;
+}
+
+/* The first and the last thing in a message bring no space of their own. Only
+   there: in a list item, a block or a list stands under the item's words. */
+.chat-prose [data-markdown] > :first-child {
+  margin-top: 0;
+}
+
+.chat-prose [data-markdown] > :last-child {
+  margin-bottom: 0;
+}
+
+/* Nor does what stands at that edge inside a list or a quote: its space would
+   come out through them. Above, only a paragraph: a list or a quote that is
+   its item's first element can still have the item's words over it. */
+.chat-prose [data-markdown]
+  :is(li, .chat-prose-quote)
+  > p:first-child:not([data-markdown] :not(:first-child) *) {
+  margin-top: 0;
+}
+
+.chat-prose
+  [data-markdown]
+  :is(li, .chat-prose-quote)
+  > :last-child:not([data-markdown] :not(:last-child) *) {
+  margin-bottom: 0;
+}
+
 /* Inline code, the shadcn typography recipe: a muted fill and a small
    corner, no border, in both themes. Medium, not shadcn's semibold: the
    console's weights stop at medium for running text. */
 .chat-prose :not(pre) > code {
-  padding: 0.2em 0.3rem;
-  border-radius: var(--radius-sm);
+  padding: 0.1em 0.35em;
+  border: 0;
+  border-radius: 0.25rem;
   background: var(--muted);
   font-family: var(--font-geist-mono);
-  font-size: 0.875em;
+  font-size: 0.85em;
   font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
+}
+
+/* The bubble has the same fill as the code would have. */
+.chat-user-bubble.chat-prose :not(pre) > code {
+  background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
 .chat-prose .chat-prose-link {
@@ -338,11 +539,39 @@
   }
 }
 
+/* A pull request's or an issue's symbol, in front of its link: out of the
+   line's flow, so no line ends between it and the link's first word. */
+.chat-link-mark {
+  position: relative;
+  padding-left: 19px;
+}
+.chat-link-mark > svg {
+  position: absolute;
+  left: 0;
+  bottom: 1px;
+}
+/* How the checks of a linked pull request stand, behind its link: read, never
+   copied with the text. */
+.chat-link-checks {
+  display: inline-block;
+  margin-left: 7px;
+  font-size: var(--text-xs);
+  color: var(--color-ink-faint);
+  user-select: none;
+}
+/* The dot is level with the number, and its ring touches neither side. */
+.chat-link-checks > span {
+  gap: 7px;
+}
+.chat-link-checks > span > :first-child {
+  position: relative;
+  top: -1px;
+}
 /* The ↗ after a web link: it leaves the app (a new tab). Quiet until the
    link is hovered, and never underlined with the text. */
 .chat-prose .chat-link-arrow {
   display: inline-block;
-  margin-left: 2px;
+  margin-inline-start: 2px;
   vertical-align: -3px;
   color: var(--color-ink-faint);
   transition:
@@ -383,7 +612,7 @@
   background: none;
   font: inherit;
   color: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .chat-prose .chat-inline-file-button:focus-visible {
@@ -393,22 +622,37 @@
 
 .chat-prose .chat-prose-quote {
   margin: 14px 0;
-  padding: 2px 0 2px 14px;
-  border-left: 2px solid color-mix(in srgb, var(--color-ink) 22%, transparent);
+  padding-block: 2px;
+  padding-inline: 14px 0;
+  border-inline-start: 2px solid
+    color-mix(in srgb, var(--color-ink) 22%, transparent);
   font-style: normal;
 }
 
 .chat-prose hr {
-  margin: 22px 0;
+  margin: 1.25rem 0;
   border-top-color: var(--color-edge);
 }
 
 .chat-prose .chat-prose-image {
   display: block;
   max-width: 100%;
-  margin: 12px 0;
+  margin: 0.65rem 0;
   border-radius: var(--radius-lg);
   box-shadow: inset 0 0 0 1px var(--color-edge);
+}
+
+/* Not loaded before: the room it is given until it is, and keeps when it
+   arrives in front of a reader. Never drawn larger than it is. */
+.chat-prose .chat-prose-image[data-room="kept"] {
+  width: 480px;
+  aspect-ratio: 16 / 9;
+  object-fit: scale-down;
+  object-position: left top;
+}
+
+.chat-prose .chat-prose-image[data-room="kept"]:not([data-arrived]) {
+  background: var(--color-surface);
 }
 
 /* An image the page cannot show inline is a file chip; the picture, when
@@ -418,7 +662,8 @@
   max-width: 100%;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px 3px 8px;
+  padding-block: 3px;
+  padding-inline: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   box-shadow: inset 0 0 0 1px var(--color-edge);
@@ -445,8 +690,8 @@
 /* Never cut short: the end of a host is the part that says whose it is. Set
    off by a rule, which the name and the text beside it can't write. */
 .chat-prose-image-chip__host {
-  padding-left: 8px;
-  border-left: 2px solid var(--color-ink);
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--color-ink);
   font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
@@ -478,36 +723,6 @@
   color: var(--color-ink-faint);
 }
 
-/* Tables sit in a rounded hairline frame with a tinted header row. */
-.chat-prose .iii-ui-table-viewport {
-  margin: 14px 0;
-  border-radius: var(--radius-lg);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
-}
-
-.chat-prose .iii-ui-table {
-  font-family: var(--font-inter);
-  font-size: 14px;
-  line-height: 20px;
-}
-
-.chat-prose .iii-ui-table .iii-ui-table__head,
-.chat-prose .iii-ui-table .iii-ui-table__cell {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--color-edge);
-}
-
-.chat-prose .iii-ui-table .iii-ui-table__head {
-  background: var(--color-surface);
-  font-size: 12px;
-  font-weight: var(--font-weight-medium);
-  color: var(--color-ink-faint);
-}
-
-.chat-prose .iii-ui-table tr:last-child .iii-ui-table__cell {
-  border-bottom: 0;
-}
-
 /* ── reply actions ────────────────────────────────────────────────── */
 
 .chat-message-action {
@@ -530,7 +745,6 @@
   margin-top: -2px;
   color: var(--color-ink-faint);
 }
-
 /* A reply closes with its facts and its tools on one always-visible line:
    how long the turn took and when it landed, then copy and the more menu,
    then a chip per file the turn wrote. */
@@ -585,14 +799,67 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 2px;
+  /* Its buttons are higher than what is seen of them. */
+  margin-top: -6px;
+}
+
+/* A reply that goes on with calls keeps no room for its line, which would part
+   the two. A mouse finds it over the end of the reply, the keyboard by reaching
+   it. A finger has neither: there it stays where it is. */
+@media (hover: hover) and (pointer: fine) {
+  .chat-live-row[data-goes-on] > .chat-message {
+    position: relative;
+  }
+
+  .chat-live-row[data-goes-on] .chat-reply-footer-slot {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 1;
+    max-width: 100%;
+    padding: 6px 0 0 12px;
+    background: var(--color-panel);
+    opacity: 0;
+    pointer-events: none;
+    animation: none;
+    transition: opacity 150ms ease-out;
+  }
+
+  .chat-live-row[data-goes-on]
+    > .chat-message:is(:hover, :focus-within, :has([data-popup-open]))
+    .chat-reply-footer-slot {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.chat-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The first glyph, not its button's edge, lines up with the prose. */
+.chat-reply-actions:first-child > .chat-message-action:first-child {
+  margin-left: -6px;
+}
+
+/* A mouse finds the line on the reply it points at, a keyboard by reaching
+   it. Its room is always kept, so nothing moves. A finger has no hover: there
+   it stays on show. */
+@media (hover: hover) and (pointer: fine) {
+  .chat-reply-actions {
+    opacity: 0;
+    transition: opacity 150ms ease-out;
+  }
+
+  .chat-message:hover .chat-reply-actions,
+  .chat-reply-actions:has(:focus-visible, [data-popup-open]) {
+    opacity: 1;
+  }
 }
 
 .chat-reply-meta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  margin-right: 2px;
   font-family: var(--font-inter);
   font-size: 13px;
   line-height: 20px;
@@ -655,11 +922,11 @@
 }
 
 .chat-reply-chip__stat[data-sign="plus"] {
-  color: var(--color-ok);
+  color: var(--diff-addition, var(--color-ok));
 }
 
 .chat-reply-chip__stat[data-sign="minus"] {
-  color: var(--color-alert);
+  color: var(--diff-deletion, var(--color-alert));
 }
 
 .chat-message .chat-message-action {
@@ -670,6 +937,11 @@
 }
 
 /* ── the live thought ─────────────────────────────────────────────── */
+
+/* Only while it is open: closed, the space would stay under the line. */
+.chat-thought__fold[data-open] > .chat-thought__body {
+  margin-top: 8px;
+}
 
 .chat-thought__summary {
   font-family: var(--font-inter);
@@ -686,7 +958,7 @@
 }
 
 .chat-thought__body {
-  margin: 8px 0 0 7px;
+  margin-left: 7px;
   padding-left: 14px;
   border-left: 1px solid var(--color-edge);
   font-family: var(--font-inter);
@@ -708,21 +980,12 @@
   color: var(--color-ink-ghost);
 }
 
-.conversation-transcript [data-history-edge="beginning"]::before,
-.conversation-transcript [data-history-edge="beginning"]::after {
-  content: "";
-  height: 1px;
-  width: 32px;
-  background: var(--color-edge);
-}
-
 .conversation-transcript .function-call-surface {
   font-family: var(--font-inter);
 }
 
 .conversation-transcript [data-message-action="toggle"] {
   border-radius: var(--radius-md);
-  min-height: 32px;
 }
 
 .conversation-transcript .function-call-display-slot {
@@ -802,7 +1065,13 @@
   container-type: inline-size;
 }
 
-/* The queued messages: one more layer on top of the stack, inset further
+/* A theme's own tint: 4% of a near-black ink looks plain grey on it. */
+:root[data-theme-id]
+  :is(.composer-shell .composer-tray, .composer-queue-layer) {
+  background: var(--muted);
+}
+
+/* What was shared with iii: one more layer on top of the stack, inset further
    than the folder tray and tucked under it the same way (under the card
    when there is no tray, as on a phone). */
 .composer-queue-layer {
@@ -811,7 +1080,7 @@
   display: flex;
   flex-direction: column;
   /* As wide as the folder tray under it, on the tray's own fill, outlined
-     on top and sides: the queue and the tray read as one surface, and the
+     on top and sides: the layer and the tray read as one surface, and the
      outline runs on down the tray's sides (below) to the card. */
   margin: 0 0.875rem;
   overflow: hidden;
@@ -821,7 +1090,7 @@
   background: color-mix(in oklab, var(--foreground) 4%, var(--background));
 }
 
-/* With the queue above it the tray is the surface's lower half: square on
+/* With the layer above it the tray is the surface's lower half: square on
    top, the same side lines, no gap between them. */
 .composer-queue-layer + .composer-shell .composer-tray {
   border-radius: 0;
@@ -830,31 +1099,10 @@
     inset -1px 0 0 var(--border);
 }
 
-/* No tray (a narrow pane): the queue tucks under the card itself. */
+/* No tray (a narrow pane): the layer tucks under the card itself. */
 .composer-queue-layer:has(+ .composer-shell:not(:has(> .composer-tray))) {
   margin-bottom: -1.25rem;
   padding-bottom: 1.25rem;
-}
-
-/* Where a dragged row would land: a 2px line on that edge of the row. */
-.composer-queue-row[data-dragging] {
-  opacity: 0.5;
-}
-
-.composer-queue-row[data-drop]::before {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  height: 2px;
-  background: var(--primary);
-}
-
-.composer-queue-row[data-drop="before"]::before {
-  top: -1px;
-}
-
-.composer-queue-row[data-drop="after"]::before {
-  bottom: -1px;
 }
 
 /* The pickers' row is one 32px control tall whatever a worker injects: a
@@ -872,15 +1120,69 @@
   container-type: inline-size;
 }
 
+/* What a fold holds may draw nothing (the default agent, a worker's control
+   with nothing to say): no gap for it either. */
+.composer-shell[data-composer="rich"]
+.composer-fold:not(:has(> :not([data-iii-ui]:empty))) {
+  display: none;
+}
+
+/* What is in the model's button never runs over the next one: a level that goes
+   is cut first and the name after it, a level that stays the other way round. */
+.composer-desktop-toolbar [data-model-picker-trigger]
+  :is(
+    .composer-model-effort,
+    [data-model-picker-level-stays],
+    [data-composer-control-label]
+  ) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.composer-desktop-toolbar [data-model-picker-trigger] .composer-model-effort {
+  flex-shrink: 1000;
+  overflow-x: clip;
+}
+
+/* Bars are never cut: with one missing they would say another level. */
+.composer-desktop-toolbar [data-model-picker-trigger]
+  .composer-model-effort:has([data-composer-effort-glyph]) {
+  flex-shrink: 0;
+}
+
+.composer-desktop-toolbar
+  [data-model-picker-name]:has(~ .composer-model-effort) {
+  flex-basis: auto;
+}
+
+/* The model button's tooltip says that the model is unavailable. */
+@container (max-width: 45rem) {
+  .composer-desktop-toolbar [data-model-picker-unavailable] {
+    display: none;
+  }
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory, the ACP
-   agent's mode and permissions first, then the judge (the judge worker
-   folds its own picker at the same width, judge/ui/styles.css), then the
-   agent and the harness. */
-@container (max-width: 40rem) {
-  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
+   choice stays in each trigger's accessible name. The widths are the row's
+   own, 20px less than the composer's 760 at most; with every control there
+   the name keeps some 70px at each of them. The permission mode drops its
+   chevron, then its shield and Auto's gear, never its word. */
+@container (max-width: 48rem) {
+  .composer-fold[data-fold="controls"]
+    :is(
+      .composer-fold-label,
+      .judge-ui-session-trigger-label,
+      .judge-ui-session-trigger > svg:last-child
+    ),
+  .composer-fold[data-fold="memory"]
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 44rem) {
+  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
     display: none;
   }
 
@@ -890,19 +1192,138 @@
   }
 }
 
+/* Without a tray both stand in the phone's one row, where every pixel is the
+   model's and send's. */
+.composer-mobile-toolbar
+  :is([data-run-on], [data-harness-trigger])
+  :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+  display: none;
+}
+
+/* The buttons of an answer need the room of three. What is about the next
+   message steps aside for them, but for the model and the permissions. */
+@container (max-width: 60rem) {
+  .composer-shell[data-composer-answering]
+    .composer-desktop-toolbar
+    :is(
+      .composer-fold:not(
+        [data-fold="permissions"],
+        [data-fold="permission-note"]
+      ),
+      [data-model-details-trigger]
+    ) {
+    display: none;
+  }
+}
+
+.composer-shell[data-composer-answering]
+  .composer-mobile-toolbar
+  :is(.composer-agent-trigger, [data-model-details-trigger]) {
+  display: none;
+}
+
 @container (max-width: 36rem) {
+  .composer-desktop-toolbar [data-composer-secondary-trait] {
+    display: none;
+  }
+
   .composer-fold[data-fold="controls"] .composer-fold-label {
+    display: none;
+  }
+
+  /* Beside a level that stays (`persistent`) there would be room for a few
+     letters only: "GP…" says nothing, the model's logo does. The button's
+     tooltip has the whole name. */
+  .composer-desktop-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-level-stays]
+    )
+    [data-model-picker-name],
+  .composer-desktop-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays]):has(
+      [data-model-picker-name-logo]
+    )
+    [data-model-picker-trigger-icon] {
+    display: none;
+  }
+
+  .composer-desktop-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
+/* "Run on" in the tray gives way to the folder and the harness beside it. */
+@container (max-width: 21rem) {
+  .composer-tray
+    [data-run-on]
+    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+    display: none;
+  }
+}
+
+/* "Compact 216k" beside Send takes the room of a picker's name: while it is
+   there the others fold sooner. */
+@container (max-width: 52rem) {
+  .composer-desktop-toolbar:has([data-compact-before-send])
+    :is(
+      .composer-agent-label,
+      .composer-agent-trigger > [data-iii-icon="chevron-down"],
+      .composer-fold[data-fold="controls"] .composer-fold-label,
+      [data-harness-trigger] .composer-fold-label,
+      [data-harness-trigger] [data-iii-icon="chevron-down"]
+    ) {
+    display: none;
+  }
+}
+
+@container (max-width: 36rem) {
+  .composer-desktop-toolbar [data-compact-word] {
+    display: none;
+  }
+}
+
+@container (max-width: 26rem) {
+  .composer-desktop-toolbar [data-compact-size] {
     display: none;
   }
 }
 
 @container (max-width: 30rem) {
-  /* The effort gives way before the model's name: a squeezed row read
-     "S.. H", and picking an agent with its own effort shifted the row. */
-  .composer-desktop-toolbar .composer-model-effort {
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-leading"], .composer-fold-extra),
+  .composer-desktop-toolbar
+    [data-model-picker-trigger]
+    > [data-iii-icon="chevron-down"] {
     display: none;
   }
 
+  /* The model's logo takes the place of the harness's, which the chat's header
+     has too: it says the model however short its name is cut, and stays. */
+  .composer-desktop-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-name-logo]
+    )
+    [data-model-picker-trigger-icon] {
+    display: none;
+  }
+
+  .composer-desktop-toolbar [data-model-picker-name-logo] {
+    display: contents;
+  }
+
+  .composer-desktop-toolbar
+    :is([data-model-picker-trigger], :has(> [data-model-picker-trigger])) {
+    min-width: 2rem;
+  }
+
+  /* Beside a level that stays this goes before the level is cut. */
+  .composer-desktop-toolbar:has([data-model-picker-level-stays])
+  [data-auto-allowlist] {
+    display: none;
+  }
+}
+
+@container (max-width: 40rem) {
   .composer-fold[data-fold="agent"]
     :is(
       .composer-agent-label,
@@ -915,11 +1336,117 @@
     justify-content: center;
     min-width: 32px;
   }
+}
 
-  /* The harness keeps its mark: its name took the room of the model's. */
-  .composer-desktop-toolbar [data-harness-trigger]
-    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+@container (max-width: 36rem) {
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort {
     display: none;
+  }
+}
+
+/* The way to Auto's allowlist goes next: it is in Settings. */
+@container (max-width: 26rem) {
+  .composer-desktop-toolbar [data-auto-allowlist] {
+    display: none;
+  }
+}
+
+/* The buttons stand side by side without gaps, so that each has its place. */
+@container (max-width: 24rem) {
+  .composer-desktop-toolbar > div {
+    gap: 0;
+    margin-inline-start: -4px;
+  }
+
+  .composer-desktop-toolbar > :last-child {
+    margin-inline-end: -4px;
+  }
+}
+
+@container (max-width: 20rem) {
+  /* The logo alone needs this much of the button. */
+  .composer-desktop-toolbar [data-model-picker-trigger] {
+    padding-inline: 6px;
+  }
+
+  /* Beside a level that stays its word is worth more than Fast's bolt, which
+     the tooltip has too. */
+  .composer-desktop-toolbar [data-model-picker-level-stays]
+    > :not([data-composer-control-label]) {
+    display: none;
+  }
+
+  /* The name is shown while about five letters of it fit. Without that room it
+     wraps to a second line, and only the first one is seen. */
+  .composer-desktop-toolbar [data-model-picker-trigger]:not(
+      :has([data-model-picker-level-stays])
+    )
+    > :has(> [data-model-picker-trigger-icon]) {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    row-gap: 1.25rem;
+    height: 1.25rem;
+    overflow: hidden;
+  }
+
+  .composer-desktop-toolbar
+    :is(
+      [data-model-picker-trigger-icon]:not(
+        :has(~ [data-model-picker-name-logo])
+      ),
+      [data-model-picker-name-logo]
+    ) {
+    display: flex;
+    align-items: center;
+    height: 1.25rem;
+  }
+
+  .composer-desktop-toolbar
+    [data-model-picker-trigger-icon]
+    ~ [data-model-picker-name] {
+    flex-basis: 2.75rem;
+    max-width: max-content;
+  }
+}
+
+/* On a phone the logo takes the name's place beside a level that stays; with the
+   agent's button in the row that is so earlier. */
+@container (max-width: 26rem) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name] {
+    display: none;
+  }
+
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
+@container (max-width: 22rem) {
+  .composer-mobile-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name] {
+    display: none;
+  }
+
+  .composer-mobile-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name-logo] {
+    display: contents;
+  }
+
+  /* The narrowest phones: then the level is cut, or it runs over the button. */
+  .composer-mobile-toolbar [data-model-picker-level-stays],
+  .composer-mobile-toolbar
+    [data-model-picker-level-stays]
+    > [data-composer-control-label] {
+    flex-shrink: 1;
+    min-width: 0;
   }
 }
 
@@ -927,6 +1454,14 @@
    dictate; the toolbar is its containing block, inset by its padding. */
 .composer-shell .composer-mobile-toolbar {
   position: relative;
+}
+
+/* What holds for permissions, where iii's mode does not decide, keeps its word
+   longer than the pickers; its icon tells "asks nothing" from the rest. */
+@container (max-width: 30rem) {
+  .composer-fold[data-fold="permission-note"] .composer-fold-label {
+    display: none;
+  }
 }
 
 .composer-shell
@@ -962,24 +1497,14 @@
   .chat-user-bubble-wrap {
     max-width: 94%;
   }
-
-  .chat-user-bubble {
-    padding: 9px 14px;
-  }
-
-  .chat-prose :is(p, ul, ol) {
-    font-size: 16px;
-  }
-
-  .chat-tool-group__list {
-    padding-inline: 4px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .chat-message-action,
   .chat-message-actions,
+  .chat-reply-actions,
   .chat-user-copy,
+  .chat-user-actions,
   .composer-shell .composer-card {
     transition: none;
   }
@@ -1005,7 +1530,7 @@
 }
 
 /* Starter prompts fade out under a draft rather than unmount (see Composer):
-   their row keeps its height so the centred composer never shifts. */
+   their row keeps its height so nothing under the pointer shifts. */
 .composer-suggestions {
   transition: opacity 150ms ease-out;
 }
@@ -1019,16 +1544,37 @@
   grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
 }
 
-/* The same mounted composer moves into the reading flow after the first turn. */
+/* The new chat: the headline fills the space above the composer and stands at
+   its foot, so the composer starts a little over the middle and stays there
+   whatever appears under it. The same mounted composer moves into the
+   reading flow after the first turn. */
 .chat-conversation-body[data-welcome] {
-  justify-content: safe center;
   overflow-y: auto;
-  padding-block: 24px 64px;
+  padding-block-end: 24px;
 }
 
 .chat-conversation-body[data-welcome] .chat-welcome-heading {
   flex: 0 0 auto;
+  min-height: calc(50% - 5rem);
   overflow: visible;
+}
+
+/* In a low window, a phone's with its keyboard up included, the composer goes
+   to the foot, and what is under it takes from the space above. */
+@media (max-height: 34rem) {
+  .chat-conversation-body[data-welcome] .chat-welcome-heading {
+    flex: 0 1 calc(100% - 12rem);
+    min-height: auto;
+  }
+}
+
+/* With a phone's keyboard up there is room for the composer alone. */
+@media (max-height: 34rem) and (pointer: coarse) {
+  .conversation-surface
+    .composer-shell[data-composer-welcome]
+    :is(.composer-suggestions, .new-chat-rows) {
+    display: none;
+  }
 }
 
 .chat-conversation-body > footer {
@@ -1041,9 +1587,11 @@
 }
 
 @container (max-width: 480px) {
-  .chat-conversation-body[data-welcome] {
-    justify-content: flex-start;
-    padding-block: 16px;
+  /* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
+     chat's header has it, for any harness but iii. */
+  .composer-mobile-toolbar
+  :is([data-composer-secondary-trait], [data-model-picker-trigger-icon]) {
+    display: none;
   }
 
   /* One toolbar row at any width (Cursor's side chat, Grok's narrow
@@ -1063,6 +1611,12 @@
 /* The phone toolbar never wraps, so on the narrowest panes (fold covers,
    200% zoom) it sheds what has another way in before send can clip: the
    model first (the + menu has it), then the agent. Mic and send stay. */
+@container (max-width: 340px) {
+  .composer-shell .composer-mobile-toolbar .composer-model-effort {
+    display: none;
+  }
+}
+
 @container (max-width: 300px) {
   .composer-shell .composer-mobile-toolbar .composer-mobile-model {
     display: none;
@@ -1090,8 +1644,7 @@
    rather than wrapping, the editor rests at one line and grows as you
    type, and the starter prompts are kept for a wide pane. The text stays
    16px (smaller text zooms the page on iOS, and reads cramped beside the
-   toolbar); on a pointer the welcome sits centred, on touch it keeps to
-   the top (the keyboard takes the bottom half). */
+   toolbar). */
 @container (max-width: 480px) {
   .composer-shell .composer-card {
     border-radius: var(--radius-2xl);
@@ -1109,6 +1662,10 @@
     min-height: 44px;
   }
 
+  .composer-shell .composer-card:has([data-next-prompt]) .composer-editor {
+    min-height: 72px;
+  }
+
   .composer-suggestions {
     display: none;
   }
@@ -1119,43 +1676,14 @@
       :is(.composer-editor, .composer-placeholder) {
       padding: 10px 14px 6px;
     }
-
-    .chat-conversation-body[data-welcome] {
-      justify-content: safe center;
-      padding-block: 16px 48px;
-    }
   }
 }
 
-/* A phone's new chat reads like a launcher held in the hand: the heading
-   sits in the middle of the free space, the composer docks at the bottom
-   where the thumb is (and where it stays once the chat starts), and the
-   starter prompts are a row you swipe, just above the folder tray. Typing
-   puts the row away. */
+/* On a phone the starter prompts are a row you swipe, under the composer. */
 @container (max-width: 480px) {
   @media (pointer: coarse) {
-    .chat-conversation-body[data-welcome] {
-      justify-content: flex-end;
-      padding-block: 0;
-    }
-
-    .chat-conversation-body[data-welcome] .chat-welcome-heading {
-      flex: 1 1 auto;
-    }
-
-    .composer-shell[data-composer-welcome] {
-      display: flex;
-      flex-direction: column;
-    }
-
     .composer-shell[data-composer-welcome] .composer-suggestions {
       display: flex;
-      order: -1;
-      margin: 0 0 1rem;
-    }
-
-    .composer-shell[data-composer-welcome] .composer-suggestions[data-dormant] {
-      display: none;
     }
 
     /* The row runs to the screen's edges (out through the footer's

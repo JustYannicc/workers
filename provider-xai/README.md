@@ -4,8 +4,8 @@ xAI Chat Completions provider worker behind [llm-router](https://github.com/iii-
 Implements the provider protocol from
 `tech-specs/2026-06-agentic/llm-router.md`: `provider::xai::stream`
 (SSE chunks → `AssistantMessageEvent` frames into a router-owned channel) and
-`provider::xai::refresh_models` (live `GET /v1/models` filtered to
-chat/reasoning families ∪ curated capability snapshot →
+`provider::xai::refresh_models` (live `GET /v1/models` without
+older generations and the non-chat kinds ∪ curated capability snapshot →
 `router::models::reconcile`).
 
 `provider::xai::count_tokens` counts a prompt behind `router::count_tokens`:
@@ -52,8 +52,10 @@ through the router leave the schema out and assume the default effort.
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per xAI's rules). Every curated
   record declares `supports_structured_output: true`.
-- **Reasoning:** `thinking_level` maps to `reasoning_effort` per grok family
-  (`src/reasoning.rs`, verified against api.x.ai): `grok-4.3` takes the full
+- **Reasoning:** a level the model's row lists is sent as it is with
+  `provider_options.xai.reasoning_effort`, and `thinking_level` goes to the
+  nearest one listed. Where a row lists none, `thinking_level` maps to
+  `reasoning_effort` per grok family (`src/reasoning.rs`, verified against api.x.ai): `grok-4.3` takes the full
   ladder `none`/`low`/`medium`/`high`/`xhigh`, `grok-3-mini` takes `low`/`high`,
   and every other current model (`grok-build`, the `grok-4.20-*` snapshots)
   rejects the param with a 400, so it is omitted. Reasoning models stream their
@@ -68,8 +70,9 @@ through the router leave the schema out and assume the default effort.
   derived from the session id; the `x-grok-conv-id` header always stays the
   session. `prompt_tokens_details.cached_tokens` lands on `usage.cache_read`.
 - **Curated snapshot:** `src/curated.rs` carries windows / output ceilings /
-  capability flags / pricing (USD per MTok). Update it against models.dev
-  when xAI ships new models — discovery only supplies bare ids.
+  capability flags / pricing (USD per MTok), for what xAI's list leaves open.
+  The window, the effort levels with their default, and the prices come from the
+  list, so a new model needs no edit here.
 
 ## Fast mode
 
@@ -80,6 +83,20 @@ Every text model offers it and the catalog's fast card is 2x the
 standard one, xAI's flat priority rate. The response's `service_tier` says
 whether priority was granted: `default` adds a warning and keeps standard
 pricing. A 400/403 about the tier is retried once without it; a 429 is not.
+
+## Tool choice
+
+The router's `tool_choice` is sent on Chat Completions whenever the turn has
+tools: `auto`, `none` and `required` as those strings, and `{function_id}`
+as `{type: "function", function: {name}}` with the function's encoded tool
+name. The Agent Tools Responses path runs only for turns without client
+functions, so `auto` changes nothing there. It cannot apply any other
+choice to its server-side tools, so a `tool_choice` other than `auto` on
+that path is refused as `provider/invalid_request` before the request is
+sent: a `none` turn sent anyway could still use the server-side tools.
+`provider::xai::count_tokens` takes `tool_choice` too and refuses it on
+that path the same way; elsewhere the count is the same with or without it,
+since what a forced call adds to the billed preamble is not measured.
 
 ## Tests
 

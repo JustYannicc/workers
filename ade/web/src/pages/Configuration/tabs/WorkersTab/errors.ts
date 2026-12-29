@@ -16,6 +16,9 @@
  * than not attaching them at all.
  */
 
+import { isValueChanged } from './api'
+import { errText } from '@/lib/errors'
+
 export interface ParsedSetError {
   message: string
   /** JSON Pointer of the offending field, when extractable. */
@@ -48,6 +51,12 @@ const REQUIRED_PROPERTY_RE = /"([^"]+)" is a required property/
 
 export function parseSetError(err: unknown): ParsedSetError {
   if (!err) return { message: 'unknown error' }
+  if (isValueChanged(err)) {
+    return {
+      message: 'somebody else keeps changing these settings, try again',
+      code: 'VALUE_CHANGED',
+    }
+  }
 
   let code: string | undefined
   let raw: string
@@ -62,9 +71,9 @@ export function parseSetError(err: unknown): ParsedSetError {
     if (typeof o.code === 'string') code = o.code
     if (typeof o.message === 'string') raw = o.message
     else if (typeof o.error === 'string') raw = o.error
-    else raw = String(err)
+    else raw = errText(err)
   } else {
-    raw = String(err)
+    raw = errText(err)
   }
 
   // Strip noise the engine prepends to every validation error.

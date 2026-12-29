@@ -56,6 +56,25 @@
         },
         "type": "object"
       },
+      "Device": {
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet`, or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it. Send one only when they named it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ExposeMode": {
         "description": "How allowed functions reach the model (harness.md § Exposure modes).",
         "enum": [
@@ -122,6 +141,22 @@
         },
         "type": "object"
       },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
       "OutputContract": {
         "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
         "oneOf": [
@@ -156,6 +191,16 @@
           }
         ]
       },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
       "ReasoningPreset": {
         "description": "An effort the harness resolves from the model's catalog row.",
         "enum": [
@@ -166,6 +211,10 @@
       "SendOptions": {
         "description": "Per-send options frozen onto the turn record (harness.md § `harness::send`).",
         "properties": {
+          "after_turn": {
+            "description": "While a turn runs, wait for its end instead of joining it: the message gets a turn of its own, and `harness::send_queued` sends it at once after all. In an idle session it changes nothing. Implies `hold_on_restart`. Only for a person's own message, not one said aloud.",
+            "type": "boolean"
+          },
           "agent": {
             "description": "Directory agent profile id (`directory::agents::*`) replacing the built-in identity; new sessions only, refused with a prompt field.",
             "type": [
@@ -183,6 +232,20 @@
               }
             ],
             "description": "Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the first send that names one (a session whose turn finished without one may join); a later send omits it and inherits it."
+          },
+          "carry_on": {
+            "description": "Nobody sits in front of this message, as with a schedule's: a turn that answers it and fails at the provider's usage limit goes on by itself, and so does one that got no answer because the provider is away or wants a new sign-in, unless it had written something. `harness::status` says so meanwhile (`waiting_for_limit`, `waiting_for_provider`). Not for a later message.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "compact_first": {
+            "description": "Compact the conversation before this message runs (a person came back to a long one the provider no longer has cached). In iii the turn's first step compacts, then answers; when that fails the message runs on the whole conversation. Another harness that takes `/compact` gets it as a turn of its own with the message queued behind it (`queued`), where it waits like any other. Ignored on a new session, on a message a running turn takes in, on `/compact`, and when the conversation is under 200,000 tokens or was answered within the hour or is still cached (another device went on with it).",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "consult": {
             "anyOf": [
@@ -202,12 +265,27 @@
               "null"
             ]
           },
+          "drop_if_refused": {
+            "description": "The message is for now or not at all. In another harness, a turn refused before its agent got the message (its account could not be read, say) then holds no later message back, and neither a later send nor `harness::retry` hands this one over again. iii's own loop never holds one back.",
+            "type": "boolean"
+          },
           "force": {
             "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
             "type": [
               "boolean",
               "null"
             ]
+          },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device and app the person wrote this message on, so that the agent knows what \"here\" means: `{ device: { name, form }, system, app }`, each optional. Told to the model when it changes. The client's own word, so nothing is allowed because of it; dropped when another chat sent the message and while the Chat setting `tell_device` is off."
           },
           "functions": {
             "anyOf": [
@@ -219,6 +297,10 @@
               }
             ],
             "description": "Fail-closed dispatch policy; omitted means deny all on a new session and inherit on an existing one (`{ allow: [] }` strips explicitly)."
+          },
+          "hold_on_restart": {
+            "description": "Hold this message when the harness starts again, or the person stops with `harness::stop_and_hold`, while it still waits in the queue: `harness::resume_queued` or the person's next message releases it. For a client that shows held messages (`harness::status` → `queued[].held`). Only for a person's own message, not one said aloud.",
+            "type": "boolean"
           },
           "max_cost_usd": {
             "description": "Hard USD budget for the complete root-and-subagent session tree. Every model used by the tree must advertise catalog pricing.",
@@ -265,6 +347,16 @@
           },
           "metadata": {
             "description": "Tracing passthrough."
+          },
+          "model_options": {
+            "description": "What was picked from the model's `option_descriptors` (`router::models::list`, `harness::harnesses::models`), as `[{ id, value }]`. It wins over `thinking_level` and the effort and speed of `provider_options`; an option left out is at its default, an empty list is all of them at theirs. On the send that starts a session on an agent profile, the profile's effort counts unless `effort` is named. Omitted, the session keeps what it had.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "output": {
             "anyOf": [
@@ -345,6 +437,13 @@
             ],
             "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default)."
           },
+          "time_zone": {
+            "description": "The person's time zone, an IANA name such as `Europe/Paris`, so that the agent knows which day it is for them. The day itself comes from the harness's clock. A person's message sets it for the chat; one from a worker for that turn. An unknown name counts as none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "voice": {
             "anyOf": [
               {
@@ -359,6 +458,36 @@
         },
         "type": "object"
       },
+      "SentFrom": {
+        "description": "The device and app a message was written on, as the client that sent it says. Understanding \"here\" is all it is for: nothing is allowed because of it. Texts are cut to one short line.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`, `iii Mobile`, `Slack`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Device"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`, `Android`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "SessionInit": {
         "description": "Session create/ensure options applied when this send creates the session.",
         "properties": {
@@ -369,7 +498,9 @@
               "null"
             ]
           },
-          "metadata": true,
+          "metadata": {
+            "description": "Stored with the session. A worker that starts a conversation by itself sends `started_by: { name?, id? }`, what in it did (a schedule, a report); the harness adds who that is. It names the message's `sender` too, also in a conversation that exists."
+          },
           "title": {
             "type": [
               "string",
@@ -450,7 +581,7 @@
     },
     "properties": {
       "harness": {
-        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` on a harness whose capabilities do not name `compact` (one that does gets the command as its turn's message).",
+        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in that of the default a send without a model starts on, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running or does not answer, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` on a harness whose capabilities do not name `compact` (one that does gets the command as its turn's message).",
         "type": [
           "string",
           "null"
@@ -468,7 +599,7 @@
         "type": "string"
       },
       "model": {
-        "description": "Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.",
+        "description": "Required on a new session unless `options.agent` supplies a model or a default for new chats counts (`harness::new-chat-model`); an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.",
         "type": [
           "string",
           "null"
@@ -536,6 +667,207 @@
         ],
         "type": "object"
       },
+      "GoalCheck": {
+        "description": "What the last check said.",
+        "properties": {
+          "at": {
+            "description": "When, in unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "met": {
+            "description": "`null`: the model couldn't tell. Only `true` means met.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "What shows that the goal is met, or what is missing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "GoalStatus": {
+        "description": "Where a goal stands. `ended` is only ever an answer: the record of an ended goal is gone, and so is its metadata key.",
+        "enum": [
+          "active",
+          "waiting",
+          "paused",
+          "met",
+          "ended"
+        ],
+        "type": "string"
+      },
+      "GoalView": {
+        "description": "A chat's goal, for clients: the session metadata key `goal`.",
+        "properties": {
+          "checks": {
+            "description": "Checks a model answered.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "What the checks cost, as far as their providers say.",
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_check": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GoalCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last check a model answered."
+          },
+          "max_turns": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "The same in one plain sentence, also when it is met. Absent while it runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message_id": {
+            "description": "The entry id of the message that set it, also while that waits in the queue, where its text is the objective alone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "objective": {
+            "description": "What to reach, in the person's words. A long one is cut.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The chat the goal runs in. A fork copies the metadata: a key that names another chat is no goal of this one.",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/definitions/GoalStatus"
+          },
+          "turn": {
+            "description": "The turn it is at, from 1.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GoalWhy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it waits, is paused or ended. Absent while it runs and once met."
+          }
+        },
+        "required": [
+          "checks",
+          "cost_usd",
+          "id",
+          "max_turns",
+          "objective",
+          "session_id",
+          "started_at",
+          "status",
+          "turn"
+        ],
+        "type": "object"
+      },
+      "GoalWhy": {
+        "description": "Why a goal waits, is paused or ended.",
+        "enum": [
+          "question",
+          "permission",
+          "person",
+          "turn_limit",
+          "same_reason",
+          "check_failed",
+          "budget",
+          "usage_limit",
+          "turn_failed",
+          "not_started",
+          "messages_wait",
+          "restart",
+          "stopped",
+          "cleared",
+          "fresh_session"
+        ],
+        "type": "string"
+      },
+      "ModelRef": {
+        "description": "A model as a turn's options name it. Without a `provider` the router picks.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "RefusedOption": {
+        "description": "A mode of the default an agent did not take: the chat runs in the agent's own.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "description": "What the agent's worker said.",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "message",
+          "value"
+        ],
+        "type": "object"
+      },
       "ResolvedReasoning": {
         "description": "What a `reasoning` preset resolved to for this send. `reasoning_effort` is the provider-native effort (the catalog's own string); both fields are absent when the model offers no effort choices and the provider decides.",
         "properties": {
@@ -584,6 +916,13 @@
       "accepted": {
         "type": "boolean"
       },
+      "cleared": {
+        "description": "Set when the message was the `/clear` command, and no turn ran: true when a fresh session began, false when nothing was said since the last one.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "compaction": {
         "anyOf": [
           {
@@ -602,12 +941,41 @@
           "null"
         ]
       },
+      "entry_id": {
+        "description": "With `queued`: the id the waiting message has in the queue and will have in the transcript. `harness::unqueue` takes it back by this id until a turn has it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "goal": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/GoalView"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Set when the message was the `/goal` command: the chat's goal as it stands now, `ended` when this message cleared it."
+      },
       "merged": {
         "description": "True when folded into an in-flight turn (steering).",
         "type": [
           "boolean",
           "null"
         ]
+      },
+      "model_kept": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ModelRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The model the new turn runs on, set only when it isn't the one this send would have run on: the conversation moved on meanwhile, and `harness::hook::on-pre-model-switch` had not judged this switch. The turn before gives the reasoning too. Name the model again with the next send to ask. A `deduplicated` answer doesn't repeat it."
       },
       "queued": {
         "description": "True when the message was queued while a step was streaming; it lands in the transcript when the stream ends.",
@@ -625,7 +993,17 @@
             "type": "null"
           }
         ],
-        "description": "What `options.reasoning` resolved to; absent when the send named none."
+        "description": "What `options.reasoning` resolved to; absent when the send named none, and beside `model_kept`."
+      },
+      "refused_options": {
+        "description": "The modes of the default model (`new_chats` of the Chat settings) its agent did not take, each with why. The turn runs without them.",
+        "items": {
+          "$ref": "#/definitions/RefusedOption"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"

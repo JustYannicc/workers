@@ -31,9 +31,41 @@
           "text"
         ],
         "type": "object"
+      },
+      "ToolChoice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoiceMode"
+          },
+          {
+            "$ref": "#/definitions/ToolChoiceFunction"
+          }
+        ],
+        "description": "Whether the model may, must or must not call one of the turn's `tools`: `\"auto\"` (it decides, the default), `\"none\"` (no call), `\"required\"` (at least one call) or `{\"function_id\": \"<id>\"}` (a call to that function, one of `tools`). Providers map it onto their own wire field."
+      },
+      "ToolChoiceFunction": {
+        "additionalProperties": false,
+        "properties": {
+          "function_id": {
+            "description": "The iii function id, as it appears in `tools[].name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_id"
+        ],
+        "type": "object"
+      },
+      "ToolChoiceMode": {
+        "enum": [
+          "auto",
+          "none",
+          "required"
+        ],
+        "type": "string"
       }
     },
-    "description": "ChatRequest minus writer_ref (the sink arrives separately — the function handler wraps the looked-up writer, complete wraps its own).\n\n`messages` / `tools` / `response_format` / `thinking_level` / `provider_options` stay `Value`: they are forwarded to the provider verbatim, so the router does not re-validate their full types (`messages` only gets the shape check in `message_shape_problem`). The struct still derives `JsonSchema` so the SDK emits a real request schema (the freeform sub-fields surface as permissive sub-schemas).",
+    "description": "ChatRequest minus writer_ref (the sink arrives separately — the function handler wraps the looked-up writer, complete wraps its own).\n\n`messages` / `tools` / `response_format` / `thinking_level` / `provider_options` stay `Value`: they are forwarded to the provider verbatim, so the router does not re-validate their full types (`messages` only gets the shape check in `message_shape_problem`). `tool_choice` is typed: the router checks it against the names in `tools` before dispatch. The struct still derives `JsonSchema` so the SDK emits a real request schema (the freeform sub-fields surface as permissive sub-schemas).",
     "properties": {
       "cache_intent": {
         "anyOf": [
@@ -124,6 +156,18 @@
       },
       "thinking_level": {
         "default": null
+      },
+      "tool_choice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoice"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Whether the model may, must or must not call one of `tools`. Omitted leaves the choice to the model."
       },
       "tools": {
         "default": null
@@ -316,7 +360,7 @@
             "type": "object"
           },
           {
-            "description": "Audio as base64 bytes. The router refuses a request holding one at ingress, and a provider build that does not declare `audio` refuses it on a direct call (`provider_scaffold::inputs::undeclared_media`); no build maps it yet.",
+            "description": "Audio as base64 bytes. The router sends it only to a model whose catalog entry documents inline audio, through a provider build that declares it on the same route (`provider_scaffold::inputs::usable`), and refuses the request otherwise. A build that does not declare `audio` refuses it on a direct call.",
             "properties": {
               "data": {
                 "type": "string"
@@ -339,7 +383,7 @@
             "type": "object"
           },
           {
-            "description": "Video as base64 bytes, refused like [`ContentBlock::Audio`]: by the router, and by a build that does not declare `video`.",
+            "description": "Video as base64 bytes. The router refuses a request holding one at ingress, and a provider build that does not declare `video` refuses it on a direct call (`provider_scaffold::inputs::undeclared_media`); no build maps it yet.",
             "properties": {
               "data": {
                 "type": "string"
@@ -362,7 +406,7 @@
             "type": "object"
           },
           {
-            "description": "A document's bytes (a PDF, say) as base64: the `file` input kind. Unlike [`ContentBlock::File`], which only names an upload and is dropped by every mapping, this carries the bytes. Refused like [`ContentBlock::Audio`]: by the router, and by a build that does not declare `file`.",
+            "description": "A document's bytes (a PDF, say) as base64: the `file` input kind. Unlike [`ContentBlock::File`], which only names an upload and is dropped by every mapping, this carries the bytes. Refused like [`ContentBlock::Video`]: by the router, and by a build that does not declare `file`.",
             "properties": {
               "data": {
                 "type": "string"

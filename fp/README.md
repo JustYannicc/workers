@@ -173,7 +173,9 @@ fp::batch { calls: [
   fp another name, and workers go by who calls them), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
-  metadata reads `list`/`get`/`status`/`detect` (credentials), `identity::*`
+  metadata reads `list`/`get`/`status`/`detect` (credentials), a keeper's
+  `<worker>::secrets::*` (values, for the secrets worker alone; a machine's name in front, `laptop::secrets::list`,
+  reads the same, so ask another machine's `secrets` with a call of its own and not in a step), `identity::*`
   except `team::get` and `servers::list` (who is on a team is a person's to say),
   `router::*`/`provider::*` (model spend; the catalog reads
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
@@ -181,7 +183,7 @@ fp::batch { calls: [
   control), `workflow::start` (the harness hook stamps the caller's session
   and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
-  `cron::state::*` and `cron::schedules::options` (the cron worker's own), every `canvas::*` that does more than read
+  `cron::state::*` and `cron::schedules::options` (the cron worker's own), `email::state::*` (the email worker's own), every `canvas::*` that does more than read
   (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/
   `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), every `home::*` but `get` and
   `look` (as with canvas), `kanban::milestone::complete`/`reopen`/`delete` and `kanban::project::agents` (the person's,
@@ -206,6 +208,6 @@ fp::batch { calls: [
   `archive`/`restore`, `kanban::release::create`/`update`/`ship`/`reopen`,
   `kanban::label::convert`; kanban deletes stay refused). The 7 policy-denied
   `database::*` ids are refused only while the approval gate runs.
-  `state::claim-namespace`, `provider-openai-codex::state::*` and
-  `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
+  `state::claim-namespace`, `provider-openai-codex::state::*`,
+  `tailscale::state::*` and `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
   pipe itself is approved.

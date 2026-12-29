@@ -7,6 +7,23 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "send_sender_tests.rs"]
+mod sender;
+#[path = "send_started_in_tests.rs"]
+mod started_in;
+#[path = "stop_stopper_tests.rs"]
+mod stopper;
+
+const NO_REPLY: &str = "__no_reply__";
+#[path = "held_queue_tests.rs"]
+mod held_queue;
+#[path = "stands_alone_tests.rs"]
+mod stands_alone;
+
+#[path = "spawn_stop_tests.rs"]
+mod spawn_stop;
+#[path = "spawn_worktree_turn_tests.rs"]
+mod worktree;
 
 #[derive(Default)]
 struct Data {
@@ -22,6 +39,10 @@ struct Data {
     pass_lists: usize,
     /// The observers `functionregistered` lists, by function id.
     observers: BTreeMap<String, Vec<Value>>,
+    /// The trace each call to `test::hook` came with.
+    hook_traces: Vec<Value>,
+    /// What `test::hook`, the target `Stack::with_hook` binds, answers.
+    hook_answer: Value,
     /// Failures for the next binding-record reads.
     fail_binding_gets: usize,
     /// Failures for the next binding-record compare-and-sets.
@@ -36,15 +57,25 @@ struct Data {
     fail_turn_get: bool,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
+    /// The turn that created a child, for one that `session::create` made.
+    created_by: BTreeMap<String, Value>,
     gone: bool,
+    /// The entry whose append fails.
+    fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
+    /// A function that never answers for as long as it is named here.
+    unanswered: Option<&'static str>,
+    /// The state scope that cannot be listed for as long as it is named here.
+    unlisted: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
     metadata: Value,
     /// What `session::patch-meta` wrote, by session, over `metadata`.
     patched: BTreeMap<String, serde_json::Map<String, Value>>,
+    /// The session-manager predates `set_new` and ignores it.
+    without_set_new: bool,
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
@@ -55,9 +86,38 @@ struct Data {
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
+    /// Calls that never get an answer: the function and the session it names,
+    /// `""` for none.
+    hang: Vec<(&'static str, &'static str)>,
+    /// The connection that registered `harness::send`; unset, the engine
+    /// cannot say.
+    connection: Option<&'static str>,
+    /// The titles `session::get` answers, by session.
+    titles: BTreeMap<String, String>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
+    /// The next call of this function waits, and the others go on.
+    /// See [`Stack::hold`].
+    held_call: Option<(&'static str, HeldCall)>,
+    /// Sessions that do not exist until `session::ensure` makes them.
+    absent: std::collections::BTreeSet<String>,
+    /// When a session was made that `born` does not name; unset, nobody says.
+    made_at: Option<i64>,
+    born: BTreeMap<String, i64>,
+    /// A function a worker registered beside `harness::send`, by its name.
+    registers: BTreeMap<String, &'static str>,
+    /// A private scope whose calls fail for as long as it is named here.
+    down_scope: Option<&'static str>,
+    /// The state worker keeps nothing over a restart, and says so.
+    volatile: bool,
+    /// What a function answers, before anything else here is asked.
+    answers: BTreeMap<&'static str, Value>,
 }
+/// Says that the call came, and waits until it may be answered.
+type HeldCall = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
     /// `metadata`, with the parent of a session that is somebody's child.
@@ -67,6 +127,23 @@ impl Data {
             |(_, children): &(&String, &Vec<String>)| children.iter().any(|child| child == session);
         if let Some((parent, _)) = self.children.iter().find(is_child) {
             metadata["parent_session_id"] = json!(parent);
+        }
+        metadata
+    }
+
+    /// `meta` with the time `session` was made at, when somebody says.
+    fn dated(&self, session: &str, mut meta: Value) -> Value {
+        if let Some(at) = self.born.get(session).copied().or(self.made_at) {
+            meta["created_at"] = json!(at);
+        }
+        meta
+    }
+
+    /// A session's metadata with what was patched into it.
+    fn stored(&self, session: &str) -> Value {
+        let mut metadata = self.of_child(session, &self.metadata);
+        for (key, value) in self.patched.get(session).into_iter().flatten() {
+            metadata[key] = value.clone();
         }
         metadata
     }
@@ -82,6 +159,10 @@ impl Data {
         if let Some((_, happens)) = self.meanwhile.take_if(|(id, _)| *id == function) {
             happens(self);
         }
+        let named = p["session_id"].as_str().unwrap_or_default();
+        if self.hang.contains(&(function, named)) {
+            return Err(NO_REPLY.into());
+        }
         if self.down == Some(function) {
             return Err(format!("{function} unavailable"));
         }
@@ -92,9 +173,15 @@ impl Data {
             }
             return Ok(json!({"message_receipt_id":"inert"}));
         }
+        if let Some(answer) = self.answers.get(function) {
+            return Ok(answer.clone());
+        }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        if function.starts_with("harness::state::") && self.down_scope == Some(scope) {
+            return Err(format!("{scope} unavailable"));
+        }
         let gets_turn = function == "state::get" && scope == crate::state::TURN_SCOPE;
         if gets_turn && std::mem::take(&mut self.fail_turn_get) {
             return Err("turn read unavailable".into());
@@ -152,6 +239,9 @@ impl Data {
                 self.fail_lists -= 1;
                 Err("binding list unavailable".into())
             }
+            "state::list" | "harness::state::list" if self.unlisted == Some(scope) => {
+                Err("list unavailable".into())
+            }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
                     .iter()
@@ -177,29 +267,63 @@ impl Data {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
                 }
-                Ok(json!({"swapped":swapped,"current":old}))
-            }
-            "session::get" if self.gone => Ok(Value::Null),
-            "session::get" => {
-                let mut metadata = self.of_child(session, &self.metadata);
-                if let Some(patched) = self.patched.get(session) {
-                    for (key, value) in patched {
-                        metadata[key] = value.clone();
-                    }
+                let mut answer = json!({"swapped":swapped,"current":old});
+                if self.volatile {
+                    answer["volatile"] = json!(true);
                 }
-                Ok(
-                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)}}),
-                )
+                Ok(answer)
+            }
+            "session::archived" => Ok(json!({ "sessions": p["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
+            "session::get" if self.gone || self.absent.contains(session) => Ok(Value::Null),
+            "session::get" => {
+                let metadata = self.stored(session);
+                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session),"message_count":self.messages.get(session).map_or(0, Vec::len)});
+                if let Some(title) = self.titles.get(session) {
+                    meta["title"] = json!(title);
+                }
+                Ok(json!({ "meta": self.dated(session, meta) }))
             }
             "session::patch-meta" => {
+                let stored = self.stored(session);
                 let patched = self.patched.entry(session.into()).or_default();
                 patched.extend(p["set"].as_object().cloned().unwrap_or_default());
-                Ok(json!({}))
+                let set_new = p["set_new"].as_object().filter(|_| !self.without_set_new);
+                for (key, value) in set_new.into_iter().flatten() {
+                    if stored.get(key).is_none() {
+                        patched.insert(key.clone(), value.clone());
+                    }
+                }
+                Ok(json!({"meta":{"session_id":session,"metadata":self.stored(session)}}))
             }
-            "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
-            ),
-            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::ensure" => {
+                let created = self.absent.remove(session);
+                let metadata = self.of_child(session, &json!({}));
+                let meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                Ok(json!({ "created": created, "meta": self.dated(session, meta) }))
+            }
+            "session::create" => {
+                if let Some(parent) = p["metadata"]["parent_session_id"].as_str() {
+                    let children = self.children.entry(parent.into()).or_default();
+                    if !children.iter().any(|child| child == "created-child") {
+                        children.push("created-child".into());
+                    }
+                    let by = p["metadata"]["parent_turn_id"].clone();
+                    self.created_by.insert("created-child".into(), by);
+                }
+                self.absent.remove("created-child");
+                let meta = self.dated("created-child", json!({}));
+                Ok(json!({ "session_id": "created-child", "meta": meta }))
+            }
+            "session::delete" => {
+                let deleted = !self.absent.contains(session);
+                self.absent.insert(session.into());
+                Ok(json!({ "deleted": deleted }))
+            }
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
                     .as_str()
@@ -209,13 +333,26 @@ impl Data {
                     .get(parent)
                     .into_iter()
                     .flatten()
-                    .map(|c| json!({"session_id":c,"metadata":{"parent_session_id":parent}}))
+                    .map(|c| json!({"session_id":c,"metadata":{"parent_session_id":parent,"parent_turn_id":self.created_by.get(c)}}))
                     .collect();
                 Ok(json!({ "sessions": sessions }))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
+            }
+            // As session-manager: the newest page, or the one before an entry.
+            "session::messages-tail" => {
+                let entries = self.messages.get(session).cloned().unwrap_or_default();
+                let before = entries
+                    .iter()
+                    .position(|entry| entry["entry_id"] == p["before_entry_id"]);
+                let end = before.unwrap_or(entries.len());
+                let start = end.saturating_sub(p["limit"].as_u64().unwrap_or(50) as usize);
+                Ok(
+                    json!({"messages": entries[start..end], "has_more": start > 0,
+                    "oldest_entry_id": entries[start..end].first().map(|e| &e["entry_id"])}),
+                )
             }
             "session::get-message" => Ok(self
                 .messages
@@ -234,10 +371,18 @@ impl Data {
                     return Err("session append unavailable".into());
                 }
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                if self.fail_append_of == Some(id) {
+                    return Err("session append unavailable".into());
+                }
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries
-                        .push(json!({"entry_id":id,"message":p["message"],"origin":p["origin"]}));
+                    let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
+                    for own in ["sender", "from"] {
+                        if !p[own].is_null() {
+                            entry[own] = p[own].clone();
+                        }
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -254,11 +399,18 @@ impl Data {
                     "request_schema": {"type": "object"}}))
                 .collect::<Vec<_>>()}))
             }
+            "engine::workers::info" if self.connection.is_some() => Ok(json!({
+                "worker": {"name": p["name"], "namespace": "default", "id": self.connection},
+                "functions": std::iter::once(crate::functions::SEND_ID)
+                    .chain(self.registers.get(p["name"].as_str().unwrap_or_default()).copied())
+                    .map(|id| json!({"function_id": id, "namespace": "default"}))
+                    .collect::<Vec<_>>()})),
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             // No approval-gate on this stack.
             "approval::evaluate" => Err(format!("function_not_found: {function}")),
+            "test::hook" => Ok(self.hook_answer.clone()),
             _ => Err(format!("unexpected isolated delivery RPC {function}")),
         }
     }
@@ -276,9 +428,36 @@ impl Drop for Stack {
 }
 impl Stack {
     async fn new() -> Self {
+        Self::with_data(Data::default()).await
+    }
+    /// A stack whose `test::hook` observes `points` and gives `answer`.
+    async fn with_hook(points: &[crate::hooks::HookPoint], answer: Value) -> Self {
+        let observed = |point: &crate::hooks::HookPoint| {
+            let hook = json!({"id": point.input_name(), "target": "test::hook"});
+            (point.function_id().to_string(), vec![hook])
+        };
+        let stack = Self::with_data(Data {
+            observers: points.iter().map(observed).collect(),
+            hook_answer: answer,
+            ..Data::default()
+        })
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !points
+                .iter()
+                .all(|point| stack.deps.iii.is_observed(point.function_id()))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the hooks are observed");
+        stack
+    }
+    async fn with_data(data: Data) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
-        let data = Arc::new(Mutex::new(Data::default()));
+        let data = Arc::new(Mutex::new(data));
         let shared = data.clone();
         let (ready, wait) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
@@ -287,10 +466,29 @@ impl Stack {
             socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"type":"workerregistered","worker_id":"delivery-offline","features":["observe.v1","observe.v2","local-dispatch.v1"]}).to_string().into())).await.unwrap();
             let _ = ready.send(());
             let mut revision = 0_u64;
-            while let Some(Ok(frame)) = socket.next().await {
-                let Ok(text) = frame.to_text() else { continue };
-                let Ok(request) = serde_json::from_str::<Value>(text) else {
-                    continue;
+            let mut held: Option<(Value, tokio::sync::oneshot::Receiver<()>)> = None;
+            loop {
+                let request = tokio::select! {
+                    _ = async { (&mut held.as_mut().unwrap().1).await }, if held.is_some() => {
+                        held.take().unwrap().0
+                    }
+                    frame = socket.next() => {
+                        let Some(Ok(frame)) = frame else { break };
+                        let Ok(text) = frame.to_text() else { continue };
+                        let Ok(request) = serde_json::from_str::<Value>(text) else {
+                            continue;
+                        };
+                        let holds = |(id, _): &mut (&'static str, HeldCall)| {
+                            request["type"] == "invokefunction" && request["function_id"] == *id
+                        };
+                        let hold = shared.lock().unwrap().held_call.take_if(holds);
+                        if let Some((_, (came, goes_on))) = hold {
+                            let _ = came.send(());
+                            held = Some((request, goes_on));
+                            continue;
+                        }
+                        request
+                    }
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
@@ -304,11 +502,25 @@ impl Stack {
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
+                    if function == "test::hook" {
+                        let trace = request["traceparent"].clone();
+                        shared.lock().unwrap().hook_traces.push(trace);
+                    }
+                    {
+                        let mut data = shared.lock().unwrap();
+                        if data.unanswered == Some(function) {
+                            data.calls.push((function.into(), request["data"].clone()));
+                            continue;
+                        }
+                    }
                     let result =
                         shared
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
+                    if matches!(&result, Err(error) if error == NO_REPLY) {
+                        continue;
+                    }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
@@ -348,6 +560,20 @@ impl Stack {
             crate::hooks::HookRegistry::register(&iii),
         );
         Self { deps, data, server }
+    }
+    /// Hold the next call of `function`: the first end says that it came, and
+    /// it is answered once the second one is used.
+    fn hold(
+        &self,
+        function: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (came, comes) = tokio::sync::oneshot::channel();
+        let (go_on, goes_on) = tokio::sync::oneshot::channel();
+        self.data.lock().unwrap().held_call = Some((function, (came, goes_on)));
+        (comes, go_on)
     }
     async fn reset(&self, session: &str, status: TurnStatus) {
         let mut record = crate::types::turn::tests::record();
@@ -398,6 +624,126 @@ fn request(session: &str, text: &str, key: Option<&str>, prior: Option<&str>) ->
     serde_json::from_value(json!({"session_id":session,"message":text,"idempotency_key":key,"options":{"continuation_entry_id":prior}})).unwrap()
 }
 
+/// A chat under "No project": its first message makes the folder, and the next
+/// ones stay in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_a_project_works_in_a_folder_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let stack = Stack::new().await;
+    let cfg = stack.deps.cfg().await;
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        default_filesystem_root: Some(root.to_str().unwrap().into()),
+        ..(*cfg).clone()
+    });
+    let scope_of = async |session: &str| {
+        let turn = crate::state::get_turn(&stack.deps.iii, session, 1000).await;
+        let metadata = turn.unwrap().unwrap().options.metadata;
+        metadata.unwrap()["fs_scope"].clone()
+    };
+    let folder_of = async |session: &str, text: &str| {
+        let mut req = request(session, text, None, None);
+        req.model = Some("m".into());
+        handle(&stack.deps, req).await.unwrap();
+        scope_of(session).await["root"].as_str().map(str::to_string)
+    };
+
+    // One that says nothing of a project shares the default folder.
+    let shared = folder_of("schedule", "Any news?").await;
+    assert_eq!(shared.as_deref(), root.to_str());
+
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "none" });
+    let own = folder_of("own", "Regex for log lines").await.unwrap();
+    let folders = root.join(crate::scratch::FOLDER);
+    assert_eq!(std::path::Path::new(&own).parent(), Some(folders.as_path()));
+    assert!(own.contains("-regex-for-log-lines-"), "{own}");
+    let scope = json!({ "root": own, "own": true, "shared_root": root });
+    assert_eq!(scope_of("own").await, scope);
+    assert_eq!(
+        stack.data.lock().unwrap().stored("own")["fs_scope"],
+        scope,
+        "a session that exists gets it, too"
+    );
+    assert_eq!(folder_of("own", "And dates?").await, Some(own.clone()));
+    assert_eq!(scope_of("own").await, scope);
+    // The first message was written down, and its turn was lost.
+    crate::state::delete_turn(&stack.deps.iii, "own", 1000)
+        .await
+        .unwrap();
+    assert_eq!(folder_of("own", "Once more").await, Some(own.clone()));
+    let other = folder_of("other", "Regex for log lines").await;
+    assert_ne!(other, Some(own.clone()));
+    assert_eq!(std::fs::read_dir(&folders).unwrap().count(), 2);
+
+    // A copy without a turn of its own, whose metadata a client wrote.
+    stack.data.lock().unwrap().metadata =
+        json!({ "project_id": "none", "fs_scope": { "root": own } });
+    assert_eq!(folder_of("copy", "Go on").await, Some(own.clone()));
+    assert_eq!(
+        scope_of("copy").await,
+        scope,
+        "the turn says it all the same"
+    );
+
+    // Sent back alone, as clients do, and in a chat of a project.
+    let sent = async |session: &str| {
+        let mut req = request(session, "Go on", None, None);
+        req.model = Some("m".into());
+        req.options.as_mut().unwrap().metadata =
+            Some(json!({ "fs_scope": { "root": own, "own": true } }));
+        handle(&stack.deps, req).await.unwrap();
+        scope_of(session).await
+    };
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "none" });
+    assert_eq!(sent("sent").await, scope);
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "prj_a" });
+    assert_eq!(sent("project").await, json!({ "root": own }));
+}
+
+/// The folder a person picks while the first message is on its way wins over
+/// the one the harness made, and a session-manager that ignores `set_new`
+/// leaves the turn in the harness's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_picked_meanwhile_wins_over_the_chats_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let stack = Stack::new().await;
+    let cfg = stack.deps.cfg().await;
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        default_filesystem_root: Some(root.to_str().unwrap().into()),
+        ..(*cfg).clone()
+    });
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "none" });
+    let ran_in = async |session: &str| {
+        let mut req = request(session, "hello", None, None);
+        req.model = Some("m".into());
+        handle(&stack.deps, req).await.unwrap();
+        let turn = crate::state::get_turn(&stack.deps.iii, session, 1000).await;
+        let metadata = turn.unwrap().unwrap().options.metadata;
+        metadata.unwrap()["fs_scope"].clone()
+    };
+
+    let picked = json!({ "root": "/picked" });
+    let pick = picked.clone();
+    stack.data.lock().unwrap().meanwhile = Some((
+        "session::patch-meta",
+        Box::new(move |data| {
+            let session = data.patched.entry("picks".into()).or_default();
+            session.insert("fs_scope".into(), pick);
+        }),
+    ));
+    assert_eq!(ran_in("picks").await, picked);
+    assert_eq!(
+        stack.data.lock().unwrap().stored("picks")["fs_scope"],
+        picked
+    );
+
+    stack.data.lock().unwrap().without_set_new = true;
+    let own = ran_in("older").await;
+    assert_eq!(own["own"], true);
+    assert!(own["root"].as_str().unwrap().contains("-hello-"), "{own}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
     let stack = Stack::new().await;
@@ -429,6 +775,7 @@ async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
             Some("ask:ask-target/q"),
             None,
         ),
+        None,
     )
     .await
     .unwrap();
@@ -621,6 +968,7 @@ async fn direct_delivery_keeps_one_transcript_receipt_and_source_identity() {
     let context = stack.context("direct").await;
     let id = context["source"]["entry_id"].as_str().unwrap();
     assert!(id.starts_with("e_") && !id.starts_with("e_q_"), "{id}");
+    assert!(ids::contract::has("sent", id), "{id}");
     assert_eq!(context["source"]["kind"], "direct");
     assert!(context["continuation"].is_null());
     assert_eq!(stack.receipt("direct", id)["query"]["entry_id"], id);
@@ -654,6 +1002,7 @@ async fn queued_delivery_drain_and_subsequent_send_keep_distinct_stable_ids() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
+    assert_eq!(out.entry_id.as_ref(), Some(&row.entry_id));
     assert!(row.id.starts_with("q_"));
     assert_eq!(row.entry_id, ids::queued_entry_id(&row.id));
     assert!(row.entry_id.starts_with("e_q_"));
@@ -691,6 +1040,31 @@ async fn queued_delivery_drain_and_subsequent_send_keep_distinct_stable_ids() {
     );
     assert_eq!(next["continuation"]["entry_id"], row.entry_id);
     assert_eq!(next["continuation"]["text"], "Parked neutral request");
+}
+
+// Prevents: a schedule's prompt that runs after its run was recorded as failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_send_is_taken_back_by_the_id_it_answered() {
+    let stack = Stack::new().await;
+    stack.reset("queue", TurnStatus::Running).await;
+    let mut req = request("queue", "Look at the failed runs", None, None);
+    req.options.as_mut().unwrap().drop_if_refused = true;
+    let out = handle(&stack.deps, req).await.unwrap();
+    assert_eq!(out.queued, Some(true));
+    let entry_id = out.entry_id.unwrap();
+    let take_back = || {
+        unqueue(
+            &stack.deps,
+            UnqueueRequest {
+                session_id: "queue".into(),
+                entry_id: entry_id.clone(),
+            },
+        )
+    };
+    assert!(take_back().await.unwrap().removed);
+    assert!(!take_back().await.unwrap().removed);
+    assert_eq!(stack.drain("queue").await, 0);
+    assert!(!stack.data.lock().unwrap().messages.contains_key("queue"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -894,7 +1268,7 @@ async fn continuation_rejects_missing_mismatched_or_cross_channel_receipts_befor
         };
         let req = request(session, "Continue", None, Some(&prior));
         let result = if mode == "other-channel" {
-            handle_from_invoke(&stack.deps, req, "caller", false).await
+            handle_from_invoke(&stack.deps, req, "caller", false, None).await
         } else {
             handle(&stack.deps, req).await
         };
@@ -967,7 +1341,7 @@ async fn send_as(
     req: SendRequest,
 ) -> Result<SendResponse, HarnessError> {
     if invoked {
-        handle_from_invoke(&stack.deps, req, "caller", false).await
+        handle_from_invoke(&stack.deps, req, "caller", false, None).await
     } else {
         handle(&stack.deps, req).await
     }
@@ -1044,6 +1418,452 @@ async fn a_keyed_resend_with_changed_text_lands_on_the_stored_entry_unless_it_co
         assert_eq!(stack.data.lock().unwrap().get(SCOPE, session), receipts);
         assert_eq!(stack.context(session).await["source"], source);
     }
+}
+
+/// A hook decides about a slash command before anything of it is stored; a
+/// message without one, words said aloud and a repeated send do not ask it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_slash_command() {
+    let refusal = json!({"decision": "deny", "reason": "This chat keeps every word."});
+    let stack = Stack::with_hook(&[crate::hooks::HookPoint::PreCommand], refusal).await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    let calls = |function: &str| -> Vec<Value> {
+        let data = stack.data.lock().unwrap();
+        let of = data.calls.iter().filter(|(f, _)| f == function);
+        of.map(|(_, input)| input.clone()).collect()
+    };
+    let send = |body: Value| handle(&stack.deps, serde_json::from_value(body).unwrap());
+
+    let command = json!({"session_id": "s", "message": "/compact keep the ids"});
+    let error = send(command).await.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("command_refused"));
+    let said = error.to_string();
+    assert!(said.contains("This chat keeps every word."), "{said}");
+    let asked = calls("test::hook");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["point"], "pre_command");
+    assert_eq!(asked[0]["session_id"], "s");
+    assert_eq!(asked[0]["turn_id"], turn.turn_id.as_str());
+    assert_eq!(
+        asked[0]["command"],
+        json!({"name": "compact", "arguments": "keep the ids", "harness": "iii"})
+    );
+    let stored = calls("session::append").len();
+    assert_eq!(stored, 0, "a refused command stores nothing");
+
+    // Any other name is a command too, also in a new conversation.
+    let error = send(json!({"message": "/deploy", "model": "m"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("command_refused"));
+    let asked = calls("test::hook");
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        asked[1]["command"],
+        json!({"name": "deploy", "harness": "iii"})
+    );
+    assert!(asked[1].get("session_id").is_none(), "{}", asked[1]);
+    assert_eq!(calls("session::ensure").len(), 0, "no session was opened");
+
+    for body in [
+        json!({"session_id": "s", "message": "/etc/hosts is wrong"}),
+        json!({"session_id": "s", "message": "/compact", "options": {"voice": {}}}),
+    ] {
+        stack.reset("s", TurnStatus::Completed).await;
+        let sent = send(body.clone()).await;
+        assert!(sent.is_ok(), "{body}: {sent:?}");
+    }
+    assert_eq!(calls("test::hook").len(), 2, "neither is a command");
+
+    // Let through once, its repetition is answered, whatever the hook says now.
+    stack.reset("s", TurnStatus::Completed).await;
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "continue"});
+    let command = json!({"session_id": "s", "message": "/deploy", "idempotency_key": "k"});
+    assert_eq!(send(command.clone()).await.unwrap().deduplicated, None);
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "deny"});
+    assert_eq!(send(command).await.unwrap().deduplicated, Some(true));
+    assert_eq!(calls("test::hook").len(), 3);
+}
+
+/// A hook hears of the folder a message moves the conversation to, between
+/// turns and during one; the folder it already has is no change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_hears_of_another_folder() {
+    let point = crate::hooks::HookPoint::PostFolderChange;
+    let stack = Stack::with_hook(&[point], json!({"decision": "continue"})).await;
+    let told = || -> Vec<Value> {
+        let data = stack.data.lock().unwrap();
+        let hooks = data.calls.iter().filter(|(f, _)| f == "test::hook");
+        hooks.map(|(_, input)| input["folder"].clone()).collect()
+    };
+    let go = async |folder: &str| {
+        let send = json!({"session_id": "s", "message": "go on",
+            "options": {"metadata": {"fs_scope": {"root": folder}}}});
+        handle(&stack.deps, serde_json::from_value(send).unwrap())
+            .await
+            .unwrap();
+        // Nothing waits for the hook, so the test does.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+
+    stack.reset("s", TurnStatus::Completed).await;
+    go("/a").await;
+    assert_eq!(told(), [json!({"to": "/a"})], "it had none");
+    // The turn runs now, and takes the next messages in.
+    go("/a").await;
+    assert_eq!(told().len(), 1);
+    go("/b").await;
+    assert_eq!(told()[1..], [json!({"from": "/a", "to": "/b"})]);
+}
+
+/// A hook decides whether a conversation takes another model, and hears of it
+/// once it did. A refused send leaves nothing behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_model_switch_or_hears_of_it() {
+    use crate::hooks::HookPoint::{PostModelSwitch, PreModelSwitch};
+    use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+    let stack = Stack::with_hook(&[PreModelSwitch, PostModelSwitch], refusal).await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let prior = crate::state::get_turn(&stack.deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    let send = |model: &str| {
+        serde_json::from_value(json!({"session_id": "s", "message": "go on", "model": model}))
+            .unwrap()
+    };
+    let asked = |point: &str| -> Vec<Value> {
+        let data = stack.data.lock().unwrap();
+        let hooks = data.calls.iter().filter(|(f, _)| f == "test::hook");
+        let inputs = hooks.map(|(_, input)| input.clone());
+        inputs.filter(|input| input["point"] == point).collect()
+    };
+    let appends = || {
+        let data = stack.data.lock().unwrap();
+        data.calls
+            .iter()
+            .filter(|(f, _)| f == "session::append")
+            .count()
+    };
+
+    let error = handle(&stack.deps, send("another-model"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.rejected_code().as_deref(),
+        Some("model_switch_refused")
+    );
+    assert!(
+        error.to_string().contains("This chat stays local."),
+        "{error}"
+    );
+    let before = asked("pre_model_switch");
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["turn_id"], prior.turn_id.as_str());
+    assert_eq!(
+        before[0]["switch"]["from"]["model"],
+        prior.options.model.as_str()
+    );
+    assert_eq!(before[0]["switch"]["to"]["model"], "another-model");
+    assert_eq!(appends(), 0, "a refused send stores nothing");
+
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "continue"});
+    let trace = "0af7651916cd43dd8448eb211c80319c";
+    let context =
+        iii_helpers::observability::extract_traceparent(&format!("00-{trace}-b7ad6b7169203331-01"));
+    let out = handle(&stack.deps, send("another-model"))
+        .with_context(context)
+        .await
+        .unwrap();
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(input) = asked("post_model_switch").pop() {
+                break input;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the hook hears of the switch");
+    assert_eq!(told["turn_id"], out.turn_id.as_str());
+    assert_eq!(told["switch"], before[0]["switch"]);
+    let traced = stack.data.lock().unwrap().hook_traces.pop().unwrap();
+    assert!(
+        traced.as_str().is_some_and(|parent| parent.contains(trace)),
+        "nothing waits for it, but it is part of the same trace: {traced}"
+    );
+
+    stack.reset("s", TurnStatus::Completed).await;
+    handle(&stack.deps, send(&prior.options.model))
+        .await
+        .unwrap();
+    assert_eq!(
+        asked("pre_model_switch").len(),
+        2,
+        "the same model is no switch"
+    );
+}
+
+/// Prevents: a conversation that must stay on its model leaving it by a copy,
+/// which has the words but no turn to compare with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_model_switch_in_a_copy() {
+    use crate::hooks::HookPoint::{PostModelSwitch, PreModelSwitch};
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+    let stack = Stack::with_hook(&[PreModelSwitch, PostModelSwitch], refusal).await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let turn = |id: &'static str| {
+        let iii = stack.deps.iii.clone();
+        async move { crate::state::get_turn(&iii, id, 1000).await.unwrap() }
+    };
+    let model = turn("s").await.unwrap().options.model;
+    {
+        let mut data = stack.data.lock().unwrap();
+        // Nothing was written in the first copy.
+        data.forked_from.insert("copy".into(), "s".into());
+        data.forked_from.insert("copy-of-it".into(), "copy".into());
+    }
+    // The original went on with another model since, so the copy's own words count.
+    let mut original = turn("s").await.unwrap();
+    original.options.model = "another-model".into();
+    crate::state::put_turn(&stack.deps.iii, &original, 1000)
+        .await
+        .unwrap();
+    let mut reply = crate::types::message::empty_assistant("p", &model);
+    reply.content = vec![crate::types::content::ContentBlock::text("Done.")];
+    let reply = AgentMessage::Assistant(reply);
+    for copy in ["copy", "copy-of-it"] {
+        let entry = json!({"entry_id": "e_1", "message": reply});
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert(copy.into(), vec![entry]);
+    }
+    let send = |id: &str, model: &str| {
+        let send = json!({"session_id": id, "message": "go on", "model": model,
+            "provider": "p"});
+        handle(&stack.deps, serde_json::from_value(send).unwrap())
+    };
+    let asked = |point: &str| -> Vec<Value> {
+        let data = stack.data.lock().unwrap();
+        let hooks = data.calls.iter().filter(|(f, _)| f == "test::hook");
+        let inputs = hooks.map(|(_, input)| input.clone());
+        inputs.filter(|input| input["point"] == point).collect()
+    };
+    for id in ["copy", "copy-of-it"] {
+        let error = send(id, "another-model").await.unwrap_err();
+        let code = error.rejected_code();
+        assert_eq!(code.as_deref(), Some("model_switch_refused"), "{id}");
+        assert!(turn(id).await.is_none(), "{id}");
+        let input = asked("pre_model_switch").pop().unwrap();
+        assert_eq!(input["session_id"], id);
+        assert_eq!(input["switch"]["from"]["model"], model.as_str());
+    }
+    // On the same model it goes on, and a conversation of its own is no copy.
+    send("copy-of-it", &model).await.unwrap();
+    send("new", "another-model").await.unwrap();
+    assert_eq!(asked("pre_model_switch").len(), 2);
+
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "continue"});
+    send("copy", "another-model").await.unwrap();
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(input) = asked("post_model_switch").pop() {
+                break input;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the hook hears of the copy's switch");
+    assert_eq!(told["session_id"], "copy");
+    assert_eq!(told["switch"]["from"]["model"], model.as_str());
+    assert_eq!(told["switch"]["to"]["model"], "another-model");
+}
+
+/// Prevents: a copy judged by anything but the reply it ends with: by what the
+/// original did since or by a reply that failed before a provider was picked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_goes_on_from_the_model_of_its_own_last_reply() {
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+    let stack = Stack::with_hook(&[crate::hooks::HookPoint::PreModelSwitch], refusal).await;
+    // The original runs on "m" now; that of "orphan" and "keyed" was deleted.
+    stack.reset("s", TurnStatus::Completed).await;
+    let entry = |id: &str, provider: &str, model: &str| {
+        let reply = crate::types::message::empty_assistant(provider, model);
+        json!({"entry_id": id, "message": AgentMessage::Assistant(reply)})
+    };
+    let asked = |id: String| json!({"entry_id": id, "message": {"role": "user", "content": [], "timestamp": 1}});
+    let mut long = vec![entry("e_1", "p", "local")];
+    long.extend((0..45).map(|n| asked(format!("e_u{n}"))));
+    long.push(entry("e_2", "", "elsewhere"));
+    {
+        let mut data = stack.data.lock().unwrap();
+        for copy in ["long", "unanswered"] {
+            data.forked_from.insert(copy.into(), "s".into());
+        }
+        for copy in ["orphan", "keyed"] {
+            data.forked_from.insert(copy.into(), "deleted".into());
+        }
+        // A reply the harness wrote itself names the model as the send did.
+        let reply = vec![entry("e_1", "p", "p::local")];
+        data.messages.insert("keyed".into(), reply);
+        data.metadata["agent_profile"] = json!({"id": "local-only"});
+        data.messages.insert("long".into(), long);
+        let question = vec![asked("e_1".into())];
+        data.messages.insert("unanswered".into(), question);
+        let reply = vec![entry("e_1", "p", "local")];
+        data.messages.insert("orphan".into(), reply);
+    }
+    let send = |id: &str, model: &str| {
+        let send = json!({"session_id": id, "message": "go on", "model": model,
+            "provider": "p"});
+        handle(&stack.deps, serde_json::from_value(send).unwrap())
+    };
+    for id in ["long", "orphan", "keyed"] {
+        let error = send(id, "another-model").await.unwrap_err();
+        let code = error.rejected_code();
+        assert_eq!(code.as_deref(), Some("model_switch_refused"), "{id}");
+        let calls = stack.data.lock().unwrap().calls.clone();
+        let asked = calls.iter().rfind(|(f, _)| f == "test::hook").unwrap();
+        assert_eq!(asked.1["session_id"], id);
+        let from = json!({"model": "local", "provider": "p"});
+        assert_eq!(asked.1["switch"]["from"], from, "{id}");
+        if id != "long" {
+            assert_eq!(asked.1["turn_id"], "", "{id}");
+            assert_eq!(asked.1["agent_id"], "local-only", "{id}");
+        }
+        let appended = |(f, p): &(String, Value)| f == "session::append" && p["session_id"] == id;
+        assert!(!calls.iter().any(appended), "{id}: nothing was stored");
+        // The router may pick another provider, as in any conversation.
+        let unnamed = json!({"session_id": id, "message": "go on", "model": "local"});
+        let unnamed = serde_json::from_value(unnamed).unwrap();
+        assert!(handle(&stack.deps, unnamed).await.is_err(), "{id}");
+        send(id, "local").await.unwrap();
+    }
+    // Nobody answered in this one yet: any model may.
+    send("unanswered", "another-model").await.unwrap();
+}
+
+/// Prevents: a switch nobody hears of because the new turn wrote its own reply
+/// before the hook was told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copys_own_new_reply_is_not_what_it_goes_on_from() {
+    let answer = json!({"decision": "continue"});
+    let stack = Stack::with_hook(&[crate::hooks::HookPoint::PostModelSwitch], answer).await;
+    let entry = |id: &str, model: &str| {
+        let reply = crate::types::message::empty_assistant("p", model);
+        json!({"entry_id": id, "message": AgentMessage::Assistant(reply)})
+    };
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.forked_from.insert("copy".into(), "s".into());
+        data.messages
+            .insert("copy".into(), vec![entry("e_1", "local")]);
+        let replies = move |data: &mut Data| {
+            let key = (crate::state::TURN_SCOPE.to_string(), "copy".to_string());
+            let turn = data.state[&key]["turn_id"].as_str().unwrap();
+            let own = crate::ids::assistant_entry_id(turn, 0);
+            let entries = data.messages.get_mut("copy").unwrap();
+            entries.push(entry(&own, "another-model"));
+        };
+        data.meanwhile = Some(("session::messages-tail", Box::new(replies)));
+    }
+    let send = json!({"session_id": "copy", "message": "go on", "model": "another-model",
+        "provider": "p"});
+    handle(&stack.deps, serde_json::from_value(send).unwrap())
+        .await
+        .unwrap();
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let calls = stack.data.lock().unwrap().calls.clone();
+            if let Some((_, input)) = calls.into_iter().find(|(f, _)| f == "test::hook") {
+                break input;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the hook hears of the switch");
+    assert_eq!(told["switch"]["from"]["model"], "local");
+}
+
+/// Another task for a conversation can change its model too, without naming it
+/// when a turn spawns: the same hook decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_model_switch_by_a_spawn() {
+    use crate::hooks::HookPoint::PreModelSwitch;
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+    let stack = Stack::with_hook(&[PreModelSwitch], refusal).await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let record = || async {
+        let record = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        record.unwrap().unwrap()
+    };
+    let before = record().await;
+    let request: crate::functions::spawn::SpawnRequest = serde_json::from_value(
+        json!({"session_id": "s", "task": "check it again", "model": "another-model"}),
+    )
+    .unwrap();
+    let spawn = || crate::subagent::spawn_child(&stack.deps, &request, None);
+
+    let error = spawn().await.err().expect("the hook refuses the switch");
+    assert_eq!(
+        error.rejected_code().as_deref(),
+        Some("model_switch_refused")
+    );
+    assert_eq!(record().await.turn_id, before.turn_id);
+    {
+        let data = stack.data.lock().unwrap();
+        assert!(!data.calls.iter().any(|(f, _)| f == "session::append"));
+        let hook = data.calls.iter().find(|(f, _)| f == "test::hook");
+        let switch = &hook.unwrap().1["switch"];
+        assert_eq!(switch["from"]["model"], before.options.model.as_str());
+        assert_eq!(switch["to"]["model"], "another-model");
+    }
+
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "continue"});
+    spawn().await.expect("the hook allows the switch");
+    assert_eq!(record().await.options.model, "another-model");
+}
+
+/// The turn a send meant to join ends before it lands: the hook was not asked,
+/// so the conversation keeps its model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_the_hook_did_not_see_does_not_happen() {
+    use crate::hooks::HookPoint::PreModelSwitch;
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+    let stack = Stack::with_hook(&[PreModelSwitch], refusal).await;
+    stack.reset("s", TurnStatus::Running).await;
+    let turn = || async {
+        let record = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        record.unwrap().unwrap()
+    };
+    let before = turn().await;
+    let ends = |data: &mut Data| {
+        let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+        data.state.get_mut(&key).unwrap()["status"] = json!("completed");
+    };
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.meanwhile = Some(("session::ensure", Box::new(ends)));
+        data.model = json!({"id": "another-model", "provider": "p",
+            "context_window": 1_000_000, "max_output_tokens": 1_000});
+    }
+    let req = json!({"session_id": "s", "message": "go on", "model": "another-model",
+        "options": {"reasoning": "lowest"}});
+    let out = handle(&stack.deps, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    let after = turn().await;
+    assert_ne!(after.turn_id, before.turn_id, "the send started a turn");
+    assert_eq!(after.options.model, before.options.model);
+    let kept = out.model_kept.expect("the answer says so");
+    assert_eq!(kept.model, before.options.model);
+    assert!(out.reasoning.is_none(), "it was for the other model");
 }
 
 /// A send with no options into a session whose turn failed on a transient
@@ -1190,14 +2010,20 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             message: &message,
             entry_id: None,
             origin: None,
+            sender: None,
+            from: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
             keyed: false,
             inherits_prompt,
+            model_switch: Default::default(),
             budget_ledger: None,
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1231,14 +2057,20 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         message: &message,
         entry_id: None,
         origin: None,
+        sender: None,
+        from: None,
         lineage: &TurnLineage::default(),
         caller_holds_session_lock: false,
         skills_explicit: false,
         written_at: None,
         keyed: false,
         inherits_prompt: true,
+        model_switch: Default::default(),
         budget_ledger: None,
         voice: None,
+        spoken: false,
+        hold_on_restart: false,
+        after_turn: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -1426,6 +2258,7 @@ async fn session_deleted_purges_asks_and_queued_answers() {
     handle_ask(
         &stack.deps,
         request("s", "queued answer", Some("ask:s/q"), None),
+        None,
     )
     .await
     .unwrap();
@@ -1552,7 +2385,13 @@ async fn only_the_workflow_worker_may_join_a_budget_ledger() {
     // is refused even inside the workflow worker's invocation.
     let error = iii_sdk::scope(
         invocation_from("workflow"),
-        handle_from_invoke(&stack.deps, ledger_send("node-a", ledger), "agent", false),
+        handle_from_invoke(
+            &stack.deps,
+            ledger_send("node-a", ledger),
+            "agent",
+            false,
+            None,
+        ),
     )
     .await
     .unwrap_err()
@@ -1708,6 +2547,34 @@ async fn a_send_without_a_ledger_is_unchanged_for_any_caller() {
             .iter()
             .any(|(_, payload)| payload["scope"] == LEDGER_SCOPE)
     );
+}
+
+/// Its message waits while a turn runs, and keeps its zone; a person's needs
+/// none there, it is the chat's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedules_waiting_message_keeps_its_time_zone() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    for (key, zone, kept) in [
+        (None, "Asia/Tokyo", Some("Asia/Tokyo")),
+        (Some("p1"), "Europe/Paris", None),
+    ] {
+        let req = serde_json::from_value(json!({"session_id": "s", "message": "Which day is it?",
+            "model": "m", "idempotency_key": key, "options": {"time_zone": zone}}))
+        .unwrap();
+        let sent = Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+        assert_eq!(sent.queued, Some(true));
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000);
+        let rows = rows.await.unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.written_at.is_some() == key.is_some());
+        assert_eq!(row.unwrap().time_zone.as_deref(), kept, "{key:?}");
+    }
+    let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000);
+    let options = turn.await.unwrap().unwrap().options;
+    assert_eq!(options.time_zone.as_deref(), Some("Europe/Paris"));
+    assert_eq!(options.run_time_zone, None);
 }
 
 /// Prevents: the turn loop charging a refusal that spent nothing, or charging
@@ -3335,14 +4202,20 @@ async fn deliver_on_ledger(
             message: &message,
             entry_id: None,
             origin: None,
+            sender: None,
+            from: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: Default::default(),
             budget_ledger: Some(id),
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -3459,6 +4332,69 @@ mod child_reports {
         b.created_at = AgentMessage::now_ms();
         b.lifecycle.expires_at = Some(b.created_at + crate::child_report::EXPIRY_MS);
         reserve(stack, b).await;
+    }
+
+    // Prevents: a chat that calls for the person after they wrote, because the harness died
+    // between taking the message in and taking the mark away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_again_takes_away_what_was_said_before_it() {
+        use crate::functions::waiting::{Mark, PERSON_SCOPE};
+        let stack = Stack::new().await;
+        park(&stack, "s").await;
+        let send = || handle_call(&stack.deps, request("s", "It is awake", Some("k"), None));
+        send().await.unwrap();
+        let id = crate::needs_you::person_item_id("s");
+        for (said_at_ms, stays) in [(1, false), (AgentMessage::now_ms() + 60_000, true)] {
+            let mark = Mark {
+                session_id: "s".into(),
+                what: "Wake the Mac".into(),
+                entries: vec!["command:build".into()],
+                standing: Vec::new(),
+                hooks: Vec::new(),
+                need: Default::default(),
+                since_ms: 1,
+                said_at_ms,
+            };
+            let value = serde_json::to_value(&mark).unwrap();
+            crate::state::state_set(&stack.deps.iii, PERSON_SCOPE, "s", value, 1000)
+                .await
+                .unwrap();
+            crate::needs_you::set_person(&stack.deps, "s", Some(&mark)).await;
+
+            assert_eq!(send().await.unwrap().deduplicated, Some(true));
+
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert_eq!(stack.deps.needs_you.get(&id).is_some(), stays);
+        }
+    }
+
+    // Prevents: a person's Stop on a timer that starts the agent it was to leave alone,
+    // and a chat that still says it waits once nothing is left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_a_person_stops_does_not_start_the_agent() {
+        let stack = Stack::new().await;
+        observe_own_session(&stack, "one", "s").await;
+        observe_own_session(&stack, "two", "s").await;
+        park(&stack, "s").await;
+        let stop = |id: &str| crate::functions::observers_list::ObserversDisposeRequest {
+            observer_id: id.into(),
+            session_id: Some("s".into()),
+        };
+        let status = || async {
+            let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+            turn.unwrap().unwrap().status
+        };
+
+        for (id, after) in [
+            ("one", TurnStatus::Completed),
+            ("two", TurnStatus::Cancelled),
+        ] {
+            let quiet = crate::functions::observers_list::dispose_quietly(&stack.deps, stop(id));
+            assert!(quiet.await.unwrap().removed);
+            assert_eq!(status().await, after, "{id}");
+        }
+        assert!(super::after_a_stop::started(&stack).is_empty());
+        assert!(stack.deps.bindings().await.list().await.unwrap().is_empty());
     }
 
     /// A finished turn of `session` that parks on its observers.
@@ -3622,7 +4558,7 @@ mod child_reports {
         let record = stored(stack, session).await;
         assert_eq!(record.status, TurnStatus::Cancelled);
         assert!(record.exchange_finished);
-        let stopped = format!("e_{}_stopped", record.turn_id);
+        let stopped = crate::ids::contract::stopped(&record.turn_id);
         assert_eq!(
             entry_ids(stack, session)
                 .iter()
@@ -3650,6 +4586,50 @@ mod child_reports {
             fired[0].1
         );
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    /// What a rule collected while its turn ran goes out when that turn ends,
+    /// however it ends, and not before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collected_events_go_out_when_the_rules_turn_ends() {
+        let wait = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        for status in [TurnStatus::Completed, TurnStatus::Failed] {
+            let stack = Stack::new().await;
+            stack.reset("s", TurnStatus::Running).await;
+            let mut turn = stored(&stack, "s").await;
+            turn.opened_by = Some("sub_1".into());
+            put(&stack, &turn).await;
+            let rule: crate::bindings::Binding = serde_json::from_value(json!({
+                "id": "sub_1", "owner": { "session_id": "s" }, "created_at": 0,
+                "target": { "function_id": crate::functions::SEND_ID },
+                "dedup_key": { "rule": { "text": "whenever it fails, look why" } },
+                "brake": { "held": { "events": ["{\"n\":1}", "{\"n\":2}"], "count": 2,
+                    "release_at": 1 } },
+            }))
+            .unwrap();
+            reserve(&stack, rule.clone()).await;
+            crate::functions::observer_deliver::schedule_release(&stack.deps, &rule);
+            for _ in 0..200 {
+                if stack.deps.turn_ends.waits("s", "sub_1") {
+                    break;
+                }
+                wait(10).await;
+            }
+            wait(200).await;
+            assert!(fires(&stack, "s").is_empty(), "its turn still runs");
+            assert!(
+                !stack.deps.collect_timers.is_armed("sub_1"),
+                "no timer asks"
+            );
+
+            turn.status = status;
+            turn.updated_at = AgentMessage::now_ms();
+            put(&stack, &turn).await;
+            crate::child_report::on_completed(&stack.deps, &turn, true, "completed");
+            let fired = fires_after_retry(&stack, "s", 1).await;
+            assert_eq!(fired.len(), 1, "{fired:?}");
+            assert!(fired[0].1.contains("\"collected\":2"), "{fired:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3748,6 +4728,315 @@ mod child_reports {
         assert!(fires(&stack, "p").is_empty());
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
         assert_closed_cancelled(&stack, "p").await;
+    }
+
+    const REPORT: &str = "cr_t_call-1";
+
+    /// Parent `p` parked on its running child `c`, which wrote something.
+    async fn parked_on_a_running_child(stack: &Stack, mode: Mode) {
+        park(stack, "p").await;
+        let of_p = ("p".to_string(), vec!["c".to_string()]);
+        stack.data.lock().unwrap().children.extend([of_p]);
+        stack.reset("c", TurnStatus::Running).await;
+        let mut c = stored(stack, "c").await;
+        c.display_parent_session_id = Some("p".into());
+        put(stack, &c).await;
+        let said = json!({ "entry_id": "e_said", "message": {
+            "role": "assistant", "content": [{ "type": "text", "text": "Half of it." }],
+            "stop_reason": "aborted", "model": "m", "provider": "x",
+            "timestamp": AgentMessage::now_ms(),
+        }});
+        let of_c = ("c".to_string(), vec![said]);
+        stack.data.lock().unwrap().messages.extend([of_c]);
+        observe_report(stack, REPORT, "p", "c", mode).await;
+    }
+
+    async fn stop(stack: &Stack, session: &str) {
+        let req = crate::functions::stop::StopRequest {
+            session_id: session.into(),
+            ..Default::default()
+        };
+        let stopped = crate::functions::stop::handle(&stack.deps, req);
+        Box::pin(stopped).await.unwrap();
+    }
+
+    /// [`stop`], asked for by the agent of `chat`.
+    async fn stop_as(stack: &Stack, session: &str, chat: &str) {
+        let req = crate::functions::stop::StopRequest {
+            session_id: session.into(),
+            ..Default::default()
+        };
+        let ctx = super::sender::call_of(chat, super::sender::OWN);
+        let stopped = crate::functions::stop::handle_call(&stack.deps, req);
+        iii_sdk::scope(ctx, Box::pin(stopped)).await.unwrap();
+    }
+
+    /// The step that finds `session` stopped ends its turn; its parent's
+    /// report hears of it.
+    async fn end_stopped(stack: &Stack, session: &str) {
+        let mut record = stored(stack, session).await;
+        let client = stack.deps.session().await;
+        let ended =
+            crate::turn_loop::finalize_cancelled(&stack.deps, &client, &mut record, "cancelled");
+        Box::pin(ended).await.unwrap();
+        observe_end(stack, &stored(stack, session).await).await;
+    }
+
+    // Prevents: a parent that waits for ever, or ends as cancelled, because
+    // the person stopped the child it waits for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_stopped_alone_is_told_to_its_parent_once() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        stop(&stack, "c").await;
+        stop(&stack, "c").await;
+        end_stopped(&stack, "c").await;
+        stop(&stack, "c").await;
+        observe_end(&stack, &stored(&stack, "c").await).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        let text = &fired[0].1;
+        assert!(
+            text.starts_with(
+                "[notification] child ended: session c (turn t-c) status=cancelled. Reader was \
+                 stopped and did not finish its task. What it had written so \
+                 far:\nHalf of it.\nIt was stopped on purpose"
+            ),
+            "{text}"
+        );
+        // It goes on, in a turn of its own.
+        let parent = stored(&stack, "p").await;
+        assert_eq!(parent.status, TurnStatus::Running);
+        assert_ne!(parent.turn_id, "t-p");
+        let data = stack.data.lock().unwrap();
+        let entry = data.messages["p"]
+            .iter()
+            .find(|e| e["entry_id"] == fired[0].0.as_str());
+        assert_eq!(
+            entry.unwrap()["origin"]["child_report"]["status"],
+            "stopped"
+        );
+    }
+
+    // Prevents: the report lost with the process that took the stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_is_told_after_a_restart_too() {
+        let mut stack = super::sender::stack().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        stop_as(&stack, "c", "other").await;
+        stack.deps.cancels = Default::default();
+        end_stopped(&stack, "c").await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        let by = "Reader was stopped by another chat (session other)";
+        assert!(fired[0].1.contains(by), "{}", fired[0].1);
+    }
+
+    // Prevents: a stop of the parent that starts its next turn: also when the
+    // report could not be dropped before the child was stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_stopped_with_its_parent_is_silent() {
+        for undropped in [false, true] {
+            let stack = Stack::new().await;
+            parked_on_a_running_child(&stack, Mode::All).await;
+            stack.data.lock().unwrap().fail_binding_cas = usize::from(undropped);
+            stop(&stack, "p").await;
+            let left = stored_binding(&stack, REPORT).await.is_some();
+            assert_eq!(left, undropped);
+            end_stopped(&stack, "c").await;
+            assert!(fires(&stack, "p").is_empty(), "undropped: {undropped}");
+            assert!(stored_binding(&stack, REPORT).await.is_none());
+            assert_closed_cancelled(&stack, "p").await;
+        }
+    }
+
+    // Prevents: a deletion, which tells the parent itself, told as a stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deleted_child_is_not_told_as_a_stopped_one() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        let guard = crate::functions::delete_session_tree::GUARDS;
+        let tombstone = ((guard.to_string(), "c".to_string()), json!("delete_c"));
+        stack.data.lock().unwrap().state.extend([tombstone]);
+        stack.deps.liveness.invalidate();
+        stop(&stack, "c").await;
+        end_stopped(&stack, "c").await;
+        assert!(fires(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, REPORT).await.is_none());
+    }
+
+    // Prevents: a parent's agent told of the stop it asked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_its_own_parent_stopped_is_silent() {
+        let stack = super::sender::stack().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        stop_as(&stack, "c", "p").await;
+        end_stopped(&stack, "c").await;
+        assert!(fires(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, REPORT).await.is_none());
+    }
+
+    // Prevents: a parent waiting on its own observer for what a stopped child
+    // will never write.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failures_only_report_tells_of_a_stop() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::Failures).await;
+        observe_own_session(&stack, "w_own", "p").await;
+        stop(&stack, "c").await;
+        end_stopped(&stack, "c").await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(fired[0].1.contains("read that destination now"));
+    }
+
+    // Prevents: a stopped child that itself only waited for a sub-agent, and
+    // so had no turn to stop, ending without a word.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_stopped_while_it_waits_for_its_own_is_told() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        let of_c = ("c".to_string(), vec!["g".to_string()]);
+        stack.data.lock().unwrap().children.extend([of_c]);
+        let mut c = stored(&stack, "c").await;
+        c.status = TurnStatus::Completed;
+        c.created_at = AgentMessage::now_ms() - 1;
+        put(&stack, &c).await;
+        stack.reset("g", TurnStatus::Running).await;
+        observe_report(&stack, "cr_c_call-1", "c", "g", Mode::All).await;
+        stop(&stack, "c").await;
+        assert_closed_cancelled(&stack, "c").await;
+        observe_end(&stack, &stored(&stack, "c").await).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(fired[0].1.contains("was stopped and did not finish"));
+    }
+
+    const HOUR_MS: i64 = 3_600_000;
+
+    /// [`parked_on_a_running_child`], added seven hours ago: its deadline passed.
+    async fn overdue(stack: &Stack) -> crate::bindings::Binding {
+        parked_on_a_running_child(stack, Mode::All).await;
+        let report = stored_binding(stack, REPORT).await.unwrap();
+        let mut old = report.clone();
+        old.created_at -= 7 * HOUR_MS;
+        old.lifecycle.expires_at = Some(old.created_at + crate::child_report::EXPIRY_MS);
+        let store = stack.deps.bindings().await;
+        assert!(store.replace_if_unchanged(&report, &old).await.unwrap());
+        old
+    }
+
+    fn expiry_notice(stack: &Stack) -> Option<String> {
+        let data = stack.data.lock().unwrap();
+        let entries = data.messages.get("p")?;
+        let notice = entries
+            .iter()
+            .find(|e| e["entry_id"] == format!("e_expire_{REPORT}"))?;
+        Some(text_of(notice))
+    }
+
+    // Prevents: a parent notified at six hours for a child that still works, and
+    // the result of seven hours of work never reaching it. The pass here is
+    // the one at boot: nothing observes the report yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_that_works_for_seven_hours_is_told_when_it_ends() {
+        let stack = Stack::new().await;
+        overdue(&stack).await;
+        crate::bindings::expiry::sweep(&stack.deps).await;
+        let moved = stored_binding(&stack, REPORT).await.expect("it waits on");
+        let left = moved.lifecycle.expires_at.unwrap() - AgentMessage::now_ms();
+        assert!((5 * HOUR_MS..=6 * HOUR_MS).contains(&left), "{left}");
+        assert!(stack.deps.expiry_timers.is_armed(REPORT));
+        assert_eq!(expiry_notice(&stack), None);
+        assert!(fires(&stack, "p").is_empty());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !stack.deps.observer_handles.contains(REPORT) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "nothing observes it"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(fired[0].1.contains("reply:\n42"), "{}", fired[0].1);
+        assert_eq!(expiry_notice(&stack), None);
+    }
+
+    // Prevents: a result that came while the harness was down, or just after
+    // the deadline, answered with "no report arrived".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ending_past_the_deadline_is_still_told() {
+        for by_the_pass in [true, false] {
+            let stack = Stack::new().await;
+            overdue(&stack).await;
+            let c = store_end(&stack, "p", "c", "completed", "42").await;
+            if by_the_pass {
+                crate::bindings::expiry::sweep(&stack.deps).await;
+            } else {
+                observe_end(&stack, &c).await;
+            }
+            let fired = fires_after_retry(&stack, "p", 1).await;
+            assert_eq!(fired.len(), 1, "by the pass: {by_the_pass}, {fired:?}");
+            assert_eq!(expiry_notice(&stack), None);
+        }
+    }
+
+    // Prevents: a parent held for good by a child nobody has a record of.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_that_is_gone_at_the_deadline_expires_its_report() {
+        let stack = Stack::new().await;
+        overdue(&stack).await;
+        crate::state::delete_turn(&stack.deps.iii, "c", 1000)
+            .await
+            .unwrap();
+        crate::bindings::expiry::sweep(&stack.deps).await;
+        let notice = expiry_notice(&stack).expect("the parent is told");
+        assert!(notice.contains("no report arrived in 6 h from child Reader"));
+        assert!(stored_binding(&stack, REPORT).await.is_none());
+        crate::bindings::expiry::sweep(&stack.deps).await;
+        assert!(fires(&stack, "p").is_empty());
+    }
+
+    // Prevents: a report that waits on for a child whose chat is deleted, for a
+    // stopped parent, or for an ending that was told or is long past; and one
+    // that expires while its child waits for a sub-agent of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deadline_moves_on_only_while_an_ending_can_come() {
+        use crate::child_report::{EXPIRY_MS, next_deadline};
+        let stack = Stack::new().await;
+        let report = overdue(&stack).await;
+        let now = AgentMessage::now_ms();
+        let next = |b| {
+            let deps = stack.deps.clone();
+            async move { next_deadline(&deps, &b, now).await.unwrap() }
+        };
+        assert_eq!(next(report.clone()).await, Some(now + EXPIRY_MS));
+        let mut told = report.clone();
+        told.fires = 1;
+        assert_eq!(next(told).await, None);
+        stack.data.lock().unwrap().gone = true;
+        assert_eq!(next(report.clone()).await, None);
+        stack.data.lock().unwrap().gone = false;
+
+        let mut c = store_end(&stack, "p", "c", "completed", "wiring").await;
+        assert_eq!(next(report.clone()).await, Some(c.updated_at + EXPIRY_MS));
+        observe_report(&stack, "cr_c_call-1", "c", "g", Mode::All).await;
+        assert_eq!(next(report.clone()).await, Some(now + EXPIRY_MS));
+        let store = stack.deps.bindings().await;
+        store.delete("cr_c_call-1").await.unwrap();
+        c.updated_at = now - EXPIRY_MS;
+        put(&stack, &c).await;
+        assert_eq!(next(report.clone()).await, None);
+
+        stack.reset("c", TurnStatus::Running).await;
+        let mut p = stored(&stack, "p").await;
+        p.abort = true;
+        put(&stack, &p).await;
+        assert_eq!(next(report).await, None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3949,6 +5238,32 @@ mod child_reports {
         assert_closed_cancelled(&stack, "p").await;
     }
 
+    /// Its turn had ended: the stop finds nothing to write on but the exchange.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parent_parked_on_its_child_knows_which_chat_stopped_it() {
+        use crate::functions::stop::{StopRequest, handle_call};
+        let stack = super::sender::stack().await;
+        let children = vec!["c".to_string()];
+        let of_p = ("p".to_string(), children);
+        stack.data.lock().unwrap().children.extend([of_p]);
+        park(&stack, "p").await;
+        stack.reset("c", TurnStatus::Running).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let req = StopRequest {
+            session_id: "p".into(),
+            ..Default::default()
+        };
+        let ctx = super::sender::call_of("other", super::sender::OWN);
+        let stopped = iii_sdk::scope(ctx, Box::pin(handle_call(&stack.deps, req)));
+        stopped.await.unwrap();
+        assert_closed_cancelled(&stack, "p").await;
+        for session in ["p", "c"] {
+            let by = stored(&stack, session).await.stopped_by;
+            let by = by.expect("the chat that stopped it");
+            assert_eq!(by.session_id(), Some("other"), "{session}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_quiet_stop_closes_a_parent_whose_child_is_parked() {
         let stack = Stack::new().await;
@@ -4072,11 +5387,29 @@ mod child_reports {
             .find(|(f, p)| f == "session::append" && p["entry_id"] == fired)
             .map(|(_, p)| p["custom"]["data"]["outcome"].clone());
         assert_eq!(outcome, Some(json!("delivered")), "{ids:?}");
+        let lost = "e_claimfail_sub_1";
+        assert!(crate::ids::contract::has("neither", lost));
         assert!(
-            ids.contains(&"e_claimfail_cr_t_call-1".to_string()),
+            ids.contains(&lost.replace("sub_1", "cr_t_call-1")),
             "{ids:?}"
         );
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_that_ended_unfired_writes_the_ids_of_the_contract() {
+        use crate::bindings::expiry::{ObserverLost, notify_observer_lost};
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let binding = stored_binding(&stack, "cr_t_call-1").await.unwrap();
+        notify_observer_lost(&stack.deps, &binding, ObserverLost::Expired).await;
+        let ids = entry_ids(&stack, "p");
+        for line in ["e_expire_sub_1", "e_obsexpired_sub_1"] {
+            assert!(crate::ids::contract::has("neither", line));
+            let id = line.replace("sub_1", "cr_t_call-1");
+            assert!(ids.contains(&id), "{id}: {ids:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4227,7 +5560,7 @@ mod child_reports {
         moved.source = Some(crate::child_report::source("b", "p", "Reader", Mode::All));
         let store = stack.deps.bindings().await;
         assert!(store.replace_if_unchanged(&sent, &moved).await.unwrap());
-        let outcome = store.claim_fire(&sent).await.unwrap();
+        let outcome = store.claim_fire(&sent, None).await.unwrap();
         assert!(
             matches!(outcome, crate::bindings::ClaimOutcome::Gone),
             "{outcome:?}"
@@ -4886,12 +6219,13 @@ mod after_a_stop {
     }
 
     /// A message that came at `at` and took until now to get here.
-    async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
+    pub(super) async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
         let mut req = request("s", text, Some(text), None);
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at));
+        let send =
+            handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at), None);
         Box::pin(send).await.unwrap()
     }
 
@@ -4904,18 +6238,177 @@ mod after_a_stop {
         stopped.unwrap().stopping
     }
 
+    // Prevents: a Stop that hangs for as long as the hooks of the turn's
+    // preparation take, which hold the session lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_does_not_wait_for_a_step_that_holds_the_lock() {
+        let stack = running().await;
+        let step = stack.deps.locks.guard("s").await;
+
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(20), stop(&stack));
+        assert!(stopped.await.expect("does not wait for the lock"));
+        // The step was told, and nothing is written behind its back.
+        assert!(stack.deps.cancels.is_fired(FIRST));
+        let timeout = 1_000;
+        let turn = || async {
+            let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", timeout);
+            read.await.unwrap().unwrap()
+        };
+        assert!(!turn().await.abort);
+
+        // The step ends without having looked: the stop is written down.
+        drop(step);
+        let written = async {
+            while !turn().await.abort {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let written = tokio::time::timeout(std::time::Duration::from_secs(20), written);
+        written.await.expect("the stop goes on by itself");
+    }
+
+    // Prevents: a Stop the person was told of being lost, because the harness
+    // started again before it was written on the turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_finishes_a_stop_that_was_answered_early() {
+        let stack = running().await;
+        let _step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+        let read = || async {
+            let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
+            read.await.unwrap().unwrap()
+        };
+        assert!(!read().await.abort);
+
+        // The next process knows only what is stored. It has one turn it cannot
+        // read, which must not cost the others their stop.
+        let unreadable = json!({ "session_id": "broken", "turn_id": "t-broken", "asked_at": 1 });
+        crate::state::state_set(&stack.deps.iii, stop::SCOPE, "broken", unreadable, 1_000)
+            .await
+            .unwrap();
+        stack.data.lock().unwrap().state.insert(
+            (crate::state::TURN_SCOPE.into(), "broken".into()),
+            json!("no turn"),
+        );
+        let next = Deps {
+            locks: Default::default(),
+            cancels: Default::default(),
+            ..stack.deps.clone()
+        };
+        let notes = stop::flag_cut_at_boot(&next).await;
+        assert_eq!(notes.len(), 2);
+        let flagged = read().await;
+        assert!(flagged.abort && flagged.stopped_at.is_some());
+        stop::finish_cut(&next, notes).await;
+        // The one it could not read keeps its note.
+        assert_eq!(stop::flag_cut_at_boot(&next).await.len(), 1);
+    }
+
+    // Prevents: a sub-agent that works on, because its stop failed quickly while the answer
+    // still waited for the parent's lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_that_fails_quickly_beside_a_busy_one_is_tried_again() {
+        let stack = running().await;
+        stack.reset("c", TurnStatus::Running).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.children.insert("s".into(), vec!["c".into()]);
+            // The walk through the tree reads it, the stop then can't.
+            data.fail_turn_gets.insert("c".into());
+            data.pass_turn_gets = 1;
+        }
+        let _step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+
+        stack.data.lock().unwrap().fail_turn_gets.clear();
+        let stopped = async {
+            loop {
+                let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "c", 1_000);
+                if read.await.unwrap().unwrap().abort {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(20), stopped);
+        stopped.await.expect("the sub-agent is stopped too");
+    }
+
+    // Prevents: a stop that failed after its answer being forgotten as if it were through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_that_failed_after_its_answer_keeps_its_note() {
+        let stack = running().await;
+        stack.reset("c", TurnStatus::Running).await;
+        let child = vec!["c".to_string()];
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .children
+            .insert("s".into(), child);
+        let step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+
+        stack.data.lock().unwrap().fail_turn_gets.insert("s".into());
+        drop(step);
+
+        // The sub-agent's stop is through. Its note goes when the whole stop has ended,
+        // after the one of its parent would have.
+        let notes = || async {
+            let read = crate::state::list_values::<Value>(&stack.deps.iii, stop::SCOPE, 1_000);
+            let notes = read.await.unwrap();
+            let id = |note: &Value| note["session_id"].as_str().unwrap().to_string();
+            notes.iter().map(id).collect::<Vec<_>>()
+        };
+        let ended = async {
+            while notes().await.contains(&"c".to_string()) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), ended);
+        ended.await.expect("the stop ends");
+        assert_eq!(notes().await, ["s"]);
+    }
+
+    // Prevents: a note that was left over stopping a later turn, or ending its jobs. As
+    // after a version that knows no notes ran in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_note_is_about_one_turn() {
+        let stack = running().await;
+        let note = json!({ "session_id": "s", "turn_id": "t-before", "asked_at": 1 });
+        crate::state::state_set(&stack.deps.iii, stop::SCOPE, "s", note, 1_000)
+            .await
+            .unwrap();
+        // The later turn has ended, and its jobs run on.
+        stack.reset("s", TurnStatus::Completed).await;
+
+        let notes = stop::flag_cut_at_boot(&stack.deps).await;
+        stop::finish_cut(&stack.deps, notes).await;
+
+        let turn = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
+        assert!(!turn.await.unwrap().unwrap().abort);
+        assert!(stop::flag_cut_at_boot(&stack.deps).await.is_empty());
+        let data = stack.data.lock().unwrap();
+        let sweeps = data
+            .calls
+            .iter()
+            .filter(|(id, _)| id == "shell::kill-session-jobs");
+        assert!(sweeps.count() == 0);
+    }
+
     /// A stop that was asked for at `asked_at` and only now looks at the turn.
     async fn stop_from(stack: &Stack, asked_at: i64) -> bool {
         let req = StopRequest {
             session_id: "s".into(),
             ..Default::default()
         };
-        let outcome = stop::stop_one_at(&stack.deps, req, asked_at).await;
+        let outcome =
+            stop::stop_one_at(&stack.deps, req, asked_at, None, &mut Default::default()).await;
         outcome.unwrap().stopping
     }
 
     /// The turn waits for a function of another worker.
-    async fn waits_for_a_function(stack: &Stack) {
+    pub(super) async fn waits_for_a_function(stack: &Stack) {
         let mut record = turn(stack).await;
         record.status = TurnStatus::AwaitingFunctions;
         let call = json!({"state": "pending", "function_id": "test::slow"});
@@ -4964,6 +6457,64 @@ mod after_a_stop {
                 text.unwrap_or("(stopped)").to_string()
             })
             .collect()
+    }
+
+    /// A stop closes the card on which the turn asked for a secret, and leaves
+    /// an ordinary question to its answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_closes_the_card_for_a_secret() {
+        for clock_set_back in [false, true] {
+            closes_the_card_for_a_secret(clock_set_back).await;
+        }
+    }
+
+    /// With the clock set back over a restart, the turn's stamps lie ahead of
+    /// the stop.
+    async fn closes_the_card_for_a_secret(clock_set_back: bool) {
+        let stack = running().await;
+        if clock_set_back {
+            let mut ahead = turn(&stack).await;
+            let at = crate::types::message::AgentMessage::now_ms() + 3_600_000;
+            ahead.opened_at = Some(at);
+            ahead.written_at = Some(at);
+            crate::state::put_turn(&stack.deps.iii, &ahead, 1000)
+                .await
+                .unwrap();
+        }
+        let ask = json!({"questions": [{"header": "Builds", "question": "How?",
+            "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}]});
+        let ask = serde_json::from_value(ask).unwrap();
+        let key = |question: &str| {
+            let scope = crate::ask_store::SCOPE.to_string();
+            (scope, format!("s/{question}"))
+        };
+        for question in ["plain", "secret"] {
+            crate::ask_store::accept(&stack.deps, "s", FIRST, question, &ask)
+                .await
+                .unwrap();
+        }
+        let card = json!({"label": "npm token",
+            "reason": "To publish the package.", "reader": "ide", "expires_at": 1,
+            // As it is stored: the swap compares the whole row.
+            "fields": [{"name": "NPM_TOKEN", "label": "npm token",
+                "secret": true, "optional": false}],
+            "call": {"request_id": "0".repeat(32),
+                "command": {"command": "npm", "args": ["publish"], "cwd": "/w"}}});
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.state.get_mut(&key("secret")).unwrap()["secret"] = card;
+        }
+        assert!(stop(&stack).await);
+        let state = |question: &str| {
+            let data = stack.data.lock().unwrap();
+            data.state[&key(question)]["state"].clone()
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while state("secret") != "withdrawn" {
+            assert!(tokio::time::Instant::now() < deadline, "still open");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(state("plain"), "open");
     }
 
     /// The last turn ended as stopped before it asked the model anything.
@@ -5175,9 +6726,9 @@ mod after_a_stop {
                 let cancels = &stack.deps.cancels;
                 let at = cancels.tick(None);
                 let asked_at = cancels.tick(None);
-                cancels.note_stop("s", asked_at);
+                cancels.note_stop("s", asked_at, None);
                 if again {
-                    cancels.note_stop("s", cancels.tick(None));
+                    cancels.note_stop("s", cancels.tick(None), None);
                 }
                 let mut record = turn(&stack).await;
                 record.status = TurnStatus::Completed;
@@ -5225,8 +6776,8 @@ mod after_a_stop {
         crate::state::put_turn(&stack.deps.iii, &record, 1000)
             .await
             .unwrap();
-        cancels.note_stop("s", record.written_at.unwrap());
-        cancels.note_stop("s", cancels.tick(None));
+        cancels.note_stop("s", record.written_at.unwrap(), None);
+        cancels.note_stop("s", cancels.tick(None), None);
         let at = cancels.tick(None);
         arrives_late(&stack, "What is left?", at).await;
         let next = turn(&stack).await;
@@ -5246,7 +6797,7 @@ mod after_a_stop {
             let at = stack.deps.cancels.tick(None);
             // One before it was not refused, and still counts.
             let earlier = stack.deps.cancels.tick(None);
-            stack.deps.cancels.note_stop("s", earlier);
+            stack.deps.cancels.note_stop("s", earlier, None);
             let after = stack.deps.cancels.tick(None);
             let fails = move |data: &mut Data| data.down = Some(down);
             stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
@@ -5290,7 +6841,7 @@ mod after_a_stop {
         let stack = Stack::new().await;
         stack.reset("s", TurnStatus::Completed).await;
         let cancels = stack.deps.cancels.clone();
-        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None));
+        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None), None);
         stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(comes)));
         let sent = person_says(&stack, "What is left?").await;
         assert!(!turn(&stack).await.abort);
@@ -5760,14 +7311,20 @@ mod sent_again_after_a_crash {
                 message: &message,
                 entry_id: Some(&entry_id),
                 origin: None,
+                sender: None,
+                from: None,
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
                 written_at: Some(1),
                 keyed: true,
                 inherits_prompt: true,
+                model_switch: Default::default(),
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
+                hold_on_restart: false,
+                after_turn: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await
@@ -5819,5 +7376,131 @@ mod sent_again_after_a_crash {
         assert_eq!(turn(&stack).await.turn_id, again.turn_id);
         assert_eq!(turn(&stack).await.status, TurnStatus::Running);
         assert_eq!(transcript(&stack)[0], TEXT);
+    }
+}
+
+/// The answer to a question its agent kept working beside.
+mod keep_working_answers {
+    use super::after_a_stop::{started, transcript, turn};
+    use super::*;
+
+    const ANSWER: &str = "Builds: Isolate";
+
+    async fn asked(status: TurnStatus) -> Stack {
+        let stack = Stack::new().await;
+        stack.reset("s", status).await;
+        let ask = json!({"questions":[{"header":"Builds","question":"How?",
+            "options":[{"label":"Isolate"},{"label":"Allow-list"}]}], "keep_working": true});
+        let ask = serde_json::from_value(ask).unwrap();
+        crate::ask_store::accept(&stack.deps, "s", "t-s", "q", &ask)
+            .await
+            .unwrap();
+        stack
+    }
+
+    async fn answer(stack: &Stack) {
+        let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","choice":"Isolate"}]});
+        let answer = crate::ask_store::answer(&stack.deps, serde_json::from_value(req).unwrap());
+        let closed = Box::pin(answer).await.unwrap();
+        assert_eq!(closed.outcome, Some(crate::ask_store::Outcome::Answered));
+    }
+
+    async fn queued(stack: &Stack) -> usize {
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000);
+        rows.await.unwrap().len()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_joins_the_running_turn() {
+        let stack = asked(TurnStatus::Running).await;
+        answer(&stack).await;
+        assert!(started(&stack).is_empty(), "no second turn beside this one");
+        assert_eq!(queued(&stack).await, 1);
+        // What the running turn's next step reads.
+        assert_eq!(stack.drain("s").await, 1);
+        assert_eq!(transcript(&stack), [ANSWER]);
+    }
+
+    /// The files are blocks of the message the answer becomes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn its_files_are_blocks_of_the_message() {
+        let stack = asked(TurnStatus::Completed).await;
+        let file = json!({"type":"file","attachment_id":"a_1","name":"plan.pdf",
+            "mime":"application/pdf","size":12});
+        let picture = json!({"type":"image","mime":"image/png","data":"aGk="});
+        let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","attachments":[file, picture]}]});
+        let answer = crate::ask_store::answer(&stack.deps, serde_json::from_value(req).unwrap());
+        Box::pin(answer).await.unwrap();
+        let sent = stack.data.lock().unwrap().messages["s"][0]["message"].clone();
+        assert_eq!(sent["role"], "user");
+        assert_eq!(
+            sent["content"],
+            json!([{"type":"text","text":"Builds: (attached: plan.pdf, image)"}, file, picture])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_starts_a_turn_when_the_agent_has_finished() {
+        let stack = asked(TurnStatus::Completed).await;
+        answer(&stack).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+        assert_eq!(transcript(&stack), [ANSWER]);
+        assert_eq!(queued(&stack).await, 0);
+    }
+
+    /// Its first delivery fails and is tried again: a stop is about it only
+    /// when it came after the answer was given, as for a message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_delivery_keeps_the_time_it_was_given() {
+        for stopped_after in [true, false] {
+            let stack = asked(TurnStatus::Completed).await;
+            let cancels = stack.deps.cancels.clone();
+            let stop = || cancels.note_stop("s", cancels.tick(None), None);
+            if !stopped_after {
+                stop();
+            }
+            stack.data.lock().unwrap().fail_appends = 1;
+            let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+                "answers":[{"header":"Builds","choice":"Isolate"}]});
+            let req = serde_json::from_value(req).unwrap();
+            let given = crate::ask_store::answer(&stack.deps, req);
+            assert!(Box::pin(given).await.is_err());
+            if stopped_after {
+                stop();
+            }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+            while transcript(&stack).is_empty() || turn(&stack).await.turn_id == "t-s" {
+                assert!(tokio::time::Instant::now() < deadline, "never tried again");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(turn(&stack).await.abort, stopped_after);
+        }
+    }
+
+    /// The turn reads its queue for the last time and ends while the answer,
+    /// meant for it, is being queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_starts_one_turn_when_it_arrives_as_the_turn_ends() {
+        let stack = asked(TurnStatus::Running).await;
+        let ends = |data: &mut Data| {
+            let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+            data.state.get_mut(&key).unwrap()["status"] = json!("completed");
+        };
+        // The first write of the answer's delivery is its row in the queue.
+        stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(ends)));
+        answer(&stack).await;
+        let was_queued = |(function, data): &(String, Value)| {
+            function == "state::set" && data["scope"] == crate::state::QUEUE_SCOPE
+        };
+        assert!(stack.data.lock().unwrap().calls.iter().any(was_queued));
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+        // What the new turn's first step reads.
+        assert_eq!(stack.drain("s").await, 1);
+        assert_eq!(transcript(&stack), [ANSWER], "told once");
+        assert_eq!(queued(&stack).await, 0);
     }
 }

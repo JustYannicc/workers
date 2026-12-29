@@ -16,6 +16,12 @@ use crate::types::output::OutputContract;
 
 pub const FS_SCOPE_KEY: &str = "fs_scope";
 pub const FS_SCOPE_ROOT_KEY: &str = "root";
+/// `true` beside a root the harness made for this chat alone
+/// ([`crate::scratch`]): a client that shows no folder takes it over.
+pub const FS_SCOPE_OWN_KEY: &str = "own";
+/// Beside `own`: the folder all these chats have in common. What is kept by
+/// folder and belongs to all of them (memory's bank) goes by this one.
+pub const FS_SCOPE_SHARED_ROOT_KEY: &str = "shared_root";
 /// `"workspace"` holds the session to its root and grants whatever the
 /// harness's own boundary is ([`TurnOptions::keeps_to_folder`]).
 pub const FS_SCOPE_BOUNDARY_KEY: &str = "boundary";
@@ -24,6 +30,15 @@ pub const FS_SCOPE_BOUNDARY_KEY: &str = "boundary";
 /// [`TurnOptions::filesystem_root`] reads back.
 pub fn fs_scope_metadata(root: &str) -> Value {
     serde_json::json!({ FS_SCOPE_KEY: { FS_SCOPE_ROOT_KEY: root } })
+}
+
+/// The `fs_scope` of a chat in a folder of its own ([`crate::scratch`]).
+pub fn own_fs_scope(root: &str, shared_root: &str) -> Value {
+    serde_json::json!({
+        FS_SCOPE_ROOT_KEY: root,
+        FS_SCOPE_OWN_KEY: true,
+        FS_SCOPE_SHARED_ROOT_KEY: shared_root,
+    })
 }
 
 /// The coarse, harness-internal turn lifecycle (harness.md § API Reference).
@@ -243,6 +258,10 @@ pub struct BudgetLedger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnOptions {
     pub model: String,
+    /// `options.carry_on` of the send this turn answers. A new turn doesn't
+    /// inherit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,6 +304,10 @@ pub struct TurnOptions {
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>,
+    /// The effort the send named, where the turn runs at another because its
+    /// model lacks it: a client that names it again is not refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_effort: Option<String>,
     #[serde(default)]
     pub output: OutputContract,
     /// The dispatch policy; `None` denies every call.
@@ -328,6 +351,14 @@ pub struct TurnOptions {
     /// spawned children. `None` until a message is long enough to tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_language: Option<ResponseLanguage>,
+    /// The person's time zone (an IANA name), from their last message that
+    /// named one: inherited by every later turn and copied to spawned
+    /// children ([`crate::today`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// The zone a worker's message named (a schedule's): this turn's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_time_zone: Option<String>,
     /// The run settings picked in the composer for this turn's agent profile
     /// (`crate::composer_args`), re-read from session metadata on every send
     /// that seeds a turn and never inherited by a spawned child.
@@ -356,6 +387,14 @@ fn default_max_transient_resumes() -> u32 {
 }
 
 impl TurnOptions {
+    /// The turn answers one more message, which `asks` to be carried on or not.
+    /// True when that is new.
+    pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
+        let new = asks && !self.carry_on;
+        self.carry_on |= asks;
+        new
+    }
+
     /// The filesystem root this turn is scoped to:
     /// `metadata.fs_scope.root`.
     pub fn filesystem_root(&self) -> Option<&str> {
@@ -455,7 +494,34 @@ impl TurnOptions {
             return false;
         }
         self.set_filesystem_root(root);
+        self.set_shared_root(incoming.shared_root());
         true
+    }
+
+    /// The folder this turn's one has in common with those of the other chats
+    /// without a project, when it is the chat's own
+    /// (`metadata.fs_scope { own: true, shared_root }`).
+    pub fn shared_root(&self) -> Option<&str> {
+        let scope = self.metadata.as_ref()?.get(FS_SCOPE_KEY)?;
+        scope.get(FS_SCOPE_OWN_KEY)?.as_bool().filter(|own| *own)?;
+        scope.get(FS_SCOPE_SHARED_ROOT_KEY)?.as_str()
+    }
+
+    /// Say that the turn's folder is the chat's own and shares `shared_root`;
+    /// with `None`, that it is a folder like any other.
+    pub fn set_shared_root(&mut self, shared_root: Option<&str>) {
+        if let Some(shared_root) = shared_root {
+            self.write_fs_scope(FS_SCOPE_OWN_KEY, true);
+            self.write_fs_scope(FS_SCOPE_SHARED_ROOT_KEY, shared_root);
+        } else if let Some(scope) = self
+            .metadata
+            .as_mut()
+            .and_then(|metadata| metadata.get_mut(FS_SCOPE_KEY))
+            .and_then(Value::as_object_mut)
+        {
+            scope.remove(FS_SCOPE_OWN_KEY);
+            scope.remove(FS_SCOPE_SHARED_ROOT_KEY);
+        }
     }
 
     /// Set `metadata.fs_scope.root`, preserving every other metadata key and
@@ -474,9 +540,21 @@ impl TurnOptions {
         }
     }
 
+    /// Work in the folder of `prior`, with what is granted there, whatever this one names.
+    pub fn take_folder_of(&mut self, prior: &TurnOptions) {
+        let theirs = (prior.metadata.as_ref()).and_then(|m| m.get(FS_SCOPE_KEY).cloned());
+        let metadata = self
+            .metadata
+            .get_or_insert_with(|| Value::Object(Default::default()));
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.remove(FS_SCOPE_KEY);
+            metadata.extend(theirs.map(|scope| (FS_SCOPE_KEY.to_string(), scope)));
+        }
+    }
+
     /// Write one key of `metadata.fs_scope`, making both objects where there
     /// are none.
-    fn write_fs_scope(&mut self, key: &str, value: &str) {
+    fn write_fs_scope(&mut self, key: &str, value: impl Into<Value>) {
         let empty = || Value::Object(Default::default());
         let metadata = self.metadata.get_or_insert_with(empty);
         if !metadata.is_object() {
@@ -522,6 +600,10 @@ pub struct CallCheckpoint {
     pub child_session_reused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_by: Option<String>,
+    /// The function ran before the hold, which a `post_call` hook made: a
+    /// holder's no refuses what became of it, not the call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ran: bool,
     /// The call's arguments as mutated by the hook chain up to the hold, so a
     /// release executes the mutated call — not the model's original arguments
     /// re-read from the transcript. Absent on records written before this
@@ -532,6 +614,11 @@ pub struct CallCheckpoint {
     /// still notes them on the result and its origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconciled: Option<Vec<crate::reconcile::Change>>,
+    /// What the call's hooks had changed when it was held; what the hooks
+    /// after the release change is added to it. Absent on a call that was
+    /// never held, and on records written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_by_hook: Option<crate::hooks::changed::ChangedByHook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -593,7 +680,8 @@ pub struct TurnFailure {
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
-    /// `harness.unknown_account`, the account that is gone.
+    /// `harness.unknown_account`, the account that is gone; for a provider's own
+    /// code, that it wants a new sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<TurnFailureDetails>,
 }
@@ -613,6 +701,9 @@ pub struct TurnFailureDetails {
     /// The tmux account id the turn ran on, or was pinned to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The provider wants a new sign-in, whatever code it says so with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
 }
 
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from
@@ -649,6 +740,11 @@ pub struct TurnRecord {
     /// taken when the stop or the message came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
+    /// The chat whose agent stopped it. The first stop decides: a later one,
+    /// a person's included, changes nothing. Absent on a turn a person
+    /// stopped, and when nobody knows who did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// When the last message of a person that this turn took in came. See
     /// [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,6 +752,18 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// The binding whose notification opened this turn. Another one that joins
+    /// it later does not change whose turn it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
+    /// The binding of the last message this turn took in, a notification's:
+    /// whoever a turn that continues this one is opened by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_from: Option<String>,
+    /// The recordings a person attached to the messages this turn answers: they
+    /// alone may go to the model as audio ([`crate::recordings`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<crate::recordings::Attached>,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -677,14 +785,23 @@ pub struct TurnRecord {
     /// start another turn indefinitely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reseed_queue_id: Option<String>,
+    /// Whose day the promised next turn goes by: what the messages said that
+    /// waited for the end of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_day: Option<crate::today::NextDay>,
+    /// A finished turn that `continues` with the queue, whose next message stands
+    /// alone ([`crate::stands_alone`]): nothing of it is in the transcript yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_next: bool,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owes_completion: bool,
-    /// Observers that notify the session whose fire this turn's own queue
-    /// drain delivered: their claimed record can outlive the delivery, and
-    /// must not park this turn. Read from records stored before the rename
+    /// Observers that notify the session whose fire this turn took: it opened
+    /// with it, or its own queue drain delivered it, or the turn it goes on
+    /// from had it. Their claimed record can outlive the delivery, and must
+    /// not park this turn. Read from records stored before the rename
     /// under `took_wakes` (only one of the two names is ever stored).
     #[serde(default, alias = "took_wakes", skip_serializing_if = "Vec::is_empty")]
     pub fired_observers: Vec<String>,
@@ -746,6 +863,14 @@ pub struct TurnRecord {
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_error: Option<String>,
+    /// The step in which a hook refused a change of the agent's list: reply
+    /// text beside that call is no final reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_refused_step: Option<u64>,
+    /// The step whose last held call was decided while a `post_call_batch` hook
+    /// waits for it: its delivery finishes the stored reply, which asks the hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_step: Option<u64>,
     /// Why a `completed` turn stopped when it was not the model's own
     /// end-of-turn: `max_turns` when the step cap ended it. Absent for an
     /// ordinary completion, so `status: completed` alone never hides an
@@ -766,16 +891,26 @@ pub struct TurnRecord {
     /// threshold its snapshot marks. Absent before the first step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocompact: Option<crate::autocompact::TurnAutocompact>,
+    /// The skills and MCP servers switched off for this turn, worked out at
+    /// its first step; the turn before's until then. Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_off: Option<Box<crate::tool_switches::ToolsOff>>,
+    /// What the agent was told last of loaded skills that are off: a
+    /// compaction takes that out of what a step reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_off_told: Option<String>,
     /// The compaction the end of this turn runs (D158), while it runs: the
     /// record stays `running`, so sends queue, and a side chat reads its
-    /// reply as final.
+    /// reply as final. Or, once the turn has ended, the person's `/compact`
+    /// that what waits in the queue comes after ([`crate::compact_command`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<String>,
     /// A Stop abandoned the compaction at the end of this turn. It stopped
     /// the compaction only: the reply was already final, and a message
-    /// queued during it keeps its continuation, so `harness::stop` never takes
-    /// that continuation back. `written_at` then holds the stamp of that Stop:
-    /// only a later one stops the turn it seeds.
+    /// queued during it keeps its continuation, so that Stop never takes the
+    /// continuation back. `written_at` then holds its stamp: only a later one
+    /// stops the turn it seeds. A later one also takes the continuation back
+    /// once the queue goes on after this turn (`queue_next`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_stopped: bool,
     /// Function ids the spawn granted at dispatch level only (the discovery
@@ -811,9 +946,19 @@ pub struct TurnRecord {
     /// is retried that way at most once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_json_refused: bool,
-    /// The step whose `harness::ask` was accepted (its card is shown). Read
-    /// back to end the turn on the question, also when the step is
-    /// redelivered after a crash.
+    /// The pictures the provider refused in this turn, left out of its later
+    /// requests. Emptied once a reply came without them and the transcript's
+    /// notice keeps them ([`crate::refused_pictures`]).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::refused_pictures::RefusedPictures::is_empty"
+    )]
+    pub refused_pictures: crate::refused_pictures::RefusedPictures,
+    /// The step whose `harness::ask` was accepted (its card is shown) and ends
+    /// the turn. Read back to end the turn on the question, also when the step
+    /// is redelivered after a crash. An ask with `keep_working` does not set
+    /// it; a turn that completes with a question still open sets it to its
+    /// last step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_step: Option<u64>,
     /// The step in which a `harness::ask` was last decided, accepted OR
@@ -822,17 +967,47 @@ pub struct TurnRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
     /// Under the text contract, the reply text of the last step whose only
-    /// calls were descriptions and that went on to the model. If the step
+    /// calls were `harness::todo` lists and that went on to the model. If the step
     /// after it ends with no text, the turn completes with this reply instead
     /// of an empty result. Reset by every step with calls, except
-    /// description-only steps with no text, and by a newly read user message.
+    /// list-only steps with no text, and by a newly read user message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_reply: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
+/// The binding a notification of the harness's own is from.
+pub fn notified_by(origin: Option<&Value>) -> Option<String> {
+    origin?.get("binding")?.as_str().map(str::to_string)
+}
+
 impl TurnRecord {
+    /// Note a message this turn takes in, in the order they come. `origin` is
+    /// that of a notification the harness wrote itself. True when it changed
+    /// something.
+    pub fn take_in(&mut self, by_person: bool, origin: Option<&Value>) -> bool {
+        let before = (self.last_from.clone(), self.opened_by.clone());
+        self.last_from = notified_by(origin);
+        if by_person {
+            // A turn the person writes into is theirs from then on.
+            self.opened_by = None;
+        }
+        before != (self.last_from.clone(), self.opened_by.clone())
+    }
+
+    /// Take over what `durable`, this turn's stored record, took in while the
+    /// step generated: a message that skips the queue is noted only there.
+    pub fn take_in_from(&mut self, durable: &TurnRecord) {
+        self.last_from = durable.last_from.clone();
+        self.opened_by = durable.opened_by.clone();
+    }
+    /// Whether a stop reached this turn. `cancelled` alone does not say so: an
+    /// archive ends an exchange that way too.
+    pub fn was_stopped(&self) -> bool {
+        self.abort || self.stopped_at.is_some()
+    }
+
     /// Whether a person's message came after this turn was stopped: the stop
     /// was not about it, so it gets a turn of its own. One that came before is
     /// dropped with the turn.
@@ -915,13 +1090,19 @@ impl TurnRecord {
 
     /// Drop what only a running turn reads, before the terminal write: done
     /// calls without a child, the per-turn failure counts, the steering
-    /// watermark and the stream id. Open calls stay (deletion refuses a
-    /// `Dispatched` one; verbose status lists pending ids) and so do calls with
+    /// watermark and the stream id. A question cut off while it was asked goes
+    /// too: nothing outside the harness ran. Other open calls stay (deletion
+    /// refuses a `Dispatched` one; verbose status lists pending ids) and so do calls with
     /// a child (status children, stop cascade). `seed_new` resets all of these
     /// for the next turn.
     pub(crate) fn slim_finished(&mut self) {
         self.calls.retain(|_, c| {
-            c.state != CallState::Done || c.child_session_id.is_some() || c.child_turn_id.is_some()
+            let asking = c.state == CallState::Dispatched
+                && c.function_id
+                    .as_deref()
+                    .is_some_and(|id| crate::ask::is_own_ask(id, c.namespace.as_deref()));
+            let done = c.state == CallState::Done;
+            !asking && !done || c.child_session_id.is_some() || c.child_turn_id.is_some()
         });
         self.failed_calls.clear();
         self.watermark_entry_id = None;
@@ -971,6 +1152,37 @@ pub(crate) mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_turn_knows_which_observer_opened_it() {
+        let origin = json!({ "notification": true, "binding": "sub_1" });
+        let mut turn = record();
+        assert!(turn.take_in(false, Some(&origin)));
+        assert_eq!(turn.last_from.as_deref(), Some("sub_1"));
+        assert_eq!(turn.opened_by, None, "one that joins did not open it");
+        assert!(!turn.take_in(false, Some(&origin)), "nothing new");
+        // A step that generated meanwhile takes it over from the store.
+        let mut stale = record();
+        stale.take_in_from(&turn);
+        assert_eq!(stale.last_from, turn.last_from);
+        // A turn the person writes into is theirs.
+        turn.opened_by = Some("sub_1".into());
+        assert!(turn.take_in(true, None));
+        assert_eq!(turn.opened_by, None);
+    }
+
+    /// Prevents: a harness that cannot read the turns or the observers another
+    /// version stored, after an update or a rollback.
+    #[test]
+    fn a_turn_reads_with_fields_it_does_not_know_and_without_new_ones() {
+        let mut stored = serde_json::to_value(record()).unwrap();
+        for new in ["opened_by", "last_from"] {
+            assert_eq!(stored.get(new), None, "{new} is left out while empty");
+        }
+        stored["from_a_later_harness"] = json!({ "x": 1 });
+        let read: TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!((read.opened_by, read.last_from), (None, None));
+    }
+
+    #[test]
     fn a_ledger_row_stores_a_repeat_count_only_when_there_is_one() {
         let legacy = json!({
             "contract_digest": "digest",
@@ -1014,6 +1226,8 @@ pub(crate) mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            next_day: None,
+            queue_next: false,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -1029,6 +1243,7 @@ pub(crate) mod tests {
                 max_cost_usd: None,
                 budget_root_session_id: None,
                 budget_ledger: None,
+                asked_effort: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
@@ -1043,6 +1258,9 @@ pub(crate) mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                time_zone: None,
+                run_time_zone: None,
+                carry_on: false,
             },
             calls: Default::default(),
             parent: None,
@@ -1056,15 +1274,23 @@ pub(crate) mod tests {
             pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
+            task_refused_step: None,
+            resolved_step: None,
             stop_reason: None,
             failure: None,
             account: None,
             autocompact: None,
+            tools_off: None,
+            skills_off_told: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
+            opened_by: None,
+            last_from: None,
+            recordings: Vec::new(),
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
@@ -1073,6 +1299,7 @@ pub(crate) mod tests {
             transient_resumes_total: 0,
             length_cuts: 0,
             native_json_refused: false,
+            refused_pictures: Default::default(),
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -1238,8 +1465,10 @@ pub(crate) mod tests {
             child_turn_id: child.map(|_| "t_child".to_string()),
             child_session_reused: reused,
             held_by: None,
+            ran: false,
             held_arguments: None,
             reconciled: None,
+            changed_by_hook: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: None,
@@ -1352,6 +1581,10 @@ pub(crate) mod tests {
         r.stream_request_id = Some("req_1".into());
         let children = r.spawned_children();
         let pending = r.pending_call_ids();
+        // A question cut off while it was asked is no open call.
+        let mut asking = cp(CallState::Dispatched, None, false);
+        asking.function_id = Some(crate::functions::ASK_ID.into());
+        r.calls.insert("asking".into(), asking);
 
         r.slim_finished();
 
@@ -1615,6 +1848,34 @@ pub(crate) mod tests {
         let nowhere = hold(json!({ "boundary": "workspace" })).unwrap();
         assert!(!nowhere.may_move_to(&path("repo")));
         assert_eq!(hold(json!({ "root": path("repo") })), None);
+    }
+
+    #[test]
+    fn what_makes_a_folder_the_chats_own_goes_with_it() {
+        let own = json!({ "root": "/d/scratch/a", "own": true, "shared_root": "/d" });
+        let mut running = scoped(json!({ "root": "/d" }));
+        assert!(running.refresh_filesystem_root_from(&scoped(own.clone())));
+        assert_eq!(running.metadata.as_ref().unwrap()["fs_scope"], own);
+        assert_eq!(running.shared_root(), Some("/d"));
+
+        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "root": "/repo" }))));
+        assert_eq!(
+            running.metadata.as_ref().unwrap()["fs_scope"],
+            json!({ "root": "/repo" })
+        );
+
+        let mut claimed = scoped(own);
+        claimed.set_shared_root(None);
+        assert_eq!(
+            claimed.metadata.as_ref().unwrap()["fs_scope"],
+            json!({ "root": "/d/scratch/a" })
+        );
+        let mut bare = record().options;
+        bare.metadata = None;
+        bare.set_shared_root(None);
+        assert_eq!(bare.metadata, None);
+        let unmarked = json!({ "root": "/d/scratch/a", "shared_root": "/d" });
+        assert_eq!(scoped(unmarked).shared_root(), None);
     }
 
     #[test]

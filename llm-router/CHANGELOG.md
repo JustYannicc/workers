@@ -4,22 +4,38 @@
 
 ### Added
 
-- **Reasoning efforts for models whose provider does not list them.** The
-  router ships a model file (`model-manifest.json`) and fills
-  `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
-  where a provider's row leaves them open, so a Claude model behind a gateway
-  that sends ids and limits only has its effort choices again. What a provider
-  reports always wins, and requests that name no level go out as before. Update
-  `provider-anthropic` and this worker together: an older provider ignores a
-  chosen `max` without a warning, and with an older router the new provider
-  sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
-  are listed without `capabilities`.
+- **Words to listen for.** `router::transcribe` and `router::transcribe_live`
+  take `terms`, names and terms the speaker may say, and pass them on to a
+  provider whose recogniser can listen for them: ElevenLabs, and Sarvam's
+  `saaras:v4`. A provider that can't ignores them. Without `terms` a request
+  goes out as before.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far
   to write as `{text}` messages. The reply, once the sound ends, is
   `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
   the function answers `router/no_speech_provider`.
+- **A model's own effort is marked.** One of its `reasoning_efforts` may carry
+  `default: true`: the level the model runs at when a request names none. The
+  model file has it for the Claude models, from Anthropic's documentation.
+- **`router::models::supports` answers `audio_input`:** whether a chat with the
+  model may hold audio, with the build that serves its provider now.
+- **Tool choice on `router::chat`, `router::complete` and `router::count_tokens`.**
+  Use `tool_choice` to let the model choose (`"auto"`), forbid tools (`"none"`),
+  require a tool (`"required"`) or name one (`{"function_id": "todo::add"}`).
+  Anthropic, OpenAI and xAI declare support. Providers that build a
+  `ProviderDeclaration` field by field add `supports_tool_choice: None`
+  until they implement the mapping and set `runs_own_tools` to `Some(true)`
+  if they can use tools without client tools, `Some(false)` otherwise.
+  Without choice support, only an explicit `false` allows `"none"` with
+  no client tools. An omitted flag leaves tool use unknown.
+  The Rust providers also check direct calls to `provider::<id>::stream`
+  and return `provider/invalid_request` for choices they cannot apply.
+- **The model file is downloaded every hour,** so a new model gets its effort
+  choices without a new router. The last good copy is kept for the next start
+  and the built-in one covers a machine that was never online.
+  `settings.model_manifest_url` points the download elsewhere; `""` turns it
+  off.
 - **`router::talk`: talk with a model that hears and speaks at once.** It passes
   the caller's two streams on to `provider::<id>::talk`, the sound and the
   events both ways, and answers with the seconds billed. The provider must be
@@ -27,6 +43,11 @@
   `router::talk::options` lists those that talk with their models, prices a
   minute and voices, and whether each can start now. `provider-openai` serves
   both, with GPT-Live.
+- **What can be chosen for a model, as one list.** A row of
+  `router::models::list` carries `option_descriptors`: the effort, the speed
+  and whatever comes later, each a choice or a switch with its label and
+  default. `legacy: true` marks an older model, also one that a gateway or a
+  subscription lists. `router::models::older` (internal) tells it for any ids.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus
@@ -44,6 +65,13 @@
 - **Voice settings on `router::speak`.** The router passes a nonempty
   `settings` object to `provider::<id>::speak` as `voice_settings`, keeping
   its fields separate from the rest of the request.
+- **The GPT models' own reasoning efforts.** The model file lists them too, from
+  OpenAI's model pages, so a picker offers each model its levels, `max` included,
+  instead of one list for all. Models without a published list stay as they were.
+  Update `provider-openai` and this worker together: an older provider ignores a
+  chosen `max` without a warning. A newer provider with an older router keeps Off
+  and the levels it had. It now sends `minimal` as `low`, not `none`, to models
+  without `minimal`, and `off` as the lowest level to models that always reason.
 - **`router::voices::list {provider?, model?, language?}`** lists the voices
   `router::speak` can use: `{voices: [{provider, model?, id, name,
   languages, gender?, description?}], errors?}`. It asks every connected
@@ -53,18 +81,60 @@
   so existing providers and callers are unchanged. Rust code that builds a
   `ProviderDeclaration` field by field adds `supports_voice_listing: None`
   (every provider in this repository does).
+- **New models show while the router runs.** Every provider that lists its
+  models is asked again every 15 minutes (`settings.models_refresh_s`, `0` for
+  never). One that cannot be reached keeps the list it has, and one that loses
+  all its models at once is asked again every minute, five times. Update
+  `provider-github-copilot` too: an older one probes all its models on that
+  timer once a day, and a probe can cost a premium request.
 - **What a voice picker needs from `router::voices::list`.** Voices may carry
   `preview_url` (an `https` sample that spends no credits), `own` and
   `category`; the request takes `search`, applied by the provider when it can
   (`searched: true`) and by the router otherwise; `more` names providers with
   more voices than they listed. All optional: a provider that answers as
   before is listed as before, and gets `search` only when a caller sent one.
+- **Reasoning efforts for models whose provider does not list them.** The
+  router ships a model file (`model-manifest.json`) and fills
+  `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
+  where a provider's row leaves them open, so a Claude model behind a gateway
+  that sends ids and limits only has its effort choices again. What a provider
+  reports always wins. Update
+  `provider-anthropic` and this worker together: an older provider ignores a
+  chosen `max` without a warning, and with an older router the new provider
+  sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
+  are listed without `capabilities`.
+- **For provider workers:** `provider_scaffold::listed` reads what a row of a
+  vendor's list says about a model (name, limits, effort levels and their
+  default, what it takes), and `provider_scaffold::effort` holds a request's
+  effort against it.
+- **How long a provider caches a conversation.** A provider may declare
+  `defaults.prompt_cache_ttl_ms`; `router::provider::list` carries it as
+  `prompt_cache_ttl_ms`.
 - **`router::provider::check`: what a provider's key may do**, one line per
   permission (`yes`, `no` with how to fix it, or `unknown`), the credits left
   when the key may show them, and the page where keys are edited. Answered by
   the new optional `provider::<id>::check`; a provider without it is
   `supported: false`. It spends nothing unless `spend: true` asks to settle an
   `unknown` with the smallest real request.
+
+### Changed
+
+- Like chat and complete, `router::count_tokens` now reports malformed
+  requests as `router/invalid_request` instead of `invocation_failed`.
+- **Default is the model's own effort** with `provider-anthropic`,
+  `provider-openai` and `provider-openai-codex`. They no longer declare
+  `default_thinking_level: minimal`, which the harness gave to every new chat
+  that named no level. Most Claude models then think at medium or high instead
+  of low, and GPT-5.5 and later at medium instead of low or not at all: better
+  answers, more tokens. Conversations that exist keep their level. To have the
+  old one, choose Low on a Claude model. On a GPT model choose Off where it can
+  be turned off, which is what `minimal` became there, else Minimal if it is
+  offered (GPT-5), else Low. The same now holds for `provider-claude-code`,
+  `provider-deepseek`, `provider-github-copilot`, `provider-opencode-go`,
+  `provider-openrouter`, `provider-sarvam` and `provider-xai`: no provider
+  declares a level any more. DeepSeek then thinks at high instead of low, and
+  Grok 4.3 at xAI's default, where `minimal` had turned its reasoning off:
+  choose Off to have that back.
 
 ## 1.7.0
 

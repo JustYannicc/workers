@@ -38,6 +38,7 @@ use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::policy::CompiledPolicy;
+use crate::stack::boxed;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
@@ -63,7 +64,7 @@ pub const COMPOSE_PROGRESS_FN: &str = "compose::on-operation-progress";
 const COMPOSE_NAMESPACE_ENV: &str = "III_COMPOSE_NAMESPACE";
 
 /// The cron worker's tick: recurring by definition.
-const CRON_ON_TICK_FN: &str = "cron::on-tick";
+pub(super) const CRON_ON_TICK_FN: &str = "cron::on-tick";
 
 /// The engine builtin that reports where a function is hosted.
 const FUNCTIONS_INFO_ID: &str = "engine::functions::info";
@@ -110,6 +111,20 @@ pub struct ObserveRequest {
     /// User-facing text saying what happened, shown with each delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// What the user asked for, when this observer carries it out: a standing
+    /// rule ("every time the build fails, look why") or something to do once
+    /// ("after it is merged, publish it"). Only when they asked for it. It
+    /// holds in this session only. Give a standing one an end, 30 days when the
+    /// user names none, and tell them what you set up and until when. When no
+    /// function tells of what they mean, say so instead of promising to watch
+    /// for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+    /// For an observer that notifies again and again: deliver the first event
+    /// at once and what comes right after it together, as
+    /// `{ collected, events }`. On by itself with a `rule`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collect: bool,
     /// Remove the observer after its first delivery; defaults to true for a
     /// notifying observer (no `target`) and `harness::on-timer`, false for a call target and
     /// `cron::on-tick`.
@@ -128,6 +143,23 @@ pub struct ObserveRequest {
     /// When the observer stops delivering; top-level `once` is the shorthand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleRequest>,
+}
+
+/// A rule the user asked for. An object, so that it can say more
+/// about itself later; strict, so that a field this version does not know is
+/// refused instead of dropped without a word.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// What the user asked for, in their own words. Each notification brings
+    /// it back, so the session still knows what to do after a compaction. At
+    /// most 1000 characters.
+    pub text: String,
+    /// What you settled that the sentence does not say, for whoever is
+    /// notified later: which address or chat is meant, the limits agreed on,
+    /// where counts are kept. Comes back with the text. At most 1000 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
 }
 
 /// The caller-settable half of a binding's lifecycle. Strict on purpose: an
@@ -204,7 +236,8 @@ pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness 
      to call with it. Pass the function's `args` when it takes them and `filters` on its \
      `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
      timer) to how long the work should take; a one-shot observer without it expires after 10 \
-     minutes with a notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
+     minutes with a notice. When the user asked for it, pass their sentence as `rule.text` and what you settled as `rule.how`; for \
+     \"every time X happens, do Y\" also `once: false` and an end in `lifecycle`; then tell the user what you set up and until when. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
 pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
@@ -269,9 +302,13 @@ pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness sessio
      turn there), or name a non-harness `target.function_id` to call with it. Pass the \
      function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. \
      Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
-     without it expires after 10 minutes with a notice. The session's last turn policy, or \
+     without it expires after 10 minutes with a notice. When the user asked for it, pass \
+     their sentence as `rule.text` and what you settled as `rule.how`; for \"every time X happens, do Y\" also `once: false` and an end \
+     in `lifecycle`. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
-     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
+     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way. \
+     If only the person can end the wait (wake their computer), then say so with \
+     harness::waiting::needs-person.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
      `id` is the observer_id harness::observe returned.";
 
@@ -356,6 +393,7 @@ pub async fn direct_observe(
             model: "",
             provider: None,
             functions: cfg.default_functions.as_ref(),
+            call_id: None,
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
@@ -379,6 +417,8 @@ pub struct CallerModel<'a> {
     pub model: &'a str,
     pub provider: Option<&'a str>,
     pub functions: Option<&'a crate::types::turn::FunctionPolicy>,
+    /// The call as the chat's transcript names it.
+    pub call_id: Option<&'a str>,
 }
 
 impl<'a> CallerModel<'a> {
@@ -387,6 +427,14 @@ impl<'a> CallerModel<'a> {
             model: &options.model,
             provider: options.provider.as_deref(),
             functions: options.functions.as_ref(),
+            call_id: None,
+        }
+    }
+
+    pub fn calling(self, call_id: &'a str) -> Self {
+        Self {
+            call_id: Some(call_id),
+            ..self
         }
     }
 }
@@ -434,8 +482,27 @@ pub async fn invoke(
     {
         return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
+    let runs_in = namespace.unwrap_or(&implicit);
+    if let Some(refusal) = crate::tool_switches::agent_refusal(function_id, runs_in, arguments) {
+        return call::invocation_error_result(Some("person_only".into()), refusal);
+    }
+    // Checked before the hooks too; here as the call was left by them, or by
+    // the hold it was released from.
+    if let Some(off) = policy.switch_refusal(runs_in, function_id, arguments) {
+        return call::denied_result_with_hint(function_id, Some(&off), false, None, &[]);
+    }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
+    }
+    if let Err(refusal) = Box::pin(crate::page_only::check(
+        &deps.iii,
+        function_id,
+        namespace,
+        arguments,
+    ))
+    .await
+    {
+        return error_result(refusal);
     }
     let files_only;
     let mut start_note = None;
@@ -463,7 +530,10 @@ pub async fn invoke(
         caller_holds_session_lock,
     );
     let (mut result, outcome_unknown) = if let Some(request) = send {
-        (intercept_send(deps, request, session_id).await, false)
+        (
+            intercept_send(deps, engine, request, session_id).await,
+            false,
+        )
     } else {
         match function_id {
             OBSERVE_ID => (
@@ -477,17 +547,36 @@ pub async fn invoke(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
-            | crate::functions::link_card::ID => {
+            | crate::functions::waiting::NEEDS_PERSON_ID
+            | crate::functions::settle::ID
+            | crate::functions::link_card::ID
+            | crate::linked_items::LINK_ID
+            | crate::linked_items::UNLINK_ID
+            | crate::linked_items::LINKS_ID
+            | crate::functions::message::ID
+            // `shell::exec_bg`: its owner, so that `harness::stop` can reap the
+            // job (`shell::kill-session-jobs`). Both: what the command leaves
+            // running is shown with this chat. The stamp overwrites a forged one.
+            | "shell::exec" | "shell::exec_bg" => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
-                let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
-            }
-            // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
-            "shell::exec_bg" => {
-                let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+                match with_caller_session_id(function_id, arguments, session_id) {
+                    Ok(mut args) => {
+                        if function_id == crate::functions::message::ID {
+                            let call_id = caller.and_then(|c| c.call_id);
+                            args = super::message::with_call_id(args, call_id);
+                        }
+                        call::invoke_target_classified(engine, policy, function_id, namespace, &args)
+                            .await
+                    }
+                    Err(error) => (
+                        call::invocation_error_result(
+                            Some(error.code().into()),
+                            format!("{function_id}: {error}"),
+                        ),
+                        false,
+                    ),
+                }
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
             _ => {
@@ -543,11 +632,12 @@ pub fn is_harness_control(function_id: &str) -> bool {
         crate::functions::SEND_ID
             | crate::functions::SPAWN_ID
             | crate::functions::ASK_ID
-            | crate::description::SET_DESCRIPTION_ID
+            | crate::ask_secret::ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
+            | crate::functions::settle::ID
     ) || crate::side_chat::consult::is_source(function_id)
 }
 
@@ -570,6 +660,19 @@ pub(crate) fn agents_never_call(function_id: &str) -> bool {
     agent_call_forbidden(function_id) || is_harness_event(function_id)
 }
 
+/// What the person's devices say in the notifications worker, what it tells
+/// them (the words of every chat's notifications), and the settings that are
+/// not one chat's own.
+const NOTIFICATIONS_PERSONS: &[&str] = &[
+    "notifications::present",
+    "notifications::shown",
+    "notifications::close",
+    "notifications::settings::set",
+    "notifications::on-changed",
+    "notifications::on-settings-changed",
+    "notifications::on-session-deleted",
+];
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -582,6 +685,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::ask_store::ANSWER_ID
         || function_id == crate::ask_store::DISMISS_ID
         || function_id == "kanban::question::answer"
+        || NOTIFICATIONS_PERSONS.contains(&function_id)
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
         // A forged child-report event would use up a sibling's report.
@@ -591,6 +695,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // queued message, or disposing a whole session tree's observers.
         || function_id == crate::functions::UNQUEUE_ID
         || function_id == crate::functions::MOVE_QUEUED_ID
+        // Only the person holds their queue, and sends what is held.
+        || function_id == crate::functions::RESUME_QUEUED_ID
+        || function_id == crate::functions::SEND_QUEUED_ID
+        || function_id == crate::functions::HOLD_QUEUED_ID
+        || function_id == crate::functions::STOP_AND_HOLD_ID
         || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
@@ -609,29 +718,63 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::ext_turn::REPORT_ID
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
+        || function_id == crate::functions::hook_report::ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
+        || function_id == crate::titles::regenerate::ID
+        || function_id == crate::titles::next_prompt::ID
         // Only the worker an answer went to reports its relay; and the
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
+        // What any chat waits for, its cards included, and the person's Stop on it.
+        || function_id == crate::functions::waiting::LIST_ID
+        || function_id == crate::functions::waiting::STOP_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
+        // The person's Resume: it goes on in any chat, also one they stopped.
+        || function_id == crate::functions::resume::RESUME_ID
+        || function_id == crate::functions::resume::GET_ID
+        // So is going back in a chat: the agent would make itself forget.
+        || function_id == crate::go_back::ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // Puts one chat's words into another chat's context, whichever chat
+        // the call names: the person's decision, from the fork's menu.
+        || function_id == crate::merge_fork::ID
+        // They take any conversation; `harness::settle` is about one's own.
+        || function_id == crate::clients::session::SETTLE
+        || function_id == crate::clients::session::REOPEN
+        // Makes a chat of its own that goes on with the original's rights.
+        || function_id == crate::fork::ID
+        // The person's control, until it can ask in every mode.
+        || function_id == "shell::servers::stop"
+        || function_id == "shell::stop-job"
+        // What the person keeps at the top of their list is theirs too.
+        || function_id == crate::clients::session::PIN_FN
+        || function_id == crate::clients::session::UNPIN_FN
         || [
             "harness::state::",
+            // The key that ties another harness's agent to its chat.
+            "harness::chat-key::",
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
             // What the gate asks the person, and how. It refuses these to
             // agents too, but a call typed in a shell doesn't pass there.
             "approval::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
+            // The access policy tailscale::policy::rollback restores.
+            "tailscale::state::",
             "mcp-client::",
+            // Whose apps show is the person's choice, and the pictures are for
+            // the page that shows the chat.
+            "harness::app::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
             // provider-claude-code's Chat harness: the observer that ends a
@@ -639,10 +782,19 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "claude-code::",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
+            // Who is there, and what was shown to them, is for the person's
+            // devices to say.
+            "harness::notices::",
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // For the console and the harness.
+            "secrets::once::",
+            crate::ask_store::SECRET_CARD_ID,
+            // The person opens this card, never an agent.
+            crate::ask_secret::failed_call::ID,
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
+            "notifications::state::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -652,7 +804,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// this harness or the import (`adopt`) calls in the worker that runs a
 /// foreign conversation (`steer` types a message into its running turn), and
 /// what the ADE's import dialog calls in another harness's worker
-/// (`sessions`, which lists that agent's own sessions). This harness's own
+/// (`sessions`, which lists that agent's own sessions), and `fork`, which
+/// writes a chat's picked options into its copy. This harness's own
 /// `harness::turn` has no namespace before it, so it never matches. Also
 /// `<ns>::background::list|read|stop|on-changed` (H26): the person's tray
 /// reads and stops another harness's background shells and monitors; an
@@ -660,8 +813,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// the person picks a chat's agent options; an agent must not.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, OPTIONS_SUFFIXES,
-        RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, FORK_SUFFIX,
+        OPTIONS_SUFFIXES, RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
@@ -669,6 +822,7 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
         ANSWER_SUFFIX,
         STEER_SUFFIX,
         RELEASE_SUFFIX,
+        FORK_SUFFIX,
         ADOPT_SUFFIX,
         SESSIONS_SUFFIX,
     ]
@@ -725,7 +879,16 @@ async fn agent_send_refusal(deps: &Deps, arguments: &Value, caller: &str) -> Opt
 /// the caller's turn, and `workflow-result::submit` the caller session it
 /// stamps. A delivered call skips that hook, so a binding's payload could pick
 /// the folder every node of a run works in, or deliver another node's result.
+///
+/// `notifications::chat::set` switches what the person is told of. An agent does
+/// that in the turn in which they say so, and says that it did.
 pub(crate) fn unstamped_target_refusal(target: &str) -> Option<String> {
+    if target == "notifications::chat::set" {
+        return Some(format!(
+            "`{target}` is not a binding target: switch notifications in the turn in which the \
+             person asks for it. To tell them when something happens, target notifications::send"
+        ));
+    }
     matches!(target, "workflow::start" | "workflow-result::submit").then(|| {
         format!(
             "`{target}` is not a binding target: a delivered call skips the pre-call hook \
@@ -750,10 +913,16 @@ fn send_invocation_context(
 
 async fn intercept_send(
     deps: &Deps,
+    engine: &EngineClient,
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    match crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true).await {
+    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id).await;
+    match boxed(|| {
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true, sender)
+    })
+    .await
+    {
         Ok(response) => match serde_json::to_value(response) {
             Ok(value) => call::normalized_result(value),
             Err(error) => call::invocation_error_result(
@@ -768,14 +937,25 @@ async fn intercept_send(
     }
 }
 
-/// Stamp `session_id` with the calling session. Non-object args pass through
-/// untouched — the target's own deserialization owns that rejection.
-fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
-    let mut args = arguments.clone();
-    if let Some(map) = args.as_object_mut() {
-        map.insert("session_id".into(), Value::String(session_id.to_string()));
-    }
-    args
+/// Stamp `session_id` with the calling session. Refuses what is no object: the
+/// target would read an array field by field, `session_id` first.
+fn with_caller_session_id(
+    function_id: &str,
+    arguments: &Value,
+    session_id: &str,
+) -> Result<Value, HarnessError> {
+    let Some(mut args) = arguments.as_object().cloned() else {
+        return Err(HarnessError::InvalidRequest(
+            "the arguments must be a JSON object".into(),
+        ));
+    };
+    args.insert("session_id".into(), json!(session_id));
+    let args = Value::Object(args);
+    Ok(if function_id == crate::linked_items::LINK_ID {
+        crate::linked_items::as_the_agents(args)
+    } else {
+        args
+    })
 }
 
 /// The `once` default, by SHAPE — the single semantic that killed three of
@@ -1143,6 +1323,8 @@ async fn handle(
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
+    validate_rule(req.rule.as_ref())?;
+    validate_collect(&req, effective_once(&req))?;
     let once = effective_once(&req);
     // Idempotency is based on the caller's RELATIVE request (timer `in_ms`,
     // lifecycle `expires_in_ms`). Resolving first would mint a different
@@ -1184,6 +1366,25 @@ async fn handle(
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
 
+    // The archive would pause it ([`crate::bindings::archive`]): say so instead,
+    // but only to a caller who may observe the function at all.
+    let archived = req.target.is_none()
+        && crate::bindings::archive::read_archived(deps, session_id)
+            .await
+            .map_err(|error| match error {
+                HarnessError::Dependency(why) => HarnessError::Dependency(format!(
+                    "{why}, so no observer was created: try again in a moment"
+                )),
+                error => error,
+            })?;
+    if archived {
+        return Err(HarnessError::InvalidRequest(
+            "this conversation is archived, so no observer can notify it: unarchive it first, or \
+             name a `target` function to call instead"
+                .into(),
+        ));
+    }
+
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     // Idempotency: an identical re-observe (a model retry, a re-run prompt in
@@ -1191,10 +1392,15 @@ async fn handle(
     // that double-delivers forever.
     let store = deps.bindings().await;
     if let Some(existing) = store.find_duplicate(session_id, &dedup).await? {
+        let stopped = store
+            .get(&existing)
+            .await?
+            .is_some_and(|binding| binding.is_stopped());
+        let note = stopped.then(|| STOPPED_NOTE.to_string());
         return Ok(ObserveResponse {
             observer_id: existing,
             once,
-            note: None,
+            note,
         });
     }
     let mut binding = Binding {
@@ -1224,6 +1430,9 @@ async fn handle(
         dedup_key: Some(dedup),
         fires: 0,
         claimed_at: None,
+        brake: None,
+        paused_at: None,
+        gap: None,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the
@@ -1266,6 +1475,14 @@ async fn handle(
     // the record.
     crate::bindings::compose::schedule(deps, &binding);
     drop(topology);
+    // Archived while the record was written: no pass has seen the binding yet.
+    if req.target.is_none()
+        && crate::bindings::archive::read_archived(deps, session_id)
+            .await
+            .unwrap_or(true)
+    {
+        deps.kicks.bindings.notify_one();
+    }
 
     let pending = match readiness(&handle).await {
         Readiness::Active => false,
@@ -1578,11 +1795,19 @@ async fn resolve_target(
         // deployment's approval gate — a delivered call runs outside any turn
         // and can never raise a prompt.
         Some(requested) => {
-            validate_call_target(&requested.function_id, policy)
-                .map_err(HarnessError::InvalidRequest)?;
+            if requested.function_id == crate::functions::settle::ID {
+                only_a_main_conversation(deps, session_id).await?;
+                may_settle_by_rule(req, policy)
+            } else {
+                validate_call_target(&requested.function_id, policy)
+            }
+            .map_err(HarnessError::InvalidRequest)?;
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
+            crate::page_only::check(&deps.iii, &target.function_id, None, &arguments)
+                .await
+                .map_err(HarnessError::InvalidRequest)?;
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1597,6 +1822,62 @@ async fn resolve_target(
             Ok(target)
         }
     }
+}
+
+/// A rule of a sub-agent or a side chat would fail each time it fires.
+async fn only_a_main_conversation(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let stored = deps.session().await.stored(session_id).await?;
+    let is_child = stored.is_some_and(|stored| {
+        ["parent_session_id", crate::side_chat::SIDE_CHAT_OF]
+            .iter()
+            .any(|key| {
+                stored
+                    .metadata
+                    .get(*key)
+                    .is_some_and(|value| !value.is_null())
+            })
+    });
+    if is_child {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{}` is for a main conversation: a sub-agent or a side chat goes with its own",
+            crate::functions::settle::ID
+        )));
+    }
+    Ok(())
+}
+
+/// `harness::settle` is the one harness function a rule may call: it reaches
+/// nothing but the conversation the rule belongs to. So it needs no card where
+/// a call of the agent's own needs none, and is refused where that is. A rule
+/// that listens to a conversation being changed would undo the person's own
+/// "Reopen" at once, and one that listens to messages what the next message
+/// does.
+fn may_settle_by_rule(req: &ObserveRequest, policy: &CompiledPolicy) -> Result<(), String> {
+    let stored = req
+        .target
+        .as_ref()
+        .and_then(|target| target.payload.as_ref());
+    crate::functions::settle::wanted(stored)?;
+    let id = crate::functions::settle::ID;
+    if !policy.offers(id) {
+        return Err(format!(
+            "`{id}` is not permitted by this session's dispatch policy"
+        ));
+    }
+    // Reopening is told by the first two; a message opens it again.
+    if [
+        crate::configuration::ON_SETTLED_CHANGED_FN,
+        "session::on-meta-updated",
+        "session::on-message-added",
+    ]
+    .contains(&req.function_id.as_str())
+    {
+        return Err(format!(
+            "`{id}` can't be the target of `{}`: it would undo what the person just did",
+            req.function_id
+        ));
+    }
+    Ok(())
 }
 
 /// Conditions execute with worker authority too, so they cross the same
@@ -1618,6 +1899,9 @@ async fn authorize_conditions(
             "context": { "owner_session_id": session_id },
         });
         let id = &condition.function_id;
+        crate::page_only::check(&deps.iii, id, None, &Value::Null)
+            .await
+            .map_err(HarnessError::InvalidRequest)?;
         approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await
             .map_err(HarnessError::InvalidRequest)?;
@@ -1634,6 +1918,55 @@ fn validate_event_action(action: Option<&str>) -> Result<(), HarnessError> {
         )),
         _ => Ok(()),
     }
+}
+
+/// The answer when the same rule is set up again after its brake stopped it.
+const STOPPED_NOTE: &str = "This observer is there already, and it is stopped: nothing but itself \
+     set it off. When the user wants it to go on, remove it with `harness::unobserve` and observe \
+     again.";
+
+/// The longest `rule.text` and `rule.how`, in characters: they come back with every notification.
+const RULE_MAX: usize = 1_000;
+
+/// `collect` where nothing is ever collected is a mistake the agent can mend.
+fn validate_collect(req: &ObserveRequest, once: bool) -> Result<(), HarnessError> {
+    let why = match req.function_id.as_str() {
+        _ if !req.collect => return Ok(()),
+        crate::timer::ON_TIMER_FN | CRON_ON_TICK_FN => "a clock is delivered as often as it ticks",
+        _ if !is_notify_shape(req) => "a call `target` gets every event by itself",
+        _ if once => "it delivers once: give `once: false` as well",
+        _ => return Ok(()),
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "`collect` has no effect on this observer: {why}"
+    )))
+}
+
+/// A rule is refused rather than cut: half a request can ask for something else.
+fn validate_rule(rule: Option<&Rule>) -> Result<(), HarnessError> {
+    let Some(rule) = rule else {
+        return Ok(());
+    };
+    let fields = [
+        ("rule.text", Some(&rule.text)),
+        ("rule.how", rule.how.as_ref()),
+    ];
+    for (name, value) in fields {
+        let Some(value) = value else { continue };
+        if value.trim().is_empty() {
+            return Err(HarnessError::InvalidRequest(format!(
+                "`{name}` must not be empty"
+            )));
+        }
+        let length = value.chars().count();
+        if length > RULE_MAX {
+            return Err(HarnessError::InvalidRequest(format!(
+                "`{name}` has {length} characters, at most {RULE_MAX} are kept: pass only what is \
+                 needed each time"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// `config` is handed to the condition AS its `condition_config`, so a config
@@ -1760,7 +2093,7 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
             }
         }
     }
-    json!({
+    let mut key = json!({
         "function_id": req.function_id,
         "namespace": req.namespace,
         "args": args,
@@ -1774,7 +2107,16 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
         },
         "target": req.target,
         "conditions": req.conditions,
-    })
+    });
+    // Only when given: a key stored before rules existed has no such field,
+    // and the same request must still match it.
+    if let Some(rule) = &req.rule {
+        key["rule"] = json!(rule);
+    }
+    if req.collect {
+        key["collect"] = json!(true);
+    }
+    key
 }
 
 /// Observe `harness::hook::on-post-turn` with a validator on behalf of the
@@ -1789,6 +2131,12 @@ async fn observe_post_turn(
     session_id: &str,
     policy: &CompiledPolicy,
 ) -> Result<ObserveResponse, HarnessError> {
+    if req.rule.is_some() || req.collect {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`rule` and `collect` have no place on {}: a validator notifies nobody",
+            crate::hooks::ON_POST_TURN_FN
+        )));
+    }
     let Some(validator) = req.target.as_ref().map(|t| t.function_id.clone()) else {
         return Err(HarnessError::InvalidRequest(format!(
             "{} needs `target.function_id` — the validator function (e.g. fp::pipe); an observer \
@@ -1808,6 +2156,10 @@ async fn observe_post_turn(
         validate_post_turn_scope(session_id, args.sessions.take())
             .map_err(HarnessError::InvalidRequest)?,
     );
+    let template = args.payload.as_ref().unwrap_or(&Value::Null);
+    crate::page_only::check(&deps.iii, &validator, None, template)
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
     let args = serde_json::to_value(&args)
         .map_err(|e| HarnessError::InvalidRequest(format!("hook args serialize: {e}")))?;
     let topology = deps.topology.lock().await;
@@ -1912,7 +2264,8 @@ fn validate_post_turn_scope(
 
 /// Gate a call binding's target. `harness::*` is refused outright — a binding
 /// can notify its owner or call a plain function, never start an agent or
-/// re-enter the harness control plane (the observe controls included) — and
+/// re-enter the harness control plane (the observe controls included; its one
+/// exception is [`may_settle_by_rule`]) — and
 /// everything else must be callable by the OBSERVER: the delivered call runs
 /// with worker authority outside the turn loop, so without this a narrowed
 /// session could wire a reaction to any function on the bus.
@@ -1993,6 +2346,27 @@ pub(crate) async fn approval_allows_unattended(
             ))
         }
     }
+}
+
+/// How long [`could_call_unattended`] waits for the approval gate.
+const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the agent of `session_id` could call `target` itself, without a
+/// person: its policy and the approval gate both allow it. A gate that doesn't
+/// answer in time counts as no.
+pub(crate) async fn could_call_unattended(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    target: &str,
+    session_id: &str,
+    arguments: &Value,
+) -> bool {
+    if validate_call_target(target, policy).is_err() {
+        return false;
+    }
+    let verdict = approval_verdict(deps, target, session_id, arguments, policy.asks());
+    let verdict = tokio::time::timeout(PROBE_BUDGET, verdict).await;
+    matches!(verdict, Ok(Ok(Verdict::Allow)))
 }
 
 /// What the approval gate would decide, without a pending record.
@@ -2449,6 +2823,7 @@ pub(crate) mod tests {
             crate::events::ON_TURN_STARTED_FN,
             crate::events::ON_TURN_COMPLETED_FN,
             crate::hooks::ON_PRE_GENERATE_FN,
+            crate::hooks::ON_PRE_PROMPT_FN,
             "harness::notify_agent",
             "harness::child-report",
         ] {
@@ -3028,17 +3403,26 @@ pub(crate) mod tests {
     #[test]
     fn in_turn_observer_calls_are_forced_to_the_calling_session() {
         // Absent, null, and forged explicit ids all take the caller.
-        let filled = with_caller_session_id(&json!({}), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let filled = with_caller_session_id(&json!({ "session_id": null }), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let replaced = with_caller_session_id(&json!({ "session_id": "s_other" }), "s_me");
-        assert_eq!(replaced["session_id"], "s_me");
-        // Non-object args pass through for the target to reject.
-        assert_eq!(
-            with_caller_session_id(&json!("nope"), "s_me"),
-            json!("nope")
-        );
+        let filled = |id: &str, args: Value| with_caller_session_id(id, &args, "s_me");
+        let links = crate::linked_items::LINKS_ID;
+        for args in [
+            json!({}),
+            json!({ "session_id": null }),
+            json!({ "session_id": "s_other" }),
+        ] {
+            assert_eq!(
+                filled(links, args).unwrap(),
+                json!({ "session_id": "s_me" })
+            );
+        }
+        let link = json!({ "items": [], "source": "manual" });
+        let linked = filled(crate::linked_items::LINK_ID, link).unwrap();
+        assert_eq!(linked["source"], "agent");
+        // An array would be read field by field: its session must not pass.
+        for shapeless in [json!("nope"), json!(null), json!(["s_other", []])] {
+            let refused = filled(links, shapeless).unwrap_err();
+            assert_eq!(refused.code(), "harness/invalid_request");
+        }
     }
 
     #[test]
@@ -3258,6 +3642,24 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        // Any conversation; an agent has `harness::settle` for its own.
+        "session::settle",
+        "session::reopen",
+        crate::ask_store::SECRET_CARD_ID,
+        crate::ask_secret::failed_call::ID,
+        "secrets::once::set",
+        "secrets::once::status",
+        "secrets::once::forget",
+        "harness::waiting::list",
+        "harness::waiting::stop",
+        "shell::servers::stop",
+        "shell::stop-job",
+        "harness::resume",
+        "harness::resume::get",
+        crate::functions::RESUME_QUEUED_ID,
+        crate::functions::SEND_QUEUED_ID,
+        crate::functions::HOLD_QUEUED_ID,
+        crate::functions::STOP_AND_HOLD_ID,
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",
@@ -3266,6 +3668,9 @@ pub(crate) mod tests {
         "state::claim-namespace",
         "engine::observers::dispose",
         "harness::child-report",
+        crate::chat_key::REGISTER_ID,
+        crate::chat_key::REVOKE_ID,
+        crate::chat_key::CHECK_ID,
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -3274,6 +3679,9 @@ pub(crate) mod tests {
         "provider-openai-codex::state::get",
         "provider-openai-codex::state::list",
         "provider-openai-codex::state::compare-and-set",
+        "tailscale::state::get",
+        "tailscale::state::list",
+        "tailscale::state::compare-and-set",
         "provider::openai-codex::login::future-operation",
         "provider::openai-codex::auth::future-operation",
         // Re-entering the pipeline for the caller's own session would wait on
@@ -3287,6 +3695,8 @@ pub(crate) mod tests {
         // send a stored secret, and a sign-in mints a credential.
         "mcp-client::servers::approve",
         "mcp-client::login::start",
+        crate::app_picture::servers::CHOOSE_ID,
+        crate::app_picture::draw::PICTURE_ID,
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
         crate::functions::TEARDOWN_ID,
@@ -3301,13 +3711,22 @@ pub(crate) mod tests {
         "claude-code::background::stop",
         "acp-x::background::read",
         crate::functions::ext_turn::REPORT_ID,
+        crate::functions::hook_report::ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
+        crate::titles::regenerate::ID,
+        crate::titles::next_prompt::ID,
         // Only the worker an answer went to reports its relay; the Needs-you
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,
         crate::needs_you::LIST_ID,
         crate::needs_you::approvals::ON_APPROVAL_ID,
+        // The person's devices, what was shown on them, and cron's word.
+        crate::notices::PRESENT_ID,
+        crate::notices::SHOWN_ID,
+        crate::notices::LIST_ID,
+        crate::notices::ON_CHANGED_FN,
+        crate::notices::ON_RUN_ID,
         "acp-client::agents::probe",
         "acp-client::sessions::preview",
         "claude-code::sessions::list",
@@ -3316,9 +3735,13 @@ pub(crate) mod tests {
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.
         "claude::harness::release",
+        "acp-x::harness::fork",
         "claude::harness::adopt",
         "acp-x::harness::sessions",
         "harness::switch",
+        "harness::merge-fork",
+        "harness::fork",
+        "harness::go-back",
         "harness::handoff::render",
         "harness::handoff::later",
         // They reach a foreign harness's adopt one hop later.
@@ -3352,9 +3775,12 @@ pub(crate) mod tests {
             crate::timer::ON_TIMER_FN,
             "harness::on-turn-completed",
             "harness::on-session-deleted",
+            "harness::on-session-meta-updated",
+            crate::linked_items::created::ON_RESULT_ID,
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
             "harness::projects::on-changed",
+            crate::projects::clones::ON_CLONE_CHANGED_ID,
             "harness::on-engine-change",
             "harness::on-compose-operation",
             "harness::on-config-change",
@@ -3555,15 +3981,24 @@ pub(crate) mod tests {
             "claude-code::sessions::list",
             "claude-code::on-session-deleted",
             "claude::harness::release",
+            "acp-x::harness::fork",
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "session::pin",
+            "session::unpin",
             "voice::talk::options",
             "voice::talk::start",
             "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
-        ] {
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
+        ]
+        .iter()
+        .chain(NOTIFICATIONS_PERSONS)
+        {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
         assert!(is_foreign_harness_control("claude::harness::release"));
@@ -3627,6 +4062,43 @@ pub(crate) mod tests {
         .expect("the send was dispatched");
         assert!(result.is_error);
         assert_eq!(result.details["error"]["code"], "agent_send_unsupported");
+    }
+
+    #[test]
+    fn a_rule_may_settle_unless_it_is_denied_or_would_undo_the_person() {
+        let on = |function_id: &str| {
+            req(json!({
+                "function_id": function_id,
+                "target": { "function_id": "harness::settle" }
+            }))
+        };
+        let merged = on("github::pr::on-merged");
+        let policy = |list: Value| {
+            let policy: crate::types::turn::FunctionPolicy = serde_json::from_value(list).unwrap();
+            CompiledPolicy::from(Some(&policy))
+        };
+        for may in [
+            policy(json!({ "allow": ["*"] })),
+            policy(json!({ "ask": ["*"] })),
+        ] {
+            assert_eq!(may_settle_by_rule(&merged, &may), Ok(()));
+            for undoes in [
+                "session::on-settled-changed",
+                "session::on-meta-updated",
+                "session::on-message-added",
+            ] {
+                let refusal = may_settle_by_rule(&on(undoes), &may).unwrap_err();
+                assert!(refusal.contains("undo"), "{refusal}");
+            }
+        }
+        for may_not in [
+            policy(json!({ "allow": ["state::get"] })),
+            policy(json!({ "allow": ["*"], "deny": ["harness::settle"] })),
+        ] {
+            assert!(may_settle_by_rule(&merged, &may_not).is_err());
+        }
+        // No other way in: a condition or a validator stays refused.
+        assert!(validate_call_target("harness::settle", &policy_allowing(&["*"])).is_err());
     }
 
     #[test]
@@ -3890,6 +4362,8 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
+            "shell::servers::list",
+            "shell::servers::stop-own",
         ] {
             assert!(
                 !agent_call_forbidden(id),
@@ -3937,6 +4411,12 @@ pub(crate) mod tests {
         // A delivered submit could name another node's session as its own.
         let submit = policy_allowing(&["workflow-result::*"]);
         assert!(validate_call_target("workflow-result::submit", &submit).is_err());
+        // An observer tells the person something, and switches nothing.
+        let policy = policy_allowing(&["notifications::*"]);
+        assert!(validate_call_target("notifications::send", &policy).is_ok());
+        for switch in ["notifications::chat::set", "notifications::settings::set"] {
+            assert!(validate_call_target(switch, &policy).is_err(), "{switch}");
+        }
     }
 
     /// Prevents: a binding or post-turn validator on coder::scaffold-worker
@@ -4134,6 +4614,70 @@ pub(crate) mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn collecting_is_refused_where_nothing_is_collected() {
+        let check = |mut observe: Value| {
+            observe["collect"] = json!(true);
+            let req = req(observe);
+            validate_collect(&req, effective_once(&req))
+        };
+        let row = "database::on-row-changed";
+        assert!(check(json!({ "function_id": row, "once": false })).is_ok());
+        assert!(check(json!({ "function_id": row })).is_err());
+        assert!(check(json!({ "function_id": CRON_ON_TICK_FN, "once": false })).is_err());
+        let call =
+            json!({ "function_id": row, "once": false, "target": { "function_id": "x::y" } });
+        assert!(check(call).is_err());
+        let plain = req(json!({ "function_id": row }));
+        assert!(validate_collect(&plain, true).is_ok());
+    }
+
+    #[test]
+    fn a_rule_is_kept_whole_or_refused() {
+        let check = |text: String| validate_rule(Some(&Rule { text, how: None }));
+        assert!(validate_rule(None).is_ok());
+        assert!(check("every time the build fails, look why".into()).is_ok());
+        assert!(check(" \n ".into()).is_err());
+        assert!(check("é".repeat(RULE_MAX)).is_ok());
+        let err = check("é".repeat(RULE_MAX + 1)).unwrap_err().to_string();
+        assert!(err.contains("1001 characters"), "{err}");
+        let how = |how: &str| {
+            let rule = json!({ "text": "x", "how": how });
+            validate_rule(Some(&serde_json::from_value(rule).unwrap()))
+        };
+        assert!(how("Harald is harald@example.com").is_ok());
+        assert!(how(" ").is_err());
+    }
+
+    /// Prevents: a rule meant for more than this session being taken for one
+    /// of this session by a harness that cannot do it.
+    #[test]
+    fn a_rule_refuses_a_field_it_does_not_know() {
+        let parse = |rule: Value| {
+            serde_json::from_value::<ObserveRequest>(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "rule": rule,
+            }))
+        };
+        assert!(parse(json!({ "text": "tidy up" })).is_ok());
+        assert!(parse(json!({ "text": "tidy up", "reach": "project" })).is_err());
+        assert!(parse(json!({})).is_err());
+    }
+
+    /// Prevents: an observer stored before rules existed getting a twin when
+    /// the agent asks for the same thing again after the update.
+    #[test]
+    fn the_dedup_key_names_a_rule_only_when_there_is_one() {
+        let without = req(json!({ "function_id": STATE_ON_CHANGED_FN }));
+        assert_eq!(registration_dedup_key(&without, false).get("rule"), None);
+        let with = req(json!({
+            "function_id": STATE_ON_CHANGED_FN,
+            "rule": { "text": "tidy up" },
+        }));
+        let key = registration_dedup_key(&with, false);
+        assert_eq!(key["rule"], json!({ "text": "tidy up" }));
     }
 
     #[test]

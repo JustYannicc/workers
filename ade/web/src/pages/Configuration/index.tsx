@@ -24,6 +24,7 @@ import {
   Monitor,
   Network,
   Palette,
+  PenLine,
   Radio,
   Route,
   ScanSearch,
@@ -40,31 +41,32 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
+  ENGINES_SETTINGS_HASH,
   hashForWorkersConfiguration,
   replaceHash,
   useWorkersConfigurationRoute,
 } from '@/hooks/use-hash-route'
-import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'
-import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
   configurationFormFamily,
   resolveConfigurationFamily,
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useExtConfigForms, useUiAssetsStatus } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { SettingsPageTransition } from './components/motion'
 import { SettingsPageHeader } from './components/primitives'
 import {
+  ENGINES_SEARCH_ID,
   GENERAL_SEARCH_ID,
   type SettingsNavEntry,
   SettingsNavigation,
 } from './components/SettingsNavigation'
 import { isOperatorConfiguration } from './lib/configuration-catalog'
-import { generalSearchFields } from './lib/general-settings-index'
+import { ENGINE_FIELDS } from './lib/general-settings-index'
 import { revealGeneralRow } from './lib/reveal-general-row'
 import {
   buildSettingsSearchIndex,
@@ -74,7 +76,9 @@ import {
   sharedIdPrefixes,
   stripIdPrefix,
 } from './lib/settings-search'
-import { ConsoleSettingsTab } from './tabs/ConsoleSettingsTab'
+import { useGeneralSearchFields } from './lib/use-general-search-fields'
+import { EnginesTab } from './tabs/EnginesTab'
+import { GeneralTab } from './tabs/GeneralTab'
 import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 import { EditorEmptyState } from './tabs/WorkersTab/EmptyState'
 import {
@@ -135,6 +139,7 @@ const CONFIGURATION_ICONS: Record<string, LucideIcon> = {
   web: Globe2,
   workflow: Workflow,
   worktree: GitBranch,
+  writing: PenLine,
 }
 
 /** Stable operator-facing names. Registration metadata remains useful for the
@@ -191,9 +196,10 @@ const CONFIGURATION_NAMES: Record<string, string> = {
   web: 'Web',
   workflow: 'Workflow',
   worktree: 'Worktree',
+  writing: 'Writing',
 }
 
-interface ConfigurationProps {
+export interface ConfigurationProps {
   /** Only the workspace can reveal another pane behind Settings. */
   hasWorkspace?: boolean
   theme: ThemePreference
@@ -290,12 +296,23 @@ export function Configuration({
   const showNavigation = !narrow || workerMenuOpen
   const showContent = !narrow || !workerMenuOpen
 
+  // The demo has no engine to list.
+  const hasEngines = getDefaultBackend().id === 'real'
+  const enginesOpen = hasEngines && route.engines === true
+  const generalOpen = !route.open && !enginesOpen
+
   const selectGeneral = () => {
-    if (!route.open) return
+    if (generalOpen) return
     tryNavigate(() => {
       window.location.hash = '#/configuration'
     })
   }
+  const selectEngines = useCallback(() => {
+    if (enginesOpen) return
+    tryNavigate(() => {
+      window.location.hash = ENGINES_SETTINGS_HASH
+    })
+  }, [enginesOpen, tryNavigate])
   const selectWorker = (configurationId: string) => {
     if (configurationId === route.configurationId) return
     tryNavigate(() => navigateWorker(configurationId))
@@ -322,30 +339,7 @@ export function Configuration({
   const approvalGateAvailable = conversations
     ? conversations.approvalGateAvailable
     : true
-  // Chat › Projects and Session descriptions render on engines that have them.
-  const chatCaps = useChatCapabilities(getDefaultBackend().id === 'real')
-  const skipPermissions = useSkipPermissions(
-    getDefaultBackend().id === 'real',
-  ).visible
-  const chatSearch = useMemo(
-    () => ({
-      projects: chatCaps.projects,
-      descriptions: chatCaps.chatSettings && chatCaps.setDescription,
-      claudeAccounts: chatCaps.harnessRetry,
-      skipPermissions,
-      autocompact: chatCaps.autocompact && chatCaps.chatSettings,
-      harnesses: chatCaps.harnesses,
-    }),
-    [
-      chatCaps.projects,
-      chatCaps.chatSettings,
-      chatCaps.setDescription,
-      chatCaps.harnessRetry,
-      skipPermissions,
-      chatCaps.autocompact,
-      chatCaps.harnesses,
-    ],
-  )
+  const generalFields = useGeneralSearchFields(approvalGateAvailable)
   const searchIndex = useMemo(() => {
     const prefixes = sharedIdPrefixes(entries.map((entry) => entry.id))
     const docs: SettingsSearchDoc[] = [
@@ -355,8 +349,19 @@ export function Configuration({
         aliases: ['preferences'],
         description:
           'ADE appearance, permissions, providers, and filesystem access.',
-        fields: generalSearchFields(approvalGateAvailable, chatSearch),
+        fields: generalFields,
       },
+      ...(hasEngines
+        ? [
+            {
+              id: ENGINES_SEARCH_ID,
+              name: 'Engines',
+              aliases: ['environments', 'machines', 'servers'],
+              description: 'The engines this browser knows.',
+              fields: ENGINE_FIELDS,
+            },
+          ]
+        : []),
       ...entries.map((entry) => ({
         id: entry.id,
         name: configurationSearchName(entry),
@@ -369,15 +374,19 @@ export function Configuration({
       })),
     ]
     return buildSettingsSearchIndex(docs)
-  }, [entries, hasForm, approvalGateAvailable, chatSearch])
+  }, [entries, hasForm, generalFields, hasEngines])
 
   const selectSearchResult = useCallback(
     (docId: string, field?: SettingsSearchField) => {
+      if (docId === ENGINES_SEARCH_ID) {
+        selectEngines()
+        return
+      }
       if (docId === GENERAL_SEARCH_ID) {
         const anchors = [field?.anchor, field?.fallbackAnchor].filter(
           (anchor): anchor is string => Boolean(anchor),
         )
-        if (!route.open) {
+        if (generalOpen) {
           revealGeneralRow(anchors)
           return
         }
@@ -396,16 +405,24 @@ export function Configuration({
       }
       tryNavigate(() => navigateWorker(docId, path))
     },
-    [route.open, route.configurationId, tryNavigate, navigateWorker],
+    [
+      generalOpen,
+      selectEngines,
+      route.configurationId,
+      tryNavigate,
+      navigateWorker,
+    ],
   )
 
-  const paneKey = !route.open
-    ? 'general'
-    : settingsLoading
-      ? 'loading'
-      : configurationsQuery.isError
-        ? 'error'
-        : (route.configurationId ?? 'none')
+  const paneKey = enginesOpen
+    ? 'engines'
+    : !route.open
+      ? 'general'
+      : settingsLoading
+        ? 'loading'
+        : configurationsQuery.isError
+          ? 'error'
+          : (route.configurationId ?? 'none')
 
   return (
     <MotionConfig reducedMotion="user">
@@ -421,15 +438,21 @@ export function Configuration({
         {showNavigation ? (
           <SettingsNavigation
             entries={navEntries}
-            generalSelected={!route.open}
+            generalSelected={generalOpen}
+            enginesSelected={enginesOpen}
             selectedId={route.configurationId}
             onSelectGeneral={selectGeneral}
+            onSelectEngines={hasEngines ? selectEngines : undefined}
             onSelectWorker={selectWorker}
             searchIndex={searchIndex}
             onSelectResult={selectSearchResult}
             isLoading={settingsLoading}
             isError={configurationsQuery.isError}
-            errorMessage={(configurationsQuery.error as Error | null)?.message}
+            errorMessage={
+              configurationsQuery.error
+                ? errText(configurationsQuery.error)
+                : undefined
+            }
             narrow={narrow}
             onClose={onClose}
           />
@@ -445,21 +468,33 @@ export function Configuration({
             aria-label={
               route.configurationId
                 ? `${route.configurationId} settings`
-                : 'General settings'
+                : enginesOpen
+                  ? 'Engines'
+                  : 'General settings'
             }
           >
             <SettingsPageTransition pageKey={paneKey}>
-              {!route.open ? (
+              {enginesOpen ? (
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+                  <SettingsPageHeader
+                    title="Engines"
+                    description="Each engine keeps its own chats, projects and traces."
+                    onBack={narrow ? showMobileNavigation : undefined}
+                  />
+                  <EnginesTab onClose={onClose} />
+                </div>
+              ) : !route.open ? (
                 <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
                   <SettingsPageHeader
                     title="General"
                     description="Appearance, chat, permissions and providers."
                     onBack={narrow ? showMobileNavigation : undefined}
                   />
-                  <ConsoleSettingsTab
+                  <GeneralTab
                     theme={theme}
                     onThemeChange={onThemeChange}
                     onClose={onClose}
+                    onDirtyChange={onDirtyChange}
                   />
                 </div>
               ) : settingsLoading ? (
@@ -472,8 +507,9 @@ export function Configuration({
                   headerTitle="Worker settings"
                   title="Could not load worker settings"
                   description={
-                    (configurationsQuery.error as Error | null)?.message ??
-                    'The configuration worker did not return the registered workers.'
+                    configurationsQuery.error
+                      ? errText(configurationsQuery.error)
+                      : 'The configuration worker did not return the registered workers.'
                   }
                 />
               ) : selectedEntry && !hasForm(selectedEntry) ? (

@@ -41,6 +41,13 @@ composer as an actionable ref:
   <img src="https://raw.githubusercontent.com/iii-hq/workers/main/browser/assets/pick.png" alt="pick mode highlighting an element and inserting it into the chat composer" width="100%" />
 </a>
 
+An empty tab lists the programs that listen on this machine's ports, those
+started from this chat first, and one click opens one. The list comes from the
+[`ide`](../ide) worker (`shell::servers::list`) and is only there while both
+workers see the same `localhost`. Over a page from such a server a line says
+when the server isn't up yet, has gone, or is back; a page that is there is
+never reloaded for you.
+
 ## In the iii app
 
 The worker also publishes a native app, `browser::native-ui`: a bundle
@@ -76,6 +83,26 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
   the optional `ttl_ms` it was opened with elapses. The console opens tabs
   with no lifetime.
+- **Whose tab it is.** A tab remembers the chat it was opened from as
+  `conversation_id`, in `sessions::list`, in `browser::on-session-started` and
+  in `tabs.json`. A call the harness makes, from a chat's turn or for one of
+  its observers, says which chat it is by itself, and that wins. Every other
+  caller passes `conversation_id` to `sessions::start` or `sessions::attach`:
+  a console page its own chat, an agent that runs `iii call` in a shell its
+  `$III_SESSION_ID`. Beside a chat the console page shows that chat's tabs and
+  keeps the others, with a count, under **All tabs**. It never lands on
+  another chat's tab by itself. A tab a sub-agent or a side chat opens is
+  theirs: the chat they are part of shows it among its own, marked, and beside
+  the sub-agent only its own tabs show. While the page can't find out what a
+  chat is part of, it says so and asks again. All of it decides what is shown, not what is allowed: every caller can still list, use and close every
+  tab.
+- **Which `localhost`.** A page on `localhost` comes from the machine the worker
+  runs on. `localhost` in the answer of `sessions::list` names it, with the key
+  of [`iii_processes::localhost_key`](../crates/processes/src/localhost.rs): a
+  worker with the same key means the same programs, one on another machine or
+  in a container with a network of its own has another key. A tab with
+  `other_localhost: true` (attached, or behind a proxy that takes loopback
+  addresses) may be somewhere else.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,
@@ -84,11 +111,50 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **Logins stay.** What a regular tab signs in to is still signed in after
+  every tab slept, after a worker restart, and after a Chromium update.
+  That includes logins a site keeps in a cookie without an expiry, which
+  Chromium by itself drops whenever it quits (the worker passes
+  `--restore-last-session`; the pages Chromium had open do not come back,
+  `tabs.json` alone says which tabs there are). A Chromium or a machine that
+  dies without a clean stop can lose the last minute or so, since Chromium
+  writes its cookies only now and then. Chromium runs in a process group of
+  its own, so a supervisor that signals the worker's group does not end it
+  before the worker has closed it. When that cannot be arranged, as when an
+  update removed the running worker's program file, `browser::doctor` says so.
+  A worker that is killed takes its Chromium along on Linux (not one installed
+  as a snap, nor one started by a wrapper script that does not `exec` it);
+  otherwise the next worker ends it when it starts.
+- **Who can read them.** Whoever can read `data_dir` is signed in wherever
+  its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
+  At every start the worker makes `data_dir`, and the profile, downloads and
+  tab list in it, readable by its own user only, so give it a folder of its
+  own: one that is or holds the project or the home folder, or has the sticky
+  bit like `/tmp`, keeps its mode, and the worker logs a warning. In a folder
+  with that bit it doesn't change who can read what belongs to another user.
+  If the worker cannot take the access away, it logs a warning too and runs
+  anyway, and `browser::doctor` lists the issue while other users can get at
+  any of it.
+  On Windows the worker does neither: restrict the folder yourself.
+  This is so on purpose, also for a folder others could read before: access
+  given back by hand is taken again at the next start, `downloads/` included,
+  since what a signed-in tab downloads is as private as its login. For another
+  user or service, copy the files it needs to a folder of its own, or let it
+  ask the worker: `browser::downloads::list`, then `browser::download`.
+- **Light and dark.** `browser::appearance` tells a tab's pages `light` or
+  `dark` through `prefers-color-scheme`, or `system` again for what the
+  browser itself says. It recolours nothing: a page with a switch of its own
+  doesn't follow. The choice is the tab's, so every viewer reads the same one
+  from `browser::sessions::list`, and it holds over navigation, sleep and a
+  restart. A tab in a person's own browser gets that browser's setting back
+  when it's let go. Frames from another site may keep the browser's own
+  scheme. Read-only tabs and the other engines refuse it.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir`, no history kept, not restored
   after a restart, and inactivity closes it for good instead of putting it
-  to sleep. The console shows it in Chrome's dark private-window palette.
+  to sleep. The console shows it in Chrome's dark private-window palette,
+  with the word Incognito on the tab.
 - **A private tab through a proxy.** An incognito tab can send its traffic
   through its own proxy while every other tab keeps the browser's network
   path: `browser::sessions::start` with `incognito: true` and
@@ -124,6 +190,16 @@ visited pages, back/forward stack) and come back after a worker restart.
   a loopback/private address whose TLS handshake fails (a plain dev server)
   is retried over `http://`, like an address bar does; public hosts never
   downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
+- **A dev server that isn't up yet.** A tab that is told to open an address on
+  localhost (`sessions::start`, `navigate`, `history`, or when a sleeping tab reopens) where
+  nothing listens opens it by itself as soon as something does, for 5 minutes.
+  Meanwhile `sessions::list` has `awaited: { url, trying, form_sent }` on it;
+  `trying` is `false` once it gave up. The worker looks twice a second whether
+  that one port is open, sends it no request, and stops when the tab goes
+  elsewhere, sleeps or closes. Only a refused connection is waited on: any
+  other end of a load ends the wait too. A page that was sent a form
+  (`form_sent`) is not opened by itself. A tab with `other_localhost` never
+  waits.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
@@ -215,8 +291,9 @@ browser:
     timeout_ms: 10000         # 1000-60000, for asking it; a download is not counted
 ```
 
-Each launch of the shared browser (the first live tab after boot, or after
-every tab went to sleep) first checks with the engine that the named worker
+Each launch of the shared browser (for the first live tab, or a
+[PDF render](#rendering-a-pdf-from-bytes), after boot or after every tab
+went to sleep) first checks with the engine that the named worker
 serves `<worker>::browser::launch`, then calls it with only
 `{ os, arch, headless }`. The worker name is a plain name (letters, digits,
 `.`, `_`, `-`), since it also names the folder its builds are kept in. The
@@ -252,10 +329,16 @@ worker answers:
   still runs them. A launch waits up to two minutes for a download (so the
   first tab after a new build can take that long on top of `timeout_ms`);
   past that the browser launches its own Chromium, the download goes on,
-  and the build is used from the next launch. A build whose install failed
-  is not tried again for ten minutes. Off Linux, where the worker cannot
-  tell which builds are running, a build folder that no longer holds what
-  its id was checked as is never replaced; the error names it, to remove. How far to trust a build is the
+  and the build is used from the next launch. A launch for a PDF render
+  waits for the provider about half of `render_pdf_timeout_ms`, asking
+  included, so that the page is still drawn. Whoever comes while a launch
+  waits gets that launch's browser: a tab behind a render's launch falls back
+  to the browser's own Chromium sooner; a render behind a tab's launch waits
+  as long as the tab does, and can run out of time. A build whose install
+  failed is not tried again for ten minutes. Off Linux, where the worker
+  cannot tell which builds are running, a build folder that no longer holds
+  what its id was checked as is never replaced; the error names it, to
+  remove. How far to trust a build is the
   provider's decision, as `executable` is the operator's: it names the
   hash, the browser holds the download to it.
 - **`args.add`** are `--switch` or `--switch=value`. A switch the browser
@@ -325,8 +408,10 @@ cannot read back (Chromium's usual profile-downgrade limit).
 launch as `provider`: `state` (`unasked`, `asking`, `installing`, `ready`,
 `launched` or `failed`), `build`, `path`, and for a failure a fixed `code`
 with the browser's own `detail` (and `exit_code` for `launch_failed`;
-`settings_changed` when the settings changed while the provider was asked).
-Scrapling's browser tiers never ask the provider.
+`settings_changed` when the settings changed while the provider was asked;
+`launch_cancelled` when the launch was given up while it waited, as when a
+PDF render runs out of time).
+Scrapling's browser tiers and `browser::render-html` never ask the provider.
 
 ### Engines
 
@@ -461,9 +546,10 @@ highlight matches, step next/previous), `browser::zoom` (page zoom
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
+`browser::appearance` (light, dark, or the browser's own),
 `browser::cookies::list` / `set` /
 `clear` (read, import or delete cookies), `browser::network::read`
-(requests + failures), `browser::dom::read` (DOM tree with refs),
+(requests + failures; in their addresses the values of known sign-in names read REDACTED), `browser::dom::read` (DOM tree with refs),
 `browser::styles::read` / `browser::styles::write` (computed styles + live
 inline edits, the design panel backing), and `browser::sessions::list` /
 `browser::sessions::stop`. Function ids and schemas live in the code and
@@ -496,6 +582,10 @@ that URL would receive them. URLs with a user or password are refused, and a
 refused URL is named by its index, not repeated. An attached browser is taken
 to be Chromium: if it answers with a cookie whose domain and path match none of
 the URLs, the call fails and nothing is listed or deleted.
+
+`browser::cookies::set` answers with the places of the cookies that can't be set
+and sets the others. The ⋮ menu's "Import cookies…" shows a file's sites with a
+count and loads only the ones a person picks.
 
 File transfer functions:
 
@@ -665,6 +755,82 @@ its scripts run, and nothing in it gets out.
   a message carries 64 MiB. Most documents that long are drawn, but not all:
   one unbroken word of 16 MiB takes over the 2 GiB a page has.
 
+**An MCP App.** The page an MCP server sends along with a tool (a `ui://` view)
+draws nothing until the chat around it says which call it shows. `app` says it:
+
+```json
+{
+  "html": "<!DOCTYPE html>…", "width": 760, "height": 600, "full_page": true,
+  "app": {
+    "arguments": { "season": "spring" },
+    "result": { "content": [{ "type": "text", "text": "Three beds" }] }
+  }
+}
+```
+
+- The app hears its tool's `arguments` (`{}` without them), then its `result`,
+  as [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) has it
+  (version 2026-01-26), and the theme `dark` asks for. Up to 4 MiB of JSON.
+- The picture is taken once nothing has changed in the document for 200 ms, 3 s
+  at most after the result. What is drawn in a canvas or inside a shadow root is
+  no change of the document: give such an app time with `wait_ms`. An app that
+  doesn't ask for its call within 3 s is drawn without it, and `errors` says so with
+  an entry of the kind `app`.
+- It has no origin, so nothing it keeps lasts: `localStorage`, `sessionStorage`
+  and cookies are there and empty each time.
+- It is a picture: calling a tool, opening a link or sending a message is
+  answered "not supported" and reaches nobody. Addresses the app wants to load
+  from are refused like any page's, and are in `errors`.
+
+**For a page of somebody you don't know,** `sandboxed` is stricter; with `app`
+it always holds. Such a page is drawn only by a Chromium that runs in its
+sandbox, whichever Chromium that is, because the sandbox is what stands between
+a page that breaks Chromium and the worker's own access.
+
+- The one `browser::chromium::install` downloaded comes first, since its version
+  is known, then up to three Chromes or Chromiums of the machine's own, on `PATH`
+  and in the usual places. The settings' `executable` and `$CHROME` are the tabs'
+  and draw none.
+- The worker asks the system about Chromium's renderer processes: each has a
+  process namespace of its own, a filter of its own on its system calls, and can
+  gain no rights. It asks when Chromium has started, and again about the page's
+  own process before anybody gets the picture.
+- That works on Linux only so far. On macOS and Windows such a page isn't drawn,
+  and the answer is `no_sandbox`.
+- When none that was found has a sandbox, nothing is drawn, and the answer is
+  `no_sandbox`. On Ubuntu 23.10 and later that is so with only the downloaded
+  one: install Chrome or Chromium from the distribution, or allow unprivileged
+  user namespaces (in a container, `CLONE_NEWUSER` in its seccomp profile).
+- Chromium sees nothing of the worker's environment but `PATH`, where temporary
+  files and fonts are, the language and the time zone.
+
+**One Chromium of your choice.** `render_chromium` in the settings names the only
+program that draws, by its path and its SHA-256:
+
+```yaml
+render_chromium:
+  executable: /opt/chrome-for-drawing/chrome
+  sha256: 3f1c…   # sha256sum /opt/chrome-for-drawing/chrome
+```
+
+- Every call is drawn by it, the ones without `sandboxed` too, and always as
+  `sandboxed` says above. So this works on Linux only. The tabs never use it.
+- It is the program itself, not a script that starts it: a script could leave
+  the sandbox out.
+- The file is read whole before each start, and what was read is what starts.
+  Before a warm one draws again, the worker looks whether the file is still the
+  same.
+- The checksum covers the program alone. Keep its folder, and the folders above
+  it, writable for nobody but root: Chromium loads libraries from there. The
+  worker logs a warning when its own user could change something there.
+- A file that is missing, can't be read or has another checksum is a refusal
+  (`chromium_missing`), and so are one value without the other, settings that
+  can't be read, and an entry that is gone where one named a Chromium before. No
+  other browser takes its place.
+- Whoever may write the `browser` settings may change it. The worker logs a
+  warning when it changes. Where agents may write settings, keep them from this
+  entry: deny `configuration::set` for it.
+
 **No way out.** Pages are drawn in a Chromium of their own, not the tabs',
 that has no network: its proxy leads nowhere, it looks no name up, and WebRTC
 has no route. The document comes with the Content-Security-Policy of the iii
@@ -676,8 +842,8 @@ attributes. Downloads, permissions, pop-ups, dialogs, `file:` and links to other
 programs (`mailto:`) are refused. This is Chromium's own doing, not an
 operating-system sandbox. Where the machine lets a downloaded Chromium have no
 sandbox of its own either, it draws without one, as the tabs do: a page that
-broke Chromium itself would have the worker's access there. Put what the page
-shows inside it.
+broke Chromium itself would have the worker's access there, unless the call
+says `sandboxed`. Put what the page shows inside it.
 
 **One page can't hold the others for long.** Two are drawn at a time, each in
 its own Chromium; the others wait their turn. A page has `timeout_ms` from its
@@ -712,7 +878,9 @@ Chromium running.
 A call can take nearly three minutes at worst: 90 s for its turn, 20 s for
 Chromium to start (twice, where it has to start again without its sandbox), 30 s
 for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
-180 s. An error starts with a code:
+180 s. A `sandboxed` call, and so one with `app`, tries up to four Chromiums, each
+with 20 s to start and 5 s to show its sandbox: give it 250 s. An error starts
+with a code:
 
 | code | what happened |
 | --- | --- |
@@ -721,12 +889,13 @@ for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
 | `timeout:` | the page wasn't drawn in time |
 | `too_much_memory:` | the page took over 2 GiB, or nearly all that was free |
 | `no_memory:` | less than 768 MiB are free |
+| `no_sandbox:` | `sandboxed` or `app` was asked for, and no Chromium on the machine runs in a sandbox, or the system isn't Linux, where the worker can check it |
 | `crashed:` | Chromium, or the page's process, went |
-| `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
+| `left:` | the page went to another one (`blob:`, `about:`, `javascript:`), which isn't drawn in its place |
 | `measure_failed:` | `measure` threw, and what |
 | `busy:` | no turn in 90 s |
 | `stopping:` | the worker is stopping |
-| `chromium_missing:` | no Chromium on the machine; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
+| `chromium_missing:` | no Chromium on the machine, or the one `render_chromium` names is missing, changed or unreadable; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
 | `failed:` | Chromium didn't start, or refused something it was asked |
 
 It draws with Chromium whatever engine the tabs run on.
@@ -952,7 +1121,8 @@ default is 20).
 **These functions take a caller-supplied URL, so they are an SSRF surface.**
 Safe mode rejects caller proxies and checks every connection against private,
 loopback, link-local (including cloud metadata), CGNAT, multicast and reserved
-ranges. Set `browser.scrapling.allow_loopback: true` to scrape a local dev
+ranges, and against [`blocked_hosts`](#configuration). Set
+`browser.scrapling.allow_loopback: true` to scrape a local dev
 server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
 enabled only for trusted calls. All eleven functions remain at the
@@ -1078,6 +1248,8 @@ browser:
   allow_cookie_import: true
   allow_attach: false       # true = allow sessions::attach into a running browser's real profile
   allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
+  blocked_hosts: []         # hosts no tab and no scraping call may reach, e.g. ['*.internal.example', '127.*', '::1', '::ffff:*', '*:3113']; see below
+  allowed_hosts: []         # exceptions to blocked_hosts, e.g. ['auth.internal.example:443']
 
   scrapling:
     security_mode: safe        # safe | compat; compat is Tier-1 certified builds only
@@ -1137,6 +1309,44 @@ every top-document request, so edits apply to their later navigations. A
 session started with no origin policy does not enable interception; adding the
 first policy later applies the navigation gate to new sessions.
 
+`blocked_hosts` keeps every tab away from addresses, whoever drives it: a
+person, an agent or a page's own script, frame or socket. The functions that
+take a URL without a tab (`browser::fetch`, `browser::map`, `browser::crawl`
+and the others under
+[Scraping and HTML parsing](#scraping-and-html-parsing-browser)) follow the
+same list. Use it on a machine whose own services must stay out of reach.
+Patterns are Chromium's (`*` and `?`), matched against the host as a URL has it,
+or against `host:port`; `allowed_hosts` names exact exceptions. A name covers
+its form with a dot at the end. IPv6 is written without brackets, and with them
+only in an exception that has a port (`[::1]:443`). An address without wildcards
+may be written in any way (`127.1` is `127.0.0.1`); a range has to look as in a
+URL, and `127.*` does not cover `[::ffff:127.0.0.1]`, which needs `::ffff:*`.
+
+What a tab does not see is where a name leads: a name you did not list that
+points at a listed address gets through, so list the ports of your own services
+too (`*:3113` blocks a port under every name). WebRTC's UDP is not covered. A
+change applies when the browser next launches; until then a running one keeps
+the list it was started with, for tabs with a proxy too.
+
+With a list the browser takes no proxy from the environment (`http_proxy`) or
+the system, since that would be handed the blocked names: its tabs go out
+directly. A proxy that a managed Chromium policy sets cannot be turned off this
+way. A tab opened with a proxy of its own follows the same list, and everything
+else goes through that proxy as without one. Beside `allowed_hosts` such a
+tab is refused: an exception would go past the proxy and show this machine's own
+address. The address of each of the `allowed_proxies` stays reachable from every
+tab.
+
+The scraping functions ask the list before every connection: each redirect,
+`robots.txt`, each sitemap, and everything a page loads in the Chromium of
+`dynamic-fetch`, `stealthy-fetch`, `screenshot-url` and `auto-fetch`. They look
+names up themselves, so a name that leads to a listed address is refused too,
+unless `allowed_hosts` names it. The list comes on top of the private ranges
+safe mode refuses, and an exception opens none of those. A change applies to the
+next call; an open Chromium session has to be opened again. Compat mode cannot
+ask the list, so the two settings refuse each other. With a list these functions
+use no proxy from the environment either.
+
 The compatibility fields are part of the stable configuration surface.
 Non-Tier-1 or artifact-free builds retain safe mode and reject compat
 explicitly instead of approximating it.
@@ -1156,9 +1366,9 @@ with `iii.observe`:
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
+| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, conversation_id?, url, headless, preview, timestamp }` — `conversation_id` is the chat it was opened from; `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed, or it started or stopped waiting for a dev server (`active: true`), or its appearance was set | `{ session_id, active, url, title, appearance, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |

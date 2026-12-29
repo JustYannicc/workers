@@ -8,6 +8,8 @@
  * the title-only row and lands in recents like any chat.
  */
 
+import { Archive } from '@iii-workers/icons'
+import type { ChatHit } from '@/lib/chat-requests'
 import { formatRelative } from '@/lib/relative-age'
 import type { SessionSearchHit, TextRange } from '@/lib/sessions/api'
 import type { MatchRange, PaletteEntry } from './sources'
@@ -47,6 +49,45 @@ function isLowSurrogate(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff
 }
 
+/**
+ * The line under a hit's title that says why it was found: the message, else
+ * the pull request or the branch. A title hit marks its title instead.
+ */
+function reason(hit: SessionSearchHit): PaletteEntry['snippet'] {
+  if (hit.snippet) return focusSnippet(hit.snippet.text, hit.snippet.ranges)
+  const pr = hit.pull_request
+  const text = pr ? `${pr.repo}#${pr.number}` : hit.branch
+  return text ? { text, ranges: [] } : undefined
+}
+
+/**
+ * What to look for in the message a snippet is from: its marked words as they
+ * stand there, since the search forgives typos and word ends and finding in a
+ * chat doesn't. `words` are the longest that stand side by side; the snippet
+ * joins lines the page doesn't, so `word` is one of them alone.
+ */
+export function markedWords(
+  text: string,
+  ranges: readonly TextRange[],
+): { words: string; word: string } | null {
+  let words = ''
+  let word = ''
+  let from = 0
+  let end = -1
+  for (const [start, stop] of ranges) {
+    if (end < 0 || text.slice(end, start).trim() !== '') {
+      from = start
+    }
+    end = stop
+    if (end - from > words.length) {
+      words = text.slice(from, end)
+      const parts = words.split(/\s+/)
+      word = parts.reduce((a, b) => (b.length > a.length ? b : a))
+    }
+  }
+  return words ? { words, word } : null
+}
+
 export interface SearchableChat {
   id: string
   title: string
@@ -55,33 +96,43 @@ export interface SearchableChat {
 }
 
 /**
- * Rows for the hits that name a chat the sidebar shows, in the server's
- * order. A hit outside that list (a side chat, a sub-agent, an old chat the
- * sidebar never paged in) has nowhere to open, so it is left out.
+ * Rows for the hits among `chats`, in the server's order: the chats the
+ * sidebar shows and the older ones it has not loaded (`withUnlistedChats`).
+ * Any other hit has no row of its own: a side chat shows in its
+ * conversation's side panel.
  */
 export function chatSearchEntries(
   hits: readonly SessionSearchHit[],
   chats: ReadonlyMap<string, SearchableChat>,
-  open: (id: string) => void,
+  open: (id: string, at: ChatHit | null) => void,
+  /** They are in the archive, which the row then says. */
+  archived = false,
 ): PaletteEntry[] {
   const rows: PaletteEntry[] = []
   for (const hit of hits) {
     const chat = chats.get(hit.session_id)
     if (!chat) continue
     const title = chat.title || 'untitled chat'
+    const age = formatRelative(chat.updatedAt)
+    const marked =
+      hit.snippet && markedWords(hit.snippet.text, hit.snippet.ranges)
+    const at =
+      hit.snippet && marked
+        ? { entryId: hit.snippet.entry_id, ...marked }
+        : null
     rows.push({
       id: `chat:${chat.id}`,
       kind: 'chat',
       title,
       // Two chats can share a title; their ages tell them apart.
-      meta: formatRelative(chat.updatedAt),
+      meta: archived ? `Archived · ${age}` : age,
+      // A phone has no room for the tag.
+      icon: archived ? Archive : undefined,
       // The sidebar may show a title the server has not stored yet; its
       // ranges only fit the title they were measured on.
       titleRanges: title === hit.title ? hit.title_ranges : undefined,
-      snippet: hit.snippet
-        ? focusSnippet(hit.snippet.text, hit.snippet.ranges)
-        : undefined,
-      run: () => open(chat.id),
+      snippet: reason(hit),
+      run: () => open(chat.id, at),
     })
   }
   return rows

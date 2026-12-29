@@ -1,12 +1,14 @@
+use iii_processes::start_token;
 use once_cell::sync::Lazy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -15,6 +17,17 @@ pub enum JobStatus {
     Finished,
     Killed,
     Failed,
+}
+
+/// Who had a job stopped, where that says more than its status does.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StoppedBy {
+    /// With the person's control (`shell::servers::stop`, `shell::stop-job`). Who used it isn't proven.
+    Person,
+    /// Nobody: this worker was restarted. `killed` with it, or only lost sight of
+    /// (`failed`): then it may still run.
+    Restart,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -29,6 +42,10 @@ pub struct JobRecord {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// Set when the person's control stopped it, so that it isn't taken for a crash and
+    /// started again, and when a restart of this worker ended or lost it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
 }
 
 pub struct JobHandle {
@@ -53,6 +70,14 @@ pub struct JobHandle {
     /// matches. Internal only: not on `JobRecord`, so `shell::list` stays
     /// caller-neutral.
     pub owner_session_id: Option<String>,
+    /// The folder a host job was started in; `None` for a sandbox job.
+    /// Internal only, like the session.
+    pub cwd: Option<PathBuf>,
+    /// The chat a page started it for ([`ExecOverrides::started_for`]). Not its
+    /// owner. Internal only, like that one.
+    ///
+    /// [`ExecOverrides::started_for`]: crate::exec::policy::ExecOverrides::started_for
+    pub started_for: Option<String>,
 }
 
 pub struct Jobs {
@@ -69,6 +94,59 @@ impl Jobs {
 
 pub static JOBS: Lazy<Jobs> = Lazy::new(Jobs::new);
 
+/// How the rest of the worker asks a job's drain task to end its process.
+#[derive(Debug)]
+pub struct JobSignals {
+    /// End it at once (SIGKILL).
+    pub kill: tokio::sync::Notify,
+    /// Ask it to end (SIGTERM). [`request_end`] sends it.
+    end: mpsc::UnboundedSender<EndRequest>,
+    /// It was sent a signal because somebody asked it to end.
+    pub asked_to_end: AtomicBool,
+    /// It was a person who asked.
+    pub by_person: AtomicBool,
+    /// This worker ends.
+    pub by_restart: AtomicBool,
+    /// Tells the job's process from a later one with its number
+    /// (`iii_processes::start_token`).
+    start: Option<u64>,
+}
+
+impl JobSignals {
+    /// Said by whoever sent the signal, and before the job's record is finished:
+    /// one that ended by itself was stopped by nobody.
+    pub fn was_asked_to_end(&self, by_person: bool) {
+        self.by_person.store(by_person, Ordering::Relaxed);
+        self.asked_to_end.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether `pid`, which the job's process got, still stands for the job: it is
+    /// that process, or nobody has the number. Then the group may still have what
+    /// the process left behind, since no other one gets the number before the group
+    /// is empty. Without a start to compare, the number alone counts.
+    fn still_has(&self, pid: u32) -> bool {
+        still_stands_for(self.start, start_token(pid))
+    }
+}
+
+/// [`JobSignals::still_has`], for a job's process that started at `start` when the
+/// one that has its number started at `now`.
+pub fn still_stands_for(start: Option<u64>, now: Option<u64>) -> bool {
+    match (start, now) {
+        (Some(its), Some(now)) => its == now,
+        _ => true,
+    }
+}
+
+#[derive(Debug)]
+pub struct EndRequest {
+    /// A person asks.
+    pub by_person: bool,
+    /// Answered by the drain task once it has sent the signal. Dropped unanswered
+    /// when the command had ended: then the task has no process left to signal.
+    pub sent: oneshot::Sender<()>,
+}
+
 /// Per-job kill-signal channels for live host background jobs, keyed by job id.
 ///
 /// The detached drain task is the ONLY code that signals a host child, and it
@@ -80,25 +158,39 @@ pub static JOBS: Lazy<Jobs> = Lazy::new(Jobs::new);
 /// A `std::sync::Mutex` (not the tokio one) because every access is a short,
 /// non-async map operation; it is never held across an `.await`. Registered when
 /// a host bg job spawns and removed when its drain task finalizes.
-static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> =
+static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<JobSignals>>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Register (or replace) a host bg job's kill-signal channel and return it for
-/// the drain task to await. Called once at spawn, before the drain task starts.
-pub fn register_kill_signal(id: &str) -> Arc<tokio::sync::Notify> {
-    let notify = Arc::new(tokio::sync::Notify::new());
+/// the drain task to await, with the requests to end it. The task drops those as
+/// soon as the command has ended. Called once at spawn, before the drain task
+/// starts, with the `start_token` of the job's process: it can't have been reaped
+/// yet, so the number is still its own.
+pub fn register_kill_signal(
+    id: &str,
+    start: Option<u64>,
+) -> (Arc<JobSignals>, mpsc::UnboundedReceiver<EndRequest>) {
+    let (end, end_requests) = mpsc::unbounded_channel();
+    let signals = Arc::new(JobSignals {
+        kill: tokio::sync::Notify::new(),
+        end,
+        asked_to_end: AtomicBool::new(false),
+        by_person: AtomicBool::new(false),
+        by_restart: AtomicBool::new(false),
+        start,
+    });
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
-        .insert(id.to_string(), notify.clone());
-    notify
+        .insert(id.to_string(), signals.clone());
+    (signals, end_requests)
 }
 
 /// Look up a live host bg job's kill-signal channel. `shell::kill` and the
-/// shutdown sweep call this and `notify_one()` the result to request termination.
+/// shutdown sweep call this and `notify_one()` its `kill` to request termination.
 /// Returns `None` once the drain task has finalized and unregistered (the job is
 /// already terminal, so there is nothing to kill).
-pub fn kill_signal_for(id: &str) -> Option<Arc<tokio::sync::Notify>> {
+pub fn kill_signal_for(id: &str) -> Option<Arc<JobSignals>> {
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
@@ -200,20 +292,116 @@ pub async fn try_reserve_and_insert(
     Ok(insert_reserved(&mut guard, handle))
 }
 
-/// Check ID and capacity before starting a host process. The synchronous
-/// factory runs under the registry lock, so another caller cannot reserve
-/// the same ID between the check and insertion. A spawn error inserts
-/// nothing and leaves the running gauge unchanged.
-pub(crate) async fn try_create(
-    id: &str,
+/// How a job that has not started yet can be stopped.
+struct Stop {
+    owner_session_id: Option<String>,
+    /// What its call returns when it was.
+    answer: &'static str,
+    stopped: bool,
+}
+
+/// IDs taken by jobs that are about to start. Each counts as a running job.
+/// Changed only for a moment at a time, never held across an `.await`.
+static RESERVED: Lazy<std::sync::Mutex<HashMap<String, Stop>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn reserved() -> std::sync::MutexGuard<'static, HashMap<String, Stop>> {
+    RESERVED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The ID and the slot of a job that is about to start, free again when
+/// dropped. The job is not listed yet.
+#[derive(Debug)]
+pub(crate) struct Reservation(String);
+
+impl Reservation {
+    pub(crate) fn id(&self) -> &str {
+        &self.0
+    }
+
+    /// The answer of a job that was stopped.
+    pub(crate) fn stopped(&self) -> Option<&'static str> {
+        let reserved = reserved();
+        let stop = reserved.get(&self.0)?;
+        stop.stopped.then_some(stop.answer)
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        reserved().remove(&self.0);
+    }
+}
+
+/// Check ID and capacity before a host process starts, and hold both. The
+/// registry lock covers the check and the reservation, so another caller
+/// cannot take the same ID or the last slot in between. From here on
+/// `shell::kill` and `shell::kill-session-jobs` can stop the job: [`create`]
+/// then starts nothing and returns `answer`.
+pub(crate) async fn reserve(
+    id: String,
     max: usize,
-    create: impl FnOnce() -> Result<JobHandle, String>,
+    owner_session_id: Option<String>,
+    answer: &'static str,
+) -> Result<Reservation, String> {
+    let guard = JOBS.map.lock().await;
+    check_available(&guard, &id, max)?;
+    let stop = Stop {
+        owner_session_id,
+        answer,
+        stopped: false,
+    };
+    reserved().insert(id.clone(), stop);
+    Ok(Reservation(id))
+}
+
+/// Start the process a [`Reservation`] is for and insert its job. The
+/// synchronous factory runs under the registry lock, and so does the look at
+/// whether the job was stopped. That and a spawn error insert nothing and leave
+/// the running gauge unchanged.
+pub(crate) async fn create(
+    reservation: Reservation,
+    start: impl FnOnce() -> Result<JobHandle, String>,
 ) -> Result<(String, RunningJobGuard), String> {
     let mut guard = JOBS.map.lock().await;
-    check_available(&guard, id, max)?;
-    let handle = create()?;
-    debug_assert_eq!(handle.record.id, id);
+    if let Some(answer) = reservation.stopped() {
+        return Err(answer.into());
+    }
+    let handle = start()?;
+    debug_assert_eq!(handle.record.id, reservation.id());
+    // Before the lock is released, so the job never counts twice.
+    drop(reservation);
     Ok(insert_reserved(&mut guard, handle))
+}
+
+/// Stop job `id` if it still waits to start: whether this call did it, `None`
+/// when no such job waits. The registry lock keeps [`create`] out, so a job not
+/// found here is in the registry already or never comes there.
+pub(crate) async fn stop_waiting(id: &str) -> Option<bool> {
+    let _registry = JOBS.map.lock().await;
+    let mut reserved = reserved();
+    let stop = reserved.get_mut(id)?;
+    Some(!std::mem::replace(&mut stop.stopped, true))
+}
+
+/// [`stop_waiting`] for every job of `session_ids`; the IDs it stopped.
+pub(crate) async fn stop_waiting_owned_by(session_ids: &[String]) -> Vec<String> {
+    let _registry = JOBS.map.lock().await;
+    let mut stopped = Vec::new();
+    for (id, stop) in reserved().iter_mut() {
+        if !stop.stopped
+            && stop
+                .owner_session_id
+                .as_ref()
+                .is_some_and(|owner| session_ids.contains(owner))
+        {
+            stop.stopped = true;
+            stopped.push(id.clone());
+        }
+    }
+    stopped
 }
 
 fn check_available(
@@ -221,10 +409,17 @@ fn check_available(
     id: &str,
     max: usize,
 ) -> Result<(), String> {
-    if registry.contains_key(id) {
+    let starting = reserved();
+    // One that a restart ended or lost gives its id free: whoever starts it again uses
+    // the same.
+    let from_before = |job: &Arc<Mutex<JobHandle>>| {
+        job.try_lock()
+            .is_ok_and(|job| job.finalized && job.record.stopped_by == Some(StoppedBy::Restart))
+    };
+    if registry.get(id).is_some_and(|job| !from_before(job)) || starting.contains_key(id) {
         return Err(format!("job_id '{id}' already exists"));
     }
-    let mut running = 0usize;
+    let mut running = starting.len();
     for h in registry.values() {
         match h.try_lock() {
             Ok(g) => {
@@ -254,6 +449,13 @@ fn insert_reserved(
     // insert; the matching decrement is the returned guard's Drop.
     RUNNING_JOBS.fetch_add(1, Ordering::Relaxed);
     (id, RunningJobGuard { _private: () })
+}
+
+/// Adds a job that has ended already ([`crate::lost_jobs`]). It never counted as running.
+pub(crate) async fn put_ended(handle: JobHandle) {
+    let id = handle.record.id.clone();
+    let handle = Arc::new(Mutex::new(handle));
+    JOBS.map.lock().await.entry(id).or_insert(handle);
 }
 
 pub async fn get(id: &str) -> Option<Arc<Mutex<JobHandle>>> {
@@ -310,20 +512,163 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
-/// Ids of the running jobs owned by any of `session_ids`.
-pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
+/// A running job that a harness session started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct OwnedJob {
+    pub job_id: String,
+    pub session_id: String,
+    /// The program's name, never its arguments: they can hold a password.
+    pub program: String,
+    pub started_at_ms: u64,
+    /// Names its process group as `shell::servers::list` does: what it started in
+    /// another group doesn't end with it. Absent once its command has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// The running jobs owned by any of `session_ids`.
+pub async fn running_owned_by(session_ids: &[String]) -> Vec<OwnedJob> {
+    let mut out = Vec::new();
+    for (job_id, handle) in snapshot().await {
+        let h = handle.lock().await;
+        if h.record.status == JobStatus::Running
+            && let Some(owner) = &h.owner_session_id
+            && session_ids.contains(owner)
+        {
+            out.push(OwnedJob {
+                job_id,
+                session_id: owner.clone(),
+                program: program(&h.record.argv),
+                started_at_ms: h.record.started_at_ms,
+                group: h.host_pid.and_then(iii_processes::group_key),
+            });
+        }
+    }
+    out
+}
+
+/// The folders the host jobs that have not ended were started in. A killed job
+/// counts until its process is gone.
+pub async fn live_folders() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (_, handle) in snapshot().await {
+        let h = handle.lock().await;
+        if !h.finalized {
+            out.extend(h.cwd.clone());
+        }
+    }
+    out
+}
+
+/// What `argv` runs, to call it by. For a shell with a script, the script's first
+/// program: `sh -c 'cd web && PORT=1 npm run dev'` is `npm`. Quotes and substitutions
+/// are not read: a part of what they hold could pass for the program.
+pub(crate) fn program(argv: &[String]) -> String {
+    let file = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    let plain = |text: &str| {
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ._-/+~=".contains(c))
+    };
+    let own = argv.first().map(|path| file(path)).unwrap_or_default();
+    let is_shell = matches!(&*own, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish");
+    // Only what follows `-c`, `-lc` and the like is a script. After any other
+    // argument the rest is not looked at.
+    let mut args = argv.iter().skip(1);
+    let flags = args
+        .by_ref()
+        .find(|arg| !arg.starts_with('-') || (!arg.starts_with("--") && arg.contains('c')));
+    let script = flags.filter(|arg| is_shell && arg.starts_with('-'));
+    let Some(script) = script.and_then(|_| args.next()) else {
+        return own;
+    };
+    for command in script.split(['&', ';', '|', '\n']) {
+        // `PORT=1`, but not `/work/release=prod/serve`: that is the program.
+        let is_name = |name: &str| {
+            !name.starts_with(|c: char| c.is_ascii_digit())
+                && !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let assigns = |word: &str| {
+            let name = word.split_once('=').map(|(name, _)| name);
+            name.is_some_and(is_name) && plain(word)
+        };
+        let Some(word) = command.split_whitespace().find(|word| !assigns(word)) else {
+            continue;
+        };
+        if word == "cd" && plain(command) {
+            continue;
+        }
+        return if plain(word) { file(word) } else { own };
+    }
+    own
+}
+
+/// A running job that got a process on this host.
+#[derive(Debug)]
+pub struct HostJob {
+    /// It leads, or led, a session and a group of its own. By now the number can be
+    /// another process's, while the job's output is still collected: compare the
+    /// start ([`still_stands_for`]).
+    pub pid: u32,
+    /// `iii_processes::start_token` of its process, if that could be read.
+    pub start: Option<u64>,
+    pub id: String,
+    pub owner_session_id: Option<String>,
+    pub started_for: Option<String>,
+}
+
+/// The running jobs that got a process on this host.
+pub async fn running_on_host() -> Vec<HostJob> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
         if h.record.status == JobStatus::Running
-            && h.owner_session_id
-                .as_ref()
-                .is_some_and(|owner| session_ids.contains(owner))
+            && let Some(pid) = h.host_pid
         {
-            out.push(id);
+            out.push(HostJob {
+                pid,
+                start: kill_signal_for(&id).and_then(|signals| signals.start),
+                id,
+                owner_session_id: h.owner_session_id.clone(),
+                started_for: h.started_for.clone(),
+            });
         }
     }
     out
+}
+
+/// Asks job `id`, when its process leads group `group`, to end by itself. Its
+/// record then says `killed`, by a person if `by_person`. `true`: its drain task
+/// has sent the signal. `false`: nobody has, and the record says nothing of it,
+/// because no such job runs, or because its command has ended and only what it
+/// started runs on in the group ([`unfinished`]).
+pub async fn request_end(id: &str, group: u32, by_person: bool) -> bool {
+    // The drain task may need the job's lock before it can answer.
+    let Some(signals) = unfinished(id, group).await.map(|job| job.signals) else {
+        return false;
+    };
+    let (sent, answer) = oneshot::channel();
+    signals.end.send(EndRequest { by_person, sent }).is_ok() && answer.await.is_ok()
+}
+
+/// A job whose record isn't finished, and can't be while this is held.
+pub struct Unfinished {
+    pub signals: Arc<JobSignals>,
+    _held: OwnedMutexGuard<JobHandle>,
+}
+
+/// Job `id`, when its process leads or led group `group`, the group is still that
+/// one and the job's record isn't finished. For who signals the group itself, to say so in the record.
+pub async fn unfinished(id: &str, group: u32) -> Option<Unfinished> {
+    let held = get(id).await?.lock_owned().await;
+    if held.record.status != JobStatus::Running || held.host_pid != Some(group) {
+        return None;
+    }
+    let signals = kill_signal_for(id).filter(|signals| signals.still_has(group))?;
+    Some(Unfinished {
+        signals,
+        _held: held,
+    })
 }
 
 /// Best-effort terminate every still-running host-backed job. Called on shutdown
@@ -347,8 +692,9 @@ pub async fn kill_running_host_jobs() -> usize {
         let h = handle.lock().await;
         let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
         drop(h);
-        if is_running_host && let Some(notify) = kill_signal_for(id) {
-            notify.notify_one();
+        if is_running_host && let Some(signals) = kill_signal_for(id) {
+            signals.by_restart.store(true, Ordering::Relaxed);
+            signals.kill.notify_one();
             requested.push(id.clone());
             tracing::info!(job_id = %id, "requested shutdown kill of running host job");
         }
@@ -393,6 +739,83 @@ pub async fn running_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_number_stands_for_the_job_unless_another_process_is_known_to_have_it() {
+        let me = std::process::id();
+        let start = start_token(me);
+        let still_has = |start, pid| {
+            let id = format!("still-has-{}", uuid::Uuid::new_v4());
+            let (signals, _) = register_kill_signal(&id, start);
+            unregister_kill_signal(&id);
+            signals.still_has(pid)
+        };
+        assert!(still_has(start, me));
+        assert!(!still_has(start.map(|start| start - 1), me));
+        assert!(still_has(None, me), "its start couldn't be read");
+        assert!(still_has(start, u32::MAX), "nobody has the number");
+    }
+
+    // Prevents: a password on the command line shown to every client of the list.
+    #[test]
+    fn a_program_is_named_without_its_arguments() {
+        let cases: [(&[&str], &str); 15] = [
+            (&["/usr/bin/npm", "run", "dev", "--token=s3cret"], "npm"),
+            (&["sh", "-c", "cd web && TOKEN=s3cret npm run dev"], "npm"),
+            (
+                &["/bin/bash", "-lc", "./scripts/serve.sh s3cret"],
+                "serve.sh",
+            ),
+            (&["zsh", "-c", "TOKEN=s3cret"], "zsh"),
+            (&["sh", "-c", "/work/release=prod/serve s3cret"], "serve"),
+            (&["sh", "-c", "TOKEN='my s3cret here' npm run dev"], "sh"),
+            (&["sh", "-c", "TOKEN=$(read s3cret here) npm run dev"], "sh"),
+            (&["sh", "-c", "cd 'a; s3cret b' && npm run dev"], "cd"),
+            (&["bash", "build.sh"], "bash"),
+            (&["bash", "-l", "--noprofile", "-c", "npm run dev"], "npm"),
+            (&["bash", "-o", "pipefail", "-c", "s3cret"], "bash"),
+            (&["./deploy.sh", "--token", "s3cret"], "deploy.sh"),
+            (&["./deploy.sh", "-c", "s3cret"], "deploy.sh"),
+            (&["ssh", "-c", "s3cret", "host"], "ssh"),
+            (&[], ""),
+        ];
+        for (argv, name) in cases {
+            let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+            assert_eq!(program(&argv), name, "{argv:?}");
+        }
+    }
+
+    // Prevents: another chat's command listed, or one that has ended.
+    #[tokio::test]
+    async fn only_the_running_jobs_of_these_sessions_are_named() {
+        let _gate = GAUGE_TEST_GUARD.lock().await;
+        let mine = format!("s-{}", uuid::Uuid::new_v4());
+        let mut ids = Vec::new();
+        for (owner, status) in [
+            (Some(mine.clone()), JobStatus::Running),
+            (Some(mine.clone()), JobStatus::Finished),
+            (Some("another".into()), JobStatus::Running),
+            (None, JobStatus::Running),
+        ] {
+            let id = format!("owned-{}", uuid::Uuid::new_v4());
+            let mut handle = make_handle(&id, status);
+            handle.owner_session_id = owner;
+            assert!(try_reserve_and_insert(handle, usize::MAX).await.is_ok());
+            ids.push(id);
+        }
+
+        let jobs = running_owned_by(std::slice::from_ref(&mine)).await;
+
+        for id in &ids {
+            JOBS.map.lock().await.remove(id);
+        }
+        let named: Vec<_> = jobs
+            .iter()
+            .map(|job| (&job.job_id, &job.session_id))
+            .collect();
+        assert_eq!(named, [(&ids[0], &mine)]);
+    }
 
     #[tokio::test]
     async fn test_insert_and_get() {
@@ -458,6 +881,53 @@ mod tests {
         );
     }
 
+    /// A reservation holds the ID and a slot, and gives both back when the job
+    /// does not come to be.
+    #[tokio::test]
+    async fn a_reservation_holds_the_id_and_a_slot_until_it_is_dropped() {
+        let _gate = GAUGE_TEST_GUARD.lock().await;
+        let id = format!("reserved-{}", uuid::Uuid::new_v4());
+        let take = |id: String, max| reserve(id, max, None, "made-up answer");
+        let held = take(id.clone(), usize::MAX).await.unwrap();
+        let error = take(id.clone(), usize::MAX).await.unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+        // It alone fills a cap of one.
+        let error = take(format!("{id}-other"), 1).await.unwrap_err();
+        assert!(error.contains("max concurrent jobs"), "{error}");
+        assert!(get(&id).await.is_none(), "not listed before it starts");
+
+        let error = create(held, || Err("spawn: made up".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "spawn: made up");
+        let again = take(id.clone(), usize::MAX).await.unwrap();
+        let (created, _guard) = create(again, || Ok(make_handle(&id, JobStatus::Running)))
+            .await
+            .unwrap();
+        assert_eq!(created, id);
+        assert!(!reserved().contains_key(&id), "the job itself holds it now");
+        JOBS.map.lock().await.remove(&id);
+    }
+
+    #[tokio::test]
+    async fn only_a_job_that_waits_can_be_stopped_before_it_starts() {
+        let _gate = GAUGE_TEST_GUARD.lock().await;
+        let id = format!("waiting-{}", uuid::Uuid::new_v4());
+        assert_eq!(stop_waiting(&id).await, None);
+        // From the moment its ID is taken, so whoever hears that it exists can stop it.
+        let slot = reserve(id.clone(), usize::MAX, None, "made-up answer")
+            .await
+            .unwrap();
+        assert_eq!(slot.stopped(), None);
+        assert_eq!(stop_waiting(&id).await, Some(true));
+        assert_eq!(stop_waiting(&id).await, Some(false), "once is enough");
+        let error = create(slot, || panic!("a stopped job must not start"))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "made-up answer");
+        assert_eq!(stop_waiting(&id).await, None);
+    }
+
     fn make_handle(id: &str, status: JobStatus) -> JobHandle {
         JobHandle {
             finalized: status != JobStatus::Running,
@@ -476,10 +946,13 @@ mod tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stopped_by: None,
             },
             child: None,
             host_pid: None,
             owner_session_id: None,
+            cwd: None,
+            started_for: None,
         }
     }
 
@@ -523,6 +996,8 @@ mod tests {
             child: None,
             host_pid: None,
             owner_session_id: None,
+            cwd: None,
+            started_for: None,
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

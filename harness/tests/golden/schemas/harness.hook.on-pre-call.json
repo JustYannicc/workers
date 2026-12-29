@@ -5,7 +5,17 @@
     "description": "The args of an observer of a `harness::hook::on-<point>` function.",
     "properties": {
       "functions": {
-        "description": "on-pre-call / on-post-call only: called function id globs to consult on. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
+        "description": "on-pre-call, on-post-call, on-post-call-batch and on-post-call-refused only: called function id globs to consult on; a batch matches when one of its calls does. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "harnesses": {
+        "description": "on-pre-call and on-pre-prompt: globs of the harnesses whose chats this hook applies to, ids of `harness::harnesses::list` (`iii`, `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt for every other harness's. That list says under `hooks` what a hook can do in each. A harness older than this one refuses the field.",
         "items": {
           "type": "string"
         },
@@ -22,7 +32,7 @@
         ]
       },
       "input": {
-        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
+        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `harness`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`, and `started_in` on on-pre-call). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
         "items": {
           "type": "string"
         },
@@ -32,7 +42,7 @@
         ]
       },
       "on_error": {
-        "description": "Failure policy, `fail_open` or `fail_closed` (default fail_closed for pre-* and post-turn, fail_open for the other post-*).",
+        "description": "Failure policy, `fail_open` or `fail_closed` (default fail_closed for pre-* and post-turn, fail_open for the other post-*). on-pre-prompt always goes on.",
         "type": [
           "string",
           "null"
@@ -124,6 +134,56 @@
           "namespace"
         ],
         "type": "object"
+      },
+      "Origin": {
+        "enum": [
+          "person",
+          "chat",
+          "worker",
+          "unknown",
+          "unrecorded"
+        ],
+        "type": "string"
+      },
+      "StartedIn": {
+        "description": "How a chat was started, as the harness recorded it before its first turn.",
+        "properties": {
+          "chain": {
+            "description": "`chat`: the session that started this one, then the one that started that, up to the first. Empty for any other origin.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "chain_cut": {
+            "description": "The chain is cut, what started its last session is unknown, or more than one worker belongs in `worker`: that session may not be the first.",
+            "type": "boolean"
+          },
+          "name_only": {
+            "description": "This start, or one above it, was by a client that nothing speaks for but the name it gave itself.",
+            "type": "boolean"
+          },
+          "origin": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Origin"
+              }
+            ],
+            "description": "`person`: through a client a person writes in, or by a schedule or a workflow with no chat behind it. `chat`: by an agent. `worker`: by the worker `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
+          },
+          "worker": {
+            "description": "`worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "chain",
+          "origin"
+        ],
+        "type": "object"
       }
     },
     "description": "`harness::hook::on-pre-call` input.",
@@ -139,10 +199,20 @@
         "$ref": "#/definitions/CallInput"
       },
       "depth": {
-        "description": "0 for a top-level turn.",
+        "description": "0 for a top-level turn. Absent in another harness's chat.",
         "format": "uint32",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The harness that runs the chat (`claude-code`); absent in iii's own.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "limited": {
         "description": "The session has limits of its own (a policy that asks the person): the harness judges the call by them after these hooks.",
@@ -159,7 +229,7 @@
         ]
       },
       "point": {
-        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_call`).",
         "type": "string"
       },
       "resume_after": {
@@ -172,10 +242,25 @@
       "session_id": {
         "type": "string"
       },
+      "started_in": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StartedIn"
+          }
+        ],
+        "description": "Which chat started this one."
+      },
       "step": {
+        "description": "Absent in another harness's chat, which counts none.",
         "format": "uint64",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "subagent": {
+        "description": "The agent's own sub-agent that makes the call, in another harness's chat: `{ id, name? }`. `session_id` stays the chat's."
       },
       "turn_id": {
         "type": "string"
@@ -183,10 +268,9 @@
     },
     "required": [
       "call",
-      "depth",
       "point",
       "session_id",
-      "step",
+      "started_in",
       "turn_id"
     ],
     "title": "PreCallInput",
@@ -229,6 +313,56 @@
           "namespace"
         ],
         "type": "object"
+      },
+      "Origin": {
+        "enum": [
+          "person",
+          "chat",
+          "worker",
+          "unknown",
+          "unrecorded"
+        ],
+        "type": "string"
+      },
+      "StartedIn": {
+        "description": "How a chat was started, as the harness recorded it before its first turn.",
+        "properties": {
+          "chain": {
+            "description": "`chat`: the session that started this one, then the one that started that, up to the first. Empty for any other origin.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "chain_cut": {
+            "description": "The chain is cut, what started its last session is unknown, or more than one worker belongs in `worker`: that session may not be the first.",
+            "type": "boolean"
+          },
+          "name_only": {
+            "description": "This start, or one above it, was by a client that nothing speaks for but the name it gave itself.",
+            "type": "boolean"
+          },
+          "origin": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Origin"
+              }
+            ],
+            "description": "`person`: through a client a person writes in, or by a schedule or a workflow with no chat behind it. `chat`: by an agent. `worker`: by the worker `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
+          },
+          "worker": {
+            "description": "`worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "chain",
+          "origin"
+        ],
+        "type": "object"
       }
     },
     "description": "`harness::hook::on-pre-call` input.",
@@ -244,10 +378,20 @@
         "$ref": "#/definitions/CallInput"
       },
       "depth": {
-        "description": "0 for a top-level turn.",
+        "description": "0 for a top-level turn. Absent in another harness's chat.",
         "format": "uint32",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The harness that runs the chat (`claude-code`); absent in iii's own.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "limited": {
         "description": "The session has limits of its own (a policy that asks the person): the harness judges the call by them after these hooks.",
@@ -264,7 +408,7 @@
         ]
       },
       "point": {
-        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_call`).",
         "type": "string"
       },
       "resume_after": {
@@ -277,10 +421,25 @@
       "session_id": {
         "type": "string"
       },
+      "started_in": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StartedIn"
+          }
+        ],
+        "description": "Which chat started this one."
+      },
       "step": {
+        "description": "Absent in another harness's chat, which counts none.",
         "format": "uint64",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "subagent": {
+        "description": "The agent's own sub-agent that makes the call, in another harness's chat: `{ id, name? }`. `session_id` stays the chat's."
       },
       "turn_id": {
         "type": "string"
@@ -288,10 +447,9 @@
     },
     "required": [
       "call",
-      "depth",
       "point",
       "session_id",
-      "step",
+      "started_in",
       "turn_id"
     ],
     "title": "PreCallInput",

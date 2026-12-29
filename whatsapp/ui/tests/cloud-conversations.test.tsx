@@ -65,7 +65,15 @@ async function render(currentStatus = status, narrow = false, tunnelEnabled = fa
       : page(input.chat_id!))
     throw new Error(`Unexpected function: ${id}`)
   })
-  const host = { iii: { call, on: () => () => {}, observe: () => () => {}, browserId: 'test' } } as unknown as Host
+  const observers: Array<{ source: { function_id: string }; target: string }> = []
+  const handlers = new Map<string, () => void>()
+  const host = { iii: {
+    call, browserId: 'test',
+    on: (id: string, handler: () => void) => { handlers.set(`${id}::test`, handler); return () => handlers.delete(`${id}::test`) },
+    observe: (source: { function_id: string }, target: string) => { observers.push({ source, target }); return () => {} },
+  } } as unknown as Host
+  /** The worker has taken over a configuration. */
+  const applied = () => act(async () => { for (const { source, target } of observers) if (source.function_id === 'whatsapp::on-config-applied') handlers.get(target)?.() })
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -75,6 +83,7 @@ async function render(currentStatus = status, narrow = false, tunnelEnabled = fa
   await act(async () => show())
   cleanups.push(() => { act(() => root.unmount()); container.remove() })
   return {
+    applied,
     container, pending, errors, call, navigate,
     setStatus(value: CloudStatus) { currentStatus = value },
     failStatus(error: Error) { statusError = error },
@@ -125,12 +134,14 @@ describe('Cloud conversation context', () => {
     await view.fill('Cloud message text', 'A deliberate test')
     await view.click('Send')
     const header = view.container.querySelector('header')!
-    expect(header.querySelector('h3.wa-ui-title')?.textContent).toBe(chats[0].chat_id)
+    // A number is covered until the pointer is on it.
+    expect(header.textContent).not.toContain(chats[0].chat_id)
+    await act(async () => header.querySelector<HTMLElement>('h3.wa-ui-title [aria-label="Show phone number"]')!.click())
     expect(header.textContent?.split(chats[0].chat_id)).toHaveLength(2)
     expect(header.querySelector('.wa-ui-identity')).toBeNull()
     expect(header.querySelector('[aria-label="Back to Cloud tests"]')).not.toBeNull()
     expect(header.querySelector('[aria-label="Refresh Cloud messages"]')).not.toBeNull()
-    expect(view.container.querySelector(`[aria-label="Stored Cloud messages with ${chats[0].chat_id}"]`)).not.toBeNull()
+    expect(view.container.querySelector('[aria-label="Stored Cloud messages with a phone number"]')).not.toBeNull()
     expect(view.call.mock.calls.filter(([id]) => id.includes('::send_'))).toHaveLength(1)
     expect(view.errors).not.toHaveBeenCalled()
   })
@@ -141,7 +152,8 @@ describe('Cloud conversation context', () => {
     await view.click('Customer A')
     const header = view.container.querySelector('header')!
     expect(header.querySelector('h3.wa-ui-title')?.textContent).toBe(chats[0].title)
-    expect(header.querySelector('.wa-ui-identity')?.textContent).toBe(chats[0].chat_id)
+    expect(header.textContent).not.toContain(chats[0].chat_id)
+    await act(async () => header.querySelector<HTMLElement>('.wa-ui-identity [aria-label="Show phone number"]')!.click())
     expect(header.textContent?.split(chats[0].chat_id)).toHaveLength(2)
     expect(view.container.querySelector(`[aria-label="Stored Cloud messages with ${chats[0].title}"]`)).not.toBeNull()
     expect(view.call.mock.calls.some(([id]) => id.includes('::send_'))).toBe(false)
@@ -186,7 +198,7 @@ describe('Cloud conversation context', () => {
   it('preserves setup guidance and recovery when status refresh fails', async () => {
     const view = await render({ ...status, configured: false, app_secret_set: false, webhook_ready: false, missing_fields: ['cloud.app_secret'] })
     view.failStatus(new Error('Worker unavailable'))
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await view.applied()
     expect(view.container.textContent).toContain('Set up Meta Cloud API')
     expect(view.container.textContent).toContain('Could not refresh Cloud API status')
     expect(view.container.textContent).toContain('Worker unavailable')
@@ -200,7 +212,7 @@ describe('Cloud conversation context', () => {
     const view = await render({ ...status, configured: false, app_secret_set: false, webhook_ready: false, missing_fields: ['cloud.app_secret'] })
     expect(view.container.textContent).toContain('Still needed: app secret.')
     view.setStatus(status)
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await view.applied()
     expect(view.container.textContent).not.toContain('Set up Meta Cloud API')
     expect(view.container.querySelector('[aria-label="Cloud API integration test"]')).not.toBeNull()
     expect(view.container.querySelector('aside')).not.toBeNull()
@@ -235,7 +247,7 @@ describe('Cloud conversation context', () => {
     const view = await render(status, false, true)
     const tunnel = view.container.querySelector('[aria-label="Development webhook"]')
     view.failStatus(new Error('Worker unavailable'))
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await view.applied()
     expect(view.container.querySelector('[aria-label="Development webhook"]')).toBe(tunnel)
     expect(view.container.textContent).toContain('Could not refresh Cloud API status')
     await view.click('Stop tunnel')
@@ -253,7 +265,7 @@ describe('Cloud conversation context', () => {
       textarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
     view.failStatus(new Error('Worker unavailable'))
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await view.applied()
     expect(view.container.querySelector(selector)).toBe(textarea)
     expect(textarea.value).toBe('Keep this unsent draft')
     const send = Array.from(view.container.querySelectorAll('button')).find((button) => button.textContent === (form === 'test' ? 'Send test message' : 'Send'))!
@@ -314,7 +326,7 @@ describe('Cloud conversation context', () => {
     const field = view.container.querySelector<HTMLInputElement>('[id$="-body:customer"]')!
     const recipient = view.container.querySelector<HTMLInputElement>('[id$="-recipient"]')!
     view.failStatus(new Error('Worker unavailable'))
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await view.applied()
     expect(view.container.querySelector<HTMLSelectElement>('[aria-label="Cloud message type"]')?.value).toBe('template')
     expect(view.container.querySelector('[id$="-body:customer"]')).toBe(field)
     expect(field.value).toBe('Ada')
@@ -406,11 +418,11 @@ describe('Cloud conversation context', () => {
     expect(view.container.querySelector<HTMLInputElement>('[id$="-message-id"]')?.value).toBe('wamid.retained-template')
     expect(view.container.textContent).toContain(chats[0].chat_id)
     view.setStatus({ ...status, business_account_id: 'other-account', phone_number_id: 'other-phone' })
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await view.applied()
     expect(view.container.textContent).not.toContain('Accepted by Meta')
     expect(view.container.querySelector('[id$="-message-id"]')).toBeNull()
     view.setStatus(status)
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await view.applied()
     expect(view.container.querySelector<HTMLInputElement>('[id$="-message-id"]')?.value).toBe('wamid.retained-template')
     expect(view.call.mock.calls.filter(([id]) => id.includes('::send_'))).toHaveLength(1)
   })
@@ -478,6 +490,8 @@ describe('Cloud conversation context', () => {
     failed = false
     await view.click('Check connection')
     expect(view.container.querySelector('[role="status"]')?.textContent).toContain('Business number verified')
+    expect(view.container.textContent).not.toContain('+1 555 123 4567')
+    await act(async () => view.container.querySelector<HTMLElement>('.wa-ui-test-preparation [aria-label="Show phone number"]')!.click())
     expect(view.container.querySelector('.wa-ui-test-preparation')?.textContent).toContain('+1 555 123 4567')
     expect(view.container.querySelector('.wa-ui-test-preparation')?.textContent).not.toContain('Check connection above')
     expect(view.call.mock.calls.some(([id]) => id.includes('::send_'))).toBe(false)

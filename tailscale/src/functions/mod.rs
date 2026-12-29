@@ -4,7 +4,9 @@ pub mod files;
 pub mod keys;
 pub mod node;
 pub mod peers;
+pub mod policy;
 pub mod share;
+pub mod tailnet;
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -46,8 +48,10 @@ pub(crate) fn spec<Req: JsonSchema, Resp: JsonSchema>(
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EmptyInput {}
 
+/// Registers a function. `needs_human` becomes its `metadata.needs_human`: whether a
+/// person must allow each call of it an agent makes. Without it, no mark is set.
 macro_rules! register_fn {
-    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path) => {{
+    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, needs_human: $needs_human:expr)?) => {{
         let shared = $config.clone();
         $iii.register_function(
             $id,
@@ -59,11 +63,12 @@ macro_rules! register_fn {
                         .map_err(iii_sdk::errors::Error::Handler)
                 }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata(serde_json::json!({ "needs_human": $needs_human })))?,
         );
     }};
     // Handlers that call other functions also receive the engine client.
-    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path, engine) => {{
+    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path, engine $(, needs_human: $needs_human:expr)?) => {{
         let shared = $config.clone();
         let engine = $iii.clone();
         $iii.register_function(
@@ -77,15 +82,18 @@ macro_rules! register_fn {
                         .map_err(iii_sdk::errors::Error::Handler)
                 }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata(serde_json::json!({ "needs_human": $needs_human })))?,
         );
     }};
 }
 pub(crate) use register_fn;
 
 /// Registers a tailnet admin API function: the handler gets the shared [`crate::api::Api`].
+/// `needs_human` as in `register_fn`.
+/// With a `title`, what a person calls it, the function also refuses observers.
 macro_rules! register_api_fn {
-    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path) => {{
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, needs_human: $needs_human:expr)?) => {{
         let api = $api.clone();
         $iii.register_function(
             $id,
@@ -97,7 +105,25 @@ macro_rules! register_api_fn {
                         .map_err(iii_sdk::errors::Error::Handler)
                 }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata(serde_json::json!({ "needs_human": $needs_human })))?,
+        );
+    }};
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path, $title:expr) => {{
+        let api = $api.clone();
+        $iii.register_function(
+            $id,
+            iii_sdk::RegisterFunction::new_async(move |input: $input| {
+                let api = api.clone();
+                async move {
+                    $handler(&api, input)
+                        .await
+                        .map_err(iii_sdk::errors::Error::Handler)
+                }
+            })
+            .description($desc)
+            .metadata(serde_json::json!({ "title": $title }))
+            .observable(false),
         );
     }};
 }
@@ -112,22 +138,35 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(admin::catalog());
     specs.extend(devices::catalog());
     specs.extend(keys::catalog());
+    specs.extend(crate::egress::functions::catalog());
+    specs.extend(tailnet::catalog());
+    specs.extend(policy::catalog());
     specs
 }
 
-pub fn register_all(iii: &IIIClient, config: SharedConfig) {
+/// Registers every function and starts the egress routes, whose handle it returns.
+pub fn register_all(
+    iii: &IIIClient,
+    config: SharedConfig,
+) -> std::sync::Arc<crate::egress::Egress> {
     node::register(iii, &config);
     peers::register(iii, &config);
     share::register(iii, &config);
     files::register(iii, &config);
     admin::register(iii, &config);
 
-    let api = std::sync::Arc::new(crate::api::Api::new(
-        config,
-        crate::api::engine(iii.clone()),
-    ));
+    let engine = crate::api::engine(iii.clone());
+    let api = std::sync::Arc::new(crate::api::Api::new(config.clone(), engine.clone()));
     devices::register(iii, &api);
     keys::register(iii, &api);
+    tailnet::register(iii, &api);
+    policy::register(iii, &api);
+
+    let changed = crate::egress::functions::register_event(iii);
+    let egress = std::sync::Arc::new(crate::egress::Egress::new(config, engine, changed));
+    crate::egress::functions::register(iii, &egress);
+    egress.spawn();
+    egress
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

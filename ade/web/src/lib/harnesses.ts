@@ -7,7 +7,8 @@
  * with iii as the only harness on a real engine.
  *
  * An engine without the catalogue (`harness::harnesses::list` absent) has iii
- * alone: no chip, no marks, no Settings section, and the composer keeps every
+ * alone: no choice in the model picker, no marks, no Settings section, and the
+ * composer keeps every
  * control (`useChatCapabilities().harnesses`).
  *
  * One store for the whole tab. The catalogue is read when the engine has it,
@@ -16,6 +17,9 @@
  * registered or left since shows or goes). A failed read keeps the last answer.
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
+import { agentNames } from '@/lib/conversation-import'
+import { webLink } from '@/lib/backend/acp-sign-in'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -43,18 +47,38 @@ export interface HarnessCapabilities {
    * harness gets it as its turn's message, and its agent compacts (H21).
    */
   compact: boolean
+  /** `/clear`: a fresh session in the same chat. Absent from an older harness. */
+  clear?: boolean
+  /** `/goal`: turn after turn until a goal is met. Absent from an older harness. */
+  goal?: boolean
   /** Stopping a running turn. */
   stop: boolean
+  /** A chat can go back to before one of its messages (`harness::go-back`). */
+  go_back: boolean
   /** A chat can leave this harness (`harness::switch`). */
   switch_from: boolean
   /** A chat can enter this harness. */
   switch_to: boolean
+  /** A copy of one of its chats goes on in it: forking a chat needs it. */
+  fork: boolean
   /**
    * It reports a conversation's background shells and monitors through
    * `<id>::background::{list, read, stop, on-changed}` (H26): the tray, the
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /** Its agent goes by the skills and MCP servers a person switched off;
+   *  absent when it doesn't say so. */
+  tools_off?: true
+}
+
+/** What a person should know before their first message to a harness. */
+export interface HarnessNotice {
+  text: string
+  /** An https page to read more on. */
+  url?: URL
+  /** A message sent while a turn runs can join it (H24). */
+  steer: boolean
 }
 
 export interface HarnessEntry {
@@ -74,7 +98,18 @@ export interface HarnessEntry {
   mark?: string
   /** The harness's own mark, one monochrome `<svg>`, for a mark this console doesn't carry. */
   icon_svg?: string
+  notice?: HarnessNotice
+  /**
+   * It can't ask before a step, so its worker refuses a message in a chat on
+   * Manual or Auto. The Chat says so before one is sent.
+   */
+  full_only?: boolean
   capabilities: HarnessCapabilities
+  /**
+   * The hook points (`pre_call`) whose hooks can do something in its chats;
+   * empty when none reaches them. Absent from an engine that doesn't say.
+   */
+  hooks?: string[]
 }
 
 export interface HarnessCatalog {
@@ -90,11 +125,25 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   attachments: true,
   compact: true,
   stop: true,
+  // A harness that knows it says so.
+  go_back: false,
   // A worker that omits them cannot switch.
   switch_from: false,
   switch_to: false,
+  // Nor copy a chat; iii's own loop can (`harnessForks`).
+  fork: false,
   // Only a harness that declares it has background work to show (H26).
   background: false,
+  // An older harness worker doesn't say it, and has no message that waits either.
+  steer: false,
+}
+
+/** The points of a row's `hooks` where a hook may answer something. */
+function hookPointsOf(value: unknown): string[] {
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value)
+    .filter(([, reach]) => Array.isArray(reach?.can) && reach.can.length > 0)
+    .map(([point]) => point)
 }
 
 /**
@@ -135,6 +184,17 @@ function iconSvgOf(value: unknown): string | undefined {
     : undefined
 }
 
+/** Whole or not at all: with a part that can't be shown it would say less. */
+function noticeOf(value: unknown): HarnessNotice | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const row = value as Record<string, unknown>
+  const words = text(row.text)
+  if (!words) return undefined
+  if (row.url === undefined || row.url === null) return { text: words }
+  const url = webLink(row.url)
+  return url?.protocol === 'https:' ? { text: words, url } : undefined
+}
+
 function capabilitiesOf(value: unknown): HarnessCapabilities {
   const row =
     value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
@@ -144,19 +204,25 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     profiles: row.profiles === true,
     attachments: row.attachments === true,
     compact: row.compact === true,
+    go_back: row.go_back === true,
+    ...(row.clear === true ? { clear: true } : {}),
+    ...(row.goal === true ? { goal: true } : {}),
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
+    fork: row.fork === true,
     background: row.background === true,
+    ...(row.tools_off === true ? { tools_off: true } : {}),
+    steer: row.steer === true,
   }
 }
 
 /**
  * The rows of a `harness::harnesses::list` answer. A row without an id is
  * left out, an unknown state reads as `soon` (a newer harness's state this
- * console can't act on), a missing control as unsupported, and a `mark` or
- * `icon_svg` this console can't use as absent. The default is the answer's,
- * else iii.
+ * console can't act on), a missing control as unsupported, and a `mark`,
+ * `icon_svg` or `notice` this console can't use as absent. The default is the
+ * answer's, else iii.
  */
 export function parseHarnessCatalog(response: unknown): HarnessCatalog {
   const body =
@@ -164,6 +230,7 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
       ? (response as Record<string, unknown>)
       : {}
   const harnesses: HarnessEntry[] = []
+  let saysHooks = false
   const seen = new Set<string>()
   if (Array.isArray(body.harnesses)) {
     for (const raw of body.harnesses) {
@@ -175,6 +242,7 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
       const state = text(row.state)
       const mark = markOf(row.mark)
       const iconSvg = iconSvgOf(row.icon_svg)
+      const notice = noticeOf(row.notice)
       harnesses.push({
         id,
         name: text(row.name) ?? id,
@@ -187,10 +255,16 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
         ...(text(row.detail) ? { detail: text(row.detail) } : {}),
         ...(mark ? { mark } : {}),
         ...(iconSvg ? { icon_svg: iconSvg } : {}),
+        ...(notice ? { notice } : {}),
+        ...(row.full_only === true ? { full_only: true } : {}),
         capabilities: capabilitiesOf(row.capabilities),
+        hooks: hookPointsOf(row.hooks),
       })
+      // iii's own row always has them, so a list without is an older one's.
+      saysHooks ||= !!row.hooks
     }
   }
+  if (!saysHooks) for (const entry of harnesses) delete entry.hooks
   if (harnesses.length === 0) return BUILT_IN_CATALOG
   return { default: text(body.default) ?? DEFAULT_HARNESS_ID, harnesses }
 }
@@ -212,9 +286,36 @@ export function conversationHarnessId(conversation: {
 }
 
 /**
+ * The ids in a session's `earlier_harnesses`, in its order; a row without an
+ * id is left out. `undefined` when there are none, as from a session-manager
+ * without the field.
+ */
+export function sessionEarlierHarnesses(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const ids = value.flatMap((row) => {
+    const id = text((row as { harness?: unknown } | null)?.harness)
+    return id ? [id] : []
+  })
+  return ids.length > 0 ? [...new Set(ids)] : undefined
+}
+
+/**
+ * The harnesses that ran a conversation before the one it runs on now, the
+ * one that ran last at the end; empty when it was never handed off.
+ */
+export function earlierHarnessIds(conversation: {
+  harness?: string
+  earlierHarnesses?: readonly string[]
+}): string[] {
+  const current = conversationHarnessId(conversation)
+  return (conversation.earlierHarnesses ?? []).filter((id) => id !== current)
+}
+
+/**
  * The catalogue's row for `id`. A harness the catalogue doesn't list (a
- * session a worker that no longer describes itself made) reads as its id,
- * with every control: what the Chat did with it before harnesses.
+ * session a worker that no longer describes itself made) reads as the agent's
+ * name, or its id where nobody knows one, with every control: what the Chat did
+ * with it before harnesses.
  */
 export function harnessEntry(
   catalog: HarnessCatalog,
@@ -225,12 +326,32 @@ export function harnessEntry(
   if (id === DEFAULT_HARNESS_ID) return BUILT_IN_HARNESS
   return {
     id,
-    name: id,
+    name: agentNames[id] ?? id,
     description: '',
     worker: id,
     state: 'ready',
-    capabilities: ALL_HARNESS_CAPABILITIES,
+    // Whether its chats can be copied is unknown while its worker is away:
+    // the harness says so, and which one is missing.
+    capabilities: { ...ALL_HARNESS_CAPABILITIES, fork: true },
   }
+}
+
+/**
+ * What the hooks a person set in iii can do in the chats another harness runs;
+ * nothing to say of iii's own, and of an engine that doesn't tell. A hook
+ * before a call is asked there only if its `harnesses` name the harness, so
+ * the line doesn't say that every hook is.
+ */
+export function harnessHooksLine(entry: HarnessEntry): string | undefined {
+  if (!entry.hooks || entry.id === DEFAULT_HARNESS_ID) return undefined
+  const refuse = entry.hooks.includes('pre_call')
+  const tell = entry.hooks.includes('pre_prompt')
+  if (refuse && tell)
+    return 'Your iii hooks can add to what it reads with a message. One that names this harness can refuse its calls.'
+  if (refuse) return 'An iii hook that names this harness can refuse its calls.'
+  if (tell)
+    return 'Your iii hooks can add to what it reads with a message, but not refuse its calls.'
+  return 'Your iii hooks don’t reach it.'
 }
 
 /** Whether the selector lets a person start a conversation on it. */
@@ -297,7 +418,8 @@ export function harnessStateLabel(
     case 'install':
       return 'Install'
     default:
-      return 'Soon'
+      // The detail says why: it is being checked, or it can't start.
+      return entry.detail ? 'Not ready' : 'Soon'
   }
 }
 
@@ -349,12 +471,22 @@ export function getHarnessCatalog(): HarnessCatalog {
   return current
 }
 
+// Signing in or out elsewhere changes it, and nothing says so.
+onEngineReturned(() => {
+  if (read) void refreshHarnessCatalog()
+})
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
   }
 }
+
+/** Whether agent profiles hold on it (D2); one nobody knows is taken at its word. */
+export const takesProfiles = (catalog: HarnessCatalog, id: string): boolean =>
+  catalog.harnesses.find((entry) => entry.id === id)?.capabilities.profiles !==
+  false
 
 /**
  * The catalogue. `enabled` is the engine's `harnesses` capability: without

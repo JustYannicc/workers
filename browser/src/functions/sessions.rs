@@ -6,7 +6,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::appearance::Appearance;
 use crate::config::{WorkerConfig, normalize_proxy};
+use crate::local_server::AwaitedServer;
 use crate::session::{TabProxy, proxy_engine_check};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -60,6 +62,12 @@ pub struct StartInput {
     /// the tab already shows it, in every console window. Agents leave it.
     #[serde(default)]
     pub preview: Option<bool>,
+    /// The conversation this tab belongs to: a page passes its own, an agent
+    /// in a shell passes `$III_SESSION_ID`. A call from a harness turn carries
+    /// it by itself, and that wins. It decides where the tab is shown, never
+    /// what may be done with it.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -89,6 +97,11 @@ pub struct ListInput {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionInfo {
     pub session_id: String,
+    /// The chat the tab was opened from, for showing a chat its own tabs.
+    /// Absent when no chat opened it. Not a permission: any caller can use
+    /// any tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -109,15 +122,38 @@ pub struct SessionInfo {
     pub ttl_ms: Option<u64>,
     pub created_ms: i64,
     pub last_used_ms: i64,
+    /// What the tab's pages read from `prefers-color-scheme`; set it with
+    /// `browser::appearance`. Absent on an engine that can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
+    /// When the page on show was loaded, 0 before the first. It stays while
+    /// the page only changes its own address, as single-page apps do.
+    pub loaded_ms: i64,
+    /// The page on show is an error page: `url` did not load.
+    pub unreachable: bool,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.
     pub handoffs: Vec<super::handoff::WaitingHandoff>,
+    /// True when `localhost` in this tab may not be the answer's `localhost`:
+    /// it is in a browser the worker attached to, which can run on another
+    /// machine, or its proxy takes loopback addresses too.
+    pub other_localhost: bool,
+    /// The dev server this tab was told to open and that wasn't up. Absent
+    /// when the tab waits for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaited: Option<AwaitedServer>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListOutput {
     pub sessions: Vec<SessionInfo>,
+    /// Names the `localhost` that pages in the worker's own browser reach: the
+    /// machine, and in it the network a container may have to itself. Only
+    /// good for comparing with the key another worker gives, such as
+    /// `shell::servers::list`. Absent where the system doesn't tell it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localhost: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

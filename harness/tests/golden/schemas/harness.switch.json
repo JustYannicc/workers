@@ -3,6 +3,11 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "anyway": {
+        "default": false,
+        "description": "Move the chat although its old agent's worker is gone and cannot let go of it: what that agent remembers of the chat is lost. Only after a `release_failed` refusal with `worker_gone: true`; a worker that runs is still asked, and its refusal stands.",
+        "type": "boolean"
+      },
       "harness": {
         "description": "The harness to move it to: an id from harness::harnesses::list.",
         "type": "string"

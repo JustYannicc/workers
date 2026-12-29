@@ -90,9 +90,14 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'Permission requests',
             [
               {
+                value: '"chat"',
+                label: "Follow the chat's permission mode",
+                description: 'A chat on Full allows every approval, and a question still shows in the chat. On Manual or Auto, each request shows for you to answer.',
+              },
+              {
                 value: 'true',
                 label: 'Allow every request',
-                description: 'Agents run commands and change files on this computer without asking you.',
+                description: 'Agents run commands and change files on this computer without asking you. A question still shows in the chat.',
               },
               {
                 value: '"edits"',
@@ -106,8 +111,8 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
                 description: 'Each request shows in the chat for you to answer.',
               },
             ],
-            'What an agent may do on this computer without asking you. With "Allow every request" it runs commands and changes files without asking. A chat where you picked a mode asks for every request.',
-            { json: true, defaultValue: 'true', rawFallback: 'false' },
+            'What an agent may do on this computer without asking you. With "Allow every request" it runs commands and changes files without asking, in every permission mode. A chat where you picked a mode asks for every request.',
+            { json: true, defaultValue: '"chat"', rawFallback: 'false' },
           ),
           toggle(
             'protocol_v2',
@@ -323,6 +328,11 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           number('default_pending_timeout_ms', 'Pending timeout (ms)', undefined, { min: 1 }),
           number('max_depth', 'Maximum sub-agent depth', undefined, { min: 0 }),
           number('max_children', 'Sub-agents per turn', undefined, { min: 0 }),
+          number('max_children_per_day', 'Sub-agents per day', 'Past this, the chat asks you. Zero never asks.', {
+            min: 0,
+            optional: true,
+            placeholder: '60',
+          }),
           number('max_validation_retries', 'Validation retries', undefined, { min: 0 }),
           number('max_transient_resumes', 'Transient resumes', undefined, { min: 0 }),
           number('idem_ttl_secs', 'Duplicate check window (seconds)', undefined, { min: 1 }),
@@ -395,6 +405,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'default_pending_timeout_ms',
       'max_depth',
       'max_children',
+      'max_children_per_day',
       'max_validation_retries',
       'max_transient_resumes',
       'idem_ttl_secs',
@@ -656,9 +667,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'Unset shows the model picker on /start.',
             { optional: true, defaultValue: { provider: '', id: '' } },
           ),
-          select('default_thinking_level', 'Thinking level', thinkingChoices, 'Unset uses the provider default.', {
-            optional: true,
-          }),
+          text(
+            'default_thinking_level',
+            'Thinking level',
+            'One the model has, such as low or max. Empty uses the model’s default.',
+            { optional: true },
+          ),
           text('system_prompt', 'System prompt', undefined, { optional: true }),
           select('system_prompt_mode', 'System prompt mode', [
             choice('override', 'Override'),

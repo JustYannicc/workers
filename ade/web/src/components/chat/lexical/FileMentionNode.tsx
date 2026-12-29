@@ -2,7 +2,6 @@ import { File, FolderOpen } from '@iii-workers/icons'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { useLexicalNodeSelection } from '@lexical/react/useLexicalNodeSelection'
 import {
-  $getNodeByKey,
   CLICK_COMMAND,
   COMMAND_PRIORITY_LOW,
   DecoratorNode,
@@ -11,10 +10,7 @@ import {
   type DOMConversionOutput,
   type DOMExportOutput,
   type EditorConfig,
-  KEY_BACKSPACE_COMMAND,
-  KEY_DELETE_COMMAND,
   type LexicalNode,
-  mergeRegister,
   type NodeKey,
   type SerializedLexicalNode,
   type Spread,
@@ -209,6 +205,7 @@ export function FileMentionPill({
   return (
     <span
       ref={pillRef}
+      dir="ltr"
       contentEditable={false}
       data-file-path={formatFileMentionInner({ path, range })}
       title={openable ? `open ${path} in the IDE` : path}
@@ -242,12 +239,10 @@ interface EditablePillProps {
 
 /**
  * Lexical-decorator wrapper: tracks selection via `useLexicalNodeSelection`
- * and listens for `CLICK_COMMAND` / `KEY_BACKSPACE_COMMAND` /
- * `KEY_DELETE_COMMAND` so the user can select the pill, then cut/copy/paste
- * or delete it. When the composer can open files, a plain click opens the
- * mentioned file (on its lines) and shift-click selects the pill; without
- * that, a plain click selects and shift-click toggles, as before. Folder
- * mentions only ever select.
+ * and listens for `CLICK_COMMAND` so the user can select the pill, then
+ * cut/copy/paste or delete it (Lexical does the deleting). When the composer can open files, a plain click opens the
+ * mentioned file (on its lines) or folder and shift-click selects the pill;
+ * without that, a plain click selects and shift-click toggles, as before.
  */
 function EditableFileMentionPill({ path, range, nodeKey }: EditablePillProps) {
   const [editor] = useLexicalComposerContext()
@@ -255,62 +250,36 @@ function EditableFileMentionPill({ path, range, nodeKey }: EditablePillProps) {
     useLexicalNodeSelection(nodeKey)
   const pillRef = useRef<HTMLSpanElement | null>(null)
   const { openFile } = useContext(ComposerMentionContext)
-  const openable = Boolean(openFile) && !path.endsWith('/')
+  const openable = Boolean(openFile)
 
   useEffect(() => {
-    const removeIfSelected = (event: KeyboardEvent): boolean => {
-      if (!isSelected) return false
-      event.preventDefault()
-      editor.update(() => {
-        const node = $getNodeByKey(nodeKey)
-        if (node) node.remove()
-      })
-      return true
-    }
-    return mergeRegister(
-      editor.registerCommand(
-        CLICK_COMMAND,
-        (event: MouseEvent) => {
-          const target = event.target as Node | null
-          if (
-            !pillRef.current ||
-            !target ||
-            !pillRef.current.contains(target)
-          ) {
-            return false
-          }
-          /* preventDefault keeps the caret from landing inside the decorator
+    return editor.registerCommand(
+      CLICK_COMMAND,
+      (event: MouseEvent) => {
+        const target = event.target as Node | null
+        if (!pillRef.current || !target || !pillRef.current.contains(target)) {
+          return false
+        }
+        /* preventDefault keeps the caret from landing inside the decorator
  host; Lexical would otherwise place selection just before/after
  the pill and fight our node selection. */
-          event.preventDefault()
-          if (openable && openFile && !event.shiftKey) {
-            openFile({ path, range })
-            return true
-          }
-          if (event.shiftKey && !openable) {
-            setSelected(!isSelected)
-          } else {
-            clearSelection()
-            setSelected(true)
-          }
+        event.preventDefault()
+        if (openable && openFile && !event.shiftKey) {
+          openFile({ path, range })
           return true
-        },
-        COMMAND_PRIORITY_LOW,
-      ),
-      editor.registerCommand(
-        KEY_BACKSPACE_COMMAND,
-        removeIfSelected,
-        COMMAND_PRIORITY_LOW,
-      ),
-      editor.registerCommand(
-        KEY_DELETE_COMMAND,
-        removeIfSelected,
-        COMMAND_PRIORITY_LOW,
-      ),
+        }
+        if (event.shiftKey && !openable) {
+          setSelected(!isSelected)
+        } else {
+          clearSelection()
+          setSelected(true)
+        }
+        return true
+      },
+      COMMAND_PRIORITY_LOW,
     )
   }, [
     editor,
-    nodeKey,
     isSelected,
     setSelected,
     clearSelection,

@@ -24,6 +24,10 @@
             "description": "The conversation's background shells and monitors (`claude-code::background::*`, H26).",
             "type": "boolean"
           },
+          "clear": {
+            "description": "The chat can start a fresh session (`claude-code::harness::release`).",
+            "type": "boolean"
+          },
           "compact": {
             "description": "`/compact` runs Claude Code's own (`harness.compact`).",
             "type": "boolean"
@@ -35,6 +39,10 @@
           "effort": {
             "type": "boolean"
           },
+          "go_back": {
+            "description": "The person can go back in the chat, by the same function: what was picked for it stays either way, and the next session hears what came before.",
+            "type": "boolean"
+          },
           "instructions": {
             "description": "Claude Code is told a turn's `instructions` (chat-harnesses Part 9, H47).",
             "type": "boolean"
@@ -44,6 +52,10 @@
             "type": "boolean"
           },
           "model": {
+            "type": "boolean"
+          },
+          "notes": {
+            "description": "What a hook of iii's tells Claude Code with a message reaches it beside the message, as a turn's `note`.",
             "type": "boolean"
           },
           "permissions": {
@@ -74,12 +86,15 @@
           "accounts",
           "attachments",
           "background",
+          "clear",
           "compact",
           "delegation",
           "effort",
+          "go_back",
           "instructions",
           "limits",
           "model",
+          "notes",
           "permissions",
           "retry",
           "said",
@@ -104,6 +119,9 @@
           "null"
         ]
       },
+      "hooks": {
+        "description": "What iii's hooks can do in its conversations, by hook point (`iii_hooks.rs`); empty while Claude Code's own hooks don't reach the worker."
+      },
       "id": {
         "description": "`claude-code`.",
         "type": "string"
@@ -127,6 +145,7 @@
     "required": [
       "capabilities",
       "description",
+      "hooks",
       "id",
       "mark",
       "name",

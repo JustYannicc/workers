@@ -18,10 +18,12 @@ use iii_sdk::{
 use llm_router::channels::create_router_channel;
 use llm_router::config::entry::{ENTRY_ID, read_entry_value, register_entry, write_entry_value};
 use llm_router::events::RouterEvents;
+use llm_router::provider_scaffold::inputs;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::register::register_router;
 use llm_router::registry::store::RegistryStore;
+use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
 use llm_router::types::router::ProviderDeclaration;
 use serde_json::{Value, json};
 
@@ -218,9 +220,10 @@ async fn engine_functions_info_returns_a_stream_functions_input_declaration() {
     iii.shutdown();
 }
 
-/// Audio, video and document blocks are refused at the router's door, for
-/// `router::complete` and `router::count_tokens`, before any provider
-/// function runs: mixed with text, and inside a nested function result.
+/// Video and document blocks are refused at the router's door, and audio for
+/// a model that documents none, for `router::complete` and
+/// `router::count_tokens`, before any provider function runs: mixed with
+/// text, and inside a nested function result.
 /// Text, images and block-shaped JSON inside a function call's arguments
 /// still reach the provider.
 #[tokio::test(flavor = "multi_thread")]
@@ -376,6 +379,270 @@ async fn media_blocks_are_refused_before_any_provider_function_runs() {
     router_iii.shutdown();
 }
 
+/// Answers each stream call with one completed message, and keeps the
+/// `messages` it was sent. The first call can instead fail with a retryable
+/// error once `before_error` has run.
+fn listening_stream(
+    received: Arc<std::sync::Mutex<Vec<Value>>>,
+    before_error: Option<Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>>,
+) -> RegisterFunction {
+    RegisterFunction::new_async(move |input: Value| {
+        let first = {
+            let mut received = received.lock().unwrap();
+            received.push(input["messages"].clone());
+            received.len() == 1
+        };
+        let before_error = before_error.clone().filter(|_| first);
+        async move {
+            let writer_ref: StreamChannelRef = serde_json::from_value(input["writer_ref"].clone())
+                .map_err(|error| Error::Serde(error.to_string()))?;
+            let writer = open_writer(&writer_ref);
+            let mut message = json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "heard" }],
+                "stop_reason": "end", "model": input["model"], "provider": "ears", "timestamp": 2
+            });
+            let frame = if let Some(before_error) = before_error {
+                before_error().await;
+                message["content"] = json!([]);
+                message["stop_reason"] = json!("error");
+                message["error_message"] = json!("retry once");
+                message["error_kind"] = json!("rate_limited");
+                json!({ "type": "error", "error": message })
+            } else {
+                json!({ "type": "done", "message": message })
+            };
+            writer
+                .send_text(&frame.to_string())
+                .await
+                .map_err(|error| Error::Handler(error.to_string()))?;
+            let _ = writer.close().await;
+            Ok::<Value, Error>(json!({ "ok": true }))
+        }
+    })
+}
+
+/// Waits until the engine serves `provider::ears::stream` with `declared`
+/// as its input list.
+async fn ears_serve(iii: &IIIClient, declared: Option<&[InputMapping]>) {
+    call_until(
+        iii,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::ears::stream"] }),
+        |value| {
+            let entry = &value["functions"][0];
+            entry["function_id"] == "provider::ears::stream"
+                && entry.get("error").is_none()
+                && inputs::declared(entry.get("metadata")).as_deref() == declared
+        },
+    )
+    .await;
+}
+
+/// `hears` documents inline audio on `responses`; `reads` documents nothing.
+async fn declare_ears(iii: &IIIClient) {
+    let model = |id: &str| json!({ "id": id, "provider": "ears", "context_window": 1_000, "max_output_tokens": 100 });
+    let mut hears = model("hears");
+    hears["inputs"] =
+        json!({ "responses": { "kinds": { "audio": { "inline": { "supported": "yes" } } } } });
+    call(
+        iii,
+        "router::provider::register",
+        json!({ "id": "ears", "models": [hears, model("reads")] }),
+    )
+    .await
+    .expect("provider registers");
+}
+
+const HEARS_ON_RESPONSES: &[InputMapping] = &[InputMapping::new(
+    "responses",
+    InputKind::Audio,
+    InputTransport::Inline,
+)];
+const HEARS_ON_CHAT: &[InputMapping] = &[InputMapping::new(
+    "chat_completions",
+    InputKind::Audio,
+    InputTransport::Inline,
+)];
+
+fn recording() -> Value {
+    json!([{ "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": "who speaks?" },
+        { "type": "audio", "mime": "audio/wav", "data": "c2VjcmV0" },
+    ] }])
+}
+
+/// Audio reaches the provider only for a model whose entry documents it and
+/// while the build serving the call declares it on the same route. Text to
+/// the same provider never depends on that, and a token count takes no audio.
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_goes_only_to_a_model_and_a_build_that_both_take_it() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let consumer = register_worker(&engine.url, test_init_options());
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let complete = |model: &'static str, messages: Value| {
+        let consumer = consumer.clone();
+        async move {
+            call(
+                &consumer,
+                "router::complete",
+                json!({ "model": model, "messages": messages }),
+            )
+            .await
+        }
+    };
+
+    // What a chat asks before it offers a recording.
+    let supports = |model: &'static str| {
+        let consumer = consumer.clone();
+        async move {
+            let asked = json!({ "id": model, "capability": "audio_input" });
+            let answer = call(&consumer, "router::models::supports", asked).await;
+            answer.expect("supports answers")["supported"] == true
+        }
+    };
+
+    declare_ears(&provider).await;
+    let mut calls = 0;
+    // The build changes while the model's entry and the provider's
+    // registration stay the same.
+    for (declared, takes_it) in [
+        (Some(HEARS_ON_RESPONSES), true),
+        (Some(HEARS_ON_CHAT), false),
+        (Some(&[][..]), false),
+        (None, false),
+    ] {
+        let stream = listening_stream(received.clone(), None);
+        let stream = match declared {
+            Some(declared) => stream.metadata(inputs::with_mappings(json!({}), declared)),
+            None => stream,
+        };
+        let serving = provider.register_function("provider::ears::stream", stream);
+        ears_serve(&provider, declared).await;
+        assert_eq!(supports("hears").await, takes_it, "{declared:?}");
+        assert!(!supports("reads").await, "{declared:?}");
+
+        let answer = complete("hears", recording()).await;
+        if takes_it {
+            let answer = answer.expect("documented and declared audio is sent");
+            assert_eq!(answer["message"]["content"][0]["text"], "heard");
+            calls += 1;
+            assert_eq!(received.lock().unwrap().last(), Some(&recording()));
+        } else {
+            let error = answer.expect_err("a build that does not map it gets no audio");
+            assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+            let said = error.to_string();
+            assert!(said.contains("messages[0].content[1]: audio"), "{said}");
+            assert!(!said.contains("c2VjcmV0"), "echoed content: {said}");
+        }
+        let error = complete("reads", recording())
+            .await
+            .expect_err("a model that documents no audio gets none");
+        assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+        assert_eq!(received.lock().unwrap().len(), calls, "{declared:?}");
+
+        let text = json!([{ "role": "user", "timestamp": 1,
+                            "content": [{ "type": "text", "text": "hi" }] }]);
+        complete("reads", text).await.expect("text goes through");
+        calls += 1;
+        assert_eq!(received.lock().unwrap().len(), calls, "{declared:?}");
+        serving.unregister();
+    }
+
+    let error = call(
+        &consumer,
+        "router::count_tokens",
+        json!({ "model": "hears", "messages": recording() }),
+    )
+    .await
+    .expect_err("a count takes no audio");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+
+    // Nobody serves the function now: not sent, and worth another try.
+    call_until(
+        &consumer,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::ears::stream"] }),
+        |value| value["functions"][0].get("error").is_some(),
+    )
+    .await;
+    assert!(!supports("hears").await, "nobody serves it");
+    let error = complete("hears", recording())
+        .await
+        .expect_err("not served");
+    assert_eq!(
+        remote_code(&error),
+        "router/provider_unavailable",
+        "{error:?}"
+    );
+    assert_eq!(received.lock().unwrap().len(), calls);
+
+    consumer.shutdown();
+    provider.shutdown();
+    router.shutdown();
+}
+
+/// The build is asked before every attempt: one replaced by a build without
+/// the declaration between two attempts gets no second copy of the audio.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_asks_the_build_that_serves_it_before_sending_audio_again() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let consumer = register_worker(&engine.url, test_init_options());
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let older = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let serving: Arc<std::sync::Mutex<Option<iii_sdk::runtime::FunctionRef>>> = Arc::default();
+    let replace = {
+        let (iii, serving, older) = (provider.clone(), serving.clone(), older.clone());
+        Arc::new(move || {
+            let (iii, serving, older) = (iii.clone(), serving.clone(), older.clone());
+            Box::pin(async move {
+                serving
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("registered")
+                    .unregister();
+                iii.register_function("provider::ears::stream", listening_stream(older, None));
+                ears_serve(&iii, None).await;
+            }) as futures::future::BoxFuture<'static, ()>
+        })
+    };
+    *serving.lock().unwrap() = Some(
+        provider.register_function(
+            "provider::ears::stream",
+            listening_stream(received.clone(), Some(replace))
+                .metadata(inputs::with_mappings(json!({}), HEARS_ON_RESPONSES)),
+        ),
+    );
+    ears_serve(&provider, Some(HEARS_ON_RESPONSES)).await;
+    declare_ears(&provider).await;
+
+    let error = call(
+        &consumer,
+        "router::complete",
+        json!({ "model": "hears", "messages": recording() }),
+    )
+    .await
+    .expect_err("the second attempt is refused");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+    assert_eq!(received.lock().unwrap().len(), 1, "the first attempt ran");
+    assert_eq!(
+        older.lock().unwrap().len(),
+        0,
+        "the older build got nothing"
+    );
+
+    consumer.shutdown();
+    provider.shutdown();
+    router.shutdown();
+}
+
 /// A provider registered through the media guard refuses an undeclared
 /// audio block on a direct call, without running its handler, and runs it
 /// for text.
@@ -442,11 +709,15 @@ async fn a_guarded_provider_function_refuses_media_without_running() {
     iii.shutdown();
 }
 
-/// Register the minimal state surface on a bare engine and fail exactly one
-/// numbered write. Used to prove router stores do not publish uncommitted
-/// in-memory state when persistence rejects a mutation.
-async fn start_flaky_state(url: &str, fail_on_set_call: u64) -> (IIIClient, Arc<AtomicU64>) {
-    let iii = register_worker(url, test_init_options());
+/// Minimal state for a bare engine, optionally failing one numbered write.
+async fn start_test_state(
+    url: &str,
+    namespace: Option<&str>,
+    fail_on_set_call: Option<u64>,
+) -> (IIIClient, Arc<AtomicU64>) {
+    let mut options = test_init_options();
+    options.namespace = namespace.map(String::from);
+    let iii = register_worker(url, options);
     let values = Arc::new(std::sync::Mutex::new(HashMap::<String, Value>::new()));
     let get_values = values.clone();
     iii.register_function(
@@ -468,7 +739,7 @@ async fn start_flaky_state(url: &str, fail_on_set_call: u64) -> (IIIClient, Arc<
             let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
             let values = set_values.clone();
             async move {
-                if call == fail_on_set_call {
+                if Some(call) == fail_on_set_call {
                     Err(Error::Handler("injected state write failure".into()))
                 } else {
                     let key = input["key"].as_str().unwrap_or_default().to_string();
@@ -507,6 +778,7 @@ fn remote_code(err: &Error) -> &str {
 
 #[derive(Clone, Default)]
 struct ProviderOptions {
+    namespace: Option<String>,
     ping_forever: bool,
     /// Send no `start` frame, so nothing reaches the caller before the pings.
     skip_start: bool,
@@ -517,6 +789,13 @@ struct ProviderOptions {
     done_linger_ms: Option<u64>,
     credential_env_var: Option<String>,
     supports_model_listing: bool,
+    runs_own_tools: Option<bool>,
+    /// Declare `supports_tool_choice: true`.
+    supports_tool_choice: bool,
+    /// Register `provider::real::stream` with a request schema that lists
+    /// `tool_choice`, as a build that applies it does. Off, the function's
+    /// schema has no such field: an older build behind the same declaration.
+    stream_takes_tool_choice: bool,
     /// model ids returned by provider::real::refresh_models
     discovered: Vec<String>,
 }
@@ -537,8 +816,12 @@ fn live_provider_declaration(opts: &ProviderOptions, token: Option<String>) -> V
         "credential_env_var": opts.credential_env_var,
         "defaults": { "api_url": "https://api.example.test/v1", "max_tokens": 8192 },
         "supports_model_listing": opts.supports_model_listing,
+        "supports_tool_choice": opts.supports_tool_choice.then_some(true),
         "models": [{ "id": "live-1", "provider": "real", "context_window": 100000, "max_output_tokens": 8192 }]
     });
+    if let Some(own) = opts.runs_own_tools {
+        payload["runs_own_tools"] = json!(own);
+    }
     if let Some(token) = token {
         payload["token"] = json!(token);
     }
@@ -548,7 +831,9 @@ fn live_provider_declaration(opts: &ProviderOptions, token: Option<String>) -> V
 /// A live provider worker on its own connection: registers
 /// provider::real::stream (+ refresh_models) and declares itself.
 async fn start_live_provider(url: &str, opts: ProviderOptions) -> LiveProvider {
-    let iii = register_worker(url, test_init_options());
+    let mut options = test_init_options();
+    options.namespace = opts.namespace.clone();
+    let iii = register_worker(url, options);
     let write_failed = Arc::new(AtomicBool::new(false));
     let fail_at_ms = Arc::new(AtomicU64::new(0));
     let stream_calls = Arc::new(AtomicU64::new(0));
@@ -561,73 +846,102 @@ async fn start_live_provider(url: &str, opts: ProviderOptions) -> LiveProvider {
     let skip_start = opts.skip_start;
     let eof_after_start = opts.eof_after_start;
     let done_linger_ms = opts.done_linger_ms;
-    iii.register_function(
-        "provider::real::stream",
-        RegisterFunction::new_async(move |input: Value| {
-            let (wf, fam) = (wf.clone(), fam.clone());
-            let calls = calls.clone();
-            async move {
-                calls.fetch_add(1, Ordering::SeqCst);
-                let r: StreamChannelRef =
-                    serde_json::from_value(input["writer_ref"].clone())
-                        .map_err(|e| Error::Serde(e.to_string()))?;
-                let writer = open_writer(&r);
-                let model = input["model"].clone();
-                let start = json!({ "type": "start", "partial": { "role": "assistant", "content": [], "stop_reason": "end", "model": model, "provider": "real", "timestamp": 1 } });
-                if !skip_start {
-                    writer
-                        .send_text(&start.to_string())
+    let stream = RegisterFunction::new_async(move |input: Value| {
+        let (wf, fam) = (wf.clone(), fam.clone());
+        let calls = calls.clone();
+        async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let r: StreamChannelRef = serde_json::from_value(input["writer_ref"].clone())
+                .map_err(|e| Error::Serde(e.to_string()))?;
+            let writer = open_writer(&r);
+            let model = input["model"].clone();
+            let start = json!({ "type": "start", "partial": { "role": "assistant", "content": [], "stop_reason": "end", "model": model, "provider": "real", "timestamp": 1 } });
+            if !skip_start {
+                writer
+                    .send_text(&start.to_string())
+                    .await
+                    .map_err(|e| Error::Handler(e.to_string()))?;
+            }
+            if eof_after_start {
+                let _ = writer.close().await;
+                return Ok(json!({ "ok": true }));
+            }
+            if ping_forever {
+                let begun = Instant::now();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if writer
+                        .send_text(&json!({ "type": "ping" }).to_string())
                         .await
-                        .map_err(|e| Error::Handler(e.to_string()))?;
-                }
-                if eof_after_start {
-                    let _ = writer.close().await;
-                    return Ok(json!({ "ok": true }));
-                }
-                if ping_forever {
-                    let begun = Instant::now();
-                    loop {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        if writer
-                            .send_text(&json!({ "type": "ping" }).to_string())
-                            .await
-                            .is_err()
-                        {
-                            wf.store(true, Ordering::SeqCst);
-                            fam.store(begun.elapsed().as_millis() as u64, Ordering::SeqCst);
-                            return Ok(json!({ "ok": true, "status": "aborted" }));
-                        }
+                        .is_err()
+                    {
+                        wf.store(true, Ordering::SeqCst);
+                        fam.store(begun.elapsed().as_millis() as u64, Ordering::SeqCst);
+                        return Ok(json!({ "ok": true, "status": "aborted" }));
                     }
                 }
-                // Slim streaming shape (contract: deltas carry no partial;
-                // boundary frames carry the cumulative snapshot).
-                let message = json!({
-                    "role": "assistant", "content": [{ "type": "text", "text": "live" }],
-                    "stop_reason": "end", "model": model, "provider": "real", "timestamp": 2
-                });
-                let start_snapshot = json!({
-                    "role": "assistant", "content": [], "stop_reason": "end",
-                    "model": model, "provider": "real", "timestamp": 1
-                });
-                for frame in [
-                    json!({ "type": "text_start", "partial": start_snapshot }),
-                    json!({ "type": "text_delta", "delta": "li" }),
-                    json!({ "type": "text_delta", "delta": "ve" }),
-                    json!({ "type": "text_end", "partial": message }),
-                    json!({ "type": "done", "message": message }),
-                ] {
-                    writer
-                        .send_text(&frame.to_string())
-                        .await
-                        .map_err(|e| Error::Handler(e.to_string()))?;
-                }
-                let _ = writer.close().await;
-                if let Some(delay_ms) = done_linger_ms {
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                }
-                Ok(json!({ "ok": true }))
             }
-        }),
+            // Slim streaming shape (contract: deltas carry no partial;
+            // boundary frames carry the cumulative snapshot).
+            let message = json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "live" }],
+                "stop_reason": "end", "model": model, "provider": "real", "timestamp": 2
+            });
+            let start_snapshot = json!({
+                "role": "assistant", "content": [], "stop_reason": "end",
+                "model": model, "provider": "real", "timestamp": 1
+            });
+            for frame in [
+                json!({ "type": "text_start", "partial": start_snapshot }),
+                json!({ "type": "text_delta", "delta": "li" }),
+                json!({ "type": "text_delta", "delta": "ve" }),
+                json!({ "type": "text_end", "partial": message }),
+                json!({ "type": "done", "message": message }),
+            ] {
+                writer
+                    .send_text(&frame.to_string())
+                    .await
+                    .map_err(|e| Error::Handler(e.to_string()))?;
+            }
+            let _ = writer.close().await;
+            if let Some(delay_ms) = done_linger_ms {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            Ok(json!({ "ok": true }))
+        }
+    });
+    if opts.supports_tool_choice || opts.runs_own_tools.is_some() {
+        // A token counter whose schema matches the stream function's: both
+        // come from the same build.
+        let counter = RegisterFunction::new_async(move |input: Value| async move {
+            Ok::<Value, Error>(json!({
+                "model": input["model"].clone(),
+                "tokens": 7,
+                "estimator": "provider"
+            }))
+        });
+        iii.register_function(
+            "provider::real::count_tokens",
+            if opts.stream_takes_tool_choice {
+                counter.request_format(json!({
+                    "type": "object",
+                    "properties": { "tool_choice": {} }
+                }))
+            } else {
+                counter
+            },
+        );
+    }
+    iii.register_function(
+        "provider::real::stream",
+        if opts.stream_takes_tool_choice {
+            stream.request_format(json!({
+                "type": "object",
+                "properties": { "tool_choice": {} }
+            }))
+        } else {
+            stream
+        },
     );
 
     if !opts.discovered.is_empty() {
@@ -1782,6 +2096,16 @@ async fn paste_a_key_kicks_debounced_discovery_and_models_land() {
     .await
     .unwrap();
     assert_eq!(sup["supported"], false); // flag absent on the discovered model
+    // An older model under an agent's own provider, by the file built in.
+    let file: Value = serde_json::from_str(include_str!("../model-manifest.json")).unwrap();
+    let models = file["providers"]["anthropic"]["models"].as_array().unwrap();
+    let older = models.iter().find(|m| m["legacy"] == true).unwrap();
+    let older = format!("{}[1m]", older["id"].as_str().unwrap());
+    let asked = json!({ "ids": ["disc-1", older] });
+    let answer = call(&router_iii, "router::models::older", asked)
+        .await
+        .unwrap();
+    assert_eq!(answer, json!({ "older": [older] }));
 
     // Composite `provider::model` ids (the console's display form) resolve
     // across the whole models surface, not just get: the same id must never
@@ -2118,6 +2442,223 @@ async fn models_changed_event_reaches_an_observer() {
     router_iii.shutdown();
 }
 
+/// Serves `body` for every request, as the address of a model file.
+async fn serve_file(body: String) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/models.json", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut head = [0u8; 4096];
+            let _ = sock.read(&mut head).await;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(reply.as_bytes()).await;
+        }
+    });
+    (url, task)
+}
+
+/// A provider nobody here knows adds a model, and a level nobody knows, to its
+/// list: both show while the router runs, with no refresh asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_provider_adds_shows_while_the_router_runs() {
+    let engine = engine_or_skip!();
+    let host = register_worker(&engine.url, test_init_options());
+    let setting = json!({ "id": "llm-router", "value": { "settings": { "models_refresh_s": 1 } } });
+    let router = register_router(host.clone()).await.expect("router boots");
+    call(&host, "configuration::set", setting)
+        .await
+        .expect("setting saved");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while llm_router::config::state::snapshot(&router.config)
+        .settings()
+        .models_refresh_s
+        != 1
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the setting never reached the router"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let vendor = register_worker(&engine.url, test_init_options());
+    let row = |id: &str, efforts: Value| json!({ "id": id, "provider": "made-up", "context_window": 1000, "max_output_tokens": 100, "reasoning_efforts": efforts });
+    let first = json!([row("one", json!([{ "effort": "low" }]))]);
+    let listed = Arc::new(std::sync::Mutex::new(first.clone()));
+    let token = Arc::new(std::sync::Mutex::new(Value::Null));
+    let (iii, rows, held) = (vendor.clone(), listed.clone(), token.clone());
+    vendor.register_function(
+        "provider::made-up::refresh_models",
+        RegisterFunction::new_async(move |_: Value| {
+            let iii = iii.clone();
+            let models = rows.lock().unwrap().clone();
+            let token = held.lock().unwrap().clone();
+            async move {
+                let slice = json!({ "provider": "made-up", "token": token, "models": models });
+                call(&iii, "router::models::reconcile", slice).await
+            }
+        }),
+    );
+    let declaration = json!({ "id": "made-up", "supports_model_listing": true, "models": first });
+    let answer = call(&vendor, "router::provider::register", declaration)
+        .await
+        .expect("provider registers");
+    *token.lock().unwrap() = answer["registration_token"].clone();
+    llm_router::catalog::ask_again::spawn(host.clone(), &router);
+
+    let levels = json!([{ "effort": "low" }, { "effort": "warp", "description": "Goes on by itself", "default": true }]);
+    *listed.lock().unwrap() = json!([row("one", levels.clone()), row("two", levels)]);
+    let get = json!({ "provider": "made-up", "id": "two" });
+    let shows = |value: &Value| value["model"]["reasoning_efforts"][1]["effort"] == "warp";
+    call_until(&host, "router::models::get", get, shows).await;
+    let all = call(
+        &host,
+        "router::models::list",
+        json!({ "provider": "made-up" }),
+    )
+    .await
+    .unwrap();
+    for model in all["models"].as_array().unwrap() {
+        let choice = &model["option_descriptors"][0]["options"][1];
+        let want = json!({ "id": "warp", "label": "Warp", "description": "Goes on by itself", "isDefault": true });
+        assert_eq!(*choice, want, "{all}");
+    }
+
+    vendor.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// A model this build has never heard of gets its efforts from the downloaded
+/// file alone, observers hear of it, and the next start has it while offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_only_the_downloaded_file_knows_gets_its_efforts() {
+    let engine = engine_or_skip!();
+    let file = |level: &str| {
+        json!({ "version": 1, "updated_at": "2999-01-01T00:00:00Z", "providers": {
+            "real": { "models": [{ "id": "live-1", "efforts": ["low", level], "thinking": true }] }
+        } })
+        .to_string()
+    };
+    let (url, server) = serve_file(file("zenith")).await;
+    let (mirror, mirror_server) = serve_file(file("apex")).await;
+
+    let first = register_worker(&engine.url, test_init_options());
+    let router = register_router(first.clone()).await.expect("router boots");
+    let provider = start_live_provider(&engine.url, ProviderOptions::default()).await;
+    // The model the provider declares again whenever a router starts.
+    let get = json!({ "provider": "real", "id": "live-1" });
+    let before = call(&first, "router::models::get", get.clone())
+        .await
+        .unwrap();
+    assert!(
+        before["model"].get("reasoning_efforts").is_none(),
+        "{before}"
+    );
+
+    let changed = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let sink = changed.clone();
+    first.register_function(
+        "probe::on_file_adopted",
+        RegisterFunction::new_async(move |input: Value| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(input["output"].clone());
+                Ok::<Value, Error>(json!({}))
+            }
+        }),
+    );
+    let observer = first.observe(
+        Source::function("router::models::on-changed").capture([Capture::Output]),
+        "probe::on_file_adopted",
+    );
+    tokio::time::timeout(Duration::from_secs(10), observer.ready())
+        .await
+        .expect("observer active in time")
+        .expect("observer accepted");
+
+    // Saved, and arrived in the router's own snapshot, which the download reads.
+    let set_url = async |url: &str| {
+        call(
+            &provider.iii,
+            "configuration::set",
+            json!({ "id": "llm-router", "value": { "settings": { "model_manifest_url": url } } }),
+        )
+        .await
+        .expect("setting saved");
+        let want = Some(url.to_string()).filter(|url| !url.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let config = llm_router::config::state::snapshot(&router.config);
+            if config.settings().model_manifest_url == want {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the setting never reached the router"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let level = |value: &Value| value["model"]["reasoning_efforts"][1]["effort"].clone();
+
+    set_url(&url).await;
+    changed.lock().unwrap().clear();
+    llm_router::catalog::manifest_refresh::spawn(first.clone(), &router);
+    call_until(&first, "router::models::get", get.clone(), |row| {
+        level(row) == "zenith"
+    })
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !changed
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e["provider"] == "real")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no change event for the adopted file"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let kept = json!({ "scope": "llm-router", "key": "model_manifest" });
+    call_until(&provider.iii, "state::get", kept.clone(), Value::is_string).await;
+
+    // Another address is used at once, not with the next look at the clock.
+    set_url(&mirror).await;
+    call_until(&first, "router::models::get", get.clone(), |row| {
+        level(row) == "apex"
+    })
+    .await;
+    call_until(&provider.iii, "state::get", kept, |text| {
+        text.as_str().is_some_and(|text| text.contains("apex"))
+    })
+    .await;
+
+    // Offline from here on: the next start reads the copy it kept.
+    server.abort();
+    mirror_server.abort();
+    set_url("").await;
+    first.shutdown();
+    let second = register_worker(&engine.url, test_init_options());
+    let router = register_router(second.clone())
+        .await
+        .expect("router reboots");
+    llm_router::catalog::manifest_refresh::spawn(second.clone(), &router);
+    call_until(&second, "router::models::get", get, |row| {
+        level(row) == "apex"
+    })
+    .await;
+
+    provider.iii.shutdown();
+    second.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn provider_changed_event_reports_register_and_discovery() {
     let engine = engine_or_skip!();
@@ -2310,7 +2851,7 @@ async fn failed_registry_persist_does_not_poison_provider_retries() {
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_registry_write_rolls_back_and_retry_can_bind_without_a_token() {
     let engine = bare_engine_or_skip!();
-    let (state, set_calls) = start_flaky_state(&engine.url, 1).await;
+    let (state, set_calls) = start_test_state(&engine.url, None, Some(1)).await;
     let router = register_worker(&engine.url, test_init_options());
     register_router(router.clone()).await.expect("router boots");
 
@@ -2357,7 +2898,7 @@ async fn assert_static_registration_failure_is_atomic(
     expected_set_calls_after_retry: u64,
 ) {
     let engine = bare_engine_or_skip!();
-    let (state, set_calls) = start_flaky_state(&engine.url, fail_on_set_call).await;
+    let (state, set_calls) = start_test_state(&engine.url, None, Some(fail_on_set_call)).await;
     let router = register_worker(&engine.url, test_init_options());
     register_router(router.clone()).await.expect("router boots");
 
@@ -2595,6 +3136,232 @@ async fn late_failure_from_an_old_registration_cannot_mark_the_new_generation_do
 
     consumer.shutdown();
     provider.shutdown();
+    router.shutdown();
+}
+
+/// A `complete` turn with tools that must call one (`tool_choice: required`).
+fn a_forced_call() -> Value {
+    json!({
+        "model": "live-1",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1}],
+        "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
+        "tool_choice": "required"
+    })
+}
+
+/// A `complete` turn with no client tools that must call none: a provider
+/// with tools of its own (xAI's Agent Tools) must still apply it.
+fn no_call_without_tools() -> Value {
+    json!({
+        "model": "live-1",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1}],
+        "tool_choice": "none"
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn none_without_choice_support_requires_an_explicit_no_own_tools_declaration() {
+    for own in [None, Some(true), Some(false)] {
+        check_no_client_tools(own).await;
+    }
+}
+
+async fn check_no_client_tools(runs_own_tools: Option<bool>) {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = start_live_provider(
+        &engine.url,
+        ProviderOptions {
+            runs_own_tools,
+            ..ProviderOptions::default()
+        },
+    )
+    .await;
+
+    for id in ["router::complete", "router::count_tokens"] {
+        let result = call(&router, id, no_call_without_tools()).await;
+        if runs_own_tools == Some(false) {
+            result.expect("the provider only uses client tools");
+        } else {
+            let error = result.expect_err("provider tool use is possible or unknown");
+            assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+            assert!(error.to_string().contains("does not apply tool_choice"));
+        }
+    }
+    let expected = u64::from(runs_own_tools == Some(false));
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), expected);
+    let mut turn = no_call_without_tools();
+    turn["tool_choice"] = json!("auto");
+    call(&router, "router::complete", turn)
+        .await
+        .expect("auto still works");
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), expected + 1);
+    provider.iii.shutdown();
+    router.shutdown();
+}
+
+/// A non-`auto` `tool_choice` is bound to the worker serving the provider's
+/// stream function, not only to the provider's declaration: behind a
+/// declaration that supports it, a stream function registered without
+/// `tool_choice` (an older build put back while calls run) is refused before
+/// it is called.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_choice_is_refused_when_the_serving_worker_does_not_take_it() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let older = start_live_provider(
+        &engine.url,
+        ProviderOptions {
+            supports_tool_choice: true,
+            ..ProviderOptions::default()
+        },
+    )
+    .await;
+
+    let error = call(&router, "router::complete", a_forced_call())
+        .await
+        .expect_err("a worker that ignores tool_choice is not sent the turn");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+    // The per-attempt check, not the declaration's: the declaration supports it.
+    assert!(error.to_string().contains("now serving"), "{error}");
+    // `none` with no client tools too: the provider may have tools of its own.
+    let error = call(&router, "router::complete", no_call_without_tools())
+        .await
+        .expect_err("a `none` without tools is bound too");
+    assert!(error.to_string().contains("now serving"), "{error}");
+    assert_eq!(older.stream_calls.load(Ordering::SeqCst), 0);
+    // A count is bound the same way: an older counter would count another prompt.
+    let error = call(&router, "router::count_tokens", a_forced_call())
+        .await
+        .expect_err("a counter that ignores tool_choice is not asked");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+    assert!(error.to_string().contains("token counter"), "{error}");
+
+    older.iii.shutdown();
+    router.shutdown();
+}
+
+/// The same turn reaches a serving worker whose stream function takes
+/// `tool_choice`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_choice_reaches_a_serving_worker_that_takes_it() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let current = start_live_provider(
+        &engine.url,
+        ProviderOptions {
+            supports_tool_choice: true,
+            stream_takes_tool_choice: true,
+            ..ProviderOptions::default()
+        },
+    )
+    .await;
+
+    let answer = call(&router, "router::complete", a_forced_call())
+        .await
+        .expect("a worker that takes tool_choice is sent the turn");
+    assert_eq!(answer["message"]["content"][0]["text"], "live", "{answer}");
+    let answer = call(&router, "router::complete", no_call_without_tools())
+        .await
+        .expect("a `none` without tools reaches it too");
+    assert_eq!(answer["message"]["content"][0]["text"], "live", "{answer}");
+    assert_eq!(current.stream_calls.load(Ordering::SeqCst), 2);
+    let counted = call(&router, "router::count_tokens", a_forced_call())
+        .await
+        .expect("a counter that takes tool_choice is asked");
+    assert_eq!(counted["tokens"], 7, "{counted}");
+
+    current.iii.shutdown();
+    router.shutdown();
+}
+
+/// The same provider ids in default have older schemas. Neither lookup
+/// should see those schemas when the router calls a provider in its project.
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_choice_checks_the_stream_and_counter_in_the_router_namespace() {
+    let engine = bare_engine_or_skip!();
+    let mut options = test_init_options();
+    options.namespace = Some("default".into());
+    let older = register_worker(&engine.url, options);
+    let ids = ["provider::real::stream", "provider::real::count_tokens"];
+    for id in ids {
+        older.register_function(
+            id,
+            RegisterFunction::new_async(|_: Value| async {
+                Err::<Value, Error>(Error::Handler("unexpected default call".into()))
+            }),
+        );
+    }
+    call_until(
+        &older,
+        "engine::functions::info",
+        json!({ "function_ids": ids, "namespace": "default" }),
+        |reply| {
+            reply["functions"].as_array().is_some_and(|entries| {
+                entries.len() == ids.len() && entries.iter().all(|item| item.get("error").is_none())
+            })
+        },
+    )
+    .await;
+
+    let (state, _) = start_test_state(&engine.url, Some("project"), None).await;
+    let mut options = test_init_options();
+    options.namespace = Some("project".into());
+    let router = register_worker(&engine.url, options);
+    register_router(router.clone()).await.expect("router boots");
+    let current = start_live_provider(
+        &engine.url,
+        ProviderOptions {
+            namespace: Some("project".into()),
+            supports_tool_choice: true,
+            stream_takes_tool_choice: true,
+            ..ProviderOptions::default()
+        },
+    )
+    .await;
+
+    let answer = call(&router, "router::complete", a_forced_call()).await;
+    let count = call(&router, "router::count_tokens", a_forced_call()).await;
+    assert!(
+        answer.is_ok() && count.is_ok(),
+        "project stream: {answer:?}, project count: {count:?}"
+    );
+    assert_eq!(current.stream_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(count.unwrap()["tokens"], 7);
+    current.iii.shutdown();
+    router.shutdown();
+    state.shutdown();
+    older.shutdown();
+}
+
+/// `router::count_tokens` decodes its request as chat and complete do: a
+/// `tool_choice` that is no choice is a request error naming the field, not
+/// an invocation failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn count_tokens_names_a_malformed_tool_choice_as_a_request_error() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+
+    let error = call(
+        &router,
+        "router::count_tokens",
+        json!({
+            "model": "any-model",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1}
+            ],
+            "tool_choice": "any"
+        }),
+    )
+    .await
+    .expect_err("a malformed tool_choice is a request error");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+    assert!(error.to_string().contains("tool_choice"), "{error}");
+
     router.shutdown();
 }
 
@@ -3695,7 +4462,7 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
             Ok::<Value, Error>(json!({
                 "model": input["model"],
                 "text": format!("heard {heard} chars of {}", input["mime"].as_str().unwrap_or("?")),
-                "segments": [{ "text": "heard", "start_secs": 0.0, "end_secs": 1.0 }],
+                "segments": [{ "text": format!("for {}", input["terms"]), "start_secs": 0.0, "end_secs": 1.0 }],
                 "language": input["language"],
             }))
         }),
@@ -3773,14 +4540,14 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     let heard = call(
         &router_iii,
         "router::transcribe",
-        json!({ "model": "listen-1", "audio_base64": "UklGRg==", "language": "en" }),
+        json!({ "model": "listen-1", "audio_base64": "UklGRg==", "language": "en", "terms": ["Acme web"] }),
     )
     .await
     .expect("transcribe");
     assert_eq!(heard["provider"], json!("speech"));
     assert_eq!(heard["model"], json!("listen-1"));
     assert_eq!(heard["text"], json!("heard 8 chars of audio/wav"));
-    assert_eq!(heard["segments"][0]["text"], json!("heard"));
+    assert_eq!(heard["segments"][0]["text"], json!(r#"for ["Acme web"]"#));
     assert_eq!(heard["language"], json!("en"));
 
     // speak by provider alone picks that provider's tts model.
@@ -4078,6 +4845,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
         sample_rate: u32,
         partials: OutputStream,
         language: Option<String>,
+        terms: Vec<String>,
     }
 
     let engine = engine_or_skip!();
@@ -4099,7 +4867,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
             live.partials.close().await?;
             Ok::<Value, Error>(json!({
                 "model": live.model.unwrap_or("own-choice".into()),
-                "text": format!("{heard} at {} in {}", live.sample_rate, live.language.unwrap_or_default()),
+                "text": format!("{heard} at {} in {} for {}", live.sample_rate, live.language.unwrap_or_default(), live.terms.join(", ")),
                 "duration_secs": 0.2,
             }))
         }),
@@ -4129,7 +4897,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
     let mut partials = InputStream::from_ref(read, &caller)
         .expect("a stream")
         .messages::<Value>();
-    let payload = json!({ "model": "hearer-1", "language": "pt-BR",
+    let payload = json!({ "model": "hearer-1", "language": "pt-BR", "terms": ["Acme web"],
         "audio": InputStream::from_stream(said), "partials": pipe["writer"] });
     let live = tokio::spawn({
         let caller = caller.clone();
@@ -4150,7 +4918,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
     let reply = live.await.unwrap().expect("the final text");
     assert_eq!(
         reply,
-        json!({ "provider": "hearer", "model": "hearer-1", "text": "4800 at 16000 in pt-BR",
+        json!({ "provider": "hearer", "model": "hearer-1", "text": "4800 at 16000 in pt-BR for Acme web",
             "duration_secs": 0.2 })
     );
 

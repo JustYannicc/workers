@@ -6,17 +6,24 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { CLAUDE_CODE_PROVIDER } from '@/lib/backend/claude-accounts'
 import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { fetchProviderList, type ProviderListEntry } from '@/lib/models-catalog'
 import { checkProviderKey, type ProviderKeyCheck } from '@/lib/onboarding/api'
 import { useExtProviderConfigForm } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { isObjectSchema } from '@/pages/Configuration/lib/schema/guard'
+import { type Path, pathToPointer } from '@/pages/Configuration/lib/schema/path'
 import { validateConfig } from '@/pages/Configuration/lib/schema/validate'
 import {
   getConfiguration,
+  isValueChanged,
   type JsonSchema,
   type JsonValue,
+  MAX_SAVE_ATTEMPTS,
+  type SetResponse,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
+import { ConflictNotice } from '@/pages/Configuration/tabs/WorkersTab/ConflictNotice'
 import { isDirty, jsonEqual } from '@/pages/Configuration/tabs/WorkersTab/dirty'
 import { parseSetError } from '@/pages/Configuration/tabs/WorkersTab/errors'
 import {
@@ -26,13 +33,20 @@ import {
   useSetConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/hooks'
 import {
+  mergeDraft,
+  openConflicts,
+  takeStored,
+} from '@/pages/Configuration/tabs/WorkersTab/merge'
+import {
   SaveBar,
   type SaveStatus,
 } from '@/pages/Configuration/tabs/WorkersTab/SaveBar'
 import { ClaudeCodeAccountsSection } from './ClaudeAccountsDialog'
 import { providerForModel } from './model-picker-presentation'
 import { ProviderSettingsForm } from './ProviderSettingsForm'
+import { ShownModels } from './ShownModels'
 import { ClaudeCodeSkipPermissionsSection } from './SkipPermissionsSwitch'
+import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -190,9 +204,7 @@ function providerSchemaOf(
 }
 
 function errorText(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === 'string' && error) return error
-  return fallback
+  return error ? errText(error) : fallback
 }
 
 function retryButton(onRetry: () => void) {
@@ -279,10 +291,11 @@ export function ProviderConfigurationPanel({
   const provider = ctx?.presentProviders.find(
     (entry) => entry.id === providerId,
   )
-  const modelCount =
+  const providerModels =
     ctx?.modelOptions.filter(
       (option) => providerForModel(option.id) === providerId,
-    ).length ?? 0
+    ) ?? []
+  const modelCount = providerModels.length
 
   // Resolution is a prerequisite, not a fallback. No schema/value request is
   // enabled until this exact live id is known.
@@ -302,6 +315,8 @@ export function ProviderConfigurationPanel({
   const schemaQuery = useConfigurationSchema(effectiveConfigurationId)
   const valueQuery = useConfigurationValue(effectiveConfigurationId)
   const setMutation = useSetConfiguration(effectiveConfigurationId)
+  // Its own: a key can be stored while the form saves.
+  const keyMutation = useSetConfiguration(effectiveConfigurationId)
 
   const editorIdentity = effectiveConfigurationId
     ? `${effectiveConfigurationId}\u0000${providerId}`
@@ -327,6 +342,8 @@ export function ProviderConfigurationPanel({
   const [serverErrors, setServerErrors] = useState<Map<string, string>>(
     new Map(),
   )
+  // Settings changed here and elsewhere, found when Save reads them again.
+  const [conflicts, setConflicts] = useState<Path[]>([])
   const draftRef = useRef<JsonValue | undefined>(draft)
   draftRef.current = draft
   const baselineRef = useRef<JsonValue | undefined>(baseline)
@@ -374,6 +391,7 @@ export function ProviderConfigurationPanel({
     }
     setDraft(undefined)
     setBaseline(undefined)
+    setConflicts([])
     setServerErrors(new Map())
     setStatus({ kind: 'idle' })
   }, [editorIdentity])
@@ -451,6 +469,13 @@ export function ProviderConfigurationPanel({
     },
     [onDirtyChange],
   )
+  // Closed: a save that is refused now is not tried again.
+  useEffect(
+    () => () => {
+      generationRef.current += 1
+    },
+    [],
+  )
 
   const providerSchema = useMemo(
     () => providerSchemaOf(schemaQuery.data?.schema ?? null, providerId),
@@ -484,9 +509,33 @@ export function ProviderConfigurationPanel({
     if (editorIdentity) draftsByIdentityRef.current.delete(editorIdentity)
     pendingRestoreRef.current = null
     setDraft(baseline)
+    setConflicts([])
     setServerErrors(new Map())
     setStatus({ kind: 'idle' })
   }, [baseline, hydrated, editorIdentity])
+
+  // An edit in the form can settle a conflict too.
+  const unresolved = useMemo(
+    () =>
+      draft === undefined || baseline === undefined
+        ? []
+        : openConflicts(conflicts, [], draft, baseline),
+    [baseline, conflicts, draft],
+  )
+  const settle = useCallback((path: Path) => {
+    const pointer = pathToPointer(path)
+    setConflicts((open) =>
+      open.filter((other) => pathToPointer(other) !== pointer),
+    )
+  }, [])
+  const handleTakeStored = useCallback(
+    (path: Path) => {
+      if (draft === undefined || baseline === undefined) return
+      handleChange(takeStored(draft, baseline, path))
+      settle(path)
+    },
+    [baseline, draft, handleChange, settle],
+  )
 
   const schemaMatchesId = schemaQuery.data?.id === effectiveConfigurationId
   const schemaMissing = schemaMatchesId && schemaQuery.data?.schema === null
@@ -502,9 +551,10 @@ export function ProviderConfigurationPanel({
     draft !== undefined &&
     valueQuery.data !== undefined &&
     clientErrors.size === 0 &&
+    unresolved.length === 0 &&
     status.kind !== 'saving'
 
-  const handleSave = useCallback(() => {
+  const save = async () => {
     if (
       !canSave ||
       editorIdentity === null ||
@@ -512,83 +562,102 @@ export function ProviderConfigurationPanel({
     ) {
       return
     }
-    const mergedValue = mergeProviderConfigurationValue(
-      valueQuery.data,
-      providerId,
-      draft,
-    )
-    if (mergedValue === null) {
-      setStatus({
-        kind: 'error',
-        message: 'The raw router value cannot safely preserve its shape.',
-      })
-      return
-    }
-
     const saveIdentity = editorIdentity
     const saveId = effectiveConfigurationId
     const saveGeneration = generationRef.current
-    const savedDraft = draft
+    const left = () =>
+      identityRef.current !== saveIdentity ||
+      generationRef.current !== saveGeneration
     setStatus({ kind: 'saving' })
     setServerErrors(new Map())
-    setMutation.mutate(
-      { id: saveId, value: mergedValue },
-      {
-        onSuccess: (response) => {
-          if (
-            identityRef.current !== saveIdentity ||
-            generationRef.current !== saveGeneration
+    try {
+      let written: JsonValue
+      let response: SetResponse
+      for (let attempt = 1; ; attempt++) {
+        // The router's entry holds every provider, and a write replaces all
+        // of it: read it again, so that only what was edited here changes.
+        const current = await getConfiguration(saveId, { raw: true })
+        if (
+          left() ||
+          baselineRef.current === undefined ||
+          draftRef.current === undefined
+        )
+          return
+        const slice = providerSliceFromValue(current, providerId)
+        if (slice.kind !== 'ready') throw new Error(slice.message)
+        const merged = mergeDraft(
+          baselineRef.current,
+          draftRef.current,
+          slice.value,
+        )
+        setBaseline(slice.value)
+        setDraft(merged.value)
+        if (merged.conflicts.length > 0) {
+          setConflicts(merged.conflicts)
+          setStatus({ kind: 'idle' })
+          return
+        }
+        if (
+          providerSchema &&
+          validateConfig(merged.value, providerSchema).size > 0
+        ) {
+          throw new Error(
+            'these settings do not fit together any more, check the marked ones',
           )
-            return
-          const savedSlice = providerSliceFromValue(
-            response.new_value,
-            providerId,
+        }
+        const whole = mergeProviderConfigurationValue(
+          current,
+          providerId,
+          merged.value,
+        )
+        if (whole === null) {
+          throw new Error(
+            'The raw router value cannot safely preserve its shape.',
           )
-          if (savedSlice.kind !== 'ready') {
-            setStatus({ kind: 'error', message: savedSlice.message })
-            return
-          }
-          const draftChangedDuringSave = isDirty(savedDraft, draftRef.current)
-          draftsByIdentityRef.current.delete(saveIdentity)
-          pendingRestoreRef.current = null
-          setBaseline(savedSlice.value)
-          if (draftChangedDuringSave) {
-            setStatus({ kind: 'idle' })
-          } else {
-            setDraft(savedSlice.value)
-            setStatus({ kind: 'saved', savedAtMs: Date.now() })
-          }
-          void ctx?.refreshModels()
-        },
-        onError: (error) => {
-          if (
-            identityRef.current !== saveIdentity ||
-            generationRef.current !== saveGeneration
-          )
-            return
-          const parsed = parseSetError(error)
-          setStatus({ kind: 'error', message: parsed.message })
-          setServerErrors(
-            new Map([
-              [
-                relativeProviderPointer(parsed.pointer, providerId),
-                parsed.message,
-              ],
-            ]),
-          )
-        },
-      },
-    )
-  }, [
-    canSave,
-    ctx,
-    draft,
-    editorIdentity,
-    effectiveConfigurationId,
-    providerId,
-    setMutation,
-    valueQuery.data,
-  ])
+        }
+        written = merged.value
+        try {
+          response = await setMutation.mutateAsync({
+            id: saveId,
+            value: whole,
+            expected: current,
+          })
+          break
+        } catch (error) {
+          // Somebody saved between the read and the write: merge with that.
+          if (left() || attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(error))
+            throw error
+        }
+      }
+      if (left()) return
+      const saved = providerSliceFromValue(response.new_value, providerId)
+      if (saved.kind !== 'ready') {
+        setStatus({ kind: 'error', message: saved.message })
+        return
+      }
+      draftsByIdentityRef.current.delete(saveIdentity)
+      pendingRestoreRef.current = null
+      setBaseline(saved.value)
+      setConflicts([])
+      if (isDirty(written, draftRef.current)) {
+        // Edited while the save ran.
+        setStatus({ kind: 'idle' })
+      } else {
+        setDraft(saved.value)
+        setStatus({ kind: 'saved', savedAtMs: Date.now() })
+      }
+      void ctx?.refreshModels()
+    } catch (error) {
+      if (left()) return
+      const parsed = parseSetError(error)
+      setStatus({ kind: 'error', message: parsed.message })
+      setServerErrors(
+        new Map([
+          [relativeProviderPointer(parsed.pointer, providerId), parsed.message],
+        ]),
+      )
+    }
+  }
 
   // A key change from the credential field lands at once, alone: read the
   // authoritative value, change only this provider's `api_key`, write it, and
@@ -599,25 +668,38 @@ export function ProviderConfigurationPanel({
       if (effectiveConfigurationId === null) {
         throw new Error('The router configuration is not resolved yet.')
       }
-      const current = await getConfiguration(effectiveConfigurationId, {
-        raw: true,
-      })
-      const slice = providerSliceFromValue(current, providerId)
-      if (slice.kind !== 'ready') throw new Error(slice.message)
-      const merged = mergeProviderConfigurationValue(
-        current,
-        providerId,
-        withApiKey(slice.value, next),
-      )
-      if (merged === null) {
-        throw new Error(
-          'The raw router value cannot safely preserve its shape.',
+      const identity = identityRef.current
+      for (let attempt = 1; ; attempt++) {
+        const current = await getConfiguration(effectiveConfigurationId, {
+          raw: true,
+        })
+        const slice = providerSliceFromValue(current, providerId)
+        if (slice.kind !== 'ready') throw new Error(slice.message)
+        const merged = mergeProviderConfigurationValue(
+          current,
+          providerId,
+          withApiKey(slice.value, next),
         )
+        if (merged === null) {
+          throw new Error(
+            'The raw router value cannot safely preserve its shape.',
+          )
+        }
+        try {
+          await keyMutation.mutateAsync({
+            id: effectiveConfigurationId,
+            value: merged,
+            expected: current,
+          })
+          break
+        } catch (error) {
+          if (attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(error)) {
+            throw error
+          }
+        }
       }
-      await setMutation.mutateAsync({
-        id: effectiveConfigurationId,
-        value: merged,
-      })
+      // Stored for the provider it was typed for; another one may show by now.
+      if (identityRef.current !== identity) return
       setBaseline((value) =>
         value === undefined ? value : withApiKey(value, next),
       )
@@ -640,7 +722,7 @@ export function ProviderConfigurationPanel({
         if (result && result.models > 0) void ctx?.refreshModels()
       })()
     },
-    [ctx, effectiveConfigurationId, providerId, setMutation],
+    [ctx, effectiveConfigurationId, keyMutation, providerId],
   )
 
   const shownProvider = freshProvider ?? provider
@@ -684,6 +766,13 @@ export function ProviderConfigurationPanel({
                 the accounts, shown on D8 alone (not the accounts gate). */}
             <ClaudeCodeSkipPermissionsSection />
           </>
+        ) : null}
+        {providerId === 'xai' && shownProvider?.discovery ? (
+          <XaiDiscoveryStatus
+            status={shownProvider.discovery}
+            onRetry={ctx ? () => ctx.refreshModels('xai') : undefined}
+            unavailable={shownProvider.available === false}
+          />
         ) : null}
         {configurationsQuery.error ? (
           loadErrorPanel(
@@ -774,14 +863,29 @@ export function ProviderConfigurationPanel({
               : 'This provider does not expose editable configuration.'}
           </div>
         )}
+        <div className="mt-6">
+          <ShownModels harness={DEFAULT_HARNESS_ID} options={providerModels} />
+        </div>
       </div>
       <SaveBar
         dirty={dirty}
         status={status}
-        onSave={handleSave}
+        onSave={() => void save()}
         onReset={handleReset}
         saveDisabled={!canSave}
-      />
+      >
+        {draft !== undefined && baseline !== undefined ? (
+          <ConflictNotice
+            conflicts={unresolved}
+            draft={draft}
+            stored={baseline}
+            schema={providerSchema}
+            disabled={status.kind === 'saving'}
+            onKeepMine={settle}
+            onTakeStored={handleTakeStored}
+          />
+        ) : null}
+      </SaveBar>
     </div>
   )
 }

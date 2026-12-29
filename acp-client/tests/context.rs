@@ -11,7 +11,7 @@ use acp_client::handoff::Omitted;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::turn::{iii_cli_note, iii_cli_note_before_context};
 use serde_json::{Value, json};
-use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder};
+use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder, wants_v2};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -139,6 +139,65 @@ async fn the_context_comes_after_the_note_and_before_the_message() {
     assert!(!transcript.contains("EARLIER"), "{transcript}");
 }
 
+/// The person's own words go as they are, and the chat keeps nothing of it,
+/// also where the agent quotes what it got. A command that an earlier session
+/// listed counts before the new one lists any.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_in_the_earlier_messages_is_only_a_word_to_antigravity() {
+    let thought = |text: &str| json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}});
+    let quotes = json!({"prompts": [{"updates": [
+        {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "review"}]},
+        {"sessionUpdate": "session_info_update", "title": "Why /\u{2060}goal"},
+        thought("They wrote /\u{2060}goal once"),
+        msg("You wrote /"),
+        msg("\u{2060}goal."),
+    ]}]});
+    for (name, first, second) in [
+        (
+            "agy",
+            "User: /\u{2060}goal /review",
+            "User: /\u{2060}goal /\u{2060}review",
+        ),
+        ("other", "User: /goal /review", "User: /goal /review"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join(name);
+        std::os::unix::fs::symlink(support::fake_agent::BIN, &program).unwrap();
+        let s = boot(quotes.clone(), json!({"command": program}), fast_run()).await;
+        s.host.answer(
+            RENDER,
+            json!({"text": "User: /goal /review", "omitted": null}),
+        );
+        for (session, turn, sent) in [("s1", "t1", first), ("s2", "t2", second)] {
+            let message = says_text("then /goal on");
+            s.turn(session, turn, message).await.unwrap();
+            assert_eq!(s.completed(session, turn).await["status"], "completed");
+            assert_eq!(
+                prompts(&s).last().unwrap(),
+                &json!([ctx(sent), ctx("then /goal on")]),
+                "{name}"
+            );
+            let transcript = serde_json::to_string(&s.host.transcript(session)).unwrap();
+            for kept in ["You wrote /goal.", "They wrote /goal once"] {
+                assert!(transcript.contains(kept), "{transcript}");
+            }
+            assert!(!transcript.contains('\u{2060}'), "{transcript}");
+            eventually("the chat's name", || async {
+                let named = json!({"session_id": session, "title": "Why /goal"});
+                let calls = s.host.calls();
+                (calls.iter()).any(|(id, p)| id == "harness::agent-named" && *p == named)
+            })
+            .await;
+            eventually("the list is kept", || async {
+                let cache = s.manager.cache("fake").await;
+                cache.is_some_and(|c| c.available_commands.is_some_and(|l| !l.is_empty()))
+            })
+            .await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn owed_context_is_sent_on_a_resumed_session_with_the_note() {
     let path = path_folder(true);
@@ -181,7 +240,7 @@ async fn a_slash_command_defers_the_context_across_a_process_restart() {
     let s = boot(says("ok"), json!({}), idle(300)).await;
     s.host.answer(RENDER, earlier());
     s.turn("s1", "t1", says_text("/review")).await.unwrap();
-    s.completed("s1", "t1").await;
+    assert_eq!(s.completed("s1", "t1").await["earlier"], "owed");
     assert!(renders(&s).is_empty());
     assert_eq!(owed(&s), true);
     idle_stopped(&s).await;
@@ -249,7 +308,9 @@ async fn a_sign_in_error_keeps_the_context_owed() {
     let s = boot(script, json!({}), fast_run()).await;
     s.host.answer(RENDER, earlier());
     s.turn("s1", "t1", json!({})).await.unwrap();
-    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    let signed_out = s.completed("s1", "t1").await;
+    assert_eq!(signed_out["status"], "failed");
+    assert_eq!(signed_out["earlier"], "owed");
     assert_eq!(owed(&s), true);
     s.turn("s1", "t2", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t2").await["status"], "completed");
@@ -289,13 +350,39 @@ async fn a_stop_before_the_prompt_keeps_the_context_owed() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     eventually("the render is asked", || async { !renders(&s).is_empty() }).await;
     assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
-    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "cancelled");
+    // The person's message is still theirs to hand over: Resume does.
+    assert_eq!(completed["undelivered"], true);
     assert!(logged(&s, "session/prompt").is_empty());
     assert_eq!(owed(&s), true);
     s.host.answer_with(RENDER, |_| Ok(earlier()));
     s.turn("s1", "t2", json!({})).await.unwrap();
     s.completed("s1", "t2").await;
     assert_eq!(prompts(&s), [json!([ctx("EARLIER"), hi()])]);
+}
+
+#[tokio::test]
+async fn a_session_whose_first_message_never_went_out_still_gets_the_note() {
+    let path = path_folder(true);
+    let entry = json!({"env": {"PATH": path.path()}});
+    let run = RunTimings {
+        render_timeout: Duration::from_secs(5),
+        ..idle(300)
+    };
+    let s = boot_with(says("ok"), entry, json!({}), run, Some(ENGINE)).await;
+    s.host.answer_with(RENDER, |_| Err(HANG.into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the render is asked", || async { !renders(&s).is_empty() }).await;
+    cancel(&s, "s1", "t1").await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    idle_stopped(&s).await;
+    s.host.answer_with(RENDER, |_| Ok(Value::Null));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(count(&s, "session/resume"), 1);
+    let note = ctx(&iii_cli_note(fast_run().turn_idle.unwrap(), None));
+    assert_eq!(prompts(&s), [json!([note, hi()])]);
 }
 
 #[tokio::test]
@@ -360,11 +447,108 @@ async fn a_prompt_the_agent_refused_is_not_sent_the_context_again() {
     let s = boot(script, json!({}), fast_run()).await;
     s.host.answer(RENDER, earlier());
     s.turn("s1", "t1", json!({})).await.unwrap();
-    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    let turned_down = s.completed("s1", "t1").await;
+    assert_eq!(turned_down["status"], "failed");
+    assert_eq!(turned_down["earlier"], "refused");
     eventually("nothing is owed", || async { owed(&s) == false }).await;
     s.turn("s1", "t2", json!({})).await.unwrap();
-    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    let after = s.completed("s1", "t2").await;
+    assert_eq!(after["status"], "completed");
+    assert_eq!(after["earlier"], Value::Null);
     assert_eq!(prompts(&s), [json!([ctx("EARLIER"), hi()]), json!([hi()])]);
+}
+
+// Prevents: a chat its agent never gets because an error that has nothing to do
+// with its length (an account at its limit, the network) came with the first
+// prompt.
+#[tokio::test]
+async fn any_other_error_keeps_the_context_owed() {
+    let limit = json!({"code": -32603, "message": "Internal error",
+        "data": {"message": "Codex turn failed.", "codexErrorInfo": "usageLimitExceeded"}});
+    let signed_out = json!({"code": -32000, "message": "Authentication required"});
+    for (v2, error, said) in [
+        (false, &limit, false),
+        // Codex writes the reason as an ordinary message first.
+        (false, &limit, true),
+        (true, &limit, true),
+        (false, &signed_out, true),
+        (true, &signed_out, true),
+    ] {
+        let updates = match said {
+            true => json!([msg("You've hit your usage limit.")]),
+            false => json!([]),
+        };
+        let key = if v2 { "idle_error" } else { "error" };
+        let mut script = json!({"prompts": [{"updates": updates, "delay_ms": 30},
+            {"updates": [msg("ok")]}]});
+        script["prompts"][0][key] = error.clone();
+        let mut entry = json!({});
+        if v2 {
+            script["protocol"] = json!(2);
+            entry = wants_v2();
+        }
+        let s = boot(script, entry, fast_run()).await;
+        s.host.answer(RENDER, earlier());
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let failed = s.completed("s1", "t1").await;
+        let case = format!("v2 {v2}, said {said}, {error}");
+        assert_eq!(failed["status"], "failed", "{case}");
+        assert_eq!(failed["earlier"], "owed", "{case}");
+        assert!(
+            s.host.reports("s1").iter().all(|r| r["earlier"] != "taken"),
+            "{case}"
+        );
+        assert_eq!(owed(&s), true, "{case}");
+        s.turn("s1", "t2", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t2").await["earlier"], "taken", "{case}");
+        assert_eq!(
+            prompts(&s),
+            [json!([ctx("EARLIER"), hi()]), json!([ctx("EARLIER"), hi()])],
+            "{case}"
+        );
+        eventually("nothing is owed", || async { owed(&s) == false }).await;
+    }
+}
+
+// Prevents: a chat too long for Codex sent to it again with every message.
+#[tokio::test]
+async fn a_chat_too_long_for_codex_is_not_sent_again() {
+    let error = json!({"code": -32603, "message": "Internal error",
+        "data": {"message": "Codex turn failed.", "codexErrorInfo": "contextWindowExceeded"}});
+    let updates = json!([msg("Codex ran out of room in the model's context window.")]);
+    let script = json!({"prompts": [{"updates": updates, "error": error}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer(RENDER, earlier());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["earlier"], "refused");
+    eventually("nothing is owed", || async { owed(&s) == false }).await;
+}
+
+// Prevents: a chat shown as still on its way to an agent that is already
+// answering, for as long as its first turn runs.
+#[tokio::test]
+async fn the_harness_hears_from_the_first_thought_that_the_context_was_read() {
+    let thought = json!({"sessionUpdate": "agent_thought_chunk",
+        "content": {"type": "text", "text": "reading"}});
+    let updates = json!([thought, {"sessionUpdate": "nothing_known"}]);
+    let script = json!({"prompts": [{"delay_ms": 100, "updates": updates}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer(RENDER, earlier());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let told: Vec<(Value, Value)> = s
+        .host
+        .reports("s1")
+        .iter()
+        .map(|r| (r["kind"].clone(), r["earlier"].clone()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!("progress"), json!("taken")),
+            (json!("completed"), json!("taken"))
+        ]
+    );
 }
 
 #[tokio::test]

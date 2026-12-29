@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react'
+import { LiveText } from '@/hooks/use-live-text'
+import { PrivateText } from '@/components/ui/PrivateText'
 import {
   safeParseRequest,
   safeParseResponse,
@@ -103,8 +105,14 @@ function WorkerRow({ worker }: { worker: WorkerSummary }) {
             active
           </span>
         ) : null}
-        {worker.ip_address ? <span>· {worker.ip_address}</span> : null}
-        <span>· {formatConnectedFor(worker.connected_at_ms)}</span>
+        {worker.ip_address ? (
+          <span className="inline-flex items-baseline gap-1">
+            · <PrivateText value={worker.ip_address} what="IP address" />
+          </span>
+        ) : null}
+        <span>
+          · <LiveText read={() => formatConnectedFor(worker.connected_at_ms)} />
+        </span>
       </div>
       {worker.description ? (
         <div className="font-mono text-xs text-ink-faint leading-[1.55]">

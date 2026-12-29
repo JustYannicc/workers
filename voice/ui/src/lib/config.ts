@@ -47,6 +47,22 @@ export function setPath(
   return root
 }
 
+/** The configuration with one part of Voice on or off. A worker from before the switches refuses the key, so it is only there for what is off. */
+export function partsWith(value: JsonValue | undefined, part: string, on: boolean): JsonObject {
+  const parts = asObject(getPath(value, ['parts']))
+  if (on) delete parts[part]
+  else parts[part] = false
+  return setPath(value, ['parts'], Object.keys(parts).length ? parts : undefined)
+}
+
+/** Blank opts out. Null signals an invalid worker name that must never be saved. */
+export function dictionarySetting(raw: string): { worker: string } | undefined | null {
+  const worker = raw.trim()
+  if (!worker) return undefined
+  if (worker.startsWith('iii-cli:') || worker.includes('::') || /[\s\p{Cc}]/u.test(worker)) return null
+  return { worker }
+}
+
 /** Read a string setting without coercing numeric or boolean values from the configuration. */
 export function stringAt(value: JsonValue | undefined, path: readonly string[], fallback = ''): string {
   const found = getPath(value, path)

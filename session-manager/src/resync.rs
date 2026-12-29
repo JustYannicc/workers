@@ -1,7 +1,7 @@
 //! Post-reload resync of the session event observers.
 //!
 //! Observers (the console, the harness, ...) hold session and transcript
-//! state they reconciled from the six `session::on-*` event functions; they do
+//! state they reconciled from the seven `session::on-*` event functions; they do
 //! not poll. When an adapter change swaps the [`SessionStore`] under them,
 //! nothing has called those functions for the new store, so an open view would
 //! stay stale until the next mutation even though new events would flow
@@ -88,7 +88,7 @@ impl Wanted {
             EventKind::MessageAdded => self.added,
             EventKind::MessageUpdated => self.updated,
             EventKind::Deleted => self.deleted,
-            EventKind::StatusChanged | EventKind::MetaUpdated => false,
+            EventKind::StatusChanged | EventKind::MetaUpdated | EventKind::SettledChanged => false,
         }
     }
 }
@@ -197,6 +197,8 @@ fn entry_event(
             parent_id,
             timestamp,
             origin,
+            sender,
+            from,
             message,
             ..
         } => SessionEvent::MessageAdded(MessageAddedEvent {
@@ -206,6 +208,8 @@ fn entry_event(
             message: Some((**message).clone()),
             custom: None,
             origin: origin.clone(),
+            sender: sender.clone(),
+            from: from.clone(),
             timestamp: *timestamp,
         }),
         // Custom bookkeeping entry: always replayed as an add (update-message
@@ -228,6 +232,8 @@ fn entry_event(
                 data: data.clone(),
             }),
             origin: origin.clone(),
+            sender: None,
+            from: None,
             timestamp: *timestamp,
         }),
     };
@@ -254,10 +260,14 @@ mod tests {
             description: "d".to_string(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
+            status_since: None,
             kind: SessionKind::User,
             harness: None,
+            earlier_harnesses: None,
             metadata: None,
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: 1,
@@ -273,6 +283,8 @@ mod tests {
             timestamp: 2,
             revision,
             origin: None,
+            sender: None,
+            from: None,
             message: Box::new(AgentMessage::User {
                 content: vec![],
                 timestamp: 2,

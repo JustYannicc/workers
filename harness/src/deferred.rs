@@ -15,9 +15,11 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
+use crate::stack::boxed;
+use crate::subagent::day_count::{self, Admitted};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
-use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
+use crate::types::turn::{CallCheckpoint, CallState, FunctionContractLedgerEntry, TurnStatus};
 
 fn apply_deferred_contract_updates_after_append(
     ledger: &mut BTreeMap<String, FunctionContractLedgerEntry>,
@@ -27,8 +29,171 @@ fn apply_deferred_contract_updates_after_append(
     crate::call::apply_contract_updates_after_append(ledger, call_id, updates);
 }
 
+/// Whether the person's answer still finds the held call: its turn goes on and
+/// the call has no result. One not on the record yet is being held right now.
+pub(crate) async fn waits(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call_id: &str,
+) -> Result<bool, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    Ok(turn.is_some_and(|turn| {
+        turn.turn_id == turn_id
+            && !turn.status.is_terminal()
+            && turn
+                .calls
+                .get(call_id)
+                .is_none_or(|call| call.state == CallState::Pending)
+    }))
+}
+
+/// The error of a held call the person said no to.
+pub(crate) const DENIED: &str = "denied_by_person";
+
+/// Let a held call run, or end it with `refusal`, an error and what the agent
+/// reads. In a task of its own: a command may take minutes. `by_card`: as in
+/// the request.
+pub(crate) fn decide(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call_id: &str,
+    refusal: Option<(&str, &str)>,
+    by_card: bool,
+) {
+    let mut request = FunctionResolveRequest {
+        session_id: session_id.into(),
+        turn_id: turn_id.into(),
+        function_call_id: call_id.into(),
+        action: Some("execute".into()),
+        by_card,
+        ..FunctionResolveRequest::default()
+    };
+    if let Some((error, message)) = refusal {
+        request.action = Some("deliver".into());
+        request.content = Some(vec![ContentBlock::text(message)]);
+        request.is_error = Some(true);
+        request.details = Some(json!({ "error": error, "message": message }));
+    }
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        let session_id = request.session_id.clone();
+        if let Err(error) = resolve(&deps, request).await {
+            tracing::error!(session_id, %error, "a call the person decided on could not go on");
+        }
+    });
+}
+
+/// End the spawns that were let go in a parked turn and left there: the harness
+/// died before their results were stored, or storing them failed. None is run
+/// again.
+pub(crate) fn end_interrupted(deps: &Deps, session_id: &str, turn_id: &str) {
+    let deps = deps.clone();
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        if let Err(error) = settle_interrupted(&deps, &session_id, &turn_id).await {
+            tracing::warn!(session_id, %error, "a spawn that was interrupted still holds up its turn");
+        }
+    });
+}
+
+/// Whether a spawn was let go and has no result yet.
+pub(crate) fn is_let_go(call: &CallCheckpoint) -> bool {
+    call.state == CallState::Dispatched
+        && call.function_id.as_deref() == Some(crate::functions::SPAWN_ID)
+}
+
+async fn settle_interrupted(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<(), HarnessError> {
+    // A release holds this lock until the result is stored.
+    let _guard = deps.locks.guard(session_id).await;
+    if crate::functions::delete_session_tree::guard_owner(deps, session_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let cfg = deps.cfg().await;
+    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let Some(mut record) =
+        turn.filter(|turn| turn.turn_id == turn_id && turn.status == TurnStatus::AwaitingFunctions)
+    else {
+        return Ok(());
+    };
+    let left = record.calls.iter().filter(|(_, call)| is_let_go(call));
+    let left: Vec<String> = left.map(|(id, _)| id.clone()).collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    let session = deps.session().await;
+    let origin = json!({ "turn_id": turn_id });
+    // All of them before the turn goes on: it is parked no more after that.
+    for call_id in left {
+        let data = crate::turn_loop::interrupted_result();
+        let entry_id = ids::function_result_entry_id(turn_id, &call_id);
+        let message = AgentMessage::FunctionResult(FunctionResultMessage {
+            role: FunctionResultRoleTag::FunctionResult,
+            function_call_id: call_id.clone(),
+            function_id: crate::functions::SPAWN_ID.into(),
+            content: data.content,
+            details: data.details,
+            is_error: data.is_error,
+            timestamp: AgentMessage::now_ms(),
+        });
+        // A result that was stored before the turn could be stays: it has this id.
+        session
+            .append(session_id, &message, Some(&entry_id), None, Some(&origin))
+            .await?;
+        apply_deferred_contract_updates_after_append(
+            &mut record.function_contract_ledger,
+            &call_id,
+            Vec::new(),
+        );
+        if let Some(cp) = record.calls.get_mut(&call_id) {
+            cp.state = CallState::Done;
+            cp.entry_id = Some(entry_id);
+            cp.held_by = None;
+        }
+    }
+    persist_and_maybe_resume(deps, &cfg, &mut record).await?;
+    Ok(())
+}
+
+/// The `post_call_refused` hook for a held call: `result` is its holder's
+/// refusal, or that of a hook asked once the holder released it.
+fn tell_refused(
+    deps: &Deps,
+    record: &crate::types::turn::TurnRecord,
+    call_id: &str,
+    checkpoint: &crate::types::turn::CallCheckpoint,
+    by: crate::hooks::RefusedBy,
+    result: &crate::call::ResultData,
+) {
+    let function_id = checkpoint.function_id.as_deref().unwrap_or_default();
+    let namespace =
+        crate::clients::engine::resolve_namespace(function_id, checkpoint.namespace.as_deref());
+    let arguments = checkpoint.held_arguments.as_ref().unwrap_or(&Value::Null);
+    let held_by = checkpoint.held_by.as_deref();
+    let held_by = held_by.filter(|_| by == crate::hooks::RefusedBy::Holder);
+    let call = (call_id, function_id, namespace.as_str(), arguments);
+    deps.hooks
+        .tell_post_call_refused(record, call, (by, held_by), result);
+}
+
 /// Settle a pending call and resume the parked turn.
-pub async fn resolve(
+pub fn resolve(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+) -> impl Future<Output = Result<FunctionResolveResponse, HarnessError>> + Send {
+    boxed(|| resolve_unboxed(deps, req))
+}
+
+async fn resolve_unboxed(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
@@ -83,6 +248,8 @@ pub async fn resolve(
             if let Some(changes) = checkpoint.reconciled.as_deref() {
                 crate::reconcile::note_result(&mut delivered, &mut origin, changes, &function_id);
             }
+            let refusal = (delivered.is_error && checkpoint.held_by.is_some() && !checkpoint.ran)
+                .then(|| delivered.clone());
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
@@ -102,6 +269,11 @@ pub async fn resolve(
                     Some(&Value::Object(origin)),
                 )
                 .await?;
+            if let Some(refusal) = refusal {
+                let holder = crate::hooks::RefusedBy::Holder;
+                let id = &req.function_call_id;
+                tell_refused(deps, &record, id, &checkpoint, holder, &refusal);
+            }
             apply_deferred_contract_updates_after_append(
                 &mut record.function_contract_ledger,
                 &req.function_call_id,
@@ -147,6 +319,7 @@ pub async fn resolve(
             if let Some(data) =
                 crate::call::old_gate_refusal(&function_id, &namespace, &implicit, gate)
             {
+                let refusal = (!checkpoint.ran).then(|| data.clone());
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
@@ -168,6 +341,11 @@ pub async fn resolve(
                         Some(&origin),
                     )
                     .await?;
+                if let Some(refusal) = refusal {
+                    let rule = crate::hooks::RefusedBy::Rule;
+                    let id = &req.function_call_id;
+                    tell_refused(deps, &record, id, &checkpoint, rule, &refusal);
+                }
                 apply_deferred_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &req.function_call_id,
@@ -195,9 +373,13 @@ pub async fn resolve(
             };
             // The wrapper's description lives only in the transcript.
             let description = find_call_description(deps, &record, &req.function_call_id).await;
+            // A call held before the note existed has none: nobody can tell.
+            let held_changed = checkpoint
+                .changed_by_hook
+                .unwrap_or(crate::hooks::changed::ChangedByHook::BOTH);
             // What came to be refused since the hold does not run, whatever
             // the person answered.
-            let released = crate::limits::release(
+            let released = Box::pin(crate::limits::release(
                 deps,
                 &record,
                 &held_by,
@@ -206,13 +388,14 @@ pub async fn resolve(
                 &namespace,
                 arguments,
                 description.as_deref(),
-            )
+            ))
             .await;
-            let (arguments, pre_annotations) = match released {
+            let (arguments, pre_annotations, pre_changed) = match released {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
                     annotations,
-                } => (arguments, annotations),
+                    changed_by_hook,
+                } => (arguments, annotations, held_changed.and(changed_by_hook)),
                 crate::hooks::runner::PreCallOutcome::Deny(reason) => {
                     let mut data = crate::call::ResultData {
                         content: vec![ContentBlock::text(reason.clone())],
@@ -230,6 +413,7 @@ pub async fn resolve(
                             &function_id,
                         );
                     }
+                    let refusal = (!checkpoint.ran).then(|| data.clone());
                     let entry_id =
                         ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
                     let message = AgentMessage::FunctionResult(FunctionResultMessage {
@@ -250,6 +434,11 @@ pub async fn resolve(
                             Some(&Value::Object(origin)),
                         )
                         .await?;
+                    if let Some(refusal) = refusal {
+                        let hook = crate::hooks::RefusedBy::Hook;
+                        let id = &req.function_call_id;
+                        tell_refused(deps, &record, id, &checkpoint, hook, &refusal);
+                    }
                     apply_deferred_contract_updates_after_append(
                         &mut record.function_contract_ledger,
                         &req.function_call_id,
@@ -269,12 +458,14 @@ pub async fn resolve(
                     held_by,
                     arguments,
                     annotations: _,
+                    changed_by_hook,
                 } => {
                     // A later hook held the released call: re-park under the
                     // new holder, keeping the chain's mutations so far.
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.held_by = Some(held_by);
                         cp.held_arguments = Some(arguments);
+                        cp.changed_by_hook = Some(held_changed.and(changed_by_hook));
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
                     record.status = TurnStatus::AwaitingFunctions;
@@ -294,34 +485,65 @@ pub async fn resolve(
             // approved for another namespace takes the generic path, which
             // refuses it (`observe::invoke`).
             if function_id == crate::functions::SPAWN_ID && namespace == implicit {
-                // Dispatched + persist BEFORE the spawn (mirrors the non-spawn
-                // path below): a crash or redelivered resolve between a
-                // successful spawn and the Done persist would otherwise still
-                // see Pending and seed a SECOND child for the same call.
-                if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
-                    cp.state = CallState::Dispatched;
-                }
-                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-
-                // Released by the approval gate's hold: the person approved
-                // it. A hold of another hook is no approval of theirs.
-                let released_by_gate = held_by == crate::hooks::APPROVAL_GATE_ID;
-                let (mut data, child) = match crate::subagent::spawn_from_turn(
+                let call_id = &req.function_call_id;
+                let admitted = Box::pin(day_count::admit(
                     deps,
                     &record,
-                    &req.function_call_id,
+                    call_id,
                     &arguments,
-                    released_by_gate,
-                )
-                .await
-                {
+                    Some(&held_by),
+                ))
+                .await;
+                // What becomes of the call is persisted BEFORE it happens.
+                // Held: an answer to its card has to find the hold.
+                // Dispatched (as the non-spawn path below): a crash or
+                // redelivered resolve between a successful spawn and the Done
+                // persist would otherwise still see Pending and seed a SECOND
+                // child for the same call.
+                if let (Ok(admitted), Some(cp)) = (&admitted, record.calls.get_mut(call_id)) {
+                    match admitted {
+                        Admitted::Goes(_) => cp.state = CallState::Dispatched,
+                        Admitted::Held(held) => {
+                            cp.held_by = Some(held.by.into());
+                            cp.held_arguments = Some(arguments.clone());
+                            cp.pending_at = Some(AgentMessage::now_ms());
+                            record.status = TurnStatus::AwaitingFunctions;
+                            record.updated_at = AgentMessage::now_ms();
+                        }
+                    }
+                    let stored =
+                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await;
+                    if let Err(error) = stored {
+                        // One that waited in the count before has its hold
+                        // stored: what it got there, the person's yes too,
+                        // stays, and the sweep runs it again.
+                        if !day_count::holds(&held_by) {
+                            Box::pin(day_count::forget(deps, &record, call_id)).await;
+                        }
+                        return Err(error);
+                    }
+                }
+                let started = match admitted {
+                    Ok(Admitted::Goes(goes)) => {
+                        Box::pin(day_count::start(deps, &record, call_id, &arguments, goes)).await
+                    }
+                    Ok(Admitted::Held(held)) => {
+                        Box::pin(day_count::ask(deps, held)).await;
+                        return Ok(FunctionResolveResponse {
+                            resolved: true,
+                            turn_resumed: false,
+                        });
+                    }
+                    Err(data) => Err(data),
+                };
+                let (mut data, child) = match started {
                     Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
                     Err(data) => (data, None),
                 };
                 let mut origin = serde_json::Map::new();
                 origin.insert("turn_id".into(), json!(record.turn_id));
                 origin.extend(pre_annotations);
-                crate::reconcile::settle_result(
+                Box::pin(crate::reconcile::settle_result(
                     deps,
                     &cfg,
                     &mut data,
@@ -331,7 +553,7 @@ pub async fn resolve(
                     &function_id,
                     &arguments,
                     crate::reconcile::contract_in_context(&record, &namespace, &function_id),
-                )
+                ))
                 .await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
@@ -409,8 +631,10 @@ pub async fn resolve(
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
-            let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
-            let engine = deps.engine().await;
+            let policy = crate::tool_switches::policy(deps, &record).await;
+            // Only the turn loop parks a call for release, so this one is still
+            // the session's own turn's.
+            let engine = deps.engine().await.for_agent_call().in_own_turn();
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner
             // checks.
@@ -421,9 +645,9 @@ pub async fn resolve(
                 kind: crate::policy::CallKind::Call,
                 namespace: checkpoint.namespace.clone(),
             };
-            let Some(raw) = crate::turn_loop::invoke_unless_stopped(
+            let Some(raw) = Box::pin(crate::turn_loop::invoke_unless_stopped(
                 deps, &engine, &policy, &record, &call, &arguments,
-            )
+            ))
             .await
             else {
                 // The stop waits for this session's lock to end the turn. If it
@@ -436,32 +660,34 @@ pub async fn resolve(
                 });
             };
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());
-            let post_outcome = deps
-                .hooks
-                .run_post_call(
-                    &record,
-                    record.step,
-                    &req.function_call_id,
-                    &function_id,
-                    &namespace,
-                    &arguments,
-                    raw,
-                )
-                .await;
-            let (data, annotations, moved_root) = match post_outcome {
+            let post_outcome = Box::pin(deps.hooks.run_post_call(
+                &record,
+                record.step,
+                &req.function_call_id,
+                &function_id,
+                &namespace,
+                &arguments,
+                raw,
+            ))
+            .await;
+            let (data, annotations, moved_root, post_changed) = match post_outcome {
                 crate::hooks::runner::PostCallOutcome::Result {
                     result,
                     annotations,
                     fs_scope_root,
-                } => (result, annotations, fs_scope_root),
+                    changed_by_hook,
+                } => (result, annotations, fs_scope_root, changed_by_hook),
                 crate::hooks::runner::PostCallOutcome::Hold {
                     held_by,
                     annotations: _,
+                    changed_by_hook,
                 } => {
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.state = CallState::Pending;
+                        cp.ran = true;
                         cp.held_by = Some(held_by);
                         cp.held_arguments = Some(arguments.clone());
+                        cp.changed_by_hook = Some(pre_changed.and(changed_by_hook));
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
                     record.status = TurnStatus::AwaitingFunctions;
@@ -499,6 +725,7 @@ pub async fn resolve(
             for (k, v) in annotations {
                 origin.insert(k, v);
             }
+            pre_changed.and(post_changed).write_to(&mut origin);
             // Repairs applied before the hold (MOT-4847) ride on the
             // checkpoint: settle exactly as the turn loop would have. The
             // diagnosis reads the arguments without the harness's own stamp.
@@ -506,7 +733,7 @@ pub async fn resolve(
             if let Some(map) = unstamped.as_object_mut() {
                 map.remove(crate::filesystem_scope::FS_SCOPE_FIELD);
             }
-            crate::reconcile::settle_result(
+            Box::pin(crate::reconcile::settle_result(
                 deps,
                 &cfg,
                 &mut data,
@@ -516,7 +743,7 @@ pub async fn resolve(
                 &function_id,
                 &unstamped,
                 crate::reconcile::contract_in_context(&record, &namespace, &function_id),
-            )
+            ))
             .await;
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
             // A released file call feeds the read ledger (chat-ux W2.2).
@@ -566,6 +793,7 @@ pub async fn resolve(
             // and a retried resolve skips a call that is no longer pending.
             let resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await;
             if let Some(from) = moved_from {
+                deps.hooks.tell_post_folder_change(&record, Some(&from));
                 crate::turn_loop::mirror_moved_root(&session, &record, &from).await;
             }
             let turn_resumed = resumed?;
@@ -581,7 +809,8 @@ pub async fn resolve(
 }
 
 /// Persist the record; if no calls remain pending, resume the turn (bump step,
-/// re-enqueue) and report `true`.
+/// re-enqueue) and report `true`. With a `post_call_batch` hook the same step is
+/// queued instead, which asks it.
 async fn persist_and_maybe_resume(
     deps: &Deps,
     cfg: &crate::config::WorkerConfig,
@@ -594,8 +823,44 @@ async fn persist_and_maybe_resume(
         crate::session_status::write_phase(deps, record, crate::session_status::PARKED_PHASE).await;
         return Ok(false);
     }
-    crate::turn_loop::advance(deps, record).await?;
-    Ok(true)
+    if !deps
+        .hooks
+        .judges(crate::hooks::HookPoint::PostCallBatch, &record.session_id)
+    {
+        crate::turn_loop::advance(deps, record).await?;
+        crate::goal::goes_on(deps, &record.session_id);
+        return Ok(true);
+    }
+    // The hook can take minutes, and whoever decided the call (the approval
+    // worker) waits seconds for this answer. So this step is delivered again:
+    // it finds its calls done and asks the hook.
+    let step = record.step;
+    record.resolved_step = Some(step);
+    record.status = TurnStatus::Running;
+    record.updated_at = AgentMessage::now_ms();
+    if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await {
+        // It may have landed all the same.
+        crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, step);
+        return Err(error);
+    }
+    crate::session_status::write_phase(deps, record, "queueing next step").await;
+    let queued = crate::turn_loop::enqueue_step(
+        &deps.iii,
+        &record.session_id,
+        &record.turn_id,
+        step,
+        record.message_preview.as_deref(),
+        record.depth,
+    )
+    .await;
+    if let Err(error) = &queued {
+        // The call is resolved and stored so: an error would have the approval
+        // worker ask the person again about a call that ran. `enqueue_step`
+        // noted the step, so it is delivered later.
+        tracing::warn!(session_id = %record.session_id, %error, "a resolved call's step could not be queued; it is delivered again");
+    }
+    crate::goal::goes_on(deps, &record.session_id);
+    Ok(queued.is_ok())
 }
 
 /// Recover a held call's (unwrapped) arguments from the transcript — the
@@ -713,8 +978,8 @@ pub async fn resolve_parent(
         details: Some(details),
         by_card: false,
     };
-    // Boxed: every child finalize awaits this inline, and a debug build reserves
-    // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
+    // Every child finalize awaits this inline. `resolve` hands out a box, so its
+    // large state is in none of their frames (`crate::stack`).
     match Box::pin(resolve(deps, req)).await {
         Ok(resp) => resp.resolved,
         Err(e) => {
@@ -754,6 +1019,7 @@ pub async fn sweep_expired(
 ) -> Result<u64, HarnessError> {
     let cfg = deps.cfg().await;
     let now = AgentMessage::now_ms();
+    day_count::heal(deps, records).await;
 
     // Collect expired (session, turn, call) tuples first; resolve re-reads.
     let mut expired: Vec<(String, String, String)> = Vec::new();
@@ -992,8 +1258,10 @@ mod tests {
             },
             child_session_reused: false,
             held_by: held_by.map(str::to_string),
+            ran: false,
             held_arguments: None,
             reconciled: None,
+            changed_by_hook: None,
             pending_timeout_ms: timeout_ms,
             pending_at: Some(pending_at),
             namespace: None,

@@ -32,7 +32,12 @@ iii-console-ui = { path = "../crates/console-ui" }
 rmcp = { version = "=3.11.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider", "transport-child-process", "auth"] }
 # ring, not aws-lc-rs: no C build on musl, armv7 and Windows.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+# The random key and the keyed hash of a server's identity.
+ring = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# Same major as iii-sdk's, so Context::current() sees the handler's baggage
+# (the chat a call came from).
+opentelemetry = { version = "0.32", default-features = false }
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"
 sha2 = "0.10"
@@ -41,6 +46,8 @@ http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Codex's config.toml, read for the import dialog.
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 schemars = "0.8"
 anyhow = "1"
 futures = "0.3"
@@ -52,6 +59,8 @@ clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 
 [dev-dependencies]
+# `futures`: a test's call carries baggage across its awaits.
+opentelemetry = { version = "0.32", default-features = false, features = ["futures"] }
 wiremock = "0.6"
 tempfile = "3"
 # `start_paused` for the timing tests.

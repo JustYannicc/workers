@@ -105,6 +105,13 @@ impl Entry {
             revision: event.get("revision").and_then(Value::as_u64).unwrap_or(0),
         })
     }
+
+    /// Whether the chat went back here, or a part of it was brought back
+    /// (`session::go-back`).
+    pub fn is_went_back(&self) -> bool {
+        let custom = self.custom.as_ref();
+        custom.is_some_and(|custom| str_of(custom, "custom_type") == "went_back")
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -746,11 +753,14 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
         .find(|s| !s.trim().is_empty())
         .unwrap_or(fallback);
     let (text, tone) = match kind {
-        "message_order" | "runtime_context" => return None,
+        "message_order" | "runtime_context" | "recording" | "reply_as_written" => return None,
         "model_notice" => {
             let note = field("text").trim_start();
             let hidden = note.is_empty()
-                || data.get("kind").and_then(Value::as_str) == Some("registry-changed")
+                || matches!(
+                    data.get("kind").and_then(Value::as_str),
+                    Some("registry-changed" | "today")
+                )
                 || note.starts_with("<mention_providers>")
                 || note.starts_with("<mentions>");
             if hidden {
@@ -766,8 +776,33 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
             (format!("note to the model · {label}"), Tone::Info)
         }
         "compaction" => ("conversation compacted".to_string(), Tone::Info),
+        "went_back" if data.get("brought_back").and_then(Value::as_bool) == Some(true) => {
+            ("this part was brought back".to_string(), Tone::Info)
+        }
+        "went_back" => ("went back here".to_string(), Tone::Info),
         "error" => (join_label("the turn failed", detail), Tone::Error),
         "notice" => (join_label("notice", detail), Tone::Warn),
+        // Another chat stopped the turn. The notice before it says that much;
+        // this one adds which.
+        "turn_stopped" => {
+            let title = data["stopped_by"]["title"].as_str()?.lines().next()?.trim();
+            if title.is_empty() {
+                return None;
+            }
+            (format!("stopped by the chat “{title}”"), Tone::Warn)
+        }
+        // The entry says it in a sentence of its own; one of before only names
+        // the two agents.
+        "harness_switch" | "harness_switch_failed" => {
+            let said = field("message");
+            let text = if said.trim().is_empty() {
+                format!("Handed over from {} to {}", field("from"), field("to"))
+            } else {
+                said.to_string()
+            };
+            let failed = data.get("state").and_then(Value::as_str) == Some("failed");
+            (text, if failed { Tone::Warn } else { Tone::Info })
+        }
         other => (join_label(other, detail), Tone::Info),
     };
     Some(Item::Notice {
@@ -782,7 +817,11 @@ fn stop_notice(entry_id: &str, message: &Value) -> Option<Item> {
     let (text, tone) = match str_of(message, "stop_reason") {
         "error" => {
             let why = str_of(message, "error_message");
-            let text = if why.is_empty() {
+            // Some agents end the answer on the same words: said once.
+            let said = blocks(message)
+                .iter()
+                .any(|block| str_of(block, "type") == "text" && str_of(block, "text") == why);
+            let text = if why.is_empty() || said {
                 "generation failed".to_string()
             } else {
                 format!("generation failed: {why}")
@@ -903,6 +942,10 @@ pub struct ModelInfo {
     pub display_name: Option<String>,
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// What can be chosen for the model, its effort levels among it. An older
+    /// router does not say.
+    #[serde(default)]
+    pub option_descriptors: Option<Vec<Value>>,
 }
 
 impl ModelInfo {
@@ -1183,6 +1226,79 @@ mod tests {
             notice.map(|n| (n.key(), n.entry_id())),
             Some(("e1#stop", "e1"))
         );
+    }
+
+    /// Prevents: a bare `harness_switch` in the chat, and a move that failed
+    /// read as one that went well.
+    #[test]
+    fn a_handover_reads_as_a_sentence() {
+        let shown = |entry: Entry| match build_items(&[entry], false).as_slice() {
+            [Item::Notice { text, tone, .. }] => (text.clone(), *tone),
+            other => panic!("one notice, not {} items", other.len()),
+        };
+        let mut old = entry("e1", Value::Null);
+        old.message = None;
+        old.custom = Some(json!({"custom_type": "harness_switch",
+            "data": {"from": "acp-codex", "to": "acp-opencode"}}));
+        assert_eq!(
+            shown(old),
+            (
+                "Handed over from acp-codex to acp-opencode".to_string(),
+                Tone::Info
+            )
+        );
+        for (kind, state, tone) in [
+            ("harness_switch", "handing_over", Tone::Info),
+            ("harness_switch", "done", Tone::Info),
+            ("harness_switch", "failed", Tone::Warn),
+            ("harness_switch_failed", "failed", Tone::Warn),
+        ] {
+            let said = "Handing over from Codex to OpenCode.";
+            let message = json!({"role": "custom", "custom_type": kind,
+                "content": [{"type": "text", "text": said}],
+                "details": {"message": said, "from": "acp-codex", "to": "acp-opencode",
+                    "state": state, "reason": "Two is signed out."}});
+            assert_eq!(shown(entry("e2", message)), (said.to_string(), tone));
+        }
+    }
+
+    #[test]
+    fn why_an_answer_failed_is_said_once() {
+        let says = |why: &str| {
+            let failed = entry(
+                "e1",
+                json!({"role":"assistant","stop_reason":"error","error_message":why,
+                    "content":[{"type":"text","text":"It exited."}]}),
+            );
+            let items = build_items(&[failed], false);
+            items.iter().find_map(|item| match item {
+                Item::Notice { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(says("It exited.").as_deref(), Some("generation failed"));
+        assert_eq!(says("Busy.").as_deref(), Some("generation failed: Busy."));
+    }
+
+    #[test]
+    fn a_turn_another_chat_stopped_names_that_chat() {
+        let stopped = |stopped_by: Value| {
+            let mut entry = entry("e_t1_stopped_by", Value::Null);
+            entry.message = None;
+            entry.custom = Some(json!({ "custom_type": "turn_stopped",
+                "data": { "turn_id": "t1", "stopped_by": stopped_by } }));
+            build_items(&[entry], false)
+        };
+        let named = json!({ "kind": "session", "session_id": "s_2", "title": "Fix login bug" });
+        let items = stopped(named);
+        let [Item::Notice { text, tone, .. }] = &items[..] else {
+            panic!("one notice");
+        };
+        assert_eq!(text, "stopped by the chat “Fix login bug”");
+        assert!(matches!(tone, Tone::Warn));
+        // The notice before it already says all there is.
+        let nameless = json!({ "kind": "session", "session_id": "s_2" });
+        assert!(stopped(nameless).is_empty());
     }
 
     #[test]

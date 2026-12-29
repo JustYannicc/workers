@@ -28,6 +28,7 @@ does not restate any of it.
 | Two assets, the template to copy | `state/Cargo.toml`, `state/build.rs`, `state/src/ui.rs`, `state/src/boot.rs` |
 | More than one script asset | `ade/src/ui.rs`, `ade/build.rs` |
 | A lazy `module` asset (xterm, loaded when a terminal opens) | `ide/src/ui.rs`, `ide/build.rs`, `ide/ui/build.mjs` |
+| A page whose body loads when it opens | `database/src/ui.rs`, `database/build.rs`, `database/ui/build.mjs`, `database/ui/page.tsx` |
 | Custom content function id | `code-runner/src/ui.rs` |
 | A worker that hosts an event source | `cron/src/ui.rs` |
 
@@ -137,6 +138,21 @@ pub fn register(iii: &Arc<IIIClient>) {
   `dist/<name>.js`. The console serves it but never imports it at mount; the
   page calls `host.importModule<typeof import('./<name>')>(path)` and imports
   the library itself only as types (`ade/injectable-ui` › Lazy modules).
+- A script that only registers the worker's settings form ships as a `form`
+  asset: `.form(path, include_str!(…))` instead of `.script(…)`. The console
+  imports it when someone opens those settings (`ade/injectable-ui` › Settings
+  forms loaded when opened). An older console refuses the kind; the builder
+  then offers the same file as a `script`. A Node or Go worker that observes
+  `ade::ui::asset` itself has to do that on its own when it gets
+  `INVALID_ARGS`, and to offer the `form` again once that console is gone, but
+  not after any other rejection.
+- A page whose body is most of `page.js` ships that body as a `module` asset
+  too, so that no tab downloads it before somebody opens the page:
+  `.module("mywork/page-body.js", include_str!(…))` here, `dist/page-body.js`
+  in `build.rs`, and `pageModules: { 'page-body.tsx': [] }` instead of an
+  `entryPoints` entry in `ui/build.mjs`. The registrations stay in `page.js`,
+  with `pageFromModule` as the page's `render` (`ade/injectable-ui` › Pages
+  that load when opened).
 - Modules come first, in every SDK. The console commits assets in the order
   their observers reach it, and every SDK sends a worker's observers to the
   engine in the order the worker created them, on the first connection and
@@ -146,10 +162,10 @@ pub fn register(iii: &Arc<IIIClient>) {
   tab. A Node or Go worker that observes `ade::ui::asset` itself
   observes its module assets before its scripts.
 - The builder panics on a path the ADE worker would reject: empty, over 512
-  characters, a leading `/`, an empty, `.` or `..` segment, characters outside
-  `[a-z0-9._-]`, an extension that does not match the asset kind, or a
-  duplicate. An asset observer the console rejects at runtime is warn-logged,
-  not fatal.
+  characters, a leading `/`, an empty, `.` or `..` segment, a segment that starts
+  with `.`, `_` or `-`, characters outside `[a-z0-9._-]`, an extension that
+  does not match the asset kind, or a duplicate. An asset observer the console
+  rejects at runtime is warn-logged, not fatal.
 - Defaults derive from the worker name (`<worker>::ui-content`,
   `III_<WORKER>_UI_WATCH`, `ui/dist`) and each has a builder override
   (`.content_function_id`, `.watch_env`, `.watch_default_dir`). Only
@@ -175,7 +191,17 @@ script: `w` on the container, or `--ui-watch` for every one
 watcher a UI change needs a `cargo build`, which `build.rs` turns into a
 `pnpm build`.
 
-## 5. Tests
+## 5. React Compiler (optional)
+
+`buildWorkerUi({ reactCompiler: { leftOut: <n> } })` in `ui/build.mjs` makes a
+page draw less, for up to a third more code. Off by default. Before turning it
+on, every text that depends on the clock, the date format, the address or
+`localStorage` has to go through `useLive`/`LiveText` or another hook, or it
+stands still, and renderer hooks have to return `<Card … />` instead of calling
+`Card(…)`. The check, and what `leftOut` counts, are in
+`packages/console-ui/README.md` › React Compiler; `ade/ui` is the example.
+
+## 6. Tests
 
 The registration machinery is tested once, in the crate: path validation,
 dispatch, content types, byte swapping, watch-target parsing. A worker asserts

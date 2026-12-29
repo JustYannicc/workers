@@ -6,6 +6,7 @@
 //! Chat harness of the provider-claude-code worker, never an ACP agent here.
 
 use crate::builtin::names_package;
+use crate::checked::Installed;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -64,6 +65,8 @@ pub struct AgentEntry {
     pub disabled: bool,
     /// Made from a row of the table of known agent CLIs, not written by the person.
     pub builtin: bool,
+    /// Installed by the person from the public list: where, and what it was.
+    pub(crate) installed: Option<Installed>,
     /// The ACP version wanted: its row's for a built-in, else 1. Not in the
     /// fingerprint, so a conversation started on the other version resumes.
     pub protocol: u8,
@@ -75,10 +78,51 @@ impl AgentEntry {
     }
 
     /// Covers only what changes the process a probe starts, so a new name,
-    /// mode or folder keeps the cached probe.
+    /// mode or folder keeps the cached probe. Not the version of an installed
+    /// agent: who asks whether a process or a probe is of this version
+    /// compares `installed` too.
     pub fn fingerprint(&self) -> String {
-        let launch = json!({ "command": self.command, "args": self.args, "env": self.env });
+        // An installed agent stays the same agent in each of its versions, so
+        // that its conversations go on after an update.
+        let launch = match &self.installed {
+            Some(_) => json!({ "installed": self.key }),
+            None => json!({ "command": self.command, "args": self.args, "env": self.env }),
+        };
         format!("{:x}", Sha256::digest(launch.to_string()))
+    }
+
+    /// Whether a process of `other` is one of this entry too, so that what it
+    /// says about itself holds here. Neither a built-in and an entry of the
+    /// person's with the same launch nor two versions of an installed agent
+    /// speak for each other.
+    pub(crate) fn runs_the_same(&self, other: &AgentEntry) -> bool {
+        Origin::of(self, 0) == Origin::of(other, 0)
+    }
+}
+
+/// What a process was started from, and when: only the entry it is of takes
+/// what it says into its cache.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+    pub(crate) key: String,
+    pub(crate) fingerprint: String,
+    pub(crate) builtin: bool,
+    pub(crate) installed: Option<Installed>,
+    /// The agent's sign-in count when it started: one from before a sign-in
+    /// or a sign-out may hold the old account.
+    pub(crate) sign_ins: u64,
+}
+
+impl Origin {
+    /// Of a process of `entry` that started at `sign_ins`.
+    pub fn of(entry: &AgentEntry, sign_ins: u64) -> Self {
+        Self {
+            key: entry.key.clone(),
+            fingerprint: entry.fingerprint(),
+            builtin: entry.builtin,
+            installed: entry.installed.clone(),
+            sign_ins,
+        }
     }
 }
 
@@ -89,25 +133,39 @@ pub struct Issue {
     pub message: String,
 }
 
-/// What the worker allows with no card. Ordered: a stricter level is smaller.
+/// What the worker allows with no card. Ordered: a stricter level is smaller,
+/// and `Chat`, which is one of the others per chat, is above `Off` only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AutoAllow {
+    /// As `Off`, because the setting is mistyped or could not be read again.
+    /// The chat's permission mode still sets the agent's own: `Off` alone
+    /// would leave the agent in a mode that sends no request.
+    Unread,
     /// Every permission request shows a card.
     Off,
+    /// As the chat's permission mode says: `All` in a chat on `full`,
+    /// else none. `Manager::level_now` reads it.
+    Chat,
     /// Reads, and file changes inside the chat's folder; the rest shows a card.
     Edits,
-    /// Every permission request.
+    /// Every approval; what only the person answers shows a card.
     All,
 }
 
 impl AutoAllow {
-    /// `true`, `"edits"` or `false`: the settings' own spelling.
+    /// `true`, `"edits"`, `"chat"` or `false`: the settings' own spelling.
     pub fn to_json(self) -> Value {
         match self {
             AutoAllow::All => json!(true),
             AutoAllow::Edits => json!("edits"),
-            AutoAllow::Off => json!(false),
+            AutoAllow::Chat => json!("chat"),
+            AutoAllow::Off | AutoAllow::Unread => json!(false),
         }
+    }
+
+    /// The chat's permission mode sets the mode of an agent that has Codex's.
+    pub(crate) fn chat_sets_mode(self) -> bool {
+        matches!(self, AutoAllow::Chat | AutoAllow::Unread)
     }
 }
 
@@ -127,6 +185,8 @@ pub struct Settings {
     pub auto_detect: bool,
     /// An agent that wants ACP v2 is offered it; off, every agent speaks v1.
     pub protocol_v2: bool,
+    /// The built-in Codex runs its turns through its own app server.
+    pub codex_app_server: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -180,17 +240,19 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
-    // A mistyped value must not allow anything, so only absence reads as on.
+    // A mistyped value must not allow anything, in a chat on `full` either.
     let auto_allow = match present(&raw.0, "auto_allow") {
-        None | Some(Value::Bool(true)) => AutoAllow::All,
+        None => AutoAllow::Chat,
+        Some(Value::Bool(true)) => AutoAllow::All,
         Some(Value::Bool(false)) => AutoAllow::Off,
         Some(Value::String(level)) if level == "edits" => AutoAllow::Edits,
+        Some(Value::String(level)) if level == "chat" => AutoAllow::Chat,
         Some(_) => {
             issues.push(issue(
                 "auto_allow",
-                "Permission requests must be true, false or \"edits\".",
+                "Permission requests must be true, false, \"edits\" or \"chat\".",
             ));
-            AutoAllow::Off
+            AutoAllow::Unread
         }
     };
     // Off when mistyped: it runs the person's shell and its startup files.
@@ -228,6 +290,18 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
+    // Off when mistyped, as when it is missing.
+    let codex_app_server = match present(&raw.0, "codex_app_server") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "codex_app_server",
+                "Talk to Codex without its adapter must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
@@ -237,6 +311,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         login_shell_path,
         auto_detect,
         protocol_v2,
+        codex_app_server,
         issues,
     }
 }
@@ -261,7 +336,7 @@ fn timeout(raw: &RawConfig, key: &str, default: u64, issues: &mut Vec<Issue>) ->
 }
 
 /// Copied from `harness/src/functions/harnesses.rs` (`is_harness_id`).
-fn is_harness_id(id: &str) -> bool {
+pub(crate) fn is_harness_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_HARNESS_ID_LEN
         && id.starts_with(|c: char| c.is_ascii_lowercase())
@@ -413,6 +488,7 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         cwd,
         disabled,
         builtin: false,
+        installed: None,
         protocol: wanted_protocol(o),
     })
 }
@@ -755,11 +831,15 @@ mod tests {
     }
 
     #[test]
-    fn auto_allow_is_on_by_default() {
-        let s = settings(json!({}));
-        assert_eq!((s.auto_allow, s.issues), (AutoAllow::All, vec![]));
-        let s = settings(json!({"auto_allow": null}));
-        assert_eq!(s.auto_allow, AutoAllow::All);
+    fn auto_allow_follows_the_chat_by_default() {
+        for unset in [
+            json!({}),
+            json!({"auto_allow": null}),
+            json!({"auto_allow": "chat"}),
+        ] {
+            let s = settings(unset);
+            assert_eq!((s.auto_allow, s.issues), (AutoAllow::Chat, vec![]));
+        }
     }
 
     #[test]
@@ -778,15 +858,16 @@ mod tests {
 
     #[test]
     fn a_stricter_level_is_smaller() {
-        assert!(AutoAllow::Off < AutoAllow::Edits && AutoAllow::Edits < AutoAllow::All);
+        use AutoAllow::{All, Chat, Edits, Off};
+        assert!(Off < Chat && Chat < Edits && Edits < All);
         assert_eq!(
-            [AutoAllow::All, AutoAllow::Edits, AutoAllow::Off].map(AutoAllow::to_json),
-            [json!(true), json!("edits"), json!(false)]
+            [All, Edits, Chat, Off].map(AutoAllow::to_json),
+            [json!(true), json!("edits"), json!("chat"), json!(false)]
         );
     }
 
     #[test]
-    fn a_wrong_auto_allow_is_an_issue_and_reads_as_off() {
+    fn a_wrong_auto_allow_is_an_issue_and_allows_nothing() {
         let wrong = [
             json!("true"),
             json!("all"),
@@ -797,12 +878,13 @@ mod tests {
         ];
         for bad in wrong {
             let s = settings(json!({ "auto_allow": bad }));
-            assert_eq!(s.auto_allow, AutoAllow::Off, "{bad}");
+            assert_eq!(s.auto_allow, AutoAllow::Unread, "{bad}");
+            assert_eq!(s.auto_allow.to_json(), json!(false), "{bad}");
             assert_eq!(
                 s.issues,
                 vec![issue(
                     "auto_allow",
-                    "Permission requests must be true, false or \"edits\"."
+                    "Permission requests must be true, false, \"edits\" or \"chat\"."
                 )],
                 "{bad}"
             );
@@ -824,6 +906,19 @@ mod tests {
         assert!(settings(json!({"protocol_v2": null})).protocol_v2);
         let s = settings(json!({"protocol_v2": false}));
         assert_eq!((s.protocol_v2, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn codex_app_server_is_off_by_default_and_when_mistyped() {
+        for (raw, on, issues) in [
+            (json!({}), false, 0),
+            (json!({"codex_app_server": null}), false, 0),
+            (json!({"codex_app_server": true}), true, 0),
+            (json!({"codex_app_server": "yes"}), false, 1),
+        ] {
+            let s = settings(raw.clone());
+            assert_eq!((s.codex_app_server, s.issues.len()), (on, issues), "{raw}");
+        }
     }
 
     #[test]

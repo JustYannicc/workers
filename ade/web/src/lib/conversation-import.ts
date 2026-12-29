@@ -80,7 +80,7 @@ export type ImportResult = {
  * same way, and so a title from an older worker still reads as one.
  */
 
-const INJECTED_TAGS = new Set([
+export const INJECTED_TAGS: ReadonlySet<string> = new Set([
   'system_instruction',
   'system-instruction',
   'system-reminder',
@@ -304,6 +304,12 @@ export async function previewConversation(
 // shortcut: the built-in agents' ids only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
 const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
   codex: 'acp-codex',
+}
+
+/** An agent's name by the id its harness has here, which may be the source's own. */
+export const agentNames: Record<string, string | undefined> = {
+  ...conversationSources,
+  'acp-codex': conversationSources.codex,
 }
 
 /** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */

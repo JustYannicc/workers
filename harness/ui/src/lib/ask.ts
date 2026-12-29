@@ -136,9 +136,14 @@ const SPLIT_SENTENCE_CHARS = 160
  * question and follow it with a paragraph ("Build this? You get: ..."), so the
  * first `?` followed by more text ends the heading. Text with no `?` splits at
  * its first sentence end only when it is long; a short question stays whole.
+ *
+ * What a permission card asks about is a command or a file, not a paragraph
+ * (`whole`): it stays as it is, so nothing of it is folded away or put in
+ * another form before the person says yes.
  */
-export function splitQuestion(text: string): { lead: string; detail: string } {
+export function splitQuestion(text: string, whole = false): { lead: string; detail: string } {
   const trimmed = text.trim()
+  if (whole) return { lead: trimmed, detail: '' }
   const asked = /^([^?]*\?)\s+(\S[\s\S]*)$/.exec(trimmed)
   if (asked) return { lead: asked[1], detail: asked[2] }
   if (trimmed.length >= SPLIT_SENTENCE_CHARS) {
@@ -223,31 +228,6 @@ export interface AskSelection {
  *  harness tells the model what it means (ask.rs `AWAITING_TEXT`). */
 export const SKIPPED_ANSWER = '(skipped)'
 
-/** Longest question lead a dismissal names, in characters. */
-const DISMISS_LEAD_MAX = 120
-
-/** The question itself, without the context after it: up to the first `?`
- *  that more text follows, whitespace collapsed, at most `DISMISS_LEAD_MAX`
- *  characters. */
-function questionLead(question: string): string {
-  const flat = question.split(/\s+/).filter(Boolean).join(' ')
-  const at = flat.indexOf('? ')
-  const lead = [...(at === -1 ? flat : flat.slice(0, at + 1))]
-  if (lead.length <= DISMISS_LEAD_MAX) return lead.join('')
-  return `${lead.slice(0, DISMISS_LEAD_MAX - 1).join('').trimEnd()}…`
-}
-
-/**
- * The message "Let the agent decide" sends instead of answers. It names the
- * card's questions, so an agent with several cards open knows which one the
- * person left to it. The harness builds the same text (ask_store.rs
- * `dismiss_text`) when the card has an ask entry; keep the two in step.
- */
-export function dismissText(view: Pick<AskView, 'questions'>): string {
-  const lines = view.questions.map((q) => `- ${q.header.trim()}: "${questionLead(q.question)}"\n`).join('')
-  return `I dismissed your question card without answering it:\n${lines}Go on with your best judgement on these; ask again later only if you really must.`
-}
-
 export function recommendedSelection(question: AskQuestionView): AskSelection {
   return { picked: question.options.filter((option) => option.recommended).map((option) => option.label) }
 }
@@ -264,7 +244,17 @@ export interface AskAnswer {
   skipped?: boolean
 }
 
-/** Both delivery paths use option order and trimmed free text. */
+/**
+ * Trims what Rust's `trim` does. JavaScript's own keeps U+0085 and takes U+FEFF,
+ * so a delivered answer read as another one than the page had sent.
+ */
+function trimAsHarness(text: string): string {
+  return text.replace(ENDS, '')
+}
+const SPACE = '[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+'
+const ENDS = new RegExp(`^${SPACE}|${SPACE}$`, 'g')
+
+/** The answers as `harness::ask::answer` takes them: option order, trimmed free text. */
 export function structuredAnswers(view: AskView, selections: readonly AskSelection[]): AskAnswer[] | null {
   if (view.questions.length === 0) return null
   const answers: AskAnswer[] = []
@@ -276,7 +266,7 @@ export function structuredAnswers(view: AskView, selections: readonly AskSelecti
       answers.push({ header, skipped: true })
       continue
     }
-    const other = question.freeText === false ? '' : (selection.other?.trim() ?? '')
+    const other = question.freeText === false ? '' : trimAsHarness(selection.other ?? '')
     const picked = question.options.map((option) => option.label).filter((label) => selection.picked.includes(label))
     if (!other && picked.length === 0) return null
     answers.push(
@@ -288,7 +278,7 @@ export function structuredAnswers(view: AskView, selections: readonly AskSelecti
   return answers
 }
 
-/** Exact text used by the pre-deploy card and by harness::ask::answer. */
+/** The text the agent reads for these answers; `null` while one is missing. */
 export function formatAnswer(view: AskView, selections: readonly AskSelection[]): string | null {
   const answers = structuredAnswers(view, selections)
   return (
@@ -310,11 +300,21 @@ export interface AskEntry {
   answers?: AskAnswer[]
   answer_text?: string
   about?: AskView['about']
+  /** Set while the agent that started the asking one is asked first. */
+  waits_on?: 'agent'
   by?: { channel: string; user?: string }
   outcome?: string
+  /** A worker's permission card: the sub-agent it is for, if one asked. */
+  permission?: { subagent?: { session_id?: string; name?: string } | null }
+  /** Epoch milliseconds, by the harness's clock. */
+  asked_at?: number
+  /** The card object of a private card (`secret-ask.ts`). */
+  secret?: unknown
+  /** Why a withdrawn card was withdrawn, when that is known. */
+  withdraw?: { reason?: string }
 }
 
-/** A complete successful list is required before using the legacy composer. */
+/** `null` only after a complete, successful list without the question. */
 export async function readAskEntry(
   iii: Pick<Host['iii'], 'call'>,
   sessionId: string,
@@ -346,6 +346,113 @@ export async function readAskEntry(
   return null
 }
 
+/** `deliver_to` of the card a `harness::spawn` past the day's limit waits on. */
+const HELD_SPAWN = 'harness::spawn'
+
+/** The call of a spawn that runs. Call ids are unique in their chat only. */
+export type SpawnCall = { callId: string; sessionId?: string }
+
+/**
+ * The open card a held spawn waits on. The harness opens it itself, so no
+ * `harness::ask` call in the chat carries it. `null` when there is none.
+ */
+export async function readHeldSpawn(
+  iii: Pick<Host['iii'], 'call'>,
+  { callId, sessionId }: SpawnCall,
+): Promise<AskView | null> {
+  let cursor: string | undefined
+  do {
+    const reply = await iii.call(
+      'harness::ask::list',
+      { state: 'open', limit: 200, ...(cursor ? { cursor } : {}) },
+      { timeoutMs: 5000 },
+    )
+    if (!isRecord(reply) || !Array.isArray(reply.entries)) throw new Error('Could not read the question.')
+    for (const row of reply.entries as unknown[]) {
+      if (!isRecord(row) || row.deliver_to !== HELD_SPAWN) continue
+      if (!isRecord(row.permission) || row.permission.tool_use_id !== callId) continue
+      if (sessionId && row.session_id !== sessionId) continue
+      const { question_id, session_id, turn_id } = row
+      if (!isText(question_id) || !isText(session_id) || !isText(turn_id)) return null
+      const questions = Array.isArray(row.questions) ? row.questions.map(parseQuestion) : []
+      if (questions.length === 0 || questions.includes(null)) return null
+      return {
+        questionId: question_id,
+        sessionId: session_id,
+        turnId: turn_id,
+        questions: questions as AskQuestionView[],
+        ...(isRecord(row.about) ? { about: row.about as AskView['about'] } : {}),
+      }
+    }
+    cursor = typeof reply.cursor === 'string' && reply.cursor ? reply.cursor : undefined
+  } while (cursor)
+  return null
+}
+
+/** The task of a spawn's arguments as text: a string, or a message's text blocks. */
+export function spawnTask(input: unknown): string | null {
+  const args = unwrapEnvelope(input)
+  const task = isRecord(args) ? args.task : undefined
+  if (isText(task)) return task
+  const blocks: unknown[] = isRecord(task) && Array.isArray(task.content) ? task.content : []
+  const texts = blocks.flatMap((block) => (isRecord(block) && isText(block.text) ? [block.text] : []))
+  return texts.length > 0 ? texts.join('\n') : null
+}
+
+/**
+ * Look for the card of a running spawn now, on `read`, and whenever the
+ * harness asks something. `onFound` gets the card, or `failed` when it could
+ * not be looked up; the newest look wins, and the first card ends it. Then
+ * `settled` once that card has its answer: the spawn goes on. An answer that
+ * overtakes the look for its card counts too.
+ */
+export function watchHeldSpawn(
+  iii: Pick<Host['iii'], 'call'> & AskSessionIii,
+  call: SpawnCall,
+  scope: string,
+  onFound: (found: AskView | 'failed' | 'settled' | null) => void,
+): { read: () => void; stop: () => void } {
+  let latest = 0
+  let card: AskView | null = null
+  let done = false
+  const answered = new Set<string>()
+  const read = () => {
+    if (done) return
+    const request = ++latest
+    const found = (next: AskView | 'failed' | null) => {
+      if (done || request !== latest) return
+      if (next !== null && next !== 'failed') {
+        done = true
+        card = next
+        if (answered.has(`${next.sessionId}/${next.questionId}`)) return onFound('settled')
+      }
+      onFound(next)
+    }
+    readHeldSpawn(iii, call).then(found, () => found('failed'))
+  }
+  const handler = `iii::harness-ui::held-spawn::${scope}`
+  const settled = (event: unknown) => {
+    if (!isRecord(event)) return
+    if (!card) answered.add(`${event.session_id}/${event.question_id}`)
+    else if (event.question_id === card.questionId && event.session_id === card.sessionId) onFound('settled')
+  }
+  const offs = [
+    iii.on(handler, read),
+    iii.observe({ function_id: 'harness::on-ask' }, `${handler}::${iii.browserId}`),
+    iii.on(`${handler}::settled`, settled),
+    iii.observe({ function_id: 'harness::on-ask-settled' }, `${handler}::settled::${iii.browserId}`),
+  ]
+  read()
+  return {
+    read,
+    stop: () => {
+      done = true
+      card = null
+      for (const off of offs.reverse()) off()
+    },
+  }
+}
+
 /** What became of a card: the answer was sent, or it was dismissed. */
 export type AskOutcome = 'answered' | 'dismissed'
 
@@ -370,99 +477,23 @@ export function settlementsOf(reply: unknown): ReadonlyMap<string, AskOutcome> |
 }
 
 /**
- * Where the session stands, as far as the card can read it from a verbose
- * `harness::status` reply: the current turn, its step, and the text of every
- * message parked in its queue. `null` is a session with no turn record (it
- * expired, or there never was one); `undefined` is unknown (not read yet, a
- * failed call, or a shape the card cannot read).
- */
-export interface TurnPosition {
-  turnId: string
-  step: number
-  queuedTexts: readonly string[]
-}
-export type CurrentTurn = TurnPosition | null | undefined
-
-export function turnPositionOf(report: unknown): CurrentTurn {
-  if (report === null) return null
-  if (!isRecord(report) || !isText(report.turn_id)) return undefined
-  const step = typeof report.step === 'number' && Number.isFinite(report.step) ? report.step : 0
-  const queuedTexts: string[] = []
-  if (Array.isArray(report.queued)) {
-    for (const row of report.queued) {
-      const text = queuedTextOf(row)
-      if (text !== null) queuedTexts.push(text)
-    }
-  }
-  return { turnId: report.turn_id, step, queuedTexts }
-}
-
-/** The text blocks of a queued row's message, joined with newlines. */
-function queuedTextOf(row: unknown): string | null {
-  if (!isRecord(row) || !isRecord(row.message) || !Array.isArray(row.message.content)) {
-    return null
-  }
-  const parts: string[] = []
-  for (const block of row.message.content) {
-    if (isRecord(block) && block.type === 'text' && typeof block.text === 'string') {
-      parts.push(block.text)
-    }
-  }
-  return parts.join('\n')
-}
-
-/**
- * Whether the chat moved past the turn that asked. Only a hint on an open
- * card ("you can still answer"): a later turn is no proof the question was
- * answered, which is exactly why settlement, not the turn, closes a card.
- */
-export function movedOn(view: AskView, turn: CurrentTurn): boolean {
-  return turn === null || (turn !== undefined && turn.turnId !== view.turnId)
-}
-
-/**
- * Whether a Send reached the session: `compose` returns nothing, and the
- * composer drops a submit while it is blocked (no model chosen), leaving
- * the text as a draft. Read against where the session stood when the card
- * sent (`before`) and a status read after it (`after`), the message landed
- * when
- * - it is parked in the queue (sent while a step streamed), or
- * - the session is on another turn (it seeded a new one), or
- * - the same turn stepped on (it drained into a running turn).
- * An unknown read after proves nothing; without a position before, only
- * the queue can tell.
- */
-export function sendLanded(before: CurrentTurn, after: CurrentTurn, text: string): boolean {
-  if (after === undefined) return false
-  if (after === null) return false
-  if (after.queuedTexts.includes(text)) return true
-  if (before === undefined) return false
-  if (before === null) return true
-  return after.turnId !== before.turnId || after.step > before.step
-}
-
-/**
  * Where the card's own Send (or Dismiss) stands:
  * - `idle`: nothing sent from this card;
- * - `sending`: the text went to the composer and the card is re-reading
- *   the session;
- * - `unconfirmed`: the last of those reads still showed nothing landed;
- * - `failed`: the answer request or legacy composer failed.
+ * - `sending`: the answer is on its way;
+ * - `failed`: the call failed.
  */
-export type SendPhase = 'idle' | 'sending' | 'unconfirmed' | 'failed'
+export type SendPhase = 'idle' | 'sending' | 'failed'
 
 /**
  * What the card shows:
  * - `open`: takes an answer;
- * - `sending`: waiting for the send to land, with the buttons disabled so
+ * - `sending`: waiting for the harness, with the buttons disabled so
  *   nothing goes out twice;
  * - `answered`: read-only, the answer was sent;
  * - `dismissed`: read-only, dismissed without an answer;
- * - `not-sent`: takes an answer again; the composer most likely kept the
- *   text as a draft;
  * - `failed`: takes an answer again after a failed send.
  */
-export type AskCardState = 'open' | 'sending' | 'answered' | 'dismissed' | 'withdrawn' | 'not-sent' | 'failed'
+export type AskCardState = 'open' | 'sending' | 'answered' | 'dismissed' | 'withdrawn' | 'failed'
 
 /**
  * The card's state. Only a settlement closes it: this card's own confirmed
@@ -482,8 +513,6 @@ export function askCardState(
   switch (phase) {
     case 'sending':
       return 'sending'
-    case 'unconfirmed':
-      return 'not-sent'
     case 'failed':
       return 'failed'
     case 'idle':
@@ -518,8 +547,7 @@ const HANDLER_FN = 'iii::harness-ui::ask'
  * harness ask events and legacy `harness::ask::settle` calls, plus
  * `harness::on-turn-started` / `on-turn-completed` for its turns. Without
  * this an open card only re-read on mount, visibility and focus, so a card
- * answered in another tab kept a live Send here, and the "chat moved on"
- * note waited for a reload.
+ * answered in another tab kept a live Send here.
  *
  * `scope` keeps two mounts of the same card (two panes showing the chat)
  * on separate handlers, so either one's teardown leaves the other's alone.

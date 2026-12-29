@@ -4,6 +4,71 @@
 
 ### Added
 
+- **A CSV or TSV file opens as a table.** A click on one, in a chat or in the
+  explorer, shows its rows and columns with the header in view, instead of
+  the raw text. The delimiter (comma, semicolon, tab or bar) is found from the
+  first records. Arrow keys move a selected cell whose whole value shows below
+  the table. Show source goes to the text, which is still where edits are
+  made, and a link to a line opens it there. A file that is cut short, broken,
+  empty or not text at all says so in a sentence.
+- **Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files open as text.**
+  A click on one showed it as binary text. The `document` worker turns it into
+  headings, lists and tables, with its notes and pictures below, and a line
+  says that the layout is left out. A long table is a grid. Without that
+  worker the pane offers to add it. An `.rtf` is still a text file: Show
+  source goes to it, where it is edited.
+- **"Enter NPM_TOKEN" on a command that failed for want of it.** The button opens
+  the harness's private card for exactly that command. Needs a harness with
+  `harness::ask::secret-for`.
+- **Sound, video and font files open.** A click on one showed it as binary
+  text. Sound and video now open in the browser's own player, which waits for
+  a click and keeps its place when another tab is opened. A font shows its
+  characters and a sentence in five sizes. Files up to 64 MB are shown; a
+  larger or damaged one, one the browser cannot play, or a film whose sound or
+  pictures are at another address, says so. A file of plain text, such as a
+  Git LFS pointer, opens in the editor whatever its name, and an open file
+  that is written again is shown again, as what it is then: a Git LFS pointer
+  that becomes its picture leaves the editor, where a save would have ruined
+  it.
+- **The worker removes worktrees it made: `shell::worktree::remove` and
+  `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
+  and only a worktree with this worker's own mark is ever removed, with its
+  branch. `remove` takes one and refuses with the new code `S224` when
+  something would be lost: uncommitted, untracked or hidden changes, commits
+  neither a remote (asked, not fetched) nor the default branch has, ignored
+  files that are nowhere else (`node_modules`, tagged caches and copies of the
+  main checkout's files go), a stash made on its branch, a job, terminal or
+  other program (Linux, macOS) still running in it, a lock, a worktree or
+  submodule inside, an unfinished rebase, merge or bisect. The folder is
+  renamed and looked at once more before it is deleted, and gets its name back
+  when anything came up, or at the worker's next start when it died. `sweep`
+  does that for all of a repository's worktrees unused for `unused_days`,
+  except those in the required list `in_use`. `dry_run` only says what would
+  happen. Where the system does not tell what runs in a folder (neither Linux
+  nor macOS), `remove` needs `nobody_there: true`. The checks follow T3 Code's (MIT).
+- **Markdown can open as finished text.** Settings › IDE › "Open Markdown as finished text"
+  opens a `.md` file as its preview instead of its source; off by default. The button in
+  the editor's header switches a file, and a link to a line still opens the source.
+- **A file that stops the page does so only once.** When the page did not get
+  through the preview of a file, it says so after the reload and waits for
+  Open anyway, instead of stopping again.
+- **A repository suggests its project's name, colour and icon** in an
+  `iii.project.json` at its top. The new, internal
+  `shell::workspace::project-file { folders }` answers
+  `{ path, name, color, icon, ignored, error }`, and `shell::workspace::icon`
+  looks at the file's icon first. Without that file T3 Code's `t3.json` is read
+  by the same rules, with its `iconPath`. A field that is wrong, unknown or for
+  a person to set is left out and named; a broken file or one over 64 KB counts
+  for nothing and says why. Agents can't call it.
+- **A Jupyter notebook opens as a notebook.** A click on an `.ipynb` shows its
+  text, code, results, errors and pictures as they were saved, instead of
+  JSON. No code runs, and nothing is loaded or looked up because a notebook
+  says so: saved HTML sits in a frame without scripts, links or network, and a
+  note says what is missing from it. A drawing that is built in a way that can
+  hold up the page waits for a click. Its formatted text needs an ADE with
+  `InertMarkdown`; an older one shows that text as it is written. Notebooks up
+  to 8 MB are shown, and of a very long one the first 2,000 cells; a larger,
+  damaged or pre-2015 one says so and offers its source.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -21,6 +86,25 @@
   file, and a copy that was touched while the validator had it carries no
   notice. A file over `max_read_bytes` is not checked, and on Windows no
   file is.
+- **The open file goes into the message with one click.** "Add to message" in the editor's header
+  attaches the file, a picture or a PDF too, for you to send. Added again, it replaces its older copy. Its chip shows the path in the project.
+  With unsaved changes it says that they go in. A protected or too large file is not added, and it
+  says why.
+- **A job says when a person stopped it.** `shell::status` and
+  `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
+  doesn't take it for a crash and start it again.
+- **A command that a restart of this worker ends or loses says so.** Its chat gets a
+  line with the program's name, an observer of `shell::on-job-finished` for that job
+  is notified, and `shell::status` answers instead of not knowing the job. Such a job
+  has `stopped_by: "restart"`: `killed` when it ended with the worker, `failed` when a
+  crash lost sight of it; the line then says that it may still be running, or that
+  nobody saw how it ended. Host commands of a chat only.
+- **Generate names branches and stashes.** Where you stash changes, rename a
+  branch or start one from your changes, a commit or a stash, Generate writes
+  the text from them, with Shorter, Try again and Undo. The kinds `branch` and
+  `stash` are new in the `writing` worker's settings, brought by
+  `shell::scm::branch-name` and `shell::scm::stash-message`. They need that
+  worker.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -68,6 +152,21 @@
   buttons, and the menu shows only the outcomes of what was asked from it. Clicking a branch
   row still opens its worktree. A stopped rebase or merge says how to
   continue or abort.
+- **The worker makes new repositories: `shell::repository::create`.** From a
+  name and a parent folder it makes a folder with a plain form of that name
+  (`-2`, `-3` … when it is taken), a git repository on the branch git is set
+  to, a `README.md` and a first commit, with the person's own hooks and
+  signing. Without a name and address for commits, or when the commit is
+  refused or hangs for 30 seconds, the repository stays and `commit_failure`
+  says why. A second call with the same `key` gives the same answer. Follows
+  T3 Code's (MIT).
+- **A command carries the chat it was started from.** `shell::exec`
+  and `shell::exec_bg` set `III_STARTED_FROM_SESSION` to the iii session id of
+  their chat, and everything they start inherits it: a server that outlives the
+  command can still be shown with its chat. A page that starts a job for a person
+  names the chat in the new `started_for` of `shell::exec_bg`. The worker alone
+  sets the variable; a call's `env` that names it is refused (`S210`), and one the worker
+  inherited itself is taken out, as is an `III_SESSION_ID`.
 - **Remove several worktrees at once.** In the Git window's Worktrees tab,
   ⌘-click (Ctrl-click off a Mac) and Shift-click pick several worktrees, as
   in a file manager, and the rail's Remove (or Delete) removes them all
@@ -84,6 +183,16 @@
   or off, author, and Commit and push. Stash applies, pops, drops and
   branches stashes; History shows the branch's first-parent log with each
   commit's files, Revert and New branch.
+- **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
+  `shell::worktree::create` clones a checkout the worker keeps for that instead
+  of writing every file again; other disks get an ordinary checkout. Up to
+  three are kept per repository, and those of a repository unused for 30 days
+  go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+- **Generate runs at any level its model has.** The thinking list beside
+  Generate is the model's own, with its words, `max` included, and
+  `commit_messages.thinking` takes any of them. A model picked without the
+  level in use goes to its default. An edit with AI in the editor takes every
+  level of its model too.
 - **Generate a commit message.** `shell::scm::commit-message` writes a git
   commit message for a diff with an LLM through `llm-router`
   (`router::complete`), and `shell::scm::commit-message-config` returns the
@@ -133,6 +242,12 @@
 - **Compare with…** — the working copy of a file against any branch, tag,
   recent commit or typed revision, from the editor header, the tabs or the
   explorer menu.
+- **The harness can ask which commands of a chat still run.**
+  `shell::list-session-jobs {session_ids}`, internal like
+  `shell::kill-session-jobs`, names the running background jobs of these chats:
+  program, start and process group, never the command line. `shell::stop-job {job_id}`, internal
+  too, is a person's Stop on one of them: `shell::kill`, and the job says
+  `stopped_by: "person"`.
 - **A diff tab says why it shows nothing.** No line changes, only
   whitespace changed (with a button that shows it), an image, a binary, a
   turn that never touched the file or whose record is gone: each takes the
@@ -142,6 +257,56 @@
   the last commit, showing the working copy, absent at the revision) is the
   console's status row, warn-tinted when the diff shows more than the
   source promises.
+- **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
+  takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
+  its steps, with the percent of the files git writes, and `::cancel` stops it
+  and takes back what it made.
+- **A Mermaid file opens as its diagram.** A click on a `.mmd` or `.mermaid`
+  file shows the drawing, as in a reply. Show source goes to the text.
+- **A PDF opens in the browser's own viewer.** A click on one showed it as
+  binary text. Firefox shows it at once. Chrome and its relatives wait for
+  Show PDF, because a PDF can open message boxes by itself there. Safari
+  shows no PDF inside the IDE; it gets Open in a new tab, and the text of the
+  file when the `pdf` or the `document` worker is installed.
+- **A private repository is cloned with the github worker's account:
+  `shell::repository::clone-with-account`.** Git fetches through a relay the
+  github worker opens on this computer for this one repository and this one
+  clone, so neither git, this worker, a page, a log nor an agent has the login.
+  The relay closes before a file is written. The clone's status names the
+  account and the repository's number at GitHub (`account`), and with
+  `repository_id` another repository that took over the name is refused. When
+  the github worker has no login of its own, nothing is cloned. New reasons
+  `login_refused` and `other_repository`. It answers the person's screens
+  alone, and so does `retry` of such a clone.
+- **The icon in a project's repository.** The new, internal
+  `shell::workspace::icon { folders, version? }` answers the favicon, the app
+  icon or the one an `index.html` names, from the first folder that has one, as
+  `{ version, data, path }`. It takes a PNG, JPEG, WebP, ICO or an SVG that is
+  safe in an `<img>`, of at most 256 KB, and pictures of pixels of at most 2048
+  a side, only from inside the folder, and never asks the internet. When no
+  folder has an icon and one didn't answer in time, that is an error, not "no
+  icon". Agents can't call it.
+- A click on a link in one of several terminals side by side makes that terminal the active one.
+- **A failed command says which credential it lacked.** When the output of an
+  agent's `shell::exec` says that a variable such as `NPM_TOKEN` isn't set, the
+  result has `missing_secrets` with its name and the command that ran, so that a
+  card for it can be opened. Only for an agent's own call in a chat with a folder.
+- **Running servers, by chat.** `shell::servers::list` says which programs
+  listen on a port, on which address, in which folder and from which chat they
+  were started, also when the command that started them has ended;
+  `shell::servers::on-changed` brings it live, without naming any chat. No
+  request is sent to any port, no argument is shown, and nothing is read while
+  nobody asks or observes. The answer names the `localhost` the ports are on, for
+  a worker that may run elsewhere.
+  `shell::servers::stop {id, asked?}` is the person's click and ends one server
+  with what it started, never iii, a terminal or an agent that iii started; of
+  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
+  their names (`also_ends` has the ports of others that end with it). It is
+  `stopped` once its process group is empty, also of one it started in its place
+  when it was asked to end;
+  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
+  only, and refused when a program of another chat or of none would end with
+  one. Linux and macOS.
 - **The chat composer's folder picker, in the header and the empty pane.**
   The console now shares `DirectoryPicker` (remembered projects first, a
   level-by-level browse to add one, every pick validated by this worker),
@@ -152,6 +317,43 @@
   what was open in the one being entered (up to sixteen folders, persisted).
   A folder picked in the pane is restored on reload even beside a chat on
   another folder; the chat's next folder change still re-roots the pane.
+- **A command can use a secret its caller isn't given.** `shell::exec` and
+  `shell::exec_bg` take `secret_env`, `{ VAR: "secret://once.<id>" }`, on the
+  host: a secret the user entered for this one command, with its `args`, `cwd`
+  and variable. The worker reads the value from the `secrets` worker right
+  before the program starts, puts it into the program's environment and
+  nowhere else, and shows `[VAR]` for it in the output, also for its base64,
+  percent-encoded and JSON forms, and from 8 characters on in the output of
+  every other host command while the program runs. What the user entered in an
+  open field, such as a user name, stays in the other commands' output. If a
+  secret can't be read, nothing runs (`S223`). The README says what this does
+  not protect against: the program itself can still give the value away.
+- **More places for a project's icon.** After the favicons,
+  `shell::workspace::icon` looks at what the project declares (`package.json`,
+  `Cargo.toml`, `pyproject.toml`, a web app's or a browser extension's
+  manifest), at its iOS, macOS, Android, Expo, Electron and Tauri icons, at the
+  logo at the top of its README, at `logo.*` and `icon.*` in the usual folders,
+  and at the favicon of a site further down. It passes over badges,
+  screenshots, anything longer than 2:1 and the icons that common templates
+  bring, and doesn't search dependencies, build output, tests, examples, demos
+  or another repository inside. `dark` is the one for a
+  dark theme, where the project has two.
+- **Click a file in the terminal.** A path in a test failure or a compiler's error opens in the editor,
+  at its line. From the chat's terminal the IDE opens beside the chat. Only files in the folder the
+  terminal was opened in are links, and paths without a leading `/` start there, also after a `cd`.
+- **Terminals belong to their chat.** A terminal remembers the chat it was
+  opened from: the one the harness made the call for, else `conversation_id` on
+  `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's
+  shell). Close the IDE pane, and when the terminal dock of that chat opens
+  again with no terminals of its own, in any pane or browser, those no pane
+  shows come back with their output instead of a new shell starting, ended ones
+  with their exit. One on screen in another pane or another browser stays there.
+  `shell::pty::sessions` returns `conversation_id`, `opened_at_ms` and
+  `exited`, and lists one chat's terminals with `{ conversation_id }`; a call
+  from a chat gets no other chat's id. The chat decides what is shown, never
+  what is allowed. At the limit of 16, the oldest ended terminal nobody shows
+  makes room; without one, the message says how many terminals there are in
+  this chat, in others and in none.
 - **One folder for the pane and its chat, both ways.** The pane already
   followed the chat's folder; now a folder picked in the pane (header or
   empty pane) is handed to the chat beside it too, which records the change
@@ -169,11 +371,64 @@
   last visit reads as gone before it is opened; a persisted folder that no
   longer exists is reported in a notice once the pane has settled on
   another. A diff that cannot load gets the same shape of state.
+- **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
+  used to run the git commands itself, so nothing else could make the same
+  worktree. The page now calls the function. A new branch without a start
+  point begins at the newest commit the remote has of the default branch,
+  fetched first, where it used to begin at the local branch, however old that
+  was. A remote that cannot be fetched, local commits the remote does not
+  have, and a failing `post-checkout` hook come back as a note.
+- **A file link in a chat can open what the chat changed in the file** (`turn` in the page's panel
+  context): the last turn's diff of it, instead of the file.
+- **A terminal button in a chat's header.** It opens the chat's terminals beside it, without the rest of
+  the IDE, in the chat's folder; ⌘J (Ctrl+` too) does the same from anywhere in the chat. Closing
+  it leaves the programs running, and it comes back with its splits and its output. A chat without
+  a folder asks for one first. In a second window with the same chat it asks before it takes the
+  terminal over. Side chats and chats you can only read have no button.
+- **A file can be downloaded.** "Download" in the menu of a file in the
+  explorer, or of its tab, saves it to the computer the browser runs on, also
+  when iii runs on a server. Up to 512 MB; a large one shows how far it is.
+- **A terminal whose browser crashed can be taken back.** It read as attached
+  for ever. The worker now lets go of it a minute after the engine sees the
+  browser's connection end, unless the page is back by then. Only the IDE
+  page's terminals: other workers' pages may not attach again after a drop.
+  `shell::pty::adopt` takes a `request_id`, and a refused adoption no longer
+  resizes the terminal of whoever has it on screen.
+- **What a worktree costs is known before.** `shell::worktree::create` works
+  out what the new checkout will take and refuses with the new code `S227`
+  when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
+  would stay free, before it fetches or writes anything. Its answer has
+  `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
+  made in a repository and when each was last used, `shell::worktree::usage`
+  what removing one would free.
+- **The worker clones repositories: `shell::repository::clone`.** It answers
+  at once and goes on in the background, with progress
+  (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.
+  Only https and ssh addresses are followed, nothing of the repository runs,
+  git never asks for anything, and a login in the address is not used. Git
+  fills a folder of its own that gets its name at the end, so half a clone
+  never stands where a project is expected; a crash leaves nothing behind.
+  Three run at once. New settings `repositories.max_size_mb`, `max_files`,
+  `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
+  Code's (MIT).
+- **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
+  It makes the worktree again in the same place and on the branch it was on,
+  also when that branch went with it: `remove` and `sweep` now leave a ref
+  under `refs/iii/worktrees` at its last commit. A folder that was deleted by
+  hand is filled again with what was staged. `dry_run` only says whether it
+  can.
 - **Several Shell panes in one workspace tab.** The console passes a
   `paneId` to every page; the explorer keys its persisted state, its
   terminal leases and the functions its live observers call on it, so
   two panes can browse two folders with separate terminal sessions and
   neither hears the other's file changes.
+- **The IDE page in a window over a chat.** The console can open a file link in such a window, which
+  never comes back. The page there gets `transient`: it doesn't save its tabs and layout, and it
+  offers no terminal, since the shell would keep running with no way back to it. It tells the window
+  which file it shows (`reportShown`).
+- **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
+  with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
+  Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.
 - **A new empty pane.** The wordmark, the folder sentence with the picker,
   one card per surface (open a file, search, browse, source control,
   timeline, terminal) with its key and what is behind it right now (how
@@ -182,18 +437,32 @@
 - **`shell::workspace::read-bytes`** — one bounded byte range of a file per
   call, so the explorer streams a large image into a Blob chunk by chunk
   instead of asking for a single base64 frame the size of the picture.
+- **Find in the terminal.** ⌘F (Ctrl+Shift+F off a Mac) searches the screen and everything the
+  terminal still has above it, the newest match first; Enter and Shift+Enter step through them. Text
+  that wraps over two rows isn't found.
 - **`coder::search`** takes `respect_gitignore` (walk with `.gitignore`
   rules) and `fuzzy_paths` (quick-open ranking of path matches, best
   first); the command palette's `#` file search uses both.
 
 ### Changed
 
+- **`env` of `shell::exec` and `shell::exec_bg` takes fewer variables.** Those
+  that make a program load code (`PYTHONPATH`, `NODE_PATH`), run the value as a
+  command (`GIT_SSH_COMMAND`, `EDITOR`), send its traffic elsewhere (`*_PROXY`)
+  or read other settings (`GIT_CONFIG*`) are refused with `S210`.
+  Values that only switch one off still work, such as `GIT_PAGER=cat`,
+  `GIT_EDITOR=true` or an empty one. A command that needs one names it itself:
+  `command: "env"`, `args: ["PYTHONPATH=src", "pytest"]`.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
   matches one, tell the person why." An agent refused an env file went looking
   for the path instead of saying the file is protected. Both cases still read
   byte-identically, and the code stays `C211`.
+- **Generate only names protected files.** It leaves out the content of files
+  the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
+  reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes
+  across folders, and both run the same test cases.
 - **A `shell::status` or `shell::kill` `S211` says where the job went.** After
   `no such job: <id>` the message adds that job records live in this worker's
   memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
@@ -229,11 +498,28 @@
   git's own `.git` folder stays out. The choice is saved as `hideDotfiles`;
   a saved `showHidden: false` from before was only the old default and no
   longer hides them.
+- **Diffs follow the console's diff settings** (Settings, Diffs). "Split view" in a diff's menu
+  changes the setting, so the next diff opens the same way, a commit's preview too; an old pane's
+  split view becomes the setting once. "Hide whitespace" starts as the setting says and can differ
+  in this pane until the page is loaded anew or the setting changes. The file tree, the tabs and the counts take the chosen colours.
+- **Generate writes commit messages in your style.** With no
+  `commit_messages.model` set, the shared `writing` worker writes them with its
+  one small model instead of the chat's, and its style and its settings for
+  the kind `commit` count. `commit_messages.instructions` still win, and a
+  model you set still writes alone. `commit_messages.thinking` no longer
+  counts where `writing` writes. Without that worker the chat's model writes, as
+  before. After a message was written, Shorter and Try again change it, and
+  Undo steps back through the versions to what you had typed.
+  `shell::scm::commit-message` takes `previous` and `change` for this.
 
+  The settings `writing` has for the checkout's chat project or for its
+  repository count: the page names both, in the new field `scope`.
 - **Renamed: `shell` → `ide`.** The worker name, binary, Cargo package and
   registry entry carry the new name and dependents pin `ide`; the `shell::*`
   function ids, the `shell` configuration entry, the `data/shell/` directory
   and the `#/ext/shell` page are unchanged.
+- The counts above a diff agree with it when more than some 200 lines changed. They counted
+  everything between the first and the last change.
 - **The explorer's per-pane state moved out of the `configuration` store
   and into the worker's data directory.** What a developer has open in a
   console pane (browsed folder, open tabs, expanded folders, view, diff
@@ -246,6 +532,11 @@
   first boot the worker imports whatever the old entry still holds (a pane
   that already has a file keeps it) and blanks the entry; the worker no
   longer registers it, and `config/shell-ui.yaml` can be deleted.
+- **The emails of a commit are covered until you point at them:** the author's, and those in its
+  message and in a stash's. Blurred made-up text stands in their place; a tap or Enter keeps one
+  shown. They are no longer in tooltips.
+- **A terminal takes the keyboard only when you open it.** One that came back with a reload or with
+  its chat took it too, and what was meant for the message box went into a shell.
 
 - **The review scope picker is gone.** Uncommitted / unstaged / staged /
   commit / branch / turn / session scopes, the review toolbar, the inline
@@ -253,6 +544,9 @@
   all went with it; the views above cover the same ground with one model,
   and a turn's patch now comes from the worker's change history instead of
   a snapshot the page took at turn start.
+- **The terminal runs on the console's shared terminal,** which draws with Ghostty's engine. Shells,
+  panes, replay and keys work as before. On a console from before the shared terminal, or where it
+  can't be drawn, the page keeps its own xterm.
 - **Large workspaces and large files stay fast.** The explorer lists the
   root three levels deep and fetches a folder when it is expanded; watcher
   bursts patch the tree in place instead of re-listing it. The editor asks
@@ -272,6 +566,10 @@
 
 ### Fixed
 
+- **Removing a worktree names the files git ignores.** `git worktree remove`
+  deletes an `.env` or a local database without a word, and so did the IDE page
+  when nothing else was uncommitted. The page now asks first and names them.
+  `node_modules` and folders tagged as a cache (`CACHEDIR.TAG`) go as before.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
@@ -284,6 +582,39 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A program left behind by a command that ended at once is found again.** The
+  worker asked the terminal for its process group right after the start. A
+  command that had ended by then has none in front, so what it left running in
+  its group was forgotten: closing the terminal didn't end it. A number the
+  system has given to another program since is left alone.
+- **Background jobs no longer outlive a crash of the worker.** When the worker
+  was killed or crashed, the commands `shell::exec_bg` had started ran on with
+  nobody to list or stop them, and held their memory and their ports. They now
+  end with the worker, as they do when it is stopped. A second process,
+  `ide job-guard`, sees to it, and names them on the worker's stderr. A server whose
+  command had already ended stays, as before. Linux and macOS.
+- **"Undo this turn" brings back links and permissions.** A link that a turn led elsewhere was left as
+  it was. A script that lost its run permission wasn't in the turn's list, so it never got it back,
+  and undoing an edit took it away. With the snapshot from before the turn both come back now. The
+  turn lists a file whose permission alone changed, and a link to a folder that leads somewhere else
+  now, once it has run to its end, unless another chat's calls ran in the same folder meanwhile. A
+  change made outside the chats, as in a terminal, can't be told from the turn's.
+  Undoing a permission leaves the text alone, so what was written there since stays.
+- **An undo says when a turn changed more than its list names,** as after a `chmod -R` of a large
+  folder: `shell::turns::revert` answers with `unlisted`, and the note under the turn says why.
+  `shell::turns::list` has it too: the timeline and the line under the chat then count with a plus,
+  as "400+ files" for a full list, and the timeline's question before undoing the turn says that the
+  rest stays. The question no longer has a number: it counted new files that stay as well.
+- **An undo no longer writes through a link.** What is behind a link that the turn made, led
+  elsewhere or took away stays, and the answer names the link. An edit through a link is reported,
+  unless the file it leads to is on the list too.
+- **Undoing a turn no longer deletes a file that was there before.** New files that a
+  command made, changed or moved there stay, and the answer (`left`) and the timeline name
+  them. A file goes only when a file function made it and nobody has changed it since.
+  What still can't be told is a file from elsewhere over one of the project that has a new
+  time by then: the project's text is written over it.
+- **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
+  With Git LFS set up, undoing a turn could write a pointer into the file.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
@@ -292,6 +623,16 @@
   engine dropped the worker and every `shell::*` and `coder::*` call failed
   with `function_not_found`. Those reads now run on the blocking pool, so
   only the call that needs the folder waits.
+- **An open picture shows its new version** when an agent or a command writes it
+  again. It stayed the old one until the tab was closed and opened.
+- **A refused commit leaves the staging as it was.** Commit in Source Control
+  staged the ticked files first. When git then refused the commit, they
+  stayed staged whole: what was staged by halves in a terminal was lost as
+  such, and a conflict counted as resolved. It now stages only what git has
+  to be told about, and takes that back.
+- **A generated commit message is no longer lost** when you open another view
+  while it is written, and no longer lands on a branch you switched to
+  meanwhile. A failure is read out by screen readers.
 - **`compose::*` calls reach the ide's own project (MOT-6288).**
   `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
   called Compose in the ide's own namespace, and the scaffold did not say
@@ -320,12 +661,43 @@
   that process keeps writing, with its output, exit code and a new
   `output_open: true`. That process keeps running; what it writes later is
   not captured. A process that must stay up belongs in `shell::exec_bg`.
+- **A path that begins with `~/` opens.** A file link from a chat opens in the
+  home folder. `shell::workspace::roots`, which the console calls, says where
+  that is (`home`).
+- **The page and its cards are right after a break in the connection.** The console stays open
+  then instead of loading again. The branch chip finds a repository made meanwhile, and a new
+  worker's card asks again when an answer was lost.
+- **A big deletion no longer hides the files a call writes after it.** A turn
+  records 400 files. When a command removed a big folder that git doesn't
+  ignore, the workspace watch filled the record with it, and a file written
+  later in that turn with `coder::update-file` was missing from the Timeline
+  and from "Revert". Files that calls write now have 400 places of their own.
+  In a turn that reached the limit, "Revert" no longer removes a file that
+  wasn't there when the turn started but that a call read before changing it.
+  It puts back what the call read, so a file that a command created can stay.
+- **`shell::exec` returns at its time limit even when the process can't be
+  killed.** After the kill it waited for the process to end, without a limit.
+  One that is stuck in the system, for example on a network drive that no
+  longer answers, kept the call open for good. It now returns
+  `timed_out: true` after about 5 s, and says so in `stderr` when the command
+  itself is the process that still runs.
+- **Removing a worktree names the changed files git was told to overlook.** A
+  tracked file marked with `git update-index --skip-worktree` or
+  `--assume-unchanged`, a common way to keep a setting of one's own out of
+  every commit, is missing from `git status`. So the page removed a worktree
+  with such a change in it without a question, and the change was gone. It now
+  stands in the question with everything else that would be lost. A marked
+  file that is unchanged, or that a sparse checkout leaves out, raises none.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the
   CI markers (`CI`, `GITHUB_ACTIONS`, …) and reported telemetry for a user or
   CI run that had opted out. `shell::exec` and `shell::exec_bg` now forward
   those keys whenever they are set, whatever `env.allow` lists.
+- **Ctrl+C shows within seconds on a slow line.** After a flood of output, a
+  terminal on a phone or a distant machine ran seconds or minutes behind,
+  because everything printed was already on its way. Now the program waits when
+  the line is slower than it is, as in any terminal.
 - **Turn snapshots no longer copy the stack's own state, or fill the disk.**
   A session without a workspace root gets the stack's launch folder (the
   harness default), and the turn history photographs that root before and
@@ -369,6 +741,15 @@
   { session_ids }` kills the running jobs those sessions own; `harness::stop`
   calls it for the whole stopped tree. Jobs of other sessions, and jobs
   started outside a harness session, are untouched. Models cannot call it.
+- **Push sends a branch to one of its own name.** A new branch made from
+  `origin/main` tracks it, and Push in the branch menu and in the Git window
+  sent its commits straight into the remote's `main`. They now go to
+  `origin/<branch>`, as git's own rule is, unless `push.default` is `upstream`.
+  Commit and Push does the same where it failed before, and says where it
+  went. `branch.<name>.pushRemote` and `remote.pushDefault` count, and with
+  several remotes of which none is `origin` or set, it says how to name one
+  instead of taking the first. A pull request checked out from somebody's fork
+  goes back to its own branch, where Push sent it to `origin`.
 - **A fresh project no longer fails on its first restart.** On the first boot
   the worker looked for a stored value before offering its default, found the
   default the stack injects for the entry, and offered nothing, so the engine
@@ -386,6 +767,10 @@
   apart by the globs `coder::info` reports: it shows "Protected file" with
   where the list lives (Settings › IDE) and that the terminal can still read
   it, and the tab is no longer struck through as if the file were gone.
+- **Rolling back `[id].ts` no longer throws away `i.ts`.** Git read a file
+  name with brackets, like a Next.js route's, as a pattern, so Rollback,
+  Stash, the patch actions and Generate in Source Control also acted on every
+  changed file it matched. They now name exactly the picked files.
 
 - **Commit, stash and rollback no longer fail with "could not write index".**
   The page re-reads git on every file change, and its `git status` took
@@ -395,6 +780,18 @@
   another editor, a terminal in the same repository) is waited out: the
   command runs again after 150 ms, 300 ms, 600 ms and 1.5 s, and a stash
   only when no new stash entry was stored.
+- **Source Control commits no conflict markers and can finish a merge.** A
+  file that a stash, a merge or a rebase left in conflict looked like any
+  other change and was ticked, so Commit staged it with its `<<<<<<<` lines
+  in it and recorded those. Files in conflict now have their own group on top
+  of the list, marked `!`, and start unticked: ticking one says it is
+  resolved, and Commit refuses while its markers are still there, naming the
+  file. During a merge or a cherry-pick, where every commit from the panel
+  failed with git's "cannot do a partial commit", it now commits the merge.
+  When something that belongs to it isn't ticked, or lies outside the opened
+  folder, it names that instead; a revert is no longer committed by halves
+  either. A deletion or a rename made with `git rm` or `git mv` can be
+  committed too, and a ticked `[id].ts` no longer takes `i.ts` along.
 
 - **A turn waited ~50s on the snapshot of a VM disk image.** The turn
   history photographs the session root before each turn with `git add -A`,
@@ -407,6 +804,13 @@
   configuration and is still photographed. A snapshot repository created
   before this already tracks the image; delete its folder under the turn
   store to stop refreshing it.
+- **Every way to undo a turn asks first.** The Revert button in the diff of a
+  turn's file and the command "Revert the last turn" put the files back at
+  once, and edits made to them after the turn were gone without a word. Both
+  now ask the question the Timeline asks. It also names unsaved changes,
+  which used to be a question of their own, and the command takes the last turn
+  that changed a file, once it has ended. Undoing one file no longer takes the unsaved mark from
+  the others, whose edits then went with their tab.
 - **The Timeline showed other chats' files.** The turn history's workspace
   watch records writes that bypass the shell and coder hooks (`sed -i`, a
   formatter, a build step), and two chats working in the same folder at
@@ -419,6 +823,11 @@
   running or just finished (sub-agents included) records the write — an
   idle chat did not make it. A single chat in a folder is recorded as
   before.
+- **A terminal on a slow line no longer starts over again and again.** When a
+  piece of output came later than the one after it, the page asked for all of
+  it again after a quarter of a second, over the same slow line, and what was
+  typed meanwhile was lost. Now it waits: 5 seconds when nothing comes any
+  more, 10 at most.
 - **`coder::search` with `fuzzy_paths` ranks against the searched folder.**
   When the worker's own configured root sat inside the folder being
   searched (its cwd under the repo a chat works in), entries under that

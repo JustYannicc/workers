@@ -530,7 +530,7 @@ pub struct Polished {
     pub model: String,
 }
 
-/// Clean `raw` up with the configured model, within `cfg.stt.cleanup.timeout_ms`.
+/// Clean `raw` up with the [`chosen`] model, within `cfg.stt.cleanup.timeout_ms`.
 /// `hints` are names and terms the speaker may have said ([`hints`]); `leave`
 /// says who may get the text.
 pub async fn polish(
@@ -546,7 +546,10 @@ pub async fn polish(
     }
     let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
+    let pinned = tokio::time::timeout(budget, chosen(iii, cfg))
+        .await
+        .map_err(|_| "clean-up timed out resolving a model".to_string())??;
+    let asked = leave.model(iii, &pinned).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
@@ -657,6 +660,48 @@ pub fn extract_text(reply: &str) -> String {
         }
     }
     text.to_string()
+}
+
+/// Where the writing worker says which model the person chose for its texts.
+const WRITING: &str = "writing::kinds";
+const WRITING_TIMEOUT_MS: u64 = 2_000;
+const NO_WRITER: &str = "Settings, Writing may name a model, and nobody can say which now; the text \
+                         went to no other one. Start the writing worker, or choose a model for \
+                         the clean-up itself";
+
+/// The model that was chosen to tidy: Voice's own setting, else the one chosen
+/// for writing (Settings, Writing); empty when neither is. The one that writes
+/// there without a choice does not count: nobody chose it to get dictations.
+/// An error when one may be chosen and nobody can tell which: the text goes to
+/// no other in its place.
+pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, String> {
+    let own = cfg.stt.cleanup.model.trim();
+    if !own.is_empty() {
+        return Ok(own.to_string());
+    }
+    let asked = iii
+        .call(CallRequest {
+            function_id: WRITING.into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(WRITING_TIMEOUT_MS),
+        })
+        .await;
+    if let Ok(reply) = &asked {
+        let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
+        return match reply["model_chosen"].as_bool() {
+            _ if !model.is_empty() => Ok(model.to_string()),
+            Some(false) => Ok(String::new()),
+            // It can't tell which, or is one that does not say whether.
+            _ => Err(NO_WRITER.into()),
+        };
+    }
+    // It does not run, or runs into an error. Only that worker reads its
+    // settings; that it has some says that a model may be chosen there.
+    if crate::configuration::has_entry(iii, "writing").await? {
+        return Err(NO_WRITER.into());
+    }
+    Ok(String::new())
 }
 
 /// The configured model, else the default model of the first provider that

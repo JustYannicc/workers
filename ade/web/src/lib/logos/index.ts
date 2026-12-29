@@ -4,6 +4,7 @@ import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import { REGISTRY_LOGOS } from './registry'
 import { SERVICE_LOGOS } from './services'
 import { T3_LOGOS } from './t3'
+import { TRACKER_LOGOS } from './trackers'
 import { BLACK_WHITE, type Logo } from './types'
 
 export type { Logo } from './types'
@@ -38,6 +39,7 @@ const LOGOS: Record<string, Logo> = {
   ...REGISTRY_LOGOS,
   ...SERVICE_LOGOS,
   ...T3_LOGOS,
+  ...TRACKER_LOGOS,
   iii: III,
 }
 
@@ -66,18 +68,21 @@ const LOGO_OF: Record<string, string> = {
   xai: 'xai',
   fx: 'fx',
   muse: 'muse',
+  amp: 'amp-acp',
   auggie: 'auggie',
   autohand: 'autohand',
   cline: 'cline',
   codebuddy: 'codebuddy-code',
   copilot: 'github-copilot-cli',
   'github-copilot': 'github-copilot-cli',
+  cortex: 'cortex-code',
   corust: 'corust-agent',
   crow: 'crow-cli',
   devin: 'devin',
   dimcode: 'dimcode',
   dirac: 'dirac',
   droid: 'factory-droid',
+  duo: 'gitlab-duo',
   gemini: 'gemini',
   'glm-acp': 'glm-acp-agent',
   zai: 'glm-acp-agent',
@@ -109,6 +114,10 @@ const LOGO_OF: Record<string, string> = {
   sarvam: 'sarvam',
   'command-code': 'command-code',
   llamacpp: 'llamacpp',
+  // Where code and issues are kept.
+  github: 'github',
+  gitlab: 'gitlab',
+  jira: 'jira',
   // Judges. Decider and SemIf are open projects without a logo.
   'judge-openai': 'openai',
   'judge-typesafe': 'typesafe',
@@ -126,8 +135,9 @@ export const EVERY_LOGO: readonly FoundLogo[] = Object.entries(LOGOS).map(
   ([name, logo]) => ({ name, logo }),
 )
 
+/** One installed from the ACP registry is `acp-reg-` and its id there. */
 function keyOf(id: string): string {
-  return id.startsWith('acp-') ? id.slice('acp-'.length) : id
+  return id.replace(/^acp-(reg-)?/, '')
 }
 
 function known(id: string | null | undefined): FoundLogo | null {

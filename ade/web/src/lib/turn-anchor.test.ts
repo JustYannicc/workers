@@ -14,6 +14,22 @@ function notice(id: string): Message {
   return { id, role: 'system', content: 'note', createdAt: 2 }
 }
 
+describe('an entry with a thought and words', () => {
+  it('lands on the words', () => {
+    const thought: Message = {
+      id: 'e_1:0',
+      role: 'thought',
+      content: 'hm',
+      createdAt: 1,
+      durationMs: 1,
+    }
+    expect(entryAnchorMessageId([thought, assistant('e_1:1')], 'e_1')).toBe(
+      'e_1:1',
+    )
+    expect(entryAnchorMessageId([thought], 'e_1')).toBe('e_1:0')
+  })
+})
+
 describe('turnAnchorMessageId', () => {
   it('lands on the user row that started the turn', () => {
     const messages = [
@@ -139,5 +155,17 @@ describe('entryAnchorMessageId', () => {
   it('finds nothing for an entry no loaded row holds', () => {
     expect(entryAnchorMessageId(messages, 'e_t_zzz_0_assistant')).toBeNull()
     expect(entryAnchorMessageId(messages, '')).toBeNull()
+  })
+
+  it('lands on the one text that is meant, or on the first when it is gone', () => {
+    const texts = ['e1:1', 'e1:3'].map(
+      (id): Message => ({ id, role: 'assistant', content: id, createdAt: 0 }),
+    )
+    const land = (id: string, content: string) =>
+      entryAnchorMessageId(texts, 'e1', { id, content })
+    expect(land('e1:3', 'e1:3')).toBe('e1:3')
+    // Its number is another text's now.
+    expect(land('e1:1', 'e1:3')).toBe('e1:3')
+    expect(land('e1:3', 'gone')).toBe('e1:1')
   })
 })

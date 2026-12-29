@@ -1,5 +1,6 @@
 import { Menu, Search, Settings, SquareHelp } from '@iii-workers/icons'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { AgentLookInBar } from '@/components/AgentLookNotice'
 import { Button } from '@/components/shadcn/button'
 import { Kbd } from '@/components/shadcn/kbd'
 import {
@@ -11,15 +12,19 @@ import { KeyHint } from '@/components/ui/KeyHint'
 import { Pressable } from '@/components/ui/Pressable'
 import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
 import { Wordmark } from '@/components/ui/Wordmark'
+import { BroadcastBadge } from '@/components/workspace/BroadcastBadge'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
+import { MachineTroubleNotice } from '@/components/workspace/MachineTroubleNotice'
 import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
+import { preloadSettingsProps } from '@/lib/screen-code'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
@@ -40,6 +45,55 @@ export interface WorkspaceHeaderProps {
   onOpenPalette: () => void
   theme: ThemePreference
   onThemeChange: (theme: ThemePreference) => void
+  /** A chat's own window: no tabs and no controls, the chat's header is
+      enough. Only a phone's panel dots stay. */
+  bare?: boolean
+}
+
+function PanelDots({
+  columns,
+  index,
+  onChange,
+}: {
+  columns: number
+  index: number
+  onChange: (index: number) => void
+}) {
+  return (
+    <nav
+      className="flex items-center"
+      aria-label={`panel ${index + 1} of ${columns}`}
+    >
+      {columns <= 7 ? (
+        Array.from({ length: columns }, (_, panel) => (
+          <Pressable
+            // biome-ignore lint/suspicious/noArrayIndexKey: panel dots are positional
+            key={panel}
+            aria-label={`show panel ${panel + 1}`}
+            aria-current={panel === index ? 'true' : undefined}
+            onClick={() => onChange(panel)}
+            className="flex h-control-touch w-6 items-center justify-center rounded-md"
+          >
+            <span
+              className={cn(
+                'size-1.5 rounded-full transition-colors duration-(--motion-duration-control)',
+                panel === index ? 'bg-primary' : 'bg-secondary',
+              )}
+              aria-hidden
+            />
+          </Pressable>
+        ))
+      ) : (
+        <Pressable
+          aria-label="show next panel"
+          onClick={() => onChange((index + 1) % columns)}
+          className="flex h-control-touch items-center rounded-md px-2 font-mono text-body text-muted-foreground tabular-nums"
+        >
+          {index + 1} / {columns}
+        </Pressable>
+      )}
+    </nav>
+  )
 }
 
 /**
@@ -66,6 +120,7 @@ export function WorkspaceHeader({
   onOpenPalette,
   theme,
   onThemeChange,
+  bare = false,
 }: WorkspaceHeaderProps) {
   const { extPageTitles, screenOptions } = useScreenOptions()
   const screenIcons = useMemo(
@@ -73,10 +128,29 @@ export function WorkspaceHeader({
     [screenOptions],
   )
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  // Both bars are always drawn and CSS shows one; the notice is mounted once.
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  // Settings cover the page, whichever control in the menu led there.
+  useEffect(() => {
+    if (settingsOpen) setMobileMenuOpen(false)
+  }, [settingsOpen])
   const columns = tabColumns(workspace.activeTab)
   const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
   const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
+
+  if (bare)
+    return phone ? (
+      <div className="app-safe-top flex shrink-0 justify-center bg-background">
+        {columns > 1 ? (
+          <PanelDots
+            columns={columns}
+            index={mobilePanelIndex}
+            onChange={onMobilePanelIndexChange}
+          />
+        ) : null}
+      </div>
+    ) : null
 
   return (
     <>
@@ -99,45 +173,11 @@ export function WorkspaceHeader({
         <div className="flex h-12 min-w-12 items-center justify-center">
           {columns > 1 ? (
             // Phones show one panel at a time: tap a dot to switch panels.
-            <nav
-              className="flex items-center"
-              aria-label={`panel ${mobilePanelIndex + 1} of ${columns}`}
-            >
-              {columns <= 7 ? (
-                Array.from({ length: columns }, (_, index) => (
-                  <Pressable
-                    // biome-ignore lint/suspicious/noArrayIndexKey: panel dots are positional
-                    key={index}
-                    aria-label={`show panel ${index + 1}`}
-                    aria-current={
-                      index === mobilePanelIndex ? 'true' : undefined
-                    }
-                    onClick={() => onMobilePanelIndexChange(index)}
-                    className="flex h-control-touch w-6 items-center justify-center rounded-md"
-                  >
-                    <span
-                      className={cn(
-                        'size-1.5 rounded-full transition-colors duration-(--motion-duration-control)',
-                        index === mobilePanelIndex
-                          ? 'bg-primary'
-                          : 'bg-secondary',
-                      )}
-                      aria-hidden
-                    />
-                  </Pressable>
-                ))
-              ) : (
-                <Pressable
-                  aria-label="show next panel"
-                  onClick={() =>
-                    onMobilePanelIndexChange((mobilePanelIndex + 1) % columns)
-                  }
-                  className="flex h-control-touch items-center rounded-md px-2 font-mono text-body text-muted-foreground tabular-nums"
-                >
-                  {mobilePanelIndex + 1} / {columns}
-                </Pressable>
-              )}
-            </nav>
+            <PanelDots
+              columns={columns}
+              index={mobilePanelIndex}
+              onChange={onMobilePanelIndexChange}
+            />
           ) : (
             // One panel: the bar's middle carries the mark, as the desktop
             // bar does, so the header reads as the app's and not as a gap.
@@ -146,6 +186,8 @@ export function WorkspaceHeader({
         </div>
 
         <div className="flex items-center justify-end">
+          {phone ? <MachineTroubleNotice size="touch" /> : null}
+          <BroadcastBadge touch />
           {/* A phone has no ⌘K. Search is the console's way of reaching
  anything, so it gets a first-class affordance rather than a row
  buried in the workspace menu. */}
@@ -212,10 +254,13 @@ export function WorkspaceHeader({
  right, not centre, so the tab strip gets every other pixel of
  the bar. */}
         <div className="flex items-center gap-1">
+          <AgentLookInBar />
           {/* Which engine this ADE talks to, always in view but quiet: a
  status dot and the engine's host:port as plain text, with the full
  address a click away. It is status, not an action. */}
+          {phone ? null : <MachineTroubleNotice />}
           <EngineIndicator />
+          <BroadcastBadge />
           {/* Search reads as a field: a hairline, no fill, the chord as a
  quiet hint at its end. */}
           <Button
@@ -267,6 +312,7 @@ export function WorkspaceHeader({
                   variant="quiet"
                   size="icon-sm"
                   onClick={onToggleSettings}
+                  {...preloadSettingsProps}
                   aria-label="ADE settings"
                   aria-pressed={settingsOpen}
                   // learn-iii-settings: tour anchor (workers/learn-iii). Do not remove.

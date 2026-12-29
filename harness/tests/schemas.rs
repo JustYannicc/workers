@@ -64,7 +64,7 @@ fn ask_event_schemas_match_goldens() {
 }
 
 #[test]
-fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
+fn ask_relay_needs_you_notices_and_accounts_event_schemas_match_goldens() {
     for (function_id, format) in [
         (
             harness::events::ON_ASK_RELAY_FN,
@@ -75,8 +75,17 @@ fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
             harness::surface::schema_value::<harness::events::NeedsYouEvent>(),
         ),
         (
+            harness::notices::ON_CHANGED_FN,
+            harness::surface::schema_value::<harness::notices::ChangedEvent>(),
+        ),
+        (
             harness::accounts_facade::ON_CHANGED_ID,
             harness::surface::schema_value::<harness::accounts_facade::wire::ChangedEvent>(),
+        ),
+        (
+            harness::functions::harnesses::ON_CHANGED_FN,
+            harness::surface::schema_value::<harness::functions::harnesses::HarnessesChangedEvent>(
+            ),
         ),
     ] {
         let actual = serde_json::json!({
@@ -102,15 +111,35 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::compact",
             "harness::spawn",
             "harness::ask",
+            "harness::ask::secret",
             "harness::ask::answer",
             "harness::ask::dismiss",
             "harness::ask::withdraw",
             "harness::ask::list",
+            "harness::ask::secret-card",
+            "harness::ask::secret-for",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::notices::present",
+            "harness::notices::shown",
+            "harness::notices::list",
+            "harness::app::picture",
+            "harness::app::pictures",
+            "harness::app::servers",
+            "harness::app::choose",
             "harness::link-card",
+            "harness::chat-key::register",
+            "harness::chat-key::revoke",
+            "harness::chat-key::check",
+            "harness::link",
+            "harness::unlink",
+            "harness::links",
+            "harness::linked-chats",
+            "harness::settle",
+            "harness::message",
             "harness::observe",
             "harness::unobserve",
+            "harness::waiting::needs-person",
             "harness::turn",
             "harness::function::call",
             "harness::function::resolve",
@@ -124,7 +153,6 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::metrics",
             "harness::observers::list",
             "harness::observers::dispose",
-            "harness::set-description",
             "harness::agent::extend",
             "harness::todo",
             "harness::folders::list",
@@ -133,12 +161,18 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::projects::list",
             "harness::projects::create",
             "harness::projects::update",
+            "harness::projects::icon",
             "harness::projects::delete",
             "harness::projects::assign",
             "harness::projects::upsert",
+            "harness::projects::clone",
+            "harness::projects::create-new",
+            "harness::projects::stop-clone",
+            "harness::projects::retry-clone",
             "harness::context-items",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
+            "harness::new-chat-model",
             "harness::side-chat::open",
             "harness::side-chat::close",
             "harness::side-chat::keep",
@@ -155,6 +189,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::limits::forget",
             "harness::limits::always",
             "harness::retry",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::dont-wait",
             "harness::metrics::account-split",
             "harness::metrics::usage",
             "harness::autocompact::models",
@@ -167,10 +205,16 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::harnesses::commands",
             "harness::hooks::list",
             "harness::turn::report",
+            "harness::hook::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::regenerate-title",
+            "harness::next-prompt",
             "harness::handoff::render",
             "harness::switch",
+            "harness::fork",
+            "harness::merge-fork",
+            "harness::go-back",
             "harness::accounts::list",
             "harness::accounts::usage::read",
             "harness::accounts::pins",
@@ -401,8 +445,28 @@ fn hook_inputs_validate_against_their_published_formats() {
 
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
-    let cases: [(HookPoint, Value); 6] = [
-        (HookPoint::PreTurn, json!({})),
+    let task = json!({ "label": "ship", "status": "completed" });
+    let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
+    let cases: [(HookPoint, Value); 20] = [
+        (
+            HookPoint::PreCommand,
+            json!({ "command": { "name": "compact", "arguments": "keep the ids", "harness": "iii" } }),
+        ),
+        (HookPoint::PreModelSwitch, json!({ "switch": switch })),
+        (HookPoint::PostModelSwitch, json!({ "switch": switch })),
+        (
+            HookPoint::PreTurn,
+            json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
+                "attachments": [{ "id": "a_1", "name": "a.pdf", "mime": "application/pdf" }] }] }),
+        ),
+        (
+            HookPoint::PostFolderOpened,
+            json!({ "folder": { "path": "/work/p" } }),
+        ),
+        (
+            HookPoint::PostSessionStart,
+            json!({ "session": { "model": "m", "working_directory": "/work/p" } }),
+        ),
         (
             HookPoint::PreGenerate,
             json!({ "generate": {
@@ -422,8 +486,13 @@ fn hook_inputs_validate_against_their_published_formats() {
             json!({ "generated": { "message": { "role": "assistant" } } }),
         ),
         (
+            HookPoint::PreMessageShown,
+            json!({ "message": { "entry_id": "e_1", "text": "It is 42." } }),
+        ),
+        (
             HookPoint::PreCall,
-            json!({ "call": call, "resume_after": "gate::hold" }),
+            json!({ "call": call, "resume_after": "gate::hold",
+                "started_in": { "origin": "chat", "chain": ["s_p"], "chain_cut": true } }),
         ),
         (
             HookPoint::PostCall,
@@ -435,7 +504,44 @@ fn hook_inputs_validate_against_their_published_formats() {
                 "details": null,
             } }),
         ),
+        (
+            HookPoint::PostCallBatch,
+            json!({ "calls": [{ "id": "c_1", "function_id": "shell::run", "namespace": "default",
+                "arguments": {}, "is_error": false, "content": [] }] }),
+        ),
+        (
+            HookPoint::PostFolderChange,
+            json!({ "folder": { "from": "/work/p", "to": "/work/p.feature" } }),
+        ),
+        (
+            HookPoint::PreSubagent,
+            json!({ "subagent": { "task": "Fix it", "harness": "iii" } }),
+        ),
+        (
+            HookPoint::PreTaskCreate,
+            json!({ "tasks": [task], "items": [task] }),
+        ),
+        (
+            HookPoint::PreTaskComplete,
+            json!({ "tasks": [task], "items": [task] }),
+        ),
+        (
+            HookPoint::PostCallRefused,
+            json!({
+                "call": call,
+                "refusal": { "by": "holder", "held_by": "approval::gate", "reason": "No." },
+            }),
+        ),
         (HookPoint::PostTurn, json!({ "result": { "rows": 4 } })),
+        (
+            HookPoint::PostTurnFailed,
+            json!({ "failure": { "outcome": "failed", "reason": "The model is overloaded.",
+                "code": "router/provider_transient", "retryable": true, "continues": false } }),
+        ),
+        (
+            HookPoint::PreCompact,
+            json!({ "compact": { "compaction_id": "cmp_1", "trigger": "auto", "model": "m" } }),
+        ),
     ];
     for (point, extra) in cases {
         let mut input = json!({

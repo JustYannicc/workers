@@ -47,6 +47,22 @@ function stored(name: string, mime: string, size: number) {
 }
 
 describe('uploadAttachments', () => {
+  it('says of a file the session has lost that the message goes without it', async () => {
+    const lost = {
+      id: 'n',
+      name: 'numbers.csv',
+      size: 8,
+      type: 'text/csv',
+      notInDraft: 'the session does not take it any more',
+    }
+    expect(hasStorableAttachments([lost])).toBe(true)
+    expect(await uploadAttachments('s-1', [lost], vi.fn())).toEqual({
+      blocks: [],
+      uploaded: [],
+      failures: [{ name: 'numbers.csv', reason: lost.notInDraft }],
+    })
+  })
+
   it('stores every attachment with bytes and returns its file block', async () => {
     const call = vi.fn(async (_fn: string, payload: Record<string, unknown>) =>
       stored(
@@ -74,8 +90,8 @@ describe('uploadAttachments', () => {
       ['file', 'shot.png', 'image/png'],
     ])
     expect(result.uploaded).toEqual([
-      { id: 'chip-notes.txt', attachmentId: 'a_notes.txt' },
-      { id: 'chip-shot.png', attachmentId: 'a_shot.png' },
+      { id: 'chip-notes.txt', attachmentId: 'a_notes.txt', name: 'notes.txt' },
+      { id: 'chip-shot.png', attachmentId: 'a_shot.png', name: 'shot.png' },
     ])
     expect(result.failures).toEqual([])
   })
@@ -126,20 +142,28 @@ describe('uploadAttachments', () => {
         if (payload.name === 'big.pdf') {
           throw { message: 'session/attachment_too_large: 90 MB > 64 MB' }
         }
+        if (payload.name === 'early.txt') {
+          throw { message: 'session/not_found: s-1' }
+        }
         return stored(payload.name as string, payload.mime as string, 5)
       },
     )
     const result = await uploadAttachments(
       's-1',
-      [picked('big.pdf', 'x', 'application/pdf'), picked('ok.txt')],
+      [
+        picked('big.pdf', 'x', 'application/pdf'),
+        picked('early.txt'),
+        picked('ok.txt'),
+      ],
       call,
     )
     expect(result.failures).toEqual([
       { name: 'big.pdf', reason: 'larger than the attachment store accepts' },
+      { name: 'early.txt', reason: 'the session does not exist yet' },
     ])
     expect(result.blocks.map((b) => b.name)).toEqual(['ok.txt'])
     expect(result.uploaded).toEqual([
-      { id: 'chip-ok.txt', attachmentId: 'a_ok.txt' },
+      { id: 'chip-ok.txt', attachmentId: 'a_ok.txt', name: 'ok.txt' },
     ])
   })
 
@@ -213,9 +237,9 @@ describe('uploadAttachments', () => {
       },
     ])
     expect(result.uploaded).toEqual([
-      { id: 'parked', attachmentId: 'a_kept' },
-      { id: 'chip-fresh.txt', attachmentId: 'a_fresh.txt' },
-      { id: 'typeless', attachmentId: 'a_blob' },
+      { id: 'parked', attachmentId: 'a_kept', name: 'kept.pdf' },
+      { id: 'chip-fresh.txt', attachmentId: 'a_fresh.txt', name: 'fresh.txt' },
+      { id: 'typeless', attachmentId: 'a_blob', name: 'blob' },
     ])
     expect(result.failures).toEqual([])
   })
@@ -230,9 +254,14 @@ describe('linkStoredAttachments', () => {
     const notes = picked('notes.txt')
     const linked = linkStoredAttachments(
       [shot, notes],
-      [{ id: shot.id, attachmentId: 'a_shot' }],
+      [{ id: shot.id, attachmentId: 'a_shot', name: 'shot-2.png' }],
     )
-    expect(linked[0]).toMatchObject({ id: shot.id, attachmentId: 'a_shot' })
+    // The conversation had a `shot.png`: the store's name for it counts.
+    expect(linked[0]).toMatchObject({
+      id: shot.id,
+      attachmentId: 'a_shot',
+      name: 'shot-2.png',
+    })
     expect(linked[0].file).toBe(shot.file)
     expect(linked[1]).toBe(notes)
   })

@@ -92,6 +92,18 @@
             },
             "description": "The claude-code harness's settings (claude-code-skip-permissions §1): `skip_permissions`, false by default. Always in the answer: clients hide its controls on a harness whose answer has no `claude_code` (D8), which reads here as the default."
           },
+          "compaction": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/CompactionConfig"
+              }
+            ],
+            "default": {
+              "background": false,
+              "idle": "on_return"
+            },
+            "description": "When conversations are compacted besides their size: `idle`, `on_return` by default. Always in the answer: on a harness whose answer has no `compaction` clients neither show the setting nor offer to compact, since it would not know `options.compact_first`."
+          },
           "default_model": {
             "anyOf": [
               {
@@ -104,7 +116,82 @@
             "description": "The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset."
           },
           "descriptions": {
-            "$ref": "#/definitions/DescriptionsSettings"
+            "allOf": [
+              {
+                "$ref": "#/definitions/DescriptionsSettings"
+              }
+            ],
+            "description": "Always `{ agent_writes: false }`: agents no longer write conversation descriptions. Still answered because older apps read it."
+          },
+          "limits": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/LimitsConfig"
+              }
+            ],
+            "default": {
+              "carry_on": false
+            },
+            "description": "What a conversation does at its provider's usage limit: `carry_on`, false by default. Always in the answer: clients hide its control on a harness whose answer has no `limits`, which reads here as the default."
+          },
+          "new_chats": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NewChats"
+              }
+            ],
+            "default": {
+              "default": null
+            },
+            "description": "The model new chats start with, `{ default }`, `null` until somebody picks one. Always in the answer: clients hide its rows on a harness whose answer has no `new_chats`."
+          },
+          "next_prompt": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NextPromptConfig"
+              }
+            ],
+            "default": {
+              "enabled": false
+            },
+            "description": "Whether an open chat suggests the person's next message (`harness::next-prompt`), on by default. Always in the answer: clients ask for none, and hide the switch, where it is missing."
+          },
+          "notices": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NoticesSettings"
+              }
+            ],
+            "default": {
+              "phone": "off",
+              "phone_available": false,
+              "quiet_hours": null
+            },
+            "description": "What of the notices goes to the person's phone, for all their devices. Always in the answer; an older harness has no notices."
+          },
+          "projects_folder": {
+            "description": "Where new projects go, from an address or from nothing: an absolute folder, or one that starts with `~`. Always present: `null` is the home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repositories": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/RepositoriesConfig"
+              }
+            ],
+            "default": {
+              "merge_method": null,
+              "remove_agent_credits": true
+            },
+            "description": "What a merge from the console starts with (`crate::repositories`), for every project that says nothing else. Always in the answer: clients hide its controls on a harness without it."
+          },
+          "tell_device": {
+            "default": true,
+            "description": "Agents are told which device and app a message was written on, when the client says so (`options.from` of `harness::send`): true by default. An older harness's answer has no such key: clients hide the switch.",
+            "type": "boolean"
           },
           "titles": {
             "allOf": [
@@ -113,12 +200,38 @@
               }
             ],
             "default": "harness",
-            "description": "Who names a new conversation after its first turn (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
+            "description": "Who names a new conversation from its first message (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
+          },
+          "tools": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ToolSwitches"
+              }
+            ],
+            "default": {
+              "servers": {},
+              "skills": {}
+            },
+            "description": "The skills and MCP servers that are off in general, by name. Always in the answer: a harness whose answer has no `tools` has no switches."
+          },
+          "worktrees": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/WorktreesConfig"
+              }
+            ],
+            "default": {
+              "from_remote": true,
+              "new_chats": false,
+              "tidy_after_days": null
+            },
+            "description": "Whether new chats get a git worktree of their own, for the projects that inherit it. Always in the answer: clients hide its controls on a harness whose answer has no `worktrees`."
           }
         },
         "required": [
           "default_model",
-          "descriptions"
+          "descriptions",
+          "projects_folder"
         ],
         "type": "object"
       },
@@ -129,6 +242,26 @@
             "default": false,
             "description": "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it.",
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "CompactionConfig": {
+        "description": "[`ChatEntry::compaction`]: when a conversation is compacted besides its size ([`AutocompactConfig`]). Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "background": {
+            "default": false,
+            "description": "Write the summary beside the turn, before it is due, and swap it in between two steps or turns ([`crate::compaction::ahead`]). Its tokens are spent even when it is not used. Off by default.",
+            "type": "boolean"
+          },
+          "idle": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/IdleCompaction"
+              }
+            ],
+            "default": "on_return",
+            "description": "A conversation over 200,000 tokens that its provider no longer has cached."
           }
         },
         "type": "object"
@@ -156,9 +289,10 @@
         "type": "object"
       },
       "DescriptionsSettings": {
+        "description": "[`ChatSettings::descriptions`].",
         "properties": {
           "agent_writes": {
-            "description": "Agents keep conversation descriptions up to date (`harness::set-description` is offered to the model).",
+            "description": "Always `false`, for older apps. `set` accepts a boolean and changes nothing.",
             "type": "boolean"
           }
         },
@@ -167,17 +301,294 @@
         ],
         "type": "object"
       },
+      "IdleCompaction": {
+        "description": "[`CompactionConfig::idle`].",
+        "oneOf": [
+          {
+            "description": "Clients offer to compact before the next message, and do unless the person says to keep it whole.",
+            "enum": [
+              "on_return"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "As `on_return`, and the summary is written while the provider still has the conversation cached ([`crate::compaction::ahead`]). The conversation itself stays whole until somebody returns.",
+            "enum": [
+              "before_cache_expires"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody offers it, and no schedule does it by itself.",
+            "enum": [
+              "never"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "LimitsConfig": {
+        "description": "[`ChatEntry::limits`]: what a conversation does at its provider's usage limit. Read leniently, as [`ClaudeCodeConfig`] is.",
+        "properties": {
+          "carry_on": {
+            "default": false,
+            "description": "A conversation whose answer hit the limit waits and carries on by itself when the limit is back. Off by default.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "MergeMethod": {
+        "description": "How a pull request goes in.",
+        "enum": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "type": "string"
+      },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "NewChats": {
+        "description": "The Chat setting `new_chats`.",
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Selection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What a new chat starts with, unless its project has its own; `null` when nobody set one."
+          }
+        },
+        "type": "object"
+      },
+      "NextPromptConfig": {
+        "description": "[`ChatEntry::next_prompt`]: the suggested next prompt. Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "After a reply, the end of an open chat goes to the small writing model, whose provider can be another one than the chat's. On by default.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "NoticesSettings": {
+        "description": "The notices' part of the Chat settings.",
+        "properties": {
+          "phone": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/PhoneChoice"
+              }
+            ],
+            "default": "off",
+            "description": "What goes to the phone: `off` (the default), `needs-you` or `all`."
+          },
+          "phone_available": {
+            "default": false,
+            "description": "A way to a phone is configured and there. False: the choice does nothing, and a client offers none.",
+            "type": "boolean"
+          },
+          "quiet_hours": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/QuietHours"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The hours in which only what needs the person goes to the phone."
+          }
+        },
+        "type": "object"
+      },
+      "PhoneChoice": {
+        "description": "What goes to the phone.",
+        "oneOf": [
+          {
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "What waits on the person, a turn that failed, a limit reached.",
+            "enum": [
+              "needs-you"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "That, and turns that are done.",
+            "enum": [
+              "all"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "QuietHours": {
+        "description": "From one time of day to another, over midnight when `to` is the earlier.",
+        "properties": {
+          "from": {
+            "description": "`HH:MM`, 24 hours.",
+            "type": "string"
+          },
+          "time_zone": {
+            "description": "The time zone both are in, by its IANA name, e.g. `Europe/Lisbon`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "`HH:MM`, 24 hours; not quiet any more at this minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "time_zone",
+          "to"
+        ],
+        "type": "object"
+      },
+      "RepositoriesConfig": {
+        "description": "The Chat setting, with every field.",
+        "properties": {
+          "merge_method": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MergeMethod"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The method a merge starts with. `null`: the one last chosen on the device."
+          },
+          "remove_agent_credits": {
+            "default": true,
+            "description": "The lines agents put about themselves into a merge or squash message are taken out.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Selection": {
+        "description": "A model as a person picks it.",
+        "properties": {
+          "harness": {
+            "description": "The harness that runs the chat, an id of `harness::harnesses::list`.",
+            "type": "string"
+          },
+          "model": {
+            "description": "`\"<provider>::<id>\"` of a row of that harness's models. Not checked against them: a model can be offline.",
+            "type": "string"
+          },
+          "options": {
+            "description": "What was picked from the model's `option_descriptors`; one left out is at the model's default.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "harness",
+          "model"
+        ],
+        "type": "object"
+      },
       "Titles": {
         "description": "[`ChatSettings::titles`].",
         "oneOf": [
           {
-            "description": "The harness writes the title after the first turn (`title_by: \"harness\"`).",
+            "description": "The harness writes the title from the first message (`title_by: \"harness\"`).",
             "enum": [
               "harness"
             ],
             "type": "string"
           }
         ]
+      },
+      "ToolSwitches": {
+        "description": "The switches of one level. Names count without regard to case.",
+        "properties": {
+          "servers": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "MCP servers, by their name in mcp-client (`mcp::<name>::*`).",
+            "type": "object"
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "Skills, by the name agents call them (`name` in `directory::skills::list`): `true` is on, `false` is off.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreesConfig": {
+        "description": "[`ChatEntry::worktrees`]. Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "from_remote": {
+            "default": true,
+            "description": "The base branch is fetched first, so that the worktree starts from the remote's newest commit. On by default. Holds for every project whose `worktree` names no `from_remote`, also one with `mode: \"on\"`.",
+            "type": "boolean"
+          },
+          "new_chats": {
+            "default": false,
+            "description": "A new chat in a git repository gets a worktree and a branch of its own. Off by default. A project's `worktree` overrides it.",
+            "type": "boolean"
+          },
+          "tidy_after_days": {
+            "default": null,
+            "description": "Worktrees made for chats that nobody used for this many days are removed, once a day, when nothing gets lost with them. A whole number from 1 to 365; `null`, the default, removes none.",
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       }
     },
     "properties": {

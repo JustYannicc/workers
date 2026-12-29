@@ -30,6 +30,18 @@
     "definitions": {
       "Handoff": {
         "properties": {
+          "calls": {
+            "description": "Calls and question cards in `text`, each with its result or answer.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "messages": {
+            "description": "Messages in `text`, of the person, the agents and others.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "omitted": {
             "anyOf": [
               {
@@ -45,6 +57,8 @@
           }
         },
         "required": [
+          "calls",
+          "messages",
           "text"
         ],
         "type": "object"

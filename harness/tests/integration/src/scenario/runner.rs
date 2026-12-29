@@ -228,6 +228,17 @@ impl<'a> ScenarioRunner<'a> {
             let error = RunError::runner(RunPhase::Allocate, "write fixture skill files", error);
             return Err(self.finish_without_stack(error));
         }
+        // The agents are read when acp-client starts, so they come first too.
+        if self.fixture.acp_agent
+            && let Err(error) = write_acp_configuration(&paths)
+        {
+            let error = RunError::runner(RunPhase::Allocate, "write acp-client's agents", error);
+            return Err(self.finish_without_stack(error));
+        }
+        if let Err(error) = write_programs(&paths.programs_dir(), &self.fixture.programs) {
+            let error = RunError::runner(RunPhase::Allocate, "write fixture programs", error);
+            return Err(self.finish_without_stack(error));
+        }
         let mut stack = match Stack::boot(self.bins, paths).await {
             Ok(stack) => stack,
             Err(failure) => {
@@ -236,6 +247,22 @@ impl<'a> ScenarioRunner<'a> {
             }
         };
         stack.set_teardown_budget(teardown_budget);
+        let mut started = Ok(());
+        if self.fixture.acp_agent {
+            started = stack.spawn_acp_client(self.bins);
+        }
+        if self.fixture.shell {
+            started = started.and_then(|()| stack.spawn_shell(self.bins));
+        }
+        if self.fixture.approval_gate {
+            started = started.and_then(|()| stack.spawn_approval_gate(self.bins));
+        }
+        if let Err(error) = started {
+            let error = RunError::setup(RunPhase::Boot, "start the scenario's own workers", error);
+            let early_exit = stack.early_exit();
+            let processes = stack.teardown().await;
+            return Err(self.fail_before_services(error, processes, early_exit));
+        }
 
         let services = match RunServices::start(&stack.ws_url, script).await {
             Ok(services) => services,
@@ -296,7 +323,7 @@ impl<'a> ScenarioRunner<'a> {
         let mut active = self.send(services, prepared).await?;
         self.intervene(services, &mut active).await?;
         self.fault(stack, services, prepared, &mut active).await?;
-        self.r#await(services, &mut active).await?;
+        self.r#await(Some(stack), services, &mut active).await?;
         self.collect(services, prepared, &mut active).await?;
         let evidence = self.build_evidence(services, &active, Some(active.send_response.clone()));
         self.verify_evidence(services, &evidence, active.timed_out)
@@ -388,6 +415,17 @@ pub(super) fn combine_teardown(
     classification
 }
 
+/// acp-client's configuration entry, where the engine's file store reads it.
+fn write_acp_configuration(paths: &RunLayout) -> anyhow::Result<()> {
+    let folder = paths.root.join("acp-folder");
+    std::fs::create_dir_all(&folder)?;
+    let entry = crate::acp_agent::configuration(&std::env::current_exe()?, &folder);
+    std::fs::create_dir_all(paths.configuration_dir())?;
+    let path = paths.configuration_dir().join("acp-client.yaml");
+    std::fs::write(path, serde_yaml_ng::to_string(&entry)?)?;
+    Ok(())
+}
+
 /// Write fixture-declared files under their run directory (validated as clean
 /// relative paths by `ScenarioFixture::validate`).
 fn write_fixture_files(root: &Path, files: &[(String, String)]) -> anyhow::Result<()> {
@@ -397,6 +435,16 @@ fn write_fixture_files(root: &Path, files: &[(String, String)]) -> anyhow::Resul
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, content)?;
+    }
+    Ok(())
+}
+
+/// The same for programs, which can be run then.
+fn write_programs(root: &Path, programs: &[(String, String)]) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    write_fixture_files(root, programs)?;
+    for (name, _) in programs {
+        std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }

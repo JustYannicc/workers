@@ -2,6 +2,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { upsertSavedFolder } from '@/lib/backend/folders'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { assignProject } from '@/lib/backend/projects'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -27,6 +30,10 @@ import {
 } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
+vi.mock('@/lib/backend/folders', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/folders')>()),
+  upsertSavedFolder: vi.fn().mockResolvedValue(undefined),
+}))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
   listSessions: vi.fn(),
@@ -34,6 +41,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   fetchTranscriptTail: vi.fn(),
   setSessionMeta: vi.fn(),
   patchSessionMeta: vi.fn(),
+}))
+vi.mock('@/lib/backend/projects', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/projects')>()),
+  assignProject: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(),
@@ -61,6 +72,7 @@ let api: ConversationsApi
 let root: Root
 let host: HTMLDivElement
 let handlers: SessionDirectoryHandlers
+let connection: (state: string) => void
 
 function Probe() {
   api = useConversations(undefined, false, true)
@@ -80,7 +92,8 @@ beforeEach(async () => {
   document.body.append(host)
   root = createRoot(host)
   vi.mocked(getIiiClient).mockResolvedValue({
-    addConnectionStateListener: (listener: (state: string) => void) => {
+    addConnectionStateListener: (listener: typeof connection) => {
+      connection = listener
       listener('connected')
       return () => {}
     },
@@ -111,6 +124,104 @@ afterEach(async () => {
 })
 
 describe('session metadata writes', () => {
+  it('shows each chat where it is when only some of them could be moved', async () => {
+    const other: SessionMeta = { ...meta, session_id: 'other-chat' }
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    vi.mocked(listSessions).mockResolvedValue([meta, other])
+    await act(async () => root.render(<Probe />))
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
+    } as never)
+    // The engine moved the first one, then failed.
+    vi.mocked(getSession).mockImplementation(async (asked) =>
+      asked === id
+        ? { ...meta, metadata: { ...meta.metadata, project_id: 'prj_1' } }
+        : other,
+    )
+    await act(async () => {
+      await expect(
+        api.moveChatsToProject([id, 'other-chat'], 'prj_1'),
+      ).rejects.toThrow('the engine is away')
+    })
+    const projectOf = (chat: string) =>
+      api.conversations.find((c) => c.id === chat)?.projectId
+    expect(projectOf(id)).toBe('prj_1')
+    expect(projectOf('other-chat')).toBeUndefined()
+  })
+
+  it('keeps what the engine told of a chat while its move failed', async () => {
+    vi.mocked(getSession).mockRejectedValue(new Error('the engine is away'))
+    vi.mocked(getIiiClient).mockResolvedValue({
+      // The chat was written, a sub-agent of it was not.
+      call: vi.fn(async () => {
+        handlers.onMetaUpdated?.({
+          session_id: id,
+          title: 'Saved chat',
+          description: '',
+          metadata: { ...meta.metadata, project_id: 'prj_1' },
+          timestamp: 9,
+        })
+        throw new Error('the engine is away')
+      }),
+    } as never)
+    await act(async () => {
+      await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow(
+        'the engine is away',
+      )
+    })
+    expect(api.conversations.find((c) => c.id === id)?.projectId).toBe('prj_1')
+  })
+
+  it('reads one chat back too, unless the engine told something newer', async () => {
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
+    } as never)
+    const moved = {
+      ...meta,
+      metadata: { ...meta.metadata, project_id: 'prj_1' },
+    }
+    const project = () => api.conversations.find((c) => c.id === id)?.projectId
+    const fail = () =>
+      act(async () => {
+        await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow()
+      })
+
+    let answer: (session: SessionMeta) => void = () => {}
+    vi.mocked(getSession).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await fail()
+    await act(async () =>
+      handlers.onMetaUpdated?.({
+        session_id: id,
+        title: 'Saved chat',
+        description: '',
+        metadata: { ...meta.metadata, project_id: 'prj_2' },
+        timestamp: 9,
+      }),
+    )
+    await act(async () => answer(moved))
+    expect(project()).toBe('prj_2')
+
+    vi.mocked(getSession).mockResolvedValue(moved)
+    await fail()
+    expect(project()).toBe('prj_1')
+  })
+
+  it('puts a chat back when nothing of its move was written', async () => {
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
+    } as never)
+    await act(async () => {
+      await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow()
+    })
+    const chat = api.conversations.find((c) => c.id === id)
+    expect(chat?.projectId).toBeUndefined()
+  })
+
   // "Continue in Work" on the limit card: the account alone, never the
   // conversation's other fields from a stale draft, never through set-meta.
   it("pins a conversation's Claude Code account with a patch of that key alone", async () => {
@@ -207,6 +318,35 @@ describe('session metadata writes', () => {
     })
   })
 
+  // Prevents: a value set while another write is out, gone with that one's event.
+  it('keeps a key set while the write before it is still out', async () => {
+    let answer = () => {}
+    vi.mocked(setSessionMeta).mockImplementationOnce(async (input) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      handlers.onMetaUpdated?.({
+        session_id: input.session_id,
+        title: meta.title,
+        description: '',
+        metadata: input.metadata,
+        timestamp: 10,
+      })
+      return { meta }
+    })
+    await act(async () => api.setModel(id, NEW_MODEL))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
+    await act(async () =>
+      api.setSessionMetadata(id, { judge_provider: 'semif' }),
+    )
+    await act(async () => answer())
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(2))
+    expect(lastMetadata()).toMatchObject({
+      model: NEW_MODEL,
+      judge_provider: 'semif',
+    })
+  })
+
   it('carries a rename and a model pick of the same tick in one write', async () => {
     await act(async () => {
       api.rename(id, '  Renamed  ')
@@ -285,6 +425,69 @@ describe('the time of a conversation is its session updated_at (D50)', () => {
   })
 })
 
+describe('a chat moved to a project', () => {
+  const project = () => api.conversations.find((c) => c.id === id)?.projectId
+  /** What was sent, and how to answer it. */
+  let sent: { to: string; answer: (error?: Error) => Promise<void> }[]
+  const move = async (to: string) => {
+    let result: Promise<string> | undefined
+    await act(async () => {
+      result = api.moveToProject(id, to).then(
+        () => 'moved',
+        (error: Error) => error.message,
+      )
+    })
+    return () => result
+  }
+  beforeEach(() => {
+    sent = []
+    vi.mocked(assignProject).mockImplementation(
+      (_, to) =>
+        new Promise((resolve, reject) => {
+          sent.push({
+            to,
+            answer: (error) =>
+              act(async () =>
+                error ? reject(error) : resolve({ updated: 1 }),
+              ),
+          })
+        }),
+    )
+  })
+
+  it('sends the next move once the one before it is through', async () => {
+    await move('a')
+    const back = await move('none')
+    expect(project()).toBe('none')
+    expect(sent.map((call) => call.to)).toEqual(['a'])
+    await sent[0].answer()
+    expect(sent.map((call) => call.to)).toEqual(['a', 'none'])
+    await sent[1].answer()
+    expect(await back()).toBe('moved')
+    expect(project()).toBe('none')
+  })
+
+  it('stays where a later move put it when an earlier one fails', async () => {
+    const first = await move('a')
+    await move('b')
+    await sent[0].answer(new Error('no'))
+    expect(await first()).toBe('no')
+    expect(project()).toBe('b')
+    await sent[1].answer()
+    expect(project()).toBe('b')
+  })
+
+  it('goes back to the last project it really was in', async () => {
+    await move('a')
+    await move('b')
+    await move('c')
+    await sent[0].answer()
+    await sent[1].answer(new Error('no'))
+    await sent[2].answer(new Error('no'))
+    expect(project()).toBe('a')
+  })
+})
+
 describe('working directory moved by the harness', () => {
   const workingDir = () =>
     api.conversations.find((c) => c.id === id)?.workingDir
@@ -343,6 +546,109 @@ describe('working directory moved by the harness', () => {
     })
     await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
     expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/repo.feat' } })
+  })
+})
+
+describe('the folder the harness made for a chat without a project', () => {
+  const own = {
+    root: '/d/scratch/2026-12-27-hi-0a1b2c3d',
+    own: true,
+    shared_root: '/d',
+  }
+  const chat = () => api.conversations.find((c) => c.id === id)
+  const made = (timestamp: number) =>
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: { ...meta.metadata, fs_scope: own },
+      timestamp,
+    })
+  const lastPatch = () => vi.mocked(patchSessionMeta).mock.lastCall?.[0]
+
+  beforeEach(() => {
+    vi.mocked(upsertSavedFolder).mockResolvedValue(undefined as never)
+    vi.mocked(patchSessionMeta).mockResolvedValue(undefined as never)
+    setChatCapabilitiesForTests({ patchMeta: true })
+  })
+  afterEach(() => setChatCapabilitiesForTests(null))
+
+  // The heading is written while the chat shows no folder yet, and its event
+  // comes before the older one that brings the folder.
+  it('outlives a title written before this console heard of it', async () => {
+    await act(async () => api.rename(id, 'Regex for logs'))
+    await vi.waitFor(() => expect(patchSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastPatch()?.set).not.toHaveProperty('fs_scope')
+    expect(lastPatch()?.unset).not.toContain('fs_scope')
+
+    // The server still has it, so the title's own event brings it.
+    await act(async () => made(20))
+    expect(chat()?.workingDir).toBe(own.root)
+    await act(async () => made(10))
+    expect(chat()?.workingDir).toBe(own.root)
+  })
+
+  it('stays marked when the model is picked, and goes when it is cleared', async () => {
+    await act(async () => made(10))
+    await act(async () => api.setModel(id, NEW_MODEL))
+    await vi.waitFor(() => expect(patchSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastPatch()?.set).toMatchObject({ model: NEW_MODEL, fs_scope: own })
+
+    await act(async () => api.setWorkingDir(id, null))
+    await vi.waitFor(() => expect(patchSessionMeta).toHaveBeenCalledTimes(2))
+    expect(lastPatch()?.unset).toContain('fs_scope')
+  })
+
+  it('goes along where a write replaces everything, until it is cleared', async () => {
+    setChatCapabilitiesForTests({ patchMeta: false })
+    // Held by the server, but no folder this chat follows.
+    const scope = { root: '/elsewhere' }
+    await act(async () =>
+      handlers.onMetaUpdated?.({
+        session_id: id,
+        title: meta.title,
+        description: '',
+        metadata: { ...meta.metadata, fs_scope: scope },
+        timestamp: 10,
+      }),
+    )
+    expect(chat()?.workingDir ?? null).toBeNull()
+    await act(async () => api.rename(id, 'Regex for logs'))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastMetadata()).toMatchObject({ fs_scope: scope })
+
+    await act(async () => api.setWorkingDir(id, null))
+    await act(async () => api.rename(id, 'Dates'))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(3))
+    expect(lastMetadata()).not.toHaveProperty('fs_scope')
+  })
+
+  it('outlives a write that replaces everything before this console heard of it', async () => {
+    setChatCapabilitiesForTests({ patchMeta: false })
+    vi.mocked(getSession).mockResolvedValue({
+      ...meta,
+      metadata: { ...meta.metadata, fs_scope: own },
+    })
+    await act(async () => api.rename(id, 'Regex for logs'))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastMetadata()).toMatchObject({ fs_scope: own })
+
+    // Cleared by the person: that write is about the folder and asks nobody.
+    vi.mocked(getSession).mockClear()
+    await act(async () => api.setWorkingDir(id, null))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(2))
+    expect(lastMetadata()).not.toHaveProperty('fs_scope')
+    expect(getSession).not.toHaveBeenCalled()
+  })
+
+  it('is not where the next new chat starts, whatever another is called', async () => {
+    await act(async () => made(10))
+    await act(async () => api.setWorkingDir(id, own.root))
+    expect(upsertSavedFolder).not.toHaveBeenCalled()
+
+    const picked = '/d/scratch/2026-12-27-other-1a2b3c4d'
+    await act(async () => api.setWorkingDir(id, picked))
+    expect(upsertSavedFolder).toHaveBeenCalledExactlyOnceWith(picked)
   })
 })
 
@@ -1000,5 +1306,26 @@ describe('opening a conversation from a link (chat-archive §7)', () => {
     expect(openInPanel).not.toHaveBeenCalled()
     expect(api.activeId).toBe(id)
     release()
+  })
+})
+
+describe('back after a lost connection', () => {
+  // A move to a project leaves the session's own date alone.
+  it('shows a chat moved meanwhile where it is now', async () => {
+    const moved = (project_id: string) => ({
+      ...meta,
+      metadata: { ...meta.metadata, project_id },
+    })
+    const project = () =>
+      api.conversations.find((c) => c.id === id)?.sessionMetadata?.project_id
+    await act(async () =>
+      handlers.onMetaUpdated?.({ ...moved('one'), timestamp: 5_000 }),
+    )
+    expect(project()).toBe('one')
+    vi.mocked(listSessions).mockResolvedValue([moved('two')])
+    vi.mocked(getSession).mockResolvedValue(moved('two'))
+    await act(async () => connection('disconnected'))
+    await act(async () => connection('connected'))
+    expect(project()).toBe('two')
   })
 })

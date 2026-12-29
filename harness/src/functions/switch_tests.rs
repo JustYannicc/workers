@@ -26,6 +26,77 @@ fn refused(reason: &str, message: &str) -> Value {
     json!({"code":"switch_refused","message":message,"reason":reason,
            "session_id":"s1","from":"acp-fake","to":"acp-two"})
 }
+fn with(mut body: Value, key: &str, value: &str) -> Value {
+    body[key] = json!(value);
+    body
+}
+fn not_switchable(why: &str, message: &str) -> Value {
+    with(refused("not_switchable", message), "why", why)
+}
+/// The chat's lines about a move, of one type.
+fn lines(stack: &Stack, custom_type: &str) -> Vec<Value> {
+    let entries = stack.appended("s1").into_iter();
+    entries
+        .filter(|e| e["message"]["custom_type"] == custom_type)
+        .map(|e| {
+            let message = &e["message"];
+            assert_eq!(message["content"][0]["text"], message["details"]["message"]);
+            message["details"].clone()
+        })
+        .collect()
+}
+/// The one line of the chat's move.
+fn moved_line(stack: &Stack) -> Value {
+    let mut lines = lines(stack, "harness_switch");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    lines.remove(0)
+}
+/// The one line of a move that left the chat with Fake.
+fn failed_line(stack: &Stack) -> Value {
+    let mut lines = lines(stack, "harness_switch_failed");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    lines.remove(0)
+}
+fn stored_move(stack: &Stack) -> Value {
+    let key = (crate::handover::SCOPE.to_string(), "s1".to_string());
+    let data = stack.data.lock().unwrap();
+    data.state.get(&key).cloned().unwrap_or_default()
+}
+async fn tell(stack: &Stack, turn: &str, more: Value) {
+    let mut report = json!({"session_id":"s1","turn_id":turn,"kind":"completed"});
+    for (key, value) in more.as_object().unwrap() {
+        report[key] = value.clone();
+    }
+    ext_turn::report(&stack.deps, report_req(report))
+        .await
+        .unwrap();
+}
+/// The worker that runs acp-two's turns, as the engine names it.
+fn two() -> crate::ask_store::RelayCaller {
+    crate::ask_store::RelayCaller {
+        worker_id: Some("conn-two".into()),
+        worker_name: Some("two".into()),
+        activation: false,
+    }
+}
+/// The new agent's worker asks for the earlier part, before the turn's message.
+async fn render(stack: &Stack) -> crate::handoff::Handoff {
+    render_as(stack, &two()).await
+}
+async fn render_as(
+    stack: &Stack,
+    caller: &crate::ask_store::RelayCaller,
+) -> crate::handoff::Handoff {
+    let before_entry_id = stack.record("s1").await.user_entry_id.unwrap();
+    let req = crate::handoff::HandoffRequest {
+        session_id: "s1".into(),
+        before_entry_id,
+    };
+    crate::handoff::render(&stack.deps, req, caller)
+        .await
+        .unwrap()
+        .unwrap()
+}
 /// Refused after the release ran: the row kept, the harness and the transcript unchanged.
 fn not_moved(stack: &Stack) {
     {
@@ -45,7 +116,7 @@ fn not_moved(stack: &Stack) {
         !stack
             .appended("s1")
             .iter()
-            .any(|e| e["custom"]["custom_type"] == "harness_switch")
+            .any(|e| e["message"]["custom_type"] == "harness_switch")
     );
 }
 /// Refused before anything changed: not even a release.
@@ -64,6 +135,7 @@ fn untouched(stack: &Stack) {
 }
 async fn switch_stack() -> Stack {
     let stack = Stack::new().await.with_switch_workers().await;
+    stack.data.lock().unwrap().patch_meta = true;
     foreign_session(&stack);
     stack
 }
@@ -77,7 +149,7 @@ async fn finished_turn(stack: &Stack) -> String {
     .unwrap();
     turn
 }
-fn observer(label: &str, created_at: i64) -> Binding {
+pub(crate) fn observer(label: &str, created_at: i64) -> Binding {
     Binding {
         id: format!("sub_{created_at}"),
         observer_id: Some(format!("sub_{created_at}")),
@@ -97,10 +169,13 @@ fn observer(label: &str, created_at: i64) -> Binding {
         dedup_key: Some(json!({ "label": label })),
         fires: 0,
         claimed_at: None,
+        brake: None,
+        paused_at: None,
+        gap: None,
         created_at,
     }
 }
-async fn store_observer(stack: &Stack, binding: &Binding) {
+pub(crate) async fn store_observer(stack: &Stack, binding: &Binding) {
     crate::state::cas_binding(&stack.deps.iii, None, binding, 1000)
         .await
         .unwrap();
@@ -220,9 +295,9 @@ async fn a_chat_being_deleted_is_refused() {
     untouched(&stack);
 }
 
-// Prevents: an iii, legacy or read-only chat moved to an agent.
+// Prevents: an iii, legacy, read-only or archived chat moved to an agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn iii_legacy_and_read_only_chats_are_not_switchable() {
+async fn iii_legacy_read_only_and_archived_chats_are_not_switchable() {
     let stack = switch_stack().await;
     for stored in [Value::Null, json!(""), json!("iii")] {
         stack.data.lock().unwrap().harness = stored;
@@ -230,7 +305,7 @@ async fn iii_legacy_and_read_only_chats_are_not_switchable() {
             refusal(&stack, "acp-two").await,
             json!({"code":"switch_refused",
             "message":"This chat runs in iii, which can't switch harness yet. Start a new chat in Two instead.",
-            "reason":"not_switchable","session_id":"s1","from":"iii","to":"acp-two"})
+            "reason":"not_switchable","why":"iii","session_id":"s1","from":"iii","to":"acp-two"})
         );
     }
     stack.data.lock().unwrap().harness = Value::Null;
@@ -239,15 +314,23 @@ async fn iii_legacy_and_read_only_chats_are_not_switchable() {
         refusal(&stack, "acp-two").await,
         json!({"code":"switch_refused",
         "message":"This chat was started by an older version of claude-code, so its harness can't change. Start a new chat in Two instead.",
-        "reason":"not_switchable","session_id":"s1","from":"claude-code","to":"acp-two"})
+        "reason":"not_switchable","why":"old_version","session_id":"s1","from":"claude-code","to":"acp-two"})
     );
     foreign_session(&stack);
     stack.data.lock().unwrap().metadata = json!({"read_only": true});
     assert_eq!(
         refusal(&stack, "acp-two").await,
-        refused(
-            "not_switchable",
+        not_switchable(
+            "read_only",
             "This chat is read-only, so its harness can't change. Start a new chat in Two instead."
+        )
+    );
+    stack.data.lock().unwrap().metadata = json!({"archived_at": 7});
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        not_switchable(
+            "archived",
+            "This chat is archived, so its harness can't change. Take it out of the archive, then switch."
         )
     );
     untouched(&stack);
@@ -265,8 +348,8 @@ async fn a_sub_agent_chat_is_not_switchable() {
     stack.data.lock().unwrap().metadata = json!({"parent_session_id": "p"});
     assert_eq!(
         refusal(&stack, "acp-two").await,
-        refused(
-            "not_switchable",
+        not_switchable(
+            "sub_agent",
             "This chat belongs to a sub-agent, so its harness can't change. Switch the chat that started it instead."
         )
     );
@@ -380,23 +463,122 @@ async fn queued_messages_refuse_the_switch() {
     untouched(&stack);
 }
 
+// Prevents: a person told that the agent works while it waits for them, or not
+// told what it waits for.
+// Prevents: a chat that can't be switched for a message no client shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_card_refuses_the_switch() {
+async fn a_notification_a_stop_held_does_not_refuse_it() {
+    let stack = switch_stack().await;
+    let turn = start(&stack, "first").await;
+    let text = AgentMessage::user_text("[notification] fired");
+    let origin = json!({ "notification": true, "binding": "sub_1" });
+    crate::functions::send::inject(&stack.deps, "s1", text, Some("e_fire_sub_1"), Some(&origin))
+        .await
+        .unwrap();
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed",
+        "status": "cancelled" });
+    ext_turn::report(&stack.deps, report_req(ended))
+        .await
+        .unwrap();
+
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+
+    // Resume finds no turn to go on from yet, and leaves it to the person's next message.
+    let request = crate::held_queue::ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+    let answer = crate::held_queue::resume(&stack.deps, request).await;
+    assert_eq!(answer.unwrap().resumed, 0);
+    let held = crate::state::is_queued_held(&stack.deps.iii, "s1", "e_fire_sub_1", 1000).await;
+    assert!(held.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_card_refuses_the_switch_and_is_named() {
+    let stack = switch_stack().await;
+    let turn = start(&stack, "hello").await;
+    let open: ext_turn::AskOpenRequest = serde_json::from_value(json!({
+        "session_id": "s1", "turn_id": turn, "question_id": "p1",
+        "request": {"questions": [{"header": "Permission", "question": "Run rm -rf build",
+            "options": [{"label": "Allow once"}, {"label": "Reject"}]}]},
+    }))
+    .unwrap();
+    ext_turn::ask_open(&stack.deps, open).await.unwrap();
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        with(
+            refused(
+                "open_card",
+                "Fake is waiting for your permission on a card in this chat. Allow or decline it, then switch."
+            ),
+            "card",
+            "permission"
+        )
+    );
+    untouched(&stack);
+
     let stack = switch_stack().await;
     let turn = finished_turn(&stack).await;
-    let ask = serde_json::from_value(json!({"questions":[{"header":"Builds","question":"How?",
-        "options":[{"label":"Isolate"},{"label":"Allow-list"}]}]}))
+    // The header alone does not make a question of the harness's own a permission.
+    let ask = serde_json::from_value(
+        json!({"questions":[{"header":"Permission","question":"How?",
+        "options":[{"label":"Isolate"},{"label":"Allow-list"}]}]}),
+    )
     .unwrap();
     crate::ask_store::accept(&stack.deps, "s1", &turn, "q1", &ask)
         .await
         .unwrap();
     assert_eq!(
         refusal(&stack, "acp-two").await,
-        refused(
-            "open_card",
-            "This chat has a question or permission card waiting for an answer. Answer or dismiss it, then switch."
+        with(
+            refused(
+                "open_card",
+                "Fake asked you a question in this chat that is still open. Answer or dismiss it, then switch."
+            ),
+            "card",
+            "question"
         )
     );
+    untouched(&stack);
+}
+
+// Prevents: a person sent to the observers panel to remove what brings them
+// their sub-agent's result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_that_has_not_reported_is_no_observer_to_remove() {
+    let stack = switch_stack().await;
+    let mut report = observer("child Reader", 1);
+    let mode = crate::child_report::Mode::All;
+    report.source = Some(crate::child_report::source("c1", "s1", "Reader", mode));
+    store_observer(&stack, &report).await;
+    store_observer(&stack, &observer("ci green", 2)).await;
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        refused(
+            "subagent_working",
+            "Reader, a sub-agent of this chat, has not reported back yet, and its result comes to this chat. Wait for it or stop it, then switch."
+        )
+    );
+    untouched(&stack);
+}
+
+// Prevents: the reference to a secret, entered on a card the person opened,
+// sent to the agent that runs the chat by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_no_agent_waits_for_refuses_the_switch_too() {
+    let stack = switch_stack().await;
+    let turn = finished_turn(&stack).await;
+    crate::ask_store::tests::secret::store_users_card(&stack.deps, "s1", &turn).await;
+    assert_eq!(
+        crate::ask_store::open_count(&stack.deps, "s1")
+            .await
+            .unwrap(),
+        0
+    );
+    let refusal = refusal(&stack, "acp-two").await.to_string();
+    assert!(refusal.contains("open_card"), "{refusal}");
     untouched(&stack);
 }
 
@@ -432,6 +614,20 @@ async fn placeholders_and_expired_observers_do_not_block() {
         store_observer(&stack, &binding).await;
     }
     handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
+// Prevents: an observer an archive paused telling the new agent of its deadline
+// when the chat is unarchived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_observer_that_is_paused_blocks() {
+    let stack = switch_stack().await;
+    let mut paused = observer("old", 2);
+    paused.lifecycle.expires_at = Some(1);
+    paused.paused_at = Some(1);
+    paused.observer_id = None;
+    store_observer(&stack, &paused).await;
+    assert_eq!(refusal(&stack, "acp-two").await["reason"], "observing");
+    untouched(&stack);
 }
 
 // Prevents: an observer claimed before its deadline, whose delivery waits on the
@@ -506,6 +702,48 @@ async fn a_working_sub_agent_refuses_but_a_read_only_one_does_not() {
     handle(&stack.deps, req("acp-two")).await.unwrap();
 }
 
+// Prevents: an option picked for one agent's model (Fast) going on in the
+// next agent, or in the first one when the chat comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_option_is_gone_there_and_back() {
+    let stack = switch_stack().await;
+    let fast = json!([{ "id": "fastMode", "value": true }]);
+    let sent = request(json!({
+        "session_id": "s1", "message": "fast", "options": { "model_options": fast }
+    }));
+    let turn = crate::functions::send::handle(&stack.deps, sent)
+        .await
+        .unwrap()
+        .turn_id;
+    let completed =
+        |turn: String| report_req(json!({"session_id":"s1","turn_id":turn,"kind":"completed"}));
+    ext_turn::report(&stack.deps, completed(turn))
+        .await
+        .unwrap();
+    for to in ["acp-two", "acp-fake"] {
+        handle(&stack.deps, req(to)).await.unwrap();
+        let turn = start(&stack, "hello").await;
+        ext_turn::report(&stack.deps, completed(turn))
+            .await
+            .unwrap();
+    }
+    let picks = |calls: Vec<Value>| -> Vec<Value> {
+        calls
+            .iter()
+            .map(|call| call["model_options"].clone())
+            .collect()
+    };
+    assert_eq!(
+        picks(stack.calls("acp-fake::harness::turn")),
+        [fast, Value::Null]
+    );
+    assert_eq!(picks(stack.calls("acp-two::harness::turn")), [Value::Null]);
+    for call in stack.calls("session::set-harness") {
+        let unset = call["unset"].as_array().unwrap();
+        assert!(unset.contains(&json!("model_options")), "{call}");
+    }
+}
+
 // Prevents: two harnesses' turn state on one chat after a switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
@@ -533,16 +771,22 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(
         stack.calls("session::set-harness"),
         vec![json!({"session_id":"s1","harness":"acp-two",
-        "unset":["model","thinking_level","speed","account_in_use"]})]
+        "unset":["model","model_options","thinking_level","speed","account_in_use"]})]
     );
-    let entry = stack
-        .appended("s1")
-        .into_iter()
-        .find(|e| e["custom"]["custom_type"] == "harness_switch")
-        .expect("switch entry");
+    let said = "Handing over from Fake to Two.";
     assert_eq!(
-        entry["custom"]["data"],
-        json!({"from":"acp-fake","to":"acp-two"})
+        moved_line(&stack),
+        json!({"message":said,"from":"acp-fake","to":"acp-two","state":"handing_over",
+            "now":"acp-two","old_agent":{"name":"Fake"},"new_agent":{"name":"Two"}})
+    );
+    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
+    assert_eq!(
+        (
+            past.as_array().unwrap().len(),
+            &past[0]["harness"],
+            &past[0]["name"]
+        ),
+        (1, &json!("acp-fake"), &json!("Fake"))
     );
     let order: Vec<&str> = stack
         .data
@@ -558,11 +802,52 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
                 Some("forget")
             }
             "session::set-harness" => Some("set-harness"),
-            "session::append" if p["custom"]["custom_type"] == "harness_switch" => Some("entry"),
+            "harness::state::compare-and-set"
+                if p["scope"] == crate::handover::SCOPE && p["value"]["written"] == false =>
+            {
+                Some("store")
+            }
+            "session::append" if p["message"]["custom_type"] == "harness_switch" => Some("entry"),
             _ => None,
         })
         .collect();
-    assert_eq!(order, ["release", "forget", "set-harness", "entry"]);
+    assert_eq!(
+        order,
+        ["release", "forget", "store", "set-harness", "entry"]
+    );
+}
+
+// Prevents: a run that whoever follows it waits for in vain, because the chat went to
+// another agent while it stood at its usage limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_while_the_chat_waits_for_its_limit_ends_the_run() {
+    let stack = switch_stack().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.limits.carry_on = true;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+    start(&stack, "hello").await;
+    let live = stack.record("s1").await;
+    let resets_at_ms = crate::types::message::AgentMessage::now_ms() + 3_600_000;
+    let failure = json!({ "code": crate::accounts::USAGE_LIMIT_CODE, "retryable": false,
+        "details": { "usage_limit": true, "resets_at_ms": resets_at_ms } });
+    let failed = ExtTurnRecord {
+        status: TurnStatus::Failed,
+        failure: Some(serde_json::from_value(failure).unwrap()),
+        retry: true,
+        ended_at: Some(crate::types::message::AgentMessage::now_ms()),
+        ..live.clone()
+    };
+    let swapped = swap_record(&stack.deps, Some(&live), Some(&failed)).await;
+    assert!(swapped.unwrap());
+    crate::limit_wait::foreign_turn_ended(&stack.deps, &failed).await;
+    let waits = crate::limit_wait::holds_report(&stack.deps, "s1").await;
+    assert!(waits.unwrap());
+
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    let last = ends.last().unwrap();
+    assert_eq!(last["turn_id"], failed.turn_id);
+    assert_eq!(last["terminal"], true);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -577,6 +862,18 @@ async fn a_busy_agent_refuses_and_nothing_changes() {
         (
             "subagent",
             "Fake still has a sub-agent working in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "background",
+            "Fake still runs a command in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "card",
+            "Fake waits for your answer. Answer or dismiss it, then switch.",
+        ),
+        (
+            "message",
+            "A message for Fake still waits in this chat. Let it through or remove it, then switch.",
         ),
     ] {
         stack.data.lock().unwrap().release = json!({"status":"busy","reason":reason});
@@ -612,8 +909,119 @@ async fn a_release_that_fails_refuses_and_the_chat_stays() {
         "{message}"
     );
     not_moved(&stack);
+    let line = failed_line(&stack);
+    assert_eq!(
+        (&line["state"], &line["now"]),
+        (&json!("failed"), &json!("acp-fake"))
+    );
+    let said = line["message"].as_str().unwrap();
+    assert!(
+        said.starts_with(
+            "Handing over from Fake to Two failed: Fake did not let go of this chat ("
+        ) && said.ends_with(" The chat is still with Fake."),
+        "{said}"
+    );
+    // The worker runs, so its refusal stands.
+    assert!(body["worker_gone"].is_null());
+    let anyway = SwitchRequest {
+        anyway: true,
+        ..req("acp-two")
+    };
+    let error = handle(&stack.deps, anyway).await.unwrap_err();
+    assert!(error.to_string().contains("release_failed"), "{error}");
+    not_moved(&stack);
+    // Tried twice with nothing in between, told once.
+    assert_eq!(failed_line(&stack), line);
     start(&stack, "again").await;
     assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+}
+
+// Prevents: a chat that leaves an agent whose worker is away without a word, or
+// one held for ever by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_leaves_a_worker_that_is_gone_when_the_person_says_so() {
+    let without_fake: Vec<&str> = SWITCH_REGISTRY
+        .into_iter()
+        .filter(|id| !id.starts_with("acp-fake::"))
+        .collect();
+    for registry_knows in [true, false] {
+        let mut stack = switch_stack().await;
+        finished_turn(&stack).await;
+        if registry_knows {
+            stack = stack.with_registry(&without_fake).await;
+        } else {
+            stack.data.lock().unwrap().release_gone = true;
+        }
+        let mut expected = refused(
+            "release_failed",
+            "Fake can't let go of this chat: its worker is not running. The chat is still in Fake. Start it and try again, or hand the chat over anyway: what Fake remembers of it is then lost.",
+        );
+        expected["worker_gone"] = json!(true);
+        assert_eq!(refusal(&stack, "acp-two").await, expected);
+        not_moved(&stack);
+        assert!(lines(&stack, "harness_switch_failed").is_empty());
+        let anyway = SwitchRequest {
+            anyway: true,
+            ..req("acp-two")
+        };
+        assert_eq!(handle(&stack.deps, anyway).await.unwrap().to, "acp-two");
+        let line = moved_line(&stack);
+        assert_eq!(line["state"], "handing_over");
+        assert_eq!(line["old_agent"]["name"], "Fake");
+    }
+}
+
+// Prevents: an agent whose worker goes away before its first turn in the chat
+// shown by its id, right under the line that names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_is_gone_before_its_first_turn_keeps_its_name() {
+    let without_two: Vec<&str> = SWITCH_REGISTRY
+        .into_iter()
+        .filter(|id| !id.starts_with("acp-two::"))
+        .collect();
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    assert_eq!(
+        handle(&stack.deps, req("acp-two")).await.unwrap().to,
+        "acp-two"
+    );
+    let stack = stack.with_registry(&without_two).await;
+    let body = refusal(&stack, "acp-fake").await;
+    assert_eq!(body["worker_gone"], true);
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Two can't let go of this chat: its worker is not running."),
+        "{message}"
+    );
+    let anyway = SwitchRequest {
+        anyway: true,
+        ..req("acp-fake")
+    };
+    handle(&stack.deps, anyway).await.unwrap();
+    let mut back = lines(&stack, "harness_switch");
+    back.retain(|line| line["to"] == "acp-fake");
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(back[0]["old_agent"]["name"], "Two");
+}
+
+// Prevents: a person asked about a worker that is gone when it runs and only the
+// agent was removed from its settings, and that agent shown by its id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_leaves_a_removed_agent_without_asking() {
+    let mut ids: Vec<&str> = SWITCH_REGISTRY
+        .into_iter()
+        .filter(|id| !id.starts_with("acp-fake::"))
+        .collect();
+    ids.push("fake::agents::list");
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    let stack = stack.with_registry(&ids).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(stack.calls("acp-fake::harness::release").is_empty());
+    assert_eq!(
+        moved_line(&stack)["message"],
+        "Handing over from Fake to Two."
+    );
 }
 
 // Crash prefix: released, row kept.
@@ -666,15 +1074,52 @@ async fn a_switch_that_dies_after_forget_leaves_the_chat_on_the_old_harness() {
             .is_none()
     );
     assert_eq!(stack.data.lock().unwrap().harness, json!("acp-fake"));
-    assert!(
-        !stack
-            .appended("s1")
-            .iter()
-            .any(|e| e["custom"]["custom_type"] == "harness_switch")
+    assert!(lines(&stack, "harness_switch").is_empty());
+    assert_eq!(
+        failed_line(&stack)["reason"],
+        format!("The new harness could not be saved ({SET_HARNESS_ERROR}).")
     );
+    assert_eq!(stored_move(&stack), Value::Null);
     stack.data.lock().unwrap().fail_set_harness = false;
     start(&stack, "again").await;
     assert_eq!(stack.record("s1").await.harness, "acp-fake");
+}
+
+// Prevents: a chat that moved told as one that did not, and its old agent named
+// as the one that has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_whose_answer_was_lost_is_a_move() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    stack.data.lock().unwrap().lose_set_harness_answer = true;
+    assert_eq!(
+        handle(&stack.deps, req("acp-two")).await.unwrap().to,
+        "acp-two"
+    );
+    assert_eq!(moved_line(&stack)["now"], "acp-two");
+    assert!(lines(&stack, "harness_switch_failed").is_empty());
+}
+
+// Prevents: a person told that the chat is with one agent when nobody can say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_nobody_can_confirm_says_so_until_the_next_message() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    stack.data.lock().unwrap().lose_session_at_set_harness = true;
+    let error = handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert!(
+        error.to_string().ends_with(
+            "It is not known whether the chat is in Fake or Two now: its next message shows it."
+        ),
+        "{error}"
+    );
+    let line = failed_line(&stack);
+    assert!(line["now"].is_null(), "{line}");
+    assert!(lines(&stack, "harness_switch").is_empty());
+    stack.data.lock().unwrap().fail_session_get = false;
+    start(&stack, "go on").await;
+    assert_eq!(stack.record("s1").await.harness, "acp-two");
+    assert_eq!(moved_line(&stack)["now"], "acp-two");
 }
 
 // Prevents: a person told an agent session ended when no release was called.
@@ -683,11 +1128,12 @@ async fn a_failed_move_from_an_unlisted_agent_says_nothing_was_released() {
     let stack = switch_stack().await;
     stack.data.lock().unwrap().harness = json!("acp-gone");
     stack.data.lock().unwrap().fail_set_harness = true;
+    let anyway = SwitchRequest {
+        anyway: true,
+        ..req("acp-two")
+    };
     assert_eq!(
-        handle(&stack.deps, req("acp-two"))
-            .await
-            .unwrap_err()
-            .to_string(),
+        handle(&stack.deps, anyway).await.unwrap_err().to_string(),
         format!(
             "harness/dependency: The switch to Two did not finish: the new harness could not be saved ({SET_HARNESS_ERROR}). The chat is still in acp-gone. Try the switch again."
         )
@@ -707,9 +1153,163 @@ async fn a_switch_whose_entry_is_lost_still_moved_the_chat() {
         "acp-two"
     );
     assert_eq!(stack.data.lock().unwrap().harness, json!("acp-two"));
+    assert!(lines(&stack, "harness_switch").is_empty());
     stack.data.lock().unwrap().fail_append = false;
     start(&stack, "after").await;
     assert_eq!(stack.record("s1").await.harness, "acp-two");
+    // The line comes with the next turn, before the person's message.
+    moved_line(&stack);
+    let last: Vec<Value> = stack.appended("s1").into_iter().rev().take(2).collect();
+    assert_eq!(last[1]["message"]["custom_type"], "harness_switch");
+    assert_eq!(last[0]["message"]["role"], "user");
+}
+
+// Prevents: "done" before the new agent has read the chat, and a line that
+// does not say what ran and how much was given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_line_is_done_once_the_new_agent_has_read_the_chat() {
+    let stack = switch_stack().await;
+    let turn = start(&stack, "hello").await;
+    let astra = json!({"id":"gpt-6-astra","name":"GPT-6 Astra"});
+    tell(&stack, &turn, json!({"model":astra})).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(moved_line(&stack)["old_agent"]["model"], astra);
+
+    // The first turn could not carry the earlier part.
+    let turn = start(&stack, "one").await;
+    tell(&stack, &turn, json!({"earlier":"owed"})).await;
+    assert_eq!(moved_line(&stack)["state"], "handing_over");
+
+    let turn = start(&stack, "two").await;
+    let given = render(&stack).await;
+    assert_eq!((given.messages, given.calls), (2, 0));
+    assert_eq!(moved_line(&stack)["state"], "handing_over");
+    let large = json!({"id":"two-large"});
+    let first_word = json!({"kind":"progress","earlier":"taken","model":large});
+    tell(&stack, &turn, first_word).await;
+    let done = moved_line(&stack);
+    assert_eq!(
+        done["message"],
+        "Handed over from Fake (GPT-6 Astra) to Two (two-large). Two got 2 earlier messages."
+    );
+    assert_eq!(
+        (&done["state"], &done["now"]),
+        (&json!("done"), &json!("acp-two"))
+    );
+    let before = stack.record("s1").await.user_entry_id.unwrap();
+    assert_eq!(
+        done["earlier"],
+        json!({"messages":2,"calls":0,"left_out":0,"before_entry_id":before})
+    );
+    assert_eq!(stored_move(&stack), Value::Null);
+
+    // What comes later changes nothing any more.
+    tell(
+        &stack,
+        &turn,
+        json!({"status":"failed","reason":"boom","earlier":"taken"}),
+    )
+    .await;
+    assert_eq!(moved_line(&stack), done);
+}
+
+// Prevents: a chat with an older worker that never gets past "handing over".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_says_nothing_is_done_once_it_asked_and_completed() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "/review").await;
+    tell(&stack, &turn, json!({})).await;
+    assert_eq!(moved_line(&stack)["state"], "handing_over");
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    tell(&stack, &turn, json!({})).await;
+    assert_eq!(moved_line(&stack)["state"], "done");
+}
+
+// Prevents: a failed handover shown as done, or still as failed once a later
+// message brought the chat across.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_first_turn_shows_on_the_line_until_one_succeeds() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "go on").await;
+    let signed_out = json!({"status":"failed","reason":"Two is signed out.","earlier":"owed"});
+    tell(&stack, &turn, signed_out).await;
+    let failed = moved_line(&stack);
+    assert_eq!(
+        (&failed["state"], &failed["now"], &failed["reason"]),
+        (
+            &json!("failed"),
+            &json!("acp-two"),
+            &json!("Two is signed out.")
+        )
+    );
+    let turn = start(&stack, "again").await;
+    let again = moved_line(&stack);
+    assert_eq!(again["state"], "handing_over");
+    assert!(again["reason"].is_null());
+    render(&stack).await;
+    tell(&stack, &turn, json!({"earlier":"taken"})).await;
+    assert_eq!(moved_line(&stack)["state"], "done");
+}
+
+// Prevents: "handing over" for ever after an agent turned the chat down, which
+// is not sent to it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_the_new_agent_turned_down_stays_failed() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    let too_long = json!({"status":"failed","reason":"prompt is too long","earlier":"refused"});
+    tell(&stack, &turn, too_long).await;
+    let failed = moved_line(&stack);
+    assert_eq!(
+        failed["message"],
+        "Handing over from Fake to Two failed: prompt is too long. The chat is with Two now, without the earlier messages."
+    );
+    let turn = start(&stack, "again").await;
+    tell(&stack, &turn, json!({})).await;
+    assert_eq!(moved_line(&stack), failed);
+}
+
+// Prevents: the line of a move nobody finished saying "handing over" for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_goes_on_before_its_agent_read_it_ends_that_line() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    handle(&stack.deps, req("acp-fake")).await.unwrap();
+    let both = lines(&stack, "harness_switch");
+    assert_eq!(both.len(), 2);
+    assert_eq!(
+        (&both[0]["state"], &both[0]["now"], &both[0]["reason"]),
+        (
+            &json!("failed"),
+            &json!("acp-fake"),
+            &json!("The chat went on to another agent before Two got the earlier messages.")
+        )
+    );
+    assert_eq!(
+        (&both[1]["state"], &both[1]["from"], &both[1]["to"]),
+        (
+            &json!("handing_over"),
+            &json!("acp-two"),
+            &json!("acp-fake")
+        )
+    );
+    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
+    let had: Vec<&str> = past
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["harness"].as_str())
+        .collect();
+    assert_eq!(had, ["acp-fake", "acp-two"]);
 }
 
 // Prevents: a Stop or a status that still reaches the old agent's turn.
@@ -721,6 +1321,7 @@ async fn stop_and_status_after_a_switch_reach_the_new_agent() {
     let status_req = crate::functions::status::StatusRequest {
         session_id: "s1".into(),
         verbose: true,
+        ..Default::default()
     };
     assert!(
         !crate::functions::stop::handle(&stack.deps, stop_req(None))
@@ -755,27 +1356,6 @@ async fn stop_and_status_after_a_switch_reach_the_new_agent() {
     assert_eq!(report.turn_id.as_deref(), Some(turn.as_str()));
 }
 
-// Prevents: a chat stuck on an agent whose entry was removed or whose worker is gone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chat_leaves_an_unlisted_agent_without_a_release() {
-    let stack = switch_stack().await;
-    stack.data.lock().unwrap().harness = json!("acp-gone");
-    assert_eq!(
-        handle(&stack.deps, req("acp-two")).await.unwrap().from,
-        "acp-gone"
-    );
-    assert!(
-        stack
-            .data
-            .lock()
-            .unwrap()
-            .calls
-            .iter()
-            .all(|(f, _)| !f.ends_with("::harness::release"))
-    );
-    assert_eq!(stack.data.lock().unwrap().harness, json!("acp-two"));
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unlisted_agent_that_still_registers_release_is_released() {
     let mut ids = SWITCH_REGISTRY.to_vec();
@@ -805,4 +1385,158 @@ async fn an_old_session_manager_refuses_before_the_release() {
         "{error}"
     );
     untouched(&stack);
+}
+
+// Prevents: a queued message that runs under a line that still says "failed".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_message_takes_the_handover_up_again() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "one").await;
+    start(&stack, "two").await;
+    let limit = json!({"status":"failed","reason":"The limit is reached.","earlier":"owed"});
+    tell(&stack, &turn, limit).await;
+    assert_ne!(
+        stack.record("s1").await.turn_id,
+        turn,
+        "the queued one runs"
+    );
+    assert_eq!(moved_line(&stack)["state"], "handing_over");
+}
+
+// Prevents: with a worker that does not say what was read, a command after a
+// failed turn counting as read, and a chat that says "handing over" for ever
+// because that worker does not ask again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_workers_failed_turn_is_settled_by_the_next_message() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    tell(&stack, &turn, json!({"status":"failed","reason":"boom"})).await;
+    assert!(
+        moved_line(&stack)["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("failed: boom. The chat is with Two now.")
+    );
+    let turn = start(&stack, "/review").await;
+    tell(&stack, &turn, json!({})).await;
+    assert_eq!(moved_line(&stack)["state"], "handing_over");
+    let turn = start(&stack, "and now").await;
+    tell(&stack, &turn, json!({})).await;
+    let line = moved_line(&stack);
+    assert_eq!(line["state"], "done");
+    assert_eq!(line["earlier"]["messages"], 1);
+}
+
+// Prevents: a chat whose first turn the person stopped saying "handing over" for
+// ever, as a worker that says nothing of the earlier part does not ask again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_workers_stopped_turn_is_settled_by_the_next_message() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    tell(&stack, &turn, json!({"status": "cancelled"})).await;
+    let line = moved_line(&stack);
+    assert_eq!(line["state"], "handing_over");
+    assert!(line["reason"].is_null(), "{line}");
+    let turn = start(&stack, "and now").await;
+    tell(&stack, &turn, json!({})).await;
+    let line = moved_line(&stack);
+    assert_eq!(line["state"], "done");
+    assert_eq!(line["earlier"]["messages"], 1);
+}
+
+// Prevents: a client that opens the line, or anybody else who reads the same
+// text, counted as the new agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_new_agents_worker_counts_as_having_asked() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "go on").await;
+    let console = crate::ask_store::RelayCaller {
+        worker_id: Some("conn-ade".into()),
+        worker_name: Some("ade".into()),
+        activation: false,
+    };
+    render_as(&stack, &console).await;
+    tell(&stack, &turn, json!({})).await;
+    let line = moved_line(&stack);
+    assert_eq!(line["state"], "handing_over");
+    assert!(line["earlier"].is_null());
+    // An engine that does not say who calls.
+    let turn = start(&stack, "again").await;
+    render_as(&stack, &Default::default()).await;
+    tell(&stack, &turn, json!({})).await;
+    assert_eq!(moved_line(&stack)["state"], "done");
+}
+
+// Prevents: a move that never happened, left behind by a crash, told in the chat
+// and listed when the chat moves elsewhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_never_happened_leaves_no_trace() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    // Stored, and then the harness stopped.
+    let old = crate::handover::Agent {
+        name: "Fake".into(),
+        ..Default::default()
+    };
+    let planned = crate::handover::planned("acp-fake", "acp-three", old, "Three");
+    let past = crate::handover::past_with(&serde_json::Map::new(), "acp-fake", "Fake");
+    crate::handover::open(&stack.deps, "s1", planned, past)
+        .await
+        .unwrap();
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(moved_line(&stack)["to"], "acp-two");
+    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
+    assert_eq!(past.as_array().unwrap().len(), 1, "{past}");
+}
+
+// Prevents: the end of one move lost because the next came before its line was
+// written, and the list of earlier agents one short.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_second_move_writes_the_first_ones_end() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    stack.data.lock().unwrap().patch_meta = false;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    stack.data.lock().unwrap().fail_append = true;
+    tell(&stack, &turn, json!({"earlier":"taken"})).await;
+    assert_eq!(moved_line(&stack)["state"], "handing_over");
+    stack.data.lock().unwrap().fail_append = false;
+    stack.data.lock().unwrap().patch_meta = true;
+    handle(&stack.deps, req("acp-fake")).await.unwrap();
+    let both = lines(&stack, "harness_switch");
+    assert_eq!(
+        (&both[0]["state"], &both[1]["state"]),
+        (&json!("done"), &json!("handing_over"))
+    );
+    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
+    assert_eq!(past.as_array().unwrap().len(), 2, "{past}");
+}
+
+// Prevents: a client that asks for the text behind a line of another chat, or
+// of a copy, shown this whole chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_earlier_part_of_an_entry_the_chat_never_had_is_an_error() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    let req = crate::handoff::HandoffRequest {
+        session_id: "s1".into(),
+        before_entry_id: "e_elsewhere".into(),
+    };
+    let error = crate::handoff::render(&stack.deps, req, &two())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "harness/invalid_request");
+    assert!(error.to_string().contains("e_elsewhere"), "{error}");
 }

@@ -66,11 +66,26 @@ pub struct ScenarioFixture {
     /// `(relative path, content)`, e.g. `("harness/alpha.md", …)` for the
     /// skill id `harness/alpha`.
     pub skill_files: Vec<(String, String)>,
+    /// Workers of `--worker-bin` that only this scenario needs, started before
+    /// the harness.
+    pub extra_workers: Vec<String>,
+    /// Shell scripts that the `extra_workers` find first on their PATH:
+    /// `(name, script)`, such as a `gh` that asks nobody.
+    pub programs: Vec<(String, String)>,
     /// Functions the probe registers before the harness starts, standing in
     /// for workers the stack does not run.
     pub stand_in_functions: Vec<StandInFunction>,
+    /// Harnesses of other workers, each a stand-in with its own connection.
+    pub stand_in_harnesses: Vec<&'static str>,
     /// Calls the runner makes once the harness is ready, before the send.
     pub setup_calls: Vec<SetupCall>,
+    /// Run the real acp-client beside the stack, with the runner's own
+    /// scripted agent ([`crate::acp_agent`]) as its only one.
+    pub acp_agent: bool,
+    /// Run the real `ide` worker beside the stack.
+    pub shell: bool,
+    /// Run the real `approval-gate` worker beside the stack.
+    pub approval_gate: bool,
 }
 
 /// A function of a worker the stack does not run (the tmux worker's
@@ -79,11 +94,12 @@ pub struct ScenarioFixture {
 #[derive(Debug, Clone)]
 pub struct StandInFunction {
     pub function_id: String,
+    pub request_schema: Option<serde_json::Value>,
     pub response: serde_json::Value,
 }
 
-/// A call made before the send (`harness::projects::create`), so the send's
-/// turn starts from that state. `{{run_id}}`/`{{session_id}}` in the payload
+/// A call made before the send (`harness::projects::create`), or an observer
+/// ([`OBSERVE_ACTION`]), so the send's turn starts from that state. `{{run_id}}`/`{{session_id}}` in the payload
 /// expand.
 #[derive(Debug, Clone)]
 pub struct SetupCall {
@@ -111,6 +127,57 @@ pub enum ScenarioIntervention {
     /// Stop the turn while its controlled function holds its response, then
     /// release the target only after the turn is durably cancelled.
     StopHeldCall,
+    /// Take these steps in order; their answers are the control evidence.
+    OtherHarness { steps: Vec<OtherHarnessStep> },
+}
+
+/// One step taken after the send, for schedules and stand-in harnesses. A
+/// payload may name `{{run_id}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherHarnessStep {
+    /// Call `function_id` and keep its answer as `label`.
+    Call {
+        label: String,
+        function_id: String,
+        payload: serde_json::Value,
+    },
+    /// Observe `function_id` with `args`: `target` is called for it.
+    Observe {
+        function_id: String,
+        args: serde_json::Value,
+        target: String,
+    },
+    /// `harness` reports the `call` its agent is about to make in its latest
+    /// turn; the harness's answer is kept as `label`.
+    ReportCall {
+        label: String,
+        harness: String,
+        call: serde_json::Value,
+    },
+    /// Call `function_id` until its answer contains `expected`, and keep that
+    /// answer as `label`.
+    CallUntil {
+        label: String,
+        function_id: String,
+        payload: serde_json::Value,
+        expected: serde_json::Value,
+    },
+    /// Run the schedule now and wait until `harness` is given the turn.
+    RunReaches {
+        schedule_id: String,
+        harness: String,
+    },
+    /// End the latest turn of `harness` with `reply`, failed when there is a
+    /// `failure`.
+    TurnEnds {
+        harness: String,
+        reply: String,
+        failure: Option<String>,
+    },
+    /// The latest turn of `harness` asks the person `question`, and goes on.
+    TurnAsks { harness: String, question: String },
+    /// Wait until the schedule's latest run is over and keep it as `label`.
+    RunEnds { label: String, schedule_id: String },
 }
 
 /// The probe action that observes rather than calls: its payload is
@@ -124,6 +191,34 @@ pub const OBSERVE_ACTION: &str = "probe::observe";
 /// session, so the completion observers never see its turn.
 pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
 
+/// The probe action that forks the run's session at its last reply and then,
+/// for each list of texts in the payload's `added`, writes them into the fork
+/// as messages and merges the fork back (`harness::merge-fork`), with one more
+/// merge after the last. Then it takes the fork back by one message
+/// (`session::set-active-leaf`), writes the payload's `instead` there and
+/// merges again. Its output is what each merge answered, in order: the
+/// answer, or `{ "refused": <reason> }`.
+pub const MERGE_FORK_ACTION: &str = "probe::merge-fork";
+/// The probe action that holds a conversation with the scripted ACP agent,
+/// picks a mode in it and asks in a side chat of it. Its payload names the
+/// two messages: `{ message, side_message }`. Needs
+/// [`ScenarioFixture::acp_agent`].
+pub const ACP_SIDE_CHAT_ACTION: &str = "probe::acp-side-chat";
+
+/// The probe action that forks the run's session (`harness::fork`) with its
+/// payload's `draft` waiting in the copy, checks what came along and what
+/// stayed, sends the payload's `message` in the copy and waits until that turn
+/// is terminal. Like a side chat's, no completion observer sees that turn.
+pub const FORK_ACTION: &str = "probe::fork";
+/// The probe action that sends a file: it stores the payload's `data` (base64)
+/// under `name` and `mime` (`session::put-attachment`) in the run's session and
+/// sends `text` with the block that names it, under `idempotency_key`.
+pub const SEND_FILE_ACTION: &str = "probe::send-file";
+/// The probe action that starts commands in the run's session with the real shell and
+/// holds `harness::waiting::list`, its ring and its Stop to them. Needs
+/// [`ScenarioFixture::shell`].
+pub const WAITING_LIST_ACTION: &str = "probe::waiting-list";
+
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
 
@@ -135,6 +230,12 @@ pub const GATE_ACTION: &str = "probe::gate";
 /// with `observing: true`, then make the payload's `call`. For a session the
 /// scenario does not track (a child), where `after_parked` cannot see the park.
 pub const CALL_WHEN_PARKED_ACTION: &str = "probe::call-when-parked";
+
+/// SIGKILL the harness and start a new process `down_ms` later (its payload):
+/// between two turns, where [`FaultKind::HarnessSigkill`] is inside one.
+///
+/// [`FaultKind::HarnessSigkill`]: crate::types::scenario::FaultKind::HarnessSigkill
+pub const RESTART_HARNESS_ACTION: &str = "probe::restart-harness";
 
 /// A function the PROBE (test infra, not a model turn) invokes at a completion
 /// boundary — the seam that lets a scenario trip a state key after the main
@@ -304,13 +405,48 @@ impl ScenarioFixture {
                         "stop-held-call needs a controlled function that holds its response"
                     );
                     anyhow::ensure!(
-                        self.expected_turn_statuses == ["cancelled"],
-                        "stop-held-call must end with one cancelled turn"
+                        self.expected_turn_statuses.first().map(String::as_str)
+                            == Some("cancelled"),
+                        "stop-held-call must cancel the first turn"
                     );
+                }
+                ScenarioIntervention::OtherHarness { steps } => {
+                    let mut labels = std::collections::BTreeSet::from(["turns"]);
+                    for step in steps {
+                        match step {
+                            OtherHarnessStep::Observe { .. } => {}
+                            OtherHarnessStep::ReportCall { label, harness, .. } => {
+                                anyhow::ensure!(
+                                    labels.insert(label),
+                                    "other-harness label {label:?} is used twice"
+                                );
+                                anyhow::ensure!(
+                                    self.stand_in_harnesses.contains(&harness.as_str()),
+                                    "other-harness step names no stand-in: {harness:?}"
+                                );
+                            }
+                            OtherHarnessStep::Call { label, .. }
+                            | OtherHarnessStep::CallUntil { label, .. }
+                            | OtherHarnessStep::RunEnds { label, .. } => anyhow::ensure!(
+                                labels.insert(label),
+                                "other-harness label {label:?} is used twice"
+                            ),
+                            OtherHarnessStep::RunReaches { harness, .. }
+                            | OtherHarnessStep::TurnAsks { harness, .. }
+                            | OtherHarnessStep::TurnEnds { harness, .. } => anyhow::ensure!(
+                                self.stand_in_harnesses.contains(&harness.as_str()),
+                                "other-harness step names no stand-in: {harness:?}"
+                            ),
+                        }
+                    }
                 }
             }
         }
-        for (kind, files) in [("agent", &self.agent_files), ("skill", &self.skill_files)] {
+        for (kind, files) in [
+            ("agent", &self.agent_files),
+            ("skill", &self.skill_files),
+            ("program", &self.programs),
+        ] {
             for (path, content) in files {
                 anyhow::ensure!(
                     !path.is_empty()

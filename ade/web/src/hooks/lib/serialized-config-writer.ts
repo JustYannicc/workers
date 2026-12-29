@@ -10,6 +10,8 @@ export type ConfigTransform = (value: SerializedValue) => SerializedValue
  *  writer got there first. */
 const MAX_WRITE_ATTEMPTS = 3
 
+const STORE_AWAY = 'The store did not answer.'
+
 interface PendingConfigWrite {
   revision: number
   transform: ConfigTransform
@@ -17,6 +19,8 @@ interface PendingConfigWrite {
 
 export interface SerializedConfigWriterOptions {
   readRemote: () => Promise<SerializedValue | null>
+  /** What a change is computed from, when that is not what a query reads. */
+  readForWrite?: () => Promise<SerializedValue | null>
   /** `base` is the remote value `value` was computed from. */
   writeRemote: (value: SerializedValue, base: SerializedValue) => Promise<void>
   readCached: () => SerializedValue | null | undefined
@@ -27,6 +31,8 @@ export interface SerializedConfigWriterOptions {
   /** The write failed because another writer moved the document after it
    *  was read: read again and re-apply the same change. */
   retryOn?: (error: unknown) => boolean
+  /** Writes one change may take while `retryOn` says so. */
+  maxAttempts?: number
 }
 
 /**
@@ -41,8 +47,9 @@ export interface SerializedConfigWriterOptions {
  */
 export class SerializedConfigWriter {
   private readonly pending: PendingConfigWrite[] = []
-  private tail: Promise<void> = Promise.resolve()
+  private tail: Promise<boolean> = Promise.resolve(true)
   private optimistic: SerializedValue | undefined
+  private known: SerializedValue | null = null
   private issuedRevision = 0
   private settledRevision = 0
 
@@ -75,6 +82,9 @@ export class SerializedConfigWriter {
     const issuedAtStart = this.issuedRevision
     const settledAtStart = this.settledRevision
     const remote = await this.options.readRemote()
+    // The store is away, as while its worker restarts. A failed read, not an
+    // empty one: the query keeps what it holds and tries again.
+    if (remote === null) throw new Error(STORE_AWAY)
     const crossedLocalWrite =
       issuedAtStart !== this.issuedRevision ||
       settledAtStart !== this.settledRevision
@@ -82,7 +92,14 @@ export class SerializedConfigWriter {
     if (crossedLocalWrite || this.pending.length > 0) {
       return this.optimistic ?? this.options.readCached() ?? remote
     }
+    this.known = remote
     return remote
+  }
+
+  /** The document as it was last read or stored, without any change that is
+   *  not stored; `null` before that. */
+  lastKnown(): SerializedValue | null {
+    return this.known
   }
 
   /** Makes tests (and future explicit flush callers) wait for the queue. */
@@ -90,7 +107,12 @@ export class SerializedConfigWriter {
     await this.tail
   }
 
-  private async commit(entry: PendingConfigWrite): Promise<void> {
+  /** Whether the change queued last was stored, once it has been tried. */
+  lastStored(): Promise<boolean> {
+    return this.tail
+  }
+
+  private async commit(entry: PendingConfigWrite): Promise<boolean> {
     try {
       const committed = await this.write(entry.transform)
 
@@ -107,6 +129,7 @@ export class SerializedConfigWriter {
       // rebased optimistic value.
       this.options.cancelReads?.()
       this.options.publish(visible)
+      return true
     } catch {
       this.removePending(entry.revision)
       this.settledRevision = entry.revision
@@ -115,18 +138,28 @@ export class SerializedConfigWriter {
       // owner re-reads (`onCommitError`), or its next refresh reconciles the
       // optimistic cache.
       this.options.onCommitError?.()
+      return false
     }
   }
 
   private async write(transform: ConfigTransform): Promise<SerializedValue> {
     for (let attempt = 1; ; attempt++) {
-      const current = (await this.options.readRemote()) ?? {}
+      const { readForWrite, readRemote } = this.options
+      const current = readForWrite
+        ? ((await readForWrite()) ?? {})
+        : await readRemote()
+      // The change replaces the whole document, so without the rest of it
+      // the write would drop everything else.
+      if (current === null) throw new Error(STORE_AWAY)
+      this.known = current
       const committed = transform(current)
       try {
         await this.options.writeRemote(committed, current)
+        this.known = committed
         return committed
       } catch (error) {
-        if (attempt >= MAX_WRITE_ATTEMPTS || !this.options.retryOn?.(error)) {
+        const most = this.options.maxAttempts ?? MAX_WRITE_ATTEMPTS
+        if (attempt >= most || !this.options.retryOn?.(error)) {
           throw error
         }
       }

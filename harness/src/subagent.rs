@@ -7,6 +7,8 @@
 //! parent created an observer of its own in that turn. The `ParentLink` serves event filters, console nesting
 //! and the stop cascade.
 
+pub mod day_count;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -17,11 +19,14 @@ use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::{self as send, TurnLineage, normalize_message};
+use crate::functions::send::{self as send, MessageInput, TurnLineage, normalize_message};
 use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
+use crate::stack::boxed;
+use crate::tool_switches;
+use crate::spawn_worktree::{self, SpawnWorktree};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -37,6 +42,10 @@ pub struct ChildIds {
     /// were retained (in-turn reuse is confined to a child the caller spawned).
     pub reused: bool,
     pub report: Report,
+    /// See [`send::SendResponse::model_kept`].
+    pub model_kept: Option<crate::hooks::ModelRef>,
+    /// Its own git worktree, when it has one.
+    pub worktree: Option<SpawnWorktree>,
 }
 
 /// Guarded spawn from a live turn (the dispatch path AND the approval-release
@@ -60,6 +69,7 @@ pub async fn spawn_from_turn(
             format!("invalid spawn arguments: {e}"),
         )
     })?;
+    spawn_worktree::check(&req, true).map_err(|e| is_error(e.code(), e.to_string()))?;
     // A sub-agent in another harness (chat-harnesses H32): its own checks
     // come before anything is read for it.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
@@ -90,6 +100,9 @@ pub async fn spawn_from_turn(
         false
     };
     enforce_fanout(created, cfg.max_children, reuses_existing)?;
+    let req = Box::pin(ask_hook(deps, Some((parent, call_id)), req))
+        .await
+        .map_err(|e| is_error(e.code(), e.to_string()))?;
 
     let parent_link = ParentLink {
         session_id: parent.session_id.clone(),
@@ -99,26 +112,30 @@ pub async fn spawn_from_turn(
     // A child another harness runs (chat-harnesses H32): same link, guards
     // and report, through that harness's turn path.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
-        return crate::delegation::spawn(
-            deps,
-            &cfg,
-            &req,
-            harness,
-            &parent_link,
-            parent,
-            reuses_existing,
-        )
+        return boxed(|| {
+            crate::delegation::spawn(
+                deps,
+                &cfg,
+                &req,
+                harness,
+                &parent_link,
+                parent,
+                reuses_existing,
+            )
+        })
         .await
         .map_err(|e| is_error(e.code(), e.to_string()));
     }
-    seed_child(
-        deps,
-        &cfg,
-        &req,
-        Some(&parent_link),
-        Some(parent),
-        reuses_existing,
-    )
+    boxed(|| {
+        seed_child(
+            deps,
+            &cfg,
+            &req,
+            Some(&parent_link),
+            Some(parent),
+            reuses_existing,
+        )
+    })
     .await
     .map_err(|e| is_error(e.code(), e.to_string()))
 }
@@ -178,6 +195,19 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
+    let kept = child.model_kept.as_ref().map(|kept| {
+        format!(
+            "\nmodel_kept: the session moved on meanwhile and runs on {}, not on the model this \
+             spawn would have used.",
+            json!(kept)
+        )
+    });
+    let kept = kept.unwrap_or_default();
+    let worktree = child
+        .worktree
+        .as_ref()
+        .map(|worktree| worktree.answer_text(child.reused))
+        .unwrap_or_default();
     let wait = match child.report {
         Report::On(Mode::All) => {
             "\nWhen it ends, its final reply notifies you as `[notification] child <name> finished: …` \
@@ -205,15 +235,24 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
              child health; its transcript is partial while status is running."
         }
     };
+    let mut details = json!({
+        "child_session_id": child.session_id,
+        "child_turn_id": child.turn_id,
+        "reused": child.reused,
+        "report": child.report.as_str(),
+    });
+    if let Some(kept) = &child.model_kept {
+        details["model_kept"] = json!(kept);
+    }
+    if let Some(worktree) = &child.worktree {
+        details["worktree"] = json!(worktree);
+    }
     ResultData {
-        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
+        content: vec![ContentBlock::text(format!(
+            "{ids}{reuse_note}{kept}{worktree}{wait}"
+        ))],
         is_error: false,
-        details: json!({
-            "child_session_id": child.session_id,
-            "child_turn_id": child.turn_id,
-            "reused": child.reused,
-            "report": child.report.as_str(),
-        }),
+        details,
     }
 }
 
@@ -230,8 +269,94 @@ pub async fn spawn_child(
     if let Some(harness) = crate::delegation::foreign_harness(req) {
         return Err(crate::delegation::outside_turn(harness));
     }
+    spawn_worktree::check(req, false)?;
     let cfg = deps.cfg().await;
-    seed_child(deps, &cfg, req, parent, None, false).await
+    let req = Box::pin(ask_hook(deps, None, req.clone())).await?;
+    Box::pin(seed_child(deps, &cfg, &req, parent, None, false)).await
+}
+
+/// `req` as the `pre_subagent` hook lets it start, its additions in the task.
+/// `parent`: the live turn and its call.
+async fn ask_hook(
+    deps: &Deps,
+    parent: Option<(&TurnRecord, &str)>,
+    mut req: SpawnRequest,
+) -> Result<SpawnRequest, HarnessError> {
+    if !deps.iii.is_observed(crate::hooks::ON_PRE_SUBAGENT_FN) {
+        return Ok(req);
+    }
+    let mut task = normalize_message(req.task.clone())?;
+    let harness = crate::delegation::foreign_harness(&req).map(str::to_string);
+    let subagent = crate::hooks::SubagentInput {
+        task: ContentBlock::join_text(task.content_mut()),
+        harness: harness
+            .clone()
+            .unwrap_or_else(|| crate::functions::harnesses::III.into()),
+        agent: req.agent.clone(),
+        model: req.model.clone(),
+        provider: req.provider.clone(),
+        session_id: req.session_id.clone(),
+        function_call_id: parent.map(|(_, call_id)| call_id.to_string()),
+    };
+    let asked = deps.hooks.run_pre_subagent(
+        parent.map(|(record, _)| record),
+        req.parent_session_id.as_deref(),
+        &subagent,
+    );
+    let answer = unless_parent_stopped(
+        deps,
+        parent.map(|(record, _)| record),
+        req.parent_session_id.as_deref(),
+        asked,
+    )
+    .await?;
+    let added = answer.map_err(|reason| {
+        let message = format!("A hook refused to start this sub-agent: {reason}");
+        HarnessError::rejected("subagent_refused", message, json!({}))
+    })?;
+    if let Some(added) = added {
+        append_to_task(&mut req.task, &added);
+        // What a hook adds is typed into that harness like the task itself.
+        if let Some(harness) = harness {
+            let task = normalize_message(req.task.clone())?;
+            crate::delegation::typed_refusal(&task, &harness)?;
+        }
+    }
+    Ok(req)
+}
+
+/// What `hook` answers for a spawn. It is refused if the person stops the
+/// parent meanwhile: the live turn, or the session a direct spawn names.
+async fn unless_parent_stopped<T>(
+    deps: &Deps,
+    parent: Option<&TurnRecord>,
+    parent_session_id: Option<&str>,
+    hook: impl std::future::Future<Output = T>,
+) -> Result<T, HarnessError> {
+    use crate::delegation::{parent_stopping, stopping};
+    let Some(record) = parent else {
+        let asked_at = deps.cancels.tick(None);
+        let answer = hook.await;
+        return match parent_session_id {
+            Some(id) if deps.cancels.stopped_since(id, Some(asked_at)).is_some() => {
+                Err(parent_stopping(json!({ "session_id": id })))
+            }
+            _ => Ok(answer),
+        };
+    };
+    let answer = crate::turn_loop::unless_stopped(&deps.cancels, &record.turn_id, hook).await;
+    stopping(deps, record)?;
+    answer.ok_or_else(|| parent_stopping(json!({ "turn_id": record.turn_id })))
+}
+
+fn append_to_task(task: &mut MessageInput, added: &str) {
+    match task {
+        MessageInput::Text(text) => {
+            text.push_str("\n\n");
+            text.push_str(added);
+        }
+        MessageInput::Message(message) => message.content_mut().push(ContentBlock::text(added)),
+    }
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -620,13 +745,32 @@ async fn seed_child(
         orchestrator,
     );
 
+    // What the child's root conversation has off, for what its prompt is made
+    // of; its first step works it out again. A session that is there already
+    // stays where it is, whoever sends it a task.
+    let stored = match req.session_id.as_deref() {
+        Some(id) => session.exists(id).await?.then_some(id),
+        None => None,
+    };
+    let parent_id = parent
+        .map(|p| p.session_id.as_str())
+        .or(req.parent_session_id.as_deref());
+    let tools_off = match stored.or(parent_id) {
+        Some(id) => {
+            let before = parent_record.filter(|_| stored.is_none());
+            let before = before.and_then(|p| p.tools_off.as_deref());
+            Box::pin(tool_switches::resolve(deps, id, None, before)).await
+        }
+        None => Box::pin(tool_switches::resolve_new(deps, None, None)).await,
+    };
+
     // Resolve the agent profile (if any) before anything else fallible — an
     // unknown id must not leave a session behind. It clamps `functions` to the
     // profile's `functions_policy` AFTER the discovery grants were unioned in,
     // so those survive only where the profile allows them.
     let agent = match agent_id {
         Some(id) => Some(
-            crate::agents::resolve(deps, cfg, id, &mut functions)
+            crate::agents::resolve(deps, cfg, id, &mut functions, &tools_off)
                 .await
                 .map_err(|error| {
                     if inherited {
@@ -644,7 +788,8 @@ async fn seed_child(
         ),
         None => None,
     };
-    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
+    let preload_policy =
+        tool_switches::policy_with(deps, functions.as_ref(), Some(&tools_off)).await;
     let display = normalize_display(merged_display(req.display.as_ref(), agent.as_ref()).as_ref())?;
 
     let agent_route = agent
@@ -678,7 +823,7 @@ async fn seed_child(
     let identity = if agent.is_some() {
         String::new()
     } else {
-        prompt::effective_default(&deps.iii).await.identity
+        prompt::effective_default(deps).await.identity
     };
     let identity = identity.as_str();
 
@@ -756,7 +901,8 @@ async fn seed_child(
         }
         _ => None,
     };
-    let child_scope = child_filesystem_scope(explicit_root, parent_record, confine_to.as_deref())?;
+    let mut child_scope =
+        child_filesystem_scope(explicit_root, parent_record, confine_to.as_deref())?;
     let mut options = TurnOptions {
         model,
         provider,
@@ -787,6 +933,7 @@ async fn seed_child(
         budget_root_session_id: parent_record
             .and_then(|p| p.options.budget_root_session_id.clone()),
         budget_ledger: parent_record.and_then(|p| p.options.budget_ledger.clone()),
+        asked_effort: None,
         thinking_level,
         provider_options,
         output: req
@@ -809,6 +956,9 @@ async fn seed_child(
         // Composer args are the person's picks for their own chat: never
         // inherited, so a child's runtime context has no Composer line.
         composer_args: None,
+        time_zone: parent_record.and_then(|p| crate::today::of_a_child(&p.options)),
+        run_time_zone: None,
+        carry_on: false,
         max_validation_retries: req
             .options
             .as_ref()
@@ -846,6 +996,12 @@ async fn seed_child(
         })?;
         crate::agent_extend::apply(&mut options, &extension);
     }
+    // Its own worktree, last: nothing after this depends on what was asked.
+    let made = spawn_worktree::make(deps, cfg, req, parent_record).await?;
+    if let Some(folder) = made.folder() {
+        options.set_filesystem_root(folder);
+        child_scope = made.session_metadata();
+    }
     // Child session, with sub-agent linkage and optional display identity
     // merged into SessionMeta.metadata. The display name is also the title on
     // creation; `session::ensure` deliberately keeps an existing session's
@@ -865,6 +1021,16 @@ async fn seed_child(
         Some(parent_id) => crate::functions::projects::session_project(&session, parent_id).await,
         None => None,
     };
+    // Before the child has a session. A child without a folder of its own
+    // starts in the default one.
+    let default_root = cfg.resolved_default_filesystem_root();
+    let root = options.filesystem_root().or(default_root.as_deref());
+    Box::pin(crate::projects::clones::refuse_turn(
+        deps,
+        parent_project.as_deref(),
+        root,
+    ))
+    .await?;
     // The child's folder and model are mirrored into the session metadata
     // too: the turn record alone runs the child on them, but clients (the
     // ADE composer's project and model chips) read the session's
@@ -902,8 +1068,13 @@ async fn seed_child(
     if let Some(id) = req.session_id.as_deref() {
         crate::functions::delete_session_tree::ensure_live(deps, id).await?;
     }
+    if let Some(parent) = parent_record {
+        crate::delegation::stopping(deps, parent)?;
+    }
     let title = display.as_ref().map(|value| value.name.as_str());
     let mut reused = false;
+    let session_made;
+    let mut stored_metadata = None;
     let child_session_id = match &req.session_id {
         Some(id) if reuse_only => {
             let stored = session.stored(id).await?.ok_or_else(|| {
@@ -913,6 +1084,7 @@ async fn seed_child(
                      cannot recreate one — retry after the session exists again"
                 ))
             })?;
+            session_made = stored.made;
             let metadata = stored.metadata;
             send::ensure_writable(&metadata, id)?;
             crate::functions::harnesses::refuse_iii_turn(id, stored.harness.as_deref())?;
@@ -924,6 +1096,7 @@ async fn seed_child(
                 )?;
             }
             reused = true;
+            stored_metadata = Some(metadata);
             id.clone()
         }
         Some(id) => {
@@ -937,6 +1110,7 @@ async fn seed_child(
                     kind.as_deref(),
                 )
                 .await?;
+            session_made = ensured.made;
             if !ensured.created {
                 // A reused session takes the child's task as a new message: it must be writable.
                 send::ensure_writable(&ensured.metadata, id)?;
@@ -964,31 +1138,74 @@ async fn seed_child(
                     child_session_id = %id,
                     "harness::spawn reused an existing session — prior transcript and parent linkage retained"
                 );
+                stored_metadata = Some(ensured.metadata);
             }
             id.clone()
         }
         None => {
             let kind = parent_session_kind(&session, parent).await?;
-            session
+            let created = session
                 .create(
                     crate::functions::harnesses::III,
                     title,
                     linkage.as_ref(),
                     kind.as_deref(),
                 )
-                .await?
+                .await?;
+            session_made = created.made;
+            created.session_id
         }
     };
 
     drop(topology);
+    // By the turn that calls, else by the caller: not by a parent the request names.
+    let by = async {
+        match parent {
+            Some(link) => crate::started_in::by_chat(deps, &link.session_id).await,
+            None => crate::started_in::by_caller(deps).await,
+        }
+    };
+    Box::pin(crate::started_in::record(deps, &child_session_id, session_made, by)).await?;
+    let worktree = made.settle(req, &child_session_id, stored_metadata.as_ref())?;
     let previous_child = if reused {
         crate::state::get_turn(&deps.iii, &child_session_id, cfg.session_timeout_ms).await?
     } else {
         None
     };
+    // It may run on another model than the child's last turn: its caller's,
+    // when the spawn names none.
+    let answer = if reused {
+        let asked = Box::pin(send::ask_model_switch(
+            deps,
+            &child_session_id,
+            previous_child.as_ref(),
+            &options,
+        ));
+        let point = crate::hooks::HookPoint::PreModelSwitch;
+        if deps.iii.is_observed(point.function_id()) {
+            let parent_id = req.parent_session_id.as_deref();
+            Box::pin(unless_parent_stopped(deps, parent_record, parent_id, asked)).await?
+        } else {
+            asked.await
+        }
+    } else {
+        Ok(None)
+    };
+    let allowed = answer?;
+    if let Some(last) = &previous_child
+        && crate::limit_wait::queue::waits_since(deps, &child_session_id, &last.turn_id).await?
+    {
+        return Err(crate::limit_wait::queue::refuse_task(&child_session_id));
+    }
+    if let Some(worktree) = worktree.as_ref().filter(|_| reused) {
+        // It works there, whatever folder its last turn had, or its parent has.
+        // Its session says so again when it was sent elsewhere.
+        child_scope = Some(fs_scope_metadata(&worktree.folder));
+        options.set_filesystem_root(&worktree.folder);
+    }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
-    if keeps_own_root(explicit_root, previous_child.as_ref()) {
+    if worktree.is_none() && keeps_own_root(explicit_root, previous_child.as_ref()) {
         options.metadata = None;
         // Held like a new child of this parent, in the folder it has.
         if let Some(parent) = parent_record.filter(|_| held) {
@@ -1000,8 +1217,11 @@ async fn seed_child(
         }
     }
     // A sub-agent of a live turn keeps the folders its parent was granted, or
-    // it could not reach them under a `workspace` boundary.
-    if let Some(from) = grants_source(parent, previous_child.as_ref()) {
+    // it could not reach them under a `workspace` boundary. One in a worktree
+    // of its own gets that folder alone.
+    if let Some(from) =
+        grants_source(parent, previous_child.as_ref()).filter(|_| worktree.is_none())
+    {
         crate::filesystem_grants::copy(&deps.iii, from, &child_session_id, cfg.session_timeout_ms)
             .await?;
     }
@@ -1024,12 +1244,14 @@ async fn seed_child(
         child_skill_previous(reused, previous_child.as_ref()),
         requested_skills,
         agent.as_ref().is_none_or(|profile| profile.skills_index),
+        Some(&tools_off),
     )
     .await?;
 
     let lineage = TurnLineage {
         depth,
         dispatch_only_functions: dispatch_only,
+        tools_off: (!tools_off.is_empty()).then(|| Box::new(tools_off)),
         parent: parent.cloned(),
         // Self-parent is dropped: a reaction delivered INTO session X (e.g. a
         // reporter posting into the chat) must not carry X as its display
@@ -1061,6 +1283,7 @@ async fn seed_child(
                     Some(record),
                     &child_session_id,
                     title.unwrap_or(&child_session_id),
+                    worktree.as_ref(),
                 )
                 .await?,
             )
@@ -1084,6 +1307,7 @@ async fn seed_child(
                             None,
                             &child_session_id,
                             title.unwrap_or(&child_session_id),
+                            worktree.as_ref(),
                         )
                         .await?,
                     )
@@ -1096,28 +1320,42 @@ async fn seed_child(
         _ => None,
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
-    let delivered = send::deliver(
-        deps,
-        cfg,
-        &child_session_id,
-        options,
-        send::Delivery {
-            channel: send::DeliveryChannel::InvokedAgent,
-            continuation_entry_id: None,
-            message: &task,
-            entry_id: entry_id.as_deref(),
-            origin: origin.as_ref(),
-            lineage: &lineage,
-            caller_holds_session_lock: false,
-            skills_explicit: requested_skills.is_some(),
-            written_at: None,
-            keyed: false,
-            inherits_prompt: false,
-            budget_ledger: None,
-            voice: None,
-        },
-    )
-    .await;
+    // A stop that came while the child was being set up.
+    let stopped = parent_record.map_or(Ok(()), |parent| crate::delegation::stopping(deps, parent));
+    let delivered = match stopped {
+        Ok(()) => {
+            // Boxed: what seeds a child is deep enough by itself.
+            Box::pin(send::deliver(
+                deps,
+                cfg,
+                &child_session_id,
+                options,
+                send::Delivery {
+                    channel: send::DeliveryChannel::InvokedAgent,
+                    continuation_entry_id: None,
+                    message: &task,
+                    entry_id: entry_id.as_deref(),
+                    origin: origin.as_ref(),
+                    sender: None,
+                    from: None,
+                    lineage: &lineage,
+                    caller_holds_session_lock: false,
+                    skills_explicit: requested_skills.is_some(),
+                    written_at: None,
+                    keyed: false,
+                    inherits_prompt: false,
+                    model_switch: deps.hooks.switch_check(&child_session_id, allowed.as_ref()),
+                    budget_ledger: None,
+                    voice: None,
+                    spoken: false,
+                    hold_on_restart: false,
+                    after_turn: false,
+                },
+            ))
+            .await
+        }
+        Err(error) => Err(error),
+    };
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
         Err(e) => {
@@ -1127,6 +1365,7 @@ async fn seed_child(
             return Err(e);
         }
     };
+    made.started();
     // A merge or queue joins the running turn, whose end reports to its own parent.
     if parent.is_none()
         && (outcome.merged || outcome.queued)
@@ -1176,9 +1415,9 @@ async fn seed_child(
                 None
             }
         };
-        if let Some(merged) =
-            stored.and_then(|stored| rescoped_session_metadata(stored, child_scope.as_ref()))
-            && let Err(error) = session.set_metadata(&child_session_id, merged).await
+        if let Some(patch) =
+            stored.and_then(|stored| rescoped_session_metadata(&stored, child_scope.as_ref()))
+            && let Err(error) = session.patch_meta(&child_session_id, &patch).await
         {
             tracing::warn!(
                 child_session_id = %child_session_id,
@@ -1193,6 +1432,8 @@ async fn seed_child(
         turn_id: outcome.turn_id,
         reused,
         report,
+        model_kept: outcome.model_kept,
+        worktree,
     })
 }
 
@@ -1339,9 +1580,9 @@ pub(crate) fn session_metadata_with_scope(
 /// this spawn runs it in, or `None` when it already matches (or the spawn has
 /// no root): `session::ensure` never rewrites a reused session's metadata.
 fn rescoped_session_metadata(
-    stored: serde_json::Map<String, Value>,
+    stored: &serde_json::Map<String, Value>,
     scope: Option<&Value>,
-) -> Option<serde_json::Map<String, Value>> {
+) -> Option<crate::clients::session::MetaPatch> {
     let scope = scope?.as_object()?;
     if scope
         .iter()
@@ -1349,9 +1590,10 @@ fn rescoped_session_metadata(
     {
         return None;
     }
-    let mut merged = stored;
-    merged.extend(scope.clone());
-    Some(merged)
+    Some(crate::clients::session::MetaPatch {
+        set: scope.clone(),
+        ..Default::default()
+    })
 }
 
 /// `judge_provider` is the spawning turn's (its baggage): a sub-agent keeps
@@ -1607,6 +1849,8 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            next_day: None,
+            queue_next: false,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -1622,6 +1866,7 @@ mod tests {
                 max_cost_usd: None,
                 budget_root_session_id: None,
                 budget_ledger: None,
+                asked_effort: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
@@ -1636,6 +1881,9 @@ mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                time_zone: None,
+                run_time_zone: None,
+                carry_on: false,
             },
             calls: Default::default(),
             parent: None,
@@ -1649,15 +1897,23 @@ mod tests {
             pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
+            task_refused_step: None,
+            resolved_step: None,
             stop_reason: None,
             failure: None,
             account: None,
             autocompact: None,
+            tools_off: None,
+            skills_off_told: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
+            opened_by: None,
+            last_from: None,
+            recordings: Vec::new(),
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
@@ -1666,6 +1922,7 @@ mod tests {
             transient_resumes_total: 0,
             length_cuts: 0,
             native_json_refused: false,
+            refused_pictures: Default::default(),
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -2116,22 +2373,27 @@ mod tests {
                 .unwrap()
         };
         let scope = fs_scope_metadata("/work/wt_2");
-        assert_eq!(
-            rescoped_session_metadata(stored("/work/wt_1"), Some(&scope)),
-            Some(stored("/work/wt_2"))
+        // Its folder alone: what else the session has stays as it is.
+        let moved = crate::clients::session::MetaPatch::set(
+            crate::types::turn::FS_SCOPE_KEY,
+            json!({ "root": "/work/wt_2" }),
         );
         assert_eq!(
-            rescoped_session_metadata(stored("/work/wt_2"), Some(&scope)),
+            rescoped_session_metadata(&stored("/work/wt_1"), Some(&scope)),
+            Some(moved.clone())
+        );
+        assert_eq!(
+            rescoped_session_metadata(&stored("/work/wt_2"), Some(&scope)),
             None
         );
-        assert_eq!(rescoped_session_metadata(stored("/work/wt_1"), None), None);
+        assert_eq!(rescoped_session_metadata(&stored("/work/wt_1"), None), None);
         let unscoped = json!({ "parent_session_id": "s_parent" })
             .as_object()
             .cloned()
             .unwrap();
         assert_eq!(
-            rescoped_session_metadata(unscoped, Some(&scope)),
-            Some(stored("/work/wt_2"))
+            rescoped_session_metadata(&unscoped, Some(&scope)),
+            Some(moved)
         );
     }
 
@@ -2742,7 +3004,28 @@ mod tests {
             turn_id: "t_child".into(),
             reused,
             report,
+            model_kept: None,
+            worktree: None,
         }
+    }
+
+    #[test]
+    fn a_spawn_says_which_model_the_session_kept() {
+        let mut child = ids(true, Report::Off);
+        child.model_kept = Some(crate::hooks::ModelRef {
+            model: "m".into(),
+            provider: Some("p".into()),
+        });
+        let result = spawned_result(&child);
+        assert_eq!(
+            result.details["model_kept"],
+            json!({ "model": "m", "provider": "p" })
+        );
+        let text = ContentBlock::join_text(&result.content);
+        assert!(
+            text.contains(r#"runs on {"model":"m","provider":"p"}"#),
+            "{text}"
+        );
     }
 
     #[test]

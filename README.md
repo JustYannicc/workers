@@ -58,8 +58,8 @@ npx skills add iii-hq/iii --all
 
 [`kits/`](kits/) holds kits: agent profiles, skills and the workers they need,
 installed together through `iii-directory` (see [Kits](iii-directory/README.md#kits)).
-Current kits: [`base`](kits/base/), the Default agent profile and the `iii-backend`
-skill every engine with `iii-directory` starts from, [`deepwork`](kits/deepwork/),
+Current kits: [`base`](kits/base/), the Default agent profile and the `babysit` and
+`iii-backend` skills every engine with `iii-directory` starts from, [`deepwork`](kits/deepwork/),
 dynamic multi-agent workflows on the kanban board, the [`workflow` kit](kits/workflow/),
 the same ticket strategy with every wave run by the `workflow` worker, and
 [`app-skills`](kits/app-skills/),
@@ -77,6 +77,7 @@ to the iii app.
 | [`harness`](harness/) | Rust | Thin, durable turn loop that turns a model plus a few iii workers into an agent — persists each message, assembles context, streams a completion, runs the function calls the model requests, and repeats as resumable steps, spawning sub-agents as child sessions. Wires `session-manager` (transcript), `context-manager` (token budgeting) and `llm-router` (generation); approval is delegated to the optional `approval-gate` sibling through the `harness::hook::on-pre-call` hook point. See [`harness/README.md`](harness/README.md). |
 | [`ade`](ade/) | Rust | Web console for iii (renamed from `console`) — one binary that serves the React UI and proxies the engine WebSocket on a single port: chat over the harness stack, an OpenTelemetry trace explorer, mentions, worktrees, the Workers screen with the compose project (`ade::compose::*`), and the runtime host other workers inject their pages, renderers and configuration forms into. |
 | [`onboarding`](onboarding/) | Node | Guided console tour (the **learn-iii** page) — `learn-iii::tours::*` step content, per-operator progress kept in `state` so a reload resumes mid-tour, and an injected page that spotlights the console element each step talks about. |
+| [`wrapped`](wrapped/) | Node | A look back at the year you spent with your agents: a page that plays it as a story and ends with a card to share, and `wrapped::report` with the numbers, counted from times and usage, never from what was said. |
 | [`eval`](eval/) | Rust | Durable same-model A/B evaluation for prompts and system prompts — runs paired harness sessions, delegates correctness to iii evaluator functions, and reports pass rates with token, cost, latency, function-call, trace, and span metrics. |
 | [`workflow`](workflow/) | Rust | Deterministic, crash-resumable multi-agent DAG orchestrator over harness turns — `workflow::start` / `tick` / `stop` / `status`, run state persisted in `state`, nodes fanned out as child harness sessions with deterministic ids, and `workflow::on-run-completed` to observe terminal runs. |
 | [`security-scan`](security-scan/) | Rust | **Deprecated**, no longer maintained — Report-only security reviews of operator-configured repositories at immutable Git commits, using a read-only Harness policy and durable deduplication. |
@@ -113,9 +114,11 @@ to the iii app.
 | [`llm-router`](llm-router/) | Rust | One front door + provider protocol in front of every LLM provider — `router::chat`/`router::complete`/`router::embed`, provider registry + credentials, model catalog, and routing. See [`llm-router/README.md`](llm-router/README.md). |
 | [`mcp-client`](mcp-client/) | Rust | MCP client: connects to Streamable HTTP and stdio MCP servers and registers their tools, resources and prompts as iii functions (`mcp::<server>::<tool>`). Authenticates with an API key, client credentials or a browser sign-in, with credentials read from the `secrets` worker; an MCP client page in the console adds, imports, tests and fixes servers. Operator functions live behind `mcp-client::*`. |
 | [`mcp-server`](mcp-server/) | Rust | MCP 2025-06-18 Streamable HTTP server: `iii_call` / `iii_observe` gateway tools for MCP clients, behind rbac-proxy. |
+| [`writing`](writing/) | Rust | Short texts written by one small model, for every worker — `writing::title` names any text and `writing::draft` drafts any kind of text, such as a commit message, in your style, and `writing::check` says whether an agent's turn shows that a goal is met; the model is one setting, with a fallback order over what the router really has. |
 | [`memory`](memory/) | Rust | Durable cross-session agent memory — named banks of always-injected markdown rules and auto-extracted memories, hybrid BM25 + entity + semantic recall, pinning, supersede-never-delete history, and two live event functions (`memory::on-item-changed`, `memory::on-bank-changed`). Plain files on disk; observes the harness `harness::hook::on-pre-generate` hook point for injection and `harness::on-turn-completed` for background capture. |
 | [`memory-consolidate`](memory-consolidate/) | Rust | Scheduled hygiene for the memory worker: deterministic dedup of near-duplicate memories and an opt-in verify tier that checks notes against their source transcript; every write goes through memory's supersede and correct seams, pinned untouchable. Removable without touching stored memory. |
 | [`identity`](identity/) | Rust | Who is on a team, for the workers that serve one to other machines — members, invites and tokens with no account anywhere, or accounts that an `identity-<provider>` worker vouches for, and the auth function of the `rbac-proxy` in front of the engine. |
+| [`identity-oidc`](identity-oidc/) | Rust | Accounts of any OpenID Connect provider (Keycloak, Authentik, Entra ID, Okta) for the `identity` worker — people of an allowed group join a team without an invite, and are off it when their token ends. |
 | [`rbac-proxy`](rbac-proxy/) | Rust | RBAC boundary proxy for the iii worker protocol — opens its own port and reverse-proxies functions + channels to a trusted engine listener, authenticating each connection, gating every invocation and observer, namespacing registrations, running middleware + registration hooks, and filtering the `engine::*` discovery results to the caller's boundaries. The [`ade`](ade/) reverse-proxy with the engine's RBAC vendored in front, out of process. |
 | [`provider-anthropic`](provider-anthropic/) | Rust | Anthropic Messages API provider behind `llm-router` — `provider::anthropic::stream` with prompt caching, thinking, and live model discovery. |
 | [`provider-claude-code`](provider-claude-code/) | Rust | Claude Code (Pro/Max subscription) Messages API provider behind `llm-router` — `provider::claude-code::stream` using the OAuth token of each turn's account from the `tmux` worker when it holds the accounts, else from the auth-credentials vault or `~/.claude/.credentials.json`, namespaced `claude-code/*` catalog. Local/personal dev only (ToS caveat). |
@@ -140,14 +143,19 @@ to the iii app.
 | [`pubsub`](pubsub/) | Rust | **Deprecated**, scheduled for removal — topic-based publish/subscribe: registers the `publish` function, which subscribers observe with a filter on `input.topic`. New code observes a worker-owned event function instead, or uses `queue` when delivery must not be lost. |
 | [`cron`](cron/) | Rust | Cron schedules — keeps the ones saved with `cron::schedules::create`, each in its own timezone and with a record of its runs, and hosts `cron::on-tick`; a function that observes it with `{ expression }` as args runs on every fire of that expression, at the next matching UTC time. |
 | [`http`](http/) | Rust | Exposes functions as HTTP endpoints — hosts `http::on-request`; each observer declares a route as args and its target answers the matched requests, with path params, per-route and global middleware, CORS, and chunked streaming responses. |
-| [`web`](web/) | Rust | Outbound HTTP(S) client on the bus — `web::fetch` returns a parsed `{ ok, status, headers, body }` envelope with size/timeout caps and server-side SSRF protection; the network counterpart to `shell::exec` in `ide`. |
-| [`email`](email/) | Rust | SMTP send and real-time IMAP read with `IDLE` push (`email::send`, `email::list`, `email::get`, `email::search`, …); each inbound message is a call of `email::on-new-mail`, and a server without `IDLE` fails fast instead of falling back to polling. |
+| [`web`](web/) | Rust | Outbound HTTP(S) client on the bus — `web::fetch` returns a parsed `{ ok, status, headers, body }` envelope with size/timeout caps and server-side SSRF protection; the network counterpart to `shell::exec` in `ide`. `web::page::watch` tells a chat when a website changed. |
+| [`reader`](reader/) | Rust | Page reader behind `web` — with `page_reader: reader`, `web::fetch` returns the text of PDFs and office files, read by `pdf` and `document`. |
+| [`email`](email/) | Rust | SMTP send and real-time IMAP read with `IDLE` push (`email::send`, `email::list`, `email::get`, `email::search`, …); each inbound message is a call of `email::on-new-mail`, and a server without `IDLE` is asked on an interval while something observes; `email::message::watch` tells one chat when a reply, a sender's mail or any mail has arrived. |
 | [`bridge`](bridge/) | Rust | Bridges two iii engines over a long-lived `iii-sdk` WebSocket connection — `expose` entries make local functions callable from the remote engine, and `forward` / `invoke` entries make remote functions callable from this one. |
+| [`backup`](backup/) | Rust | Encrypted restic backups of a Compose project — `backup::run` copies SQLite databases online, restores each new snapshot into a temporary directory and checks it before pruning; `backup::prepare` / `backup::finish` add state and queue around a planned shutdown. |
 | [`secrets`](secrets/) | Rust | Local protected secret store — provider keys and other credentials encrypted under a master key kept outside the project (`secret://NAME`) or kept in the project's `.env` (`env://NAME`), referenced from versioned configuration and resolved only by the workers each secret allowlists; `secrets::on-changed` reports rotations and `.env` edits. |
+| [`onepassword`](onepassword/) | Node | Keeps the values of the `secrets` worker in a 1Password vault, one item for each secret, as a service account — a backend for `secrets`, which keeps the names, the access lists and the references. |
+| [`oauth`](oauth/) | Rust | OAuth sign-ins for other workers — signs a person in to Google, Microsoft and other providers, keeps the tokens fresh, and hands a short-lived access token (`auth::get_token`) to the workers each token names, such as `email` and `tailscale`; renewal tokens stay in `secrets`. |
 | [`tailscale`](tailscale/) | Rust | Tailscale as an iii worker — the `tailscale` CLI as 38 typed `tailscale::*` functions (connectivity, peers, exit nodes, preferences, Serve and Funnel publishing, Taildrop, certificates, Taildrive, accounts, tailnet lock, updates) with a Console page: links as QR codes, devices, network diagnostics, settings. |
 | [`tmux`](tmux/) | Rust | tmux sessions and windows as `tmux::*` functions — list, create, rename, select and kill; per pane, the agent CLI running there (Claude Code, Codex, …) as working / waiting / idle, the `iii compose` stack with its engine and worker ports, and every listening port traced to its pane; plus a Console page whose terminal is a live tmux client. |
 | [`ui-runtime`](ui-runtime/) | Rust | Workers' native-UI scripts run on the engine, for the iii app on iPhone and iPad, which runs no JavaScript — one sandboxed QuickJS VM per open screen (`ui-runtime::open`, `post`, `renew`, `close`), the same C and the same limits as the app's own VM, its batches streamed back through `ui-runtime::on-vm-event`. |
 | [`system`](system/) | Rust | The machine the engine runs on — CPU, memory and swap, load, temperatures, GPUs, disk I/O and space, and network, now (`system::snapshot`) and over 24 hours (`system::history`), read from `/proc` and `/sys` on Linux and IOKit on macOS; samples every second only while `system::on-sample` is observed, and draws the System page of the iii app. |
+| [`usage`](usage/) | Rust | What was used on this engine — how often each function was called, day by day, and the turns, tokens and cost of chats by model, answered as sums by `usage::report`. It sends nothing anywhere. |
 | [`home`](home/) | Rust | The Home of the iii app, kept on the engine — its views and the widgets in each, the same on every device; agents read it with `home::look`, change it with `home::apply` and point at it with `home::show`, every change reaches every device as `home::on-changed`, and any of the last 200 can be undone. |
 | [`palette`](palette/) | Rust | What a command palette (⌘K) lists, the same for every app — `palette::search` ranks the app's own rows with the engine's chats, workers and functions: the last picks with nothing typed, the best match first, the kinds in a fixed order, words that mean the same; `palette::picked` remembers what was chosen. |
 | [`browser`](browser/) | Rust | Interactive Chromium sessions over CDP with console/network capture, a11y-tree snapshots with actionable refs, viewable screenshots, and DevTools element picking for the console UI. |
@@ -320,6 +328,14 @@ over the whole repo: it fails on the retired observer wording ("arm a wake",
 Justified exceptions go in
 [`scripts/terminology-allowlist.txt`](scripts/terminology-allowlist.txt).
 
+The `file-size` job runs [`.github/scripts/file_size.py`](.github/scripts/file_size.py)
+on what a pull request changes and warns when a source file goes over 500
+lines, or is over it already and grows. Test files and inline `#[cfg(test)]`
+blocks don't count. On a branch, after committing:
+`python3 .github/scripts/file_size.py --base "$(git merge-base origin/main HEAD)"`.
+A file that is better left whole goes in
+[`file_size_exceptions.txt`](.github/scripts/file_size_exceptions.txt) with the reason.
+
 The `pr-checks` job additionally enforces, per changed worker: `README.md`
 present, the private build entry and public `iii.worker.yaml` valid,
 `tests/` non-empty, and the package version not behind the PR base. It also
@@ -353,8 +369,10 @@ registered interface, and uploads only immutable, content-addressed bytes:
 
 Release Control reads that manifest and publishes the Registry version, moves
 the `@next` or `@latest` channel by compare-and-swap, creates the versioned
-GitHub release and tags the image. No workflow here knows a version, a channel
-or a Release Control endpoint.
+GitHub release and tags the image. Before building, use
+[`prepare-release.yml`](.github/workflows/prepare-release.yml) to record the
+exact release version in the source commit. Deploy that commit at the same
+version in Release Control.
 
 Step-by-step (variants, troubleshooting, rollback):
 [`docs/sops/release.md`](docs/sops/release.md).

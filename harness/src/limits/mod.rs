@@ -26,11 +26,13 @@ use crate::bindings::Binding;
 use crate::call_card::{self, Always, CallCard, function_name};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::hooks::changed::ChangedByHook;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
-use judged::{Asks, Called, Judged, judged};
+pub(crate) use judged::reached;
+use judged::{Asks, Called, Judged, TooDeep, judged};
 
 pub mod check;
 mod judged;
@@ -172,6 +174,25 @@ pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPol
     }
 }
 
+/// The first thing `look` finds in the calls a call to `function_id` runs on
+/// this engine: itself, then those its `payload` names. `look` gets the
+/// function, its payload, and where another step's result lands in that.
+pub(crate) fn find_call<T>(
+    function_id: &str,
+    namespace: &str,
+    payload: &Value,
+    mut look: impl FnMut(&str, &Value, Option<&str>) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    let call = Called {
+        function_id,
+        namespace,
+        payload,
+    };
+    judged::find(call, &mut |call, landing| {
+        look(call.function_id, call.payload, landing)
+    })
+}
+
 /// Whether something the conversation set up earlier (an observer's call, its
 /// condition) may still call `function_id` with nobody there: under `now`,
 /// the policy the conversation has by the time it fires.
@@ -261,16 +282,25 @@ pub async fn release(
     arguments: Value,
     description: Option<&str>,
 ) -> PreCallOutcome {
+    let given = arguments.clone();
     let judged = consulted::release(deps, record, function_id, namespace, arguments).await;
     let arguments = match judged {
         Ok(arguments) => arguments,
         Err(reason) => return PreCallOutcome::Deny(reason),
     };
-    let hooked = if held_by == HOLDER {
-        // Held here after the whole chain: no hook is left to run.
+    // An app's picture gets the arguments the chat shows, or none.
+    let changed = ChangedByHook {
+        input: arguments != given,
+        result: false,
+    };
+    // The day's count of sub-agents holds a call last of all.
+    let counted = crate::subagent::day_count::holds(held_by);
+    let hooked = if held_by == HOLDER || counted {
+        // Held after the whole chain: no hook is left to run.
         PreCallOutcome::Continue {
             arguments,
             annotations: Map::new(),
+            changed_by_hook: ChangedByHook::default(),
         }
     } else {
         deps.hooks
@@ -285,8 +315,10 @@ pub async fn release(
                 consulted::resumes_after(held_by),
             )
             .await
-    };
-    let asked = if [HOLDER, consulted::HOLDER, crate::hooks::APPROVAL_GATE_ID].contains(&held_by) {
+    }
+    .noting(changed);
+    let allowed = [HOLDER, consulted::HOLDER, crate::hooks::APPROVAL_GATE_ID].contains(&held_by);
+    let asked = if allowed || counted {
         Asked::Allowed
     } else {
         Asked::NotYet
@@ -310,9 +342,10 @@ async fn judge(
     if !policy.is_some_and(|policy| policy.asks()) {
         return hooked;
     }
-    let policy = CompiledPolicy::from(policy);
-    // A tool of the turn, which reaches nothing but it.
-    if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
+    let policy = crate::tool_switches::policy(deps, record).await;
+    // What reaches nothing but the turn's own conversation.
+    let own = [crate::todo::TODO_ID, crate::functions::settle::ID];
+    if own.contains(&function_id)
         && call_card::is_here(function_id, namespace)
         && policy.permits_own(function_id)
     {
@@ -369,11 +402,13 @@ async fn judge(
             PreCallOutcome::Continue {
                 arguments,
                 annotations,
+                changed_by_hook,
             },
         ) => PreCallOutcome::Hold {
             held_by: HOLDER.into(),
             arguments,
             annotations,
+            changed_by_hook,
         },
         (Ok(()), hooked) => hooked,
         (Err(error), _) => PreCallOutcome::Deny(format!(

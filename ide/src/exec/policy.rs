@@ -15,7 +15,8 @@
 //!   root to confine to, matching the fs backend's unjailed behaviour.
 //! - `env` is deny-only, matching the exec/fs command policy: a key may be
 //!   set to ANY value UNLESS it's an exec-hijacking key (see
-//!   [`DANGEROUS_ENV_KEYS`]) — that denylist is unconditional, not something
+//!   [`DANGEROUS_ENV_KEYS`]) or one of [`refused_env_key`] with a value that
+//!   does more than switch it off — that denylist is not something
 //!   `cfg.env.allow` can widen. `cfg.env.allow` plays no role here at all;
 //!   its only job is which vars get FORWARDED from the worker's own
 //!   environment when `env.inherit` is false (see `exec::host::build_command`).
@@ -23,6 +24,7 @@
 //!   a key — the agent must learn its env was not applied), naming the
 //!   offending key so the agent can self-correct.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -106,6 +108,43 @@ pub const COMPOSE_ENV_KEYS: &[&str] = &[
     "III_CONFIG_NAME",
 ];
 
+/// The chat a command was started from, by its iii session id.
+/// Everything it starts inherits it, so a server it leaves running can be
+/// shown with that chat (`shell::servers::list`). It gives one right: that
+/// chat's agent may stop the server. A program can write it only for itself and
+/// for what it starts, so a wrong one gives that program away and no other.
+///
+/// Only this worker sets it: one it inherited itself is taken out, and a
+/// caller's `env` may not name it. Not `III_SESSION_ID`: an agent's extension
+/// reads that one as "I am a chat's agent process" (`acp-client/README.md`).
+pub const STARTED_FROM_KEY: &str = "III_STARTED_FROM_SESSION";
+
+/// The iii session id an agent's process, or its shell, has.
+pub const AGENT_SESSION_KEY: &str = "III_SESSION_ID";
+
+/// What names a chat to a child. This worker may itself have been started from
+/// a chat's command, and nothing it starts comes from there: both are taken out
+/// of every child. A caller's `env` may still set [`AGENT_SESSION_KEY`].
+pub const CHAT_ENV_KEYS: &[&str] = &[STARTED_FROM_KEY, AGENT_SESSION_KEY];
+
+/// Why a caller's `env` may not have `key`, when only this worker sets it.
+/// Names compare without case, as Windows does.
+pub fn worker_env_refusal(key: &str) -> Option<String> {
+    key.eq_ignore_ascii_case(STARTED_FROM_KEY).then(|| {
+        format!(
+            "env key '{key}' is set by the worker itself, to the chat the call came from; remove it"
+        )
+    })
+}
+
+/// The value of [`STARTED_FROM_KEY`] for something started from `session`:
+/// nothing for a blank id, or one no environment can hold.
+pub fn started_from_value(session: Option<&str>) -> Option<&str> {
+    session
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.contains('\0'))
+}
+
 /// True if `key` is always rejected. Two layers: (1) family-prefix checks for
 /// the dynamic-loader variables (`LD_*` on glibc, `DYLD_*` on macOS) — the set
 /// of these is open-ended across libc/OS versions, and since the per-call
@@ -145,6 +184,142 @@ fn windows_environment_policy_uses_native_name_semantics() {
         assert!(is_dangerous_env_key(key), "{key}");
     }
     assert!(!is_dangerous_env_key("ProjectName"));
+}
+
+/// What programs run when a variable of [`REFUSED`] names a command.
+const RUNS: &str = "programs run what it says as a command";
+
+/// Variables a command can't be given, by what they do to a program, on top of
+/// [`is_dangerous_env_key`], every `*_PROXY` and `GIT_CONFIG*`. Compared with
+/// [`read_as`].
+// Kept short on purpose: no list knows every program.
+const REFUSED: &[(&str, &[&str])] = &[
+    (
+        "it changes which code programs load",
+        &[
+            "BASHOPTS",
+            "CLASSPATH",
+            "DOTNET_STARTUP_HOOKS",
+            "GEM_HOME",
+            "GEM_PATH",
+            "GIT_EXEC_PATH",
+            "GIT_TEMPLATE_DIR",
+            "JAVA_TOOL_OPTIONS",
+            "JDK_JAVA_OPTIONS",
+            "LUA_CPATH",
+            "LUA_INIT",
+            "LUA_PATH",
+            "NODE_PATH",
+            "OPENSSL_CONF",
+            "PERL5DB",
+            "PERL5LIB",
+            "PERLLIB",
+            "PHPRC",
+            "PHP_INI_SCAN_DIR",
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "RUBYLIB",
+            "SHELLOPTS",
+            "_JAVA_OPTIONS",
+        ],
+    ),
+    (
+        RUNS,
+        &[
+            "BROWSER",
+            "EDITOR",
+            "GIT_ASKPASS",
+            "GIT_EDITOR",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_PAGER",
+            "GIT_PROXY_COMMAND",
+            "GIT_SEQUENCE_EDITOR",
+            "GIT_SSH",
+            "GIT_SSH_COMMAND",
+            "LESSCLOSE",
+            "LESSOPEN",
+            "NPM_CONFIG_SCRIPT_SHELL",
+            "PAGER",
+            "PROMPT_COMMAND",
+            "RUSTC_WRAPPER",
+            "SHELL",
+            "SSH_ASKPASS",
+            "SUDO_ASKPASS",
+            "VISUAL",
+        ],
+    ),
+    (
+        "programs connect to the address in it",
+        &[
+            "DOCKER_HOST",
+            "GOPROXY",
+            "NPM_CONFIG_REGISTRY",
+            "PIP_EXTRA_INDEX_URL",
+            "PIP_INDEX_URL",
+            "UV_INDEX_URL",
+        ],
+    ),
+    (
+        "it changes which settings programs read",
+        &[
+            "CURL_HOME",
+            "NPM_CONFIG_USERCONFIG",
+            "PIP_CONFIG_FILE",
+            "WGETRC",
+            "XDG_CONFIG_HOME",
+        ],
+    ),
+];
+
+/// The name programs read `name` under: npm, pip and the proxies in any case,
+/// and on Windows every one.
+fn read_as(name: &str) -> Cow<'_, str> {
+    let upper = name.to_ascii_uppercase();
+    let any_case = cfg!(windows)
+        || upper.starts_with("NPM_CONFIG_")
+        || upper.starts_with("PIP_")
+        || upper.ends_with("_PROXY");
+    if any_case {
+        Cow::Owned(upper)
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Why a command can't be given the variable `name`, if so. [`validate_env`]
+/// lets values through that only switch it off.
+pub fn refused_env_key(name: &str) -> Option<&'static str> {
+    if is_dangerous_env_key(name) {
+        return Some("it changes which code programs load");
+    }
+    let name = read_as(name);
+    let name = name.as_ref();
+    // These two only keep programs from the proxy and from the machine's settings.
+    if matches!(name, "NO_PROXY" | "GIT_CONFIG_NOSYSTEM") {
+        return None;
+    }
+    if name.ends_with("_PROXY") {
+        return Some("programs send their traffic through the address in it");
+    }
+    if name.starts_with("GIT_CONFIG") {
+        return Some("it changes git's settings, and some of them are commands");
+    }
+    REFUSED
+        .iter()
+        .find(|(_, names)| names.contains(&name))
+        .map(|(reason, _)| *reason)
+}
+
+/// Whether `value` only switches off what `key` is for: nothing in it, no
+/// settings file, or a command that shows, answers or changes nothing.
+/// `GIT_PAGER=cat` and `GIT_EDITOR=true` keep git from waiting for a person.
+fn switches_off(key: &str, reason: &str, value: &str) -> bool {
+    matches!(value, "" | "/dev/null")
+        || (reason == RUNS && matches!(value, "cat" | "echo" | "true" | "false" | ":"))
+        || matches!(
+            (&*read_as(key), value),
+            ("BROWSER", "none") | ("GOPROXY", "off")
+        )
 }
 
 /// True when `key` is not an environment variable NAME, and therefore says
@@ -189,6 +364,13 @@ pub struct ExecOverrides {
     /// `fs.exec_confinement: landlock`; it implies `cwd` is set, so a sandbox
     /// call carrying it is already refused through [`is_empty`].
     pub write_roots: Option<Vec<PathBuf>>,
+    /// The chat the call came from, for [`STARTED_FROM_KEY`]. Not a caller's
+    /// override, so [`is_empty`](Self::is_empty) leaves it out: a sandbox call
+    /// from a chat is no call with an `env`.
+    pub started_from: Option<String>,
+    /// The same chat, when a page named it for a person and no chat made the call
+    /// (`shell::exec_bg`).
+    pub started_for: Option<String>,
 }
 
 impl ExecOverrides {
@@ -338,13 +520,14 @@ fn static_code(code: &str) -> &'static str {
 }
 
 /// Validate a per-call `env` map: deny-only, matching the exec/fs command
-/// policy — every key is permitted UNLESS it's in [`DANGEROUS_ENV_KEYS`].
+/// policy — every key is permitted UNLESS it's in [`DANGEROUS_ENV_KEYS`] or
+/// [`refused_env_key`] names it and its value does more than switch it off.
 /// `cfg.env.allow` plays no role here; that list only gates which vars get
 /// forwarded from the worker's own environment (see `env.inherit`). On any
 /// violation the WHOLE call fails S210 — we never partially apply env, so
 /// the agent always knows whether its env took effect.
 fn validate_env(env: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, ExecError> {
-    for key in env.keys() {
+    for (key, value) in env {
         if is_invalid_env_key(key) {
             return Err(ExecError::new(
                 "S210",
@@ -355,12 +538,26 @@ fn validate_env(env: &BTreeMap<String, String>) -> Result<BTreeMap<String, Strin
                 ),
             ));
         }
+        if let Some(refusal) = worker_env_refusal(key) {
+            return Err(ExecError::new("S210", refusal));
+        }
         if is_dangerous_env_key(key) {
             return Err(ExecError::new(
                 "S210",
                 format!(
                     "env key '{key}' is never settable per-call (exec-hijacking key); \
-                     remove it. Any other env key is settable."
+                     remove it."
+                ),
+            ));
+        }
+        if let Some(reason) =
+            refused_env_key(key).filter(|reason| !switches_off(key, reason, value))
+        {
+            return Err(ExecError::new(
+                "S210",
+                format!(
+                    "env can't set {key}: {reason}. If the command needs it, write it into the \
+                     command, where it is seen: command \"env\", args [\"{key}=...\", ...]"
                 ),
             ));
         }
@@ -453,6 +650,9 @@ pub fn build_overrides(
         env,
         stdin: None,
         write_roots,
+        // The handler's too: it knows who called.
+        started_from: None,
+        started_for: None,
     })
 }
 
@@ -508,6 +708,20 @@ mod tests {
             Some("/work/session-7")
         );
         assert_eq!(scope_root_for_target(&Target::Host, None), None);
+    }
+
+    #[test]
+    fn a_caller_does_not_say_which_chat_a_command_came_from() {
+        for key in [STARTED_FROM_KEY, "iii_started_from_session"] {
+            let env = BTreeMap::from([(key.to_string(), "another-chat".to_string())]);
+            let error = validate_env(&env).unwrap_err();
+            assert_eq!(error.code, "S210");
+            assert!(error.message.contains(key), "{}", error.message);
+        }
+        assert_eq!(started_from_value(Some(" chat ")), Some("chat"));
+        for none in [None, Some(" "), Some("a\0b")] {
+            assert_eq!(started_from_value(none), None);
+        }
     }
 
     #[test]
@@ -573,6 +787,63 @@ mod tests {
         assert_eq!(err.code, "S210");
         assert!(err.message.contains("LD_PRELOAD"));
         assert!(err.message.contains("exec-hijacking"));
+    }
+
+    #[test]
+    fn env_refuses_what_loads_code_runs_or_redirects() {
+        for (key, value, why) in [
+            ("PYTHONPATH", "/work/lib", "which code"),
+            ("NODE_PATH", "lib", "which code"),
+            ("GIT_SSH_COMMAND", "ssh -i key", "as a command"),
+            ("PAGER", "less", "as a command"),
+            ("GIT_EDITOR", "vim", "as a command"),
+            ("https_proxy", "http://127.0.0.1:1", "through the address"),
+            ("npm_config_registry", "http://127.0.0.1:1", "address in it"),
+            ("PIP_index_url", "http://127.0.0.1:1", "address in it"),
+            ("GIT_CONFIG_COUNT", "1", "git's settings"),
+            ("XDG_CONFIG_HOME", "/work", "which settings"),
+        ] {
+            let env = BTreeMap::from([(key.to_string(), value.to_string())]);
+            let err = validate_env(&env).expect_err(key);
+            assert_eq!(err.code, "S210");
+            assert!(
+                err.message.contains(key) && err.message.contains(why),
+                "{}",
+                err.message
+            );
+            assert!(!err.message.contains(value), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn env_takes_a_value_that_only_switches_it_off() {
+        for (key, value) in [
+            ("GIT_PAGER", "cat"),
+            ("PAGER", ""),
+            ("GIT_EDITOR", "true"),
+            ("GIT_ASKPASS", "echo"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("HTTPS_PROXY", ""),
+            ("no_proxy", "localhost"),
+            ("GOPROXY", "off"),
+            ("BROWSER", "none"),
+            ("browser", "none"),
+            ("goproxy", "off"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("NODE_ENV", "test"),
+        ] {
+            let env = BTreeMap::from([(key.to_string(), value.to_string())]);
+            assert_eq!(validate_env(&env).expect(key), env);
+        }
+        // Another name than BROWSER, except on Windows.
+        let env = BTreeMap::from([("browser".to_string(), "firefox".to_string())]);
+        assert_eq!(validate_env(&env).is_ok(), !cfg!(windows));
+        // Only where the variable is a command: elsewhere these are names.
+        for (key, value) in [("PYTHONPATH", "cat"), ("HTTPS_PROXY", "true"), ("PATH", "")] {
+            let env = BTreeMap::from([(key.to_string(), value.to_string())]);
+            assert_eq!(validate_env(&env).expect_err(key).code, "S210");
+        }
     }
 
     /// Test shim: derive the canonical jail inputs from `cfg` and confine `cwd`

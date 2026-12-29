@@ -14,10 +14,14 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::checked::Checked;
+use crate::codex::bridge;
+use crate::builtin::names_package;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent
@@ -122,14 +126,13 @@ pub fn child_env(
 fn path_of(env: &[(String, String)]) -> &str {
     env.iter()
         .rev()
-        .find(|(k, _)| {
-            if cfg!(windows) {
-                k.eq_ignore_ascii_case("PATH")
-            } else {
-                k == "PATH"
-            }
-        })
+        .find(|(k, _)| same_name(k, "PATH"))
         .map_or("", |(_, v)| v.as_str())
+}
+
+/// Whether two names are of one variable: on Windows also in another case.
+fn same_name(a: &str, b: &str) -> bool {
+    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
 }
 
 /// The worker's environment as an agent inherits it: `PATH` is the agent
@@ -264,16 +267,70 @@ fn as_agent(command: &mut CommandWrap) {
     command.wrap(JobObject);
 }
 
+/// Starts `program` like an agent, with `env` as its whole environment, for
+/// a job that says something only when it fails, which goes to `said`. It and
+/// all it started end with what this gives.
+pub(crate) fn start_quiet(
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+    said: std::fs::File,
+) -> std::io::Result<ChildGuard> {
+    let mut command = CommandWrap::with_new(program, |c| {
+        c.args(args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(said);
+    });
+    as_agent(&mut command);
+    Ok(ChildGuard {
+        child: command.spawn()?,
+        exited: false,
+    })
+}
+
 /// The whole environment of the process `spec` starts.
 pub(crate) fn env_of(spec: &SpawnSpec) -> Vec<(String, String)> {
-    child_env(
+    let mut env = child_env(
         &parent_env(spec.path),
         spec.env,
         spec.engine_url,
         spec.iii_env,
         spec.session,
         spec.also,
-    )
+    );
+    for (name, value) in told_at_start(spec) {
+        if !env.iter().any(|(k, _)| same_name(k, name)) {
+            env.push((name.to_string(), value.to_string()));
+        }
+    }
+    env
+}
+
+/// What a known program has to be told in its environment, under the entry's
+/// own `env`. `kilo acp` names its client only once Kilo has read that, so
+/// Kilo offers its model the question tool. That tool asks no ACP client, and
+/// the turn waits for an answer nobody can give.
+fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
+    let program = Path::new(spec.command)
+        .file_name()
+        .and_then(|name| name.to_str());
+    let program = program.unwrap_or_default();
+    // On Windows a program from npm is a `.cmd`.
+    let bare = [".exe", ".cmd"]
+        .iter()
+        .find_map(|end| program.strip_suffix(end));
+    let kilo = matches!(bare.unwrap_or(program), "kilo" | "kilocode")
+        // `npx`, or Node itself, runs the package named in its arguments.
+        || spec.args.iter().any(|arg| names_package(arg, "@kilocode/cli"));
+    match kilo {
+        true => &[("KILO_CLIENT", "acp")],
+        false => &[],
+    }
 }
 
 pub struct SpawnSpec<'a> {
@@ -293,6 +350,8 @@ pub struct SpawnSpec<'a> {
     pub cwd: &'a Path,
     /// More names the process inherits from the worker's environment, under the entry's own `env`.
     pub also: &'a [&'a str],
+    /// Its files were looked at.
+    pub checked: &'a Checked,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -317,11 +376,32 @@ pub struct AgentProcess {
     pid: Option<u32>,
 }
 
-/// Runs the command directly, no shell, with `child_env` as its whole
+/// Runs the command directly, no shell, with `env_of` as its whole
 /// environment. On unix it runs in its own session (setsid): with no
 /// controlling terminal a lost login fails fast instead of waiting on a TTY
 /// (`provider-antigravity/src/acp.rs`), and signals reach its whole group.
 pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    start(spec, |stdout, stdin| {
+        RpcClient::start(stdout, stdin, MAX_FRAME_BYTES)
+    })
+}
+
+/// `spawn` for Codex's own app server: it doesn't speak ACP, so a bridge in
+/// this worker does.
+pub(crate) fn spawn_app_server(
+    spec: &SpawnSpec,
+    options: bridge::Options,
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    start(spec, |stdout, stdin| {
+        bridge::connect(stdout, stdin, options)
+    })
+}
+
+/// `connect` gets the child's output and input.
+fn start(
+    spec: &SpawnSpec,
+    connect: impl FnOnce(ChildStdout, ChildStdin) -> (RpcClient, UnboundedReceiver<Inbound>),
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     // Checked first: a missing directory is `NotFound` too, like a missing command.
     if !spec.cwd.is_dir() {
         let cwd = spec.cwd.display();
@@ -368,7 +448,10 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let ring = Arc::new(Mutex::new(StderrRing::default()));
     let stderr_task = tokio::spawn(read_stderr(stderr, ring.clone(), secrets));
-    let (rpc, inbound) = RpcClient::start(stdout, stdin, MAX_FRAME_BYTES);
+    let (rpc, inbound) = connect(stdout, stdin);
+    if let Some(key) = &spec.checked.key {
+        rpc.hands_over(key.clone());
+    }
     let process = AgentProcess {
         rpc,
         child: ChildGuard {
@@ -413,14 +496,14 @@ impl AgentProcess {
 
 /// Owns a started child; dropping it kills the child's whole group. Copied
 /// from `mcp-client/src/stdio.rs`.
-struct ChildGuard {
+pub(crate) struct ChildGuard {
     child: Box<dyn ChildWrapper>,
     exited: bool,
 }
 
 impl ChildGuard {
     /// Waits for the child to exit, then kills what is left of its group.
-    async fn wait(&mut self) -> ExitInfo {
+    pub(crate) async fn wait(&mut self) -> ExitInfo {
         let status = self.child.wait().await;
         if !self.exited {
             // A group kill on Unix: a wrapper that dies takes what it started with it.
@@ -621,6 +704,46 @@ mod tests {
         assert_eq!(env.len(), 3);
     }
 
+    // Prevents: a Kilo turn that waits for the answer to a question nobody saw.
+    #[test]
+    fn kilo_is_told_its_client_unless_the_entry_says_another() {
+        let client = |line: &str, own: &[(&str, &str)]| {
+            let mut words = line.split(' ').map(str::to_string);
+            let command = words.next().unwrap();
+            let env = env_of(&SpawnSpec {
+                command: &command,
+                args: &words.collect::<Vec<_>>(),
+                env: &map(own),
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path: None,
+                cwd: Path::new("/"),
+                also: &[],
+                checked: &Checked::unlooked(),
+            });
+            let named = env.into_iter().filter(|(k, _)| k == "KILO_CLIENT");
+            named.map(|(_, v)| v).collect::<Vec<_>>()
+        };
+        for line in [
+            "kilo acp",
+            "/opt/kilo/kilo acp",
+            "kilo.exe acp",
+            "kilocode.cmd acp",
+            "npx -y @kilocode/cli@7.8.32 acp",
+            "node /opt/node_modules/@kilocode/cli/bin/kilo acp",
+        ] {
+            assert_eq!(client(line, &[]), ["acp"], "{line}");
+        }
+        assert_eq!(client("kilo", &[("KILO_CLIENT", "cli")]), ["cli"]);
+        if cfg!(windows) {
+            assert_eq!(client("kilo", &[("Kilo_Client", "cli")]).len(), 0);
+        }
+        for line in ["opencode acp", "kilo-other", "/kilo/agent", "npx cli acp"] {
+            assert!(client(line, &[]).is_empty(), "{line}");
+        }
+    }
+
     /// `name` as an executable file in `dir`.
     #[cfg(unix)]
     fn executable(dir: &Path, name: &str) {
@@ -733,6 +856,7 @@ mod tests {
                 path: path.as_deref(),
                 cwd: &cwd,
                 also,
+                checked: &Checked::unlooked(),
             };
             let (mut process, _inbound) = spawn(&spec).unwrap();
             timeout(Duration::from_secs(5), process.wait())
@@ -765,6 +889,7 @@ mod tests {
             path: path.as_deref(),
             cwd: &cwd,
             also: &[],
+            checked: &Checked::unlooked(),
         };
         let (process, _inbound) = spawn(&spec).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

@@ -1,25 +1,15 @@
 import {
-  Ban,
   BookOpen,
   Check,
   ChevronRight,
   CircleAlert,
-  Clock,
   FileWarning,
   FolderInput,
-  Gauge,
   History,
-  Hourglass,
   Info,
-  KeyRound,
   type LucideIcon,
   RotateCcw,
-  ServerCrash,
-  Settings2,
   TriangleAlert,
-  Unplug,
-  UserX,
-  Wallet,
 } from '@iii-workers/icons'
 import { Fragment, useContext, useId, useState } from 'react'
 import { Chip, type ChipTone } from '@/components/ui/Chip'
@@ -29,30 +19,39 @@ import {
   CollapsibleCardTrigger,
 } from '@/components/ui/CollapsibleCard'
 import { Fact, FactList } from '@/components/ui/FactCard'
+import { StatusPanel, type StatusVariant } from '@/components/ui/StatusPanel'
 import { Card, CardHighlight } from '@/components/ui/Surface'
-import { LockedAccountContext } from '@/lib/limit-card'
-import { rememberedProvider } from '@/lib/models-catalog'
-import { skillUpdateSummary } from '@/lib/skill-update'
 import {
-  classifyTurnFailure,
-  type TurnFailureCategory,
-  type TurnFailureOwner,
-} from '@/lib/turn-failure'
+  CAN_GO_ON,
+  LastFailureContext,
+  type LimitStands,
+  LockedAccountContext,
+  TRIED_SINCE,
+  TRIES_AGAIN,
+} from '@/lib/limit-card'
+import { CARRIES_ON_LATER } from '@/lib/limit-wait-words'
+import { useRememberedProvider } from '@/lib/models-catalog'
+import { skillUpdateSummary } from '@/lib/skill-update'
+import { classifyTurnFailure, type TurnFailureOwner } from '@/lib/turn-failure'
 import { cn } from '@/lib/utils'
 import type {
+  ModelTrouble,
   SkillCatalogUpdate,
   SystemMessage,
   SystemNoticeTechnicalDetails,
   WorkingDirScope,
 } from '@/types/chat'
 import { CopyMessageButton } from './CopyMessageButton'
+import { FAILURE_ICON } from './failure-icon'
 import { ModelNoteMarker } from './ModelNoteMarker'
+import { MergedForkRow } from './merge-fork/MergedForkRow'
 import { formatProviderLabel } from './model-picker-presentation'
 import { splitNotice } from './system-notice-copy'
 import {
   TimelineActivityDisclosure,
   TimelineActivityTrail,
 } from './TimelineActivityTrail'
+import { TroubleRow } from './TroubleRow'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -72,12 +71,13 @@ import {
  * - `turn-failure` — a turn the provider or iii could not finish: the
  *  diagnosis card, which leads with WHO has to act (a chip and one plain
  *  sentence) before what happened and what to do.
+ * - `model-trouble` — all of one spell of trouble around the model: a quiet
+ *  line, or the diagnosis card of its last failure while the person has to do
+ *  something about it.
  * - `model-note` — text the harness or a hook showed the model: the
  *  quietest activity row, what it said behind the disclosure (see
  *   `ModelNoteMarker`).
- * - everything else — a one-line operational status on the StatusPanel
- *  recipe (tinted fill, small icon, headline + detail). No stripe, no
- *  outline, no caps transform.
+ * - everything else — a one-line operational status on a `StatusPanel`.
  */
 export function SystemNotice({ message }: { message: SystemMessage }) {
   if (message.kind === 'working-dir' && message.scope) {
@@ -86,8 +86,15 @@ export function SystemNotice({ message }: { message: SystemMessage }) {
   if (message.kind === 'skills' && message.skills) {
     return <SkillsMarker message={message} update={message.skills} />
   }
+  if (message.kind === 'model-trouble' && message.trouble) {
+    return <ModelTroubleNotice message={message} trouble={message.trouble} />
+  }
   if (message.kind === 'turn-failure') {
     return <TurnFailureCard message={message} />
+  }
+  if (message.note?.mergedFork) {
+    const { mergedFork, text } = message.note
+    return <MergedForkRow message={message} fork={mergedFork} text={text} />
   }
   if (message.kind === 'model-note' && message.note) {
     return <ModelNoteMarker message={message} note={message.note} />
@@ -101,75 +108,46 @@ type NoticeTone = NonNullable<SystemMessage['tone']>
 
 const INLINE_TONE: Record<
   NoticeTone,
-  { fill: string; Icon: LucideIcon; icon: string }
+  { variant: StatusVariant; Icon: LucideIcon }
 > = {
-  info: { fill: 'bg-surface', Icon: Info, icon: 'text-ink-faint' },
-  warn: { fill: 'bg-warn-muted', Icon: TriangleAlert, icon: 'text-warn' },
-  error: { fill: 'bg-alert-muted', Icon: CircleAlert, icon: 'text-alert' },
+  info: { variant: 'info', Icon: Info },
+  warn: { variant: 'warn', Icon: TriangleAlert },
+  error: { variant: 'alert', Icon: CircleAlert },
 }
 
 function InlineNotice({ message }: { message: SystemMessage }) {
   const tone: NoticeTone = message.tone ?? 'info'
-  const { fill, Icon, icon } = INLINE_TONE[tone]
+  const { variant, Icon } = INLINE_TONE[tone]
   const { headline, detail } = splitNotice(message.content)
   const rows = technicalRows(message.technicalDetails)
   const actions = message.nextActions?.filter((a) => a.trim().length > 0) ?? []
   return (
-    <article
-      data-message-role="system-notice"
-      data-message-tone={tone}
-      className={cn(
-        'flex w-fit max-w-full min-w-0 items-start gap-3 rounded-lg px-4 py-3 sm:px-3 sm:py-2.5',
-        fill,
-      )}
-    >
-      <Icon
-        aria-hidden
-        className={cn('mt-0.5 size-5 shrink-0 sm:size-4', icon)}
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base sm:text-sm">
-        <div
-          data-message-summary
-          className="text-pretty wrap-break-word font-medium text-ink"
-        >
-          {headline}
-        </div>
-        {detail ? (
-          <div
-            data-message-detail
-            className="text-pretty wrap-break-word text-ink-faint"
-          >
-            {detail}
-          </div>
-        ) : null}
-        {actions.length > 0 ? (
-          <NextActions actions={actions} className="mt-1" />
-        ) : null}
-        {rows.length > 0 ? (
-          <TechnicalDetails rows={rows} className="mt-1" />
-        ) : null}
-      </div>
+    <article data-message-role="system-notice" data-message-tone={tone}>
+      <StatusPanel
+        variant={variant}
+        icon={<Icon size={18} />}
+        headline={
+          <span data-message-summary className="text-base sm:text-sm">
+            {headline}
+          </span>
+        }
+        detail={
+          detail ? (
+            <span data-message-detail className="text-base sm:text-sm">
+              {detail}
+            </span>
+          ) : null
+        }
+        className="w-fit max-w-full"
+      >
+        {actions.length > 0 ? <NextActions actions={actions} /> : null}
+        {rows.length > 0 ? <TechnicalDetails rows={rows} /> : null}
+      </StatusPanel>
     </article>
   )
 }
 
 /* ─────────────────────────── failed turns ──────────────────────────── */
-
-const CATEGORY_ICON: Record<TurnFailureCategory, LucideIcon> = {
-  auth: KeyRound,
-  'usage-limit': Hourglass,
-  account: UserX,
-  billing: Wallet,
-  configuration: Settings2,
-  context: Gauge,
-  'rate-limit': Hourglass,
-  connection: Unplug,
-  rejected: Ban,
-  send: Unplug,
-  preparing: Clock,
-  internal: ServerCrash,
-  unknown: CircleAlert,
-}
 
 const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   user: 'warning',
@@ -177,12 +155,51 @@ const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   iii: 'danger',
 }
 
+function ModelTroubleNotice({
+  message,
+  trouble,
+}: {
+  message: SystemMessage
+  trouble: ModelTrouble
+}) {
+  const { state, events } = trouble
+  const newestFirst = [...events].reverse()
+  const lastFailure = newestFirst.find((event) => event.kind === 'turn-failure')
+  const provider = newestFirst.find((event) => event.technicalDetails?.provider)
+    ?.technicalDetails?.provider
+  const known = useRememberedProvider(provider)
+  const providerName =
+    known?.display_name ||
+    formatProviderLabel(provider ?? '') ||
+    undefined
+  return (
+    <TroubleRow
+      message={message}
+      trouble={trouble}
+      providerName={providerName}
+      card={lastFailure ? <TurnFailureCard message={lastFailure} /> : null}
+      cardInSight={
+        state === 'needs-you' &&
+        lastFailure !== undefined &&
+        classifyTurnFailure(lastFailure).owner !== 'environment'
+      }
+    />
+  )
+}
+
+/** A failure nobody has to act on: what its card says instead of the steps. */
+const CALM_LIMIT: Record<LimitStands, string | null> = {
+  holds: null,
+  waits: CARRIES_ON_LATER,
+  back: CAN_GO_ON,
+  past: TRIED_SINCE,
+  tries: TRIES_AGAIN,
+}
+
 function TurnFailureCard({ message }: { message: SystemMessage }) {
   const titleId = useId()
   const details = message.technicalDetails
-  const known = details?.provider
-    ? rememberedProvider(details.provider)
-    : undefined
+  const known = useRememberedProvider(details?.provider)
   const lockedAccount = useContext(LockedAccountContext)
   const presentation = classifyTurnFailure(message, {
     lockedAccount,
@@ -193,8 +210,14 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         undefined)
       : undefined,
   })
+  const last = useContext(LastFailureContext)
+  const stands = last?.id === message.id ? last.stands : 'past'
+  const calm =
+    last && (presentation.category === 'usage-limit' || stands === 'tries')
+      ? CALM_LIMIT[stands]
+      : null
   const failure = message.failure
-  const Icon = CATEGORY_ICON[presentation.category]
+  const Icon = FAILURE_ICON[presentation.category]
   // A transient failure is amber (it will pass); anything someone has to fix
   // — the user's account or iii itself — is red.
   const severity: 'warn' | 'alert' =
@@ -227,7 +250,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         }
       : null,
     // "Temporary" already says it for network and provider hiccups.
-    failure?.retryable && presentation.owner !== 'environment'
+    failure?.retryable && presentation.owner !== 'environment' && !calm
       ? {
           key: 'retryable',
           Icon: RotateCcw,
@@ -246,53 +269,50 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       aria-labelledby={titleId}
     >
       <Card className="@container gap-0 py-0">
-        <div className="flex flex-col gap-3 p-4 sm:p-3.5">
-          <header className="flex min-w-0 items-start gap-2.5">
-            {/* The status colour is on the glyph alone: a tinted tile, the
-                chip and the panel below all shouting at once made a limit
-                read like an outage. */}
-            <Icon
-              aria-hidden
-              className={cn(
-                'mt-0.5 size-4 shrink-0',
-                severity === 'warn' ? 'text-warn' : 'text-alert',
-              )}
-            />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <h3
-                id={titleId}
-                className="min-w-0 text-balance font-inter text-base font-medium text-ink sm:text-sm"
-              >
-                {presentation.title}
-              </h3>
-              {details?.provider || details?.model ? (
-                <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-ink-faint">
-                  {details.provider ? (
-                    <span className="shrink-0">{details.provider}</span>
-                  ) : null}
-                  {details.provider && details.model ? (
-                    <span aria-hidden>/</span>
-                  ) : null}
-                  {details.model ? (
-                    <span className="min-w-0 truncate">{details.model}</span>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-            <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
-              {presentation.ownerLabel}
-            </Chip>
-          </header>
-
+        <StatusPanel
+          quiet
+          variant={calm ? 'info' : severity}
+          icon={
+            <Icon size={18} className={calm ? 'text-ink-faint' : undefined} />
+          }
+          headline={
+            <h3 id={titleId} className="text-balance text-base sm:text-sm">
+              {presentation.title}
+            </h3>
+          }
+          detail={
+            details?.provider || details?.model ? (
+              <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs">
+                {details.provider ? (
+                  <span className="shrink-0">{details.provider}</span>
+                ) : null}
+                {details.provider && details.model ? (
+                  <span aria-hidden>/</span>
+                ) : null}
+                {details.model ? (
+                  <span className="min-w-0 truncate">{details.model}</span>
+                ) : null}
+              </div>
+            ) : null
+          }
+          action={
+            calm ? null : (
+              <Chip tone={OWNER_CHIP[presentation.owner]}>
+                {presentation.ownerLabel}
+              </Chip>
+            )
+          }
+          bare
+        >
           <p
             data-failure-ownership
-            className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
+            className="text-pretty wrap-break-word font-inter text-base text-ink-faint sm:text-sm"
           >
-            {presentation.ownership}
+            {calm ?? presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
-            <ul className="flex flex-col gap-1.5 pl-6.5 font-inter text-sm text-ink-faint sm:text-body">
+            <ul className="flex flex-col gap-1.5 font-inter text-sm text-ink-faint sm:text-body">
               {facts.map(({ key, Icon: FactIcon, text }) => (
                 <li
                   key={key}
@@ -309,11 +329,13 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
             </ul>
           ) : null}
 
-          <FailureSteps
-            actions={presentation.actions}
-            note={presentation.providerNote}
-          />
-        </div>
+          {calm ? null : (
+            <FailureSteps
+              actions={presentation.actions}
+              note={presentation.providerNote}
+            />
+          )}
+        </StatusPanel>
 
         {rows.length > 0 ? <FailureDetails rows={rows} /> : null}
       </Card>
@@ -327,7 +349,7 @@ function FailureSteps({ actions, note }: { actions: string[]; note?: string }) {
   return (
     <section
       data-message-next-actions
-      className="flex flex-col gap-1 pl-6.5 font-inter text-base text-pretty text-ink sm:text-sm"
+      className="flex flex-col gap-1 font-inter text-base text-pretty text-ink sm:text-sm"
     >
       {actions.map((action) => (
         <p key={action} data-step>
@@ -552,7 +574,7 @@ function workingDirCopy(scope: WorkingDirScope): {
         verb: 'moved to',
         path: scope.path,
         title: 'Working directory moved',
-        description: `The saved folder ${previous ?? ''} is no longer available, so from the next message on this session runs in the harness default folder. Pick another folder from the composer if that is not what you want.`,
+        description: `The saved folder ${previous ?? ''} is no longer available, so from the next message on this session runs in the harness default folder. To work in another folder, pick one in the chat before you go on.`,
       }
     case 'unavailable':
       return {
@@ -560,7 +582,7 @@ function workingDirCopy(scope: WorkingDirScope): {
         path: previous,
         pathMuted: true,
         title: 'Working directory unavailable',
-        description: `The saved folder ${previous ?? ''} is no longer available and there is no default to fall back to. From the next message on this session runs unscoped; pick a folder from the composer to scope it again.`,
+        description: `The saved folder ${previous ?? ''} is no longer available and there is no default to fall back to. From the next message on this session runs unscoped; pick a folder in the chat to scope it again.`,
       }
     case 'moved':
       return {
@@ -740,20 +762,11 @@ function skillsCopy(update: SkillCatalogUpdate): {
 
 /* ───────────────────────────── shared bits ─────────────────────────── */
 
-function NextActions({
-  actions,
-  className,
-}: {
-  actions: string[]
-  className?: string
-}) {
+function NextActions({ actions }: { actions: string[] }) {
   return (
     <div
       data-message-next-actions
-      className={cn(
-        'flex min-w-0 flex-1 flex-col gap-1.5 font-sans text-base sm:text-sm',
-        className,
-      )}
+      className="flex min-w-0 flex-1 flex-col gap-1.5 font-sans text-base sm:text-sm"
     >
       <div className="font-medium text-ink">What you can do</div>
       <ol className="flex list-decimal flex-col gap-1 pl-4 text-pretty text-ink-faint marker:text-ink-ghost">
@@ -787,16 +800,10 @@ function technicalRows(
   })
 }
 
-function TechnicalDetails({
-  rows,
-  className,
-}: {
-  rows: TechnicalRow[]
-  className?: string
-}) {
+function TechnicalDetails({ rows }: { rows: TechnicalRow[] }) {
   const copyText = () => rows.map(([k, v]) => `${k}: ${v}`).join('\n')
   return (
-    <details data-message-technical-details className={cn('group', className)}>
+    <details data-message-technical-details className="group">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 sm:text-sm [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden

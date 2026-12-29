@@ -21,6 +21,7 @@ import {
   type Host,
   IconButton,
   Input,
+  type PageCommandsApi,
   SegmentedControl,
   StatusPanel,
   Toolbar,
@@ -48,7 +49,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BROWSER_ON_NAVIGATED_FUNCTION_ID,
   BROWSER_ON_PICKED_FUNCTION_ID,
+  type BrowserAppearance,
   type BrowserClickOptions,
+  type BrowserCookie,
   type BrowserFindAction,
   type BrowserSessionInfo,
   clearBrowserData,
@@ -71,13 +74,20 @@ import {
   resolveBrowserPick,
   screenshotFileName,
   scrollBrowserAt,
+  setBrowserAppearance,
   setBrowserCookies,
   takeBrowserScreenshot,
   typeBrowserText,
   zoomBrowserPage,
 } from '../lib/browser'
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
+import { appearanceCommands } from '../lib/appearance'
 import { cn } from '../lib/cn'
+import {
+  type CookieFileSites,
+  cookieSites,
+  loadedSentence,
+} from '../lib/cookie-sites'
 import { useBrowserSessionEvent } from '../lib/events'
 import type { WaitingHandoff } from '../lib/handoffs'
 import {
@@ -101,7 +111,9 @@ import {
   undoAnnotation,
 } from './annotations'
 import { saveAnnotationSet } from './annotations-store'
+import { AppearanceMenu } from './AppearanceMenu'
 import { ConsolePanel } from './ConsolePanel'
+import { CookieFileDialog } from './CookieFileDialog'
 import {
   type DevicePreset,
   type DeviceState,
@@ -113,7 +125,9 @@ import { FindBar, type FindState } from './FindBar'
 import { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
+import { NewTabServers } from './NewTabServers'
 import { PageMenu } from './PageMenu'
+import { ServerBar } from './ServerBar'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
 import { useLiveStream } from './useLiveStream'
 import { Viewport } from './Viewport'
@@ -143,6 +157,8 @@ const SHAPE_COLORS = SHAPE_TONES.map(([token, fallback]) => {
   return value === '' ? fallback : value
 })
 const NAVIGATED_FN = 'iii::browser-ui::navigated'
+/** Chromium's word for a port where nothing listens. */
+const REFUSED = 'net::ERR_CONNECTION_REFUSED'
 const FIND_DEBOUNCE_MS = 150
 const TYPE_FLUSH_MS = 200
 
@@ -195,11 +211,17 @@ interface SessionViewProps {
   /** What waits for a person, over all tabs. */
   waiting: readonly WaitingHandoff[]
   enabled: boolean
+  /** A person can see the page. */
+  onScreen?: boolean
+  /** The chat the page is beside. */
+  chat?: string | null
   /** Stable workspace-tab id — namespaces persisted UI state. */
   tabId: string
   /** Populated with this tab's verbs while mounted, so the page's commands
    * can reach them. */
   actionsRef?: RefObject<SessionActions | null>
+  /** Where this tab's own commands go; absent on older consoles. */
+  commands?: PageCommandsApi
   onSessionsRefresh: () => void
   onNewTab: (incognito: boolean) => void
   /** A load this pane started began or ended (the tab strip's spinner). */
@@ -212,8 +234,11 @@ export function SessionView({
   session,
   waiting,
   enabled,
+  onScreen = false,
+  chat = null,
   tabId,
   actionsRef,
+  commands,
   onSessionsRefresh,
   onNewTab,
   onLoadingChange,
@@ -273,6 +298,11 @@ export function SessionView({
   streamRef.current = stream
 
   const [actionError, setActionError] = useState<string | null>(null)
+  // What an action did, where nothing else on the page shows it.
+  const [actionDone, setActionDone] = useState<{
+    text: string
+    whole: boolean
+  } | null>(null)
   const runAction = useCallback(async (action: () => Promise<void>) => {
     try {
       await action()
@@ -281,6 +311,13 @@ export function SessionView({
       setActionError(errorMessage(err))
     }
   }, [])
+
+  // A dev server that isn't up yet has a line of its own, and this one would
+  // still be there once the page is.
+  const awaited = session.awaited !== undefined
+  useEffect(() => {
+    if (awaited && actionError?.includes(REFUSED)) setActionError(null)
+  }, [awaited, actionError])
 
   // Loads started here (address bar, back/forward/reload): the progress
   // line under the toolbar and the tab's spinner. Counted, so overlapping
@@ -317,17 +354,25 @@ export function SessionView({
   // The address just submitted: the bar keeps showing it while the load is
   // in flight, like a browser, until the tab's committed url replaces it.
   const pendingUrlRef = useRef<string | null>(null)
+  const urlInputRef = useRef<HTMLInputElement>(null)
   const lastSessionUrlRef = useRef(shownUrl)
   useEffect(() => {
     if (lastSessionUrlRef.current === shownUrl) return
     lastSessionUrlRef.current = shownUrl
     pendingUrlRef.current = null
     if (!urlFocusedRef.current) setUrlDraft(shownUrl)
+    else if (urlInputRef.current?.value === '') {
+      // A new tab has the cursor here. With nothing typed yet the bar still
+      // follows the page, and typing replaces what it says.
+      setUrlDraft(shownUrl)
+      requestAnimationFrame(() => {
+        if (urlFocusedRef.current && urlInputRef.current?.value === shownUrl)
+          urlInputRef.current.select()
+      })
+    }
   }, [shownUrl])
 
-  const submitUrl = useCallback(() => {
-    const url = toUrlOrSearch(urlDraft)
-    if (!url) return
+  const openUrl = useCallback((url: string) => {
     setUrlDraft(url)
     pendingUrlRef.current = url
     void runLoad(async () => {
@@ -345,8 +390,14 @@ export function SessionView({
       // Like a browser: the tab shows Chromium's error page; say why here.
       if (result?.error) throw new Error(`page failed to load: ${result.error}`)
     })
+  }, [host, sessionId, runLoad, onSessionsRefresh, showDownloads])
+
+  const submitUrl = useCallback(() => {
+    const url = toUrlOrSearch(urlDraft)
+    if (!url) return
+    openUrl(url)
     urlInputRef.current?.blur()
-  }, [host, urlDraft, sessionId, runLoad, onSessionsRefresh, showDownloads])
+  }, [urlDraft, openUrl])
 
   const handleHistory = useCallback(
     (action: 'back' | 'forward' | 'reload') => {
@@ -861,8 +912,11 @@ export function SessionView({
     })
   }, [resetDevice])
 
-  // Cookie import: read a JSON or Netscape file and set the cookies.
+  // Cookie import: read a JSON or Netscape file, let the person pick sites
+  // from it, and set the cookies of those.
   const cookieInputRef = useRef<HTMLInputElement>(null)
+  const [cookieFile, setCookieFile] = useState<CookieFileSites | null>(null)
+  const closeCookieFile = useCallback(() => setCookieFile(null), [])
   const importCookies = useCallback(() => {
     cookieInputRef.current?.click()
   }, [])
@@ -871,15 +925,30 @@ export function SessionView({
       if (!file) return
       void (async () => {
         try {
-          const cookies = parseCookieFile(await file.text())
-          if (cookies.length === 0)
-            throw new Error('no cookies found in that file')
-          const count = await setBrowserCookies(host.iii, sessionId, cookies)
-          setActionError(`imported ${count} cookie${count === 1 ? '' : 's'}`)
+          const found = cookieSites(parseCookieFile(await file.text()), Date.now())
+          if (found.sites.length === 0)
+            throw new Error(
+              found.expired > 0
+                ? 'every cookie in that file has expired'
+                : 'no cookies found in that file',
+            )
+          setCookieFile(found)
         } catch (err) {
           setActionError(errorMessage(err))
         }
       })()
+    },
+    [],
+  )
+  const loadCookies = useCallback(
+    async (cookies: BrowserCookie[]) => {
+      const { count, refused } = await setBrowserCookies(host.iii, sessionId, cookies)
+      setCookieFile(null)
+      setActionError(null)
+      setActionDone({
+        text: loadedSentence(count, cookies, refused),
+        whole: refused.length === 0,
+      })
     },
     [host, sessionId],
   )
@@ -890,7 +959,11 @@ export function SessionView({
         if (!(await copyText(JSON.stringify(cookies, null, 2)))) {
           throw new Error('clipboard unavailable in this context')
         }
-        setActionError(`copied ${cookies.length} cookies to the clipboard`)
+        setActionError(null)
+        setActionDone({
+          text: `Copied ${cookies.length} cookies to the clipboard.`,
+          whole: true,
+        })
       } catch (err) {
         setActionError(errorMessage(err))
       }
@@ -995,6 +1068,23 @@ export function SessionView({
     },
   })
 
+  // The choice is the tab's, not this viewer's: the list brings it back. A
+  // worker that can't set it names none, and a read-only tab refuses.
+  const appearance = session.read_only ? undefined : session.appearance
+  const setAppearance = useCallback(
+    (next: BrowserAppearance) => {
+      void runAction(async () => {
+        await setBrowserAppearance(host.iii, sessionId, next)
+        onSessionsRefresh()
+      })
+    },
+    [host, sessionId, runAction, onSessionsRefresh],
+  )
+  useEffect(
+    () => (appearance ? commands?.register(appearanceCommands(setAppearance)) : undefined),
+    [commands, appearance, setAppearance],
+  )
+
   const takeScreenshot = useCallback(() => {
     void runAction(async () => {
       const shot = await takeBrowserScreenshot(host.iii, sessionId)
@@ -1047,7 +1137,6 @@ export function SessionView({
     })
   }, [host, sessionId, runAction, handleHistory])
 
-  const urlInputRef = useRef<HTMLInputElement>(null)
   // A new tab opens with the address bar focused, like a browser's.
   // biome-ignore lint/correctness/useExhaustiveDependencies: on mount only
   useEffect(() => {
@@ -1283,7 +1372,9 @@ export function SessionView({
               showDiagnostics: () => setShowDoctor(true),
               openSavedSets: () => onOpenSavedSets?.(),
             }}
-          />
+          >
+            {appearance ? <AppearanceMenu value={appearance} onChange={setAppearance} /> : null}
+          </PageMenu>
           <button type="submit" className="br-ui-visually-hidden" tabIndex={-1}>
             navigate to address
           </button>
@@ -1299,6 +1390,17 @@ export function SessionView({
           <div className="br-ui-banner" role="alert">
             <StatusPanel variant="alert" headline={actionError} />
             <Button variant="ghost" size="sm" onClick={() => setActionError(null)}>
+              Dismiss
+            </Button>
+          </div>
+        ) : null}
+        {actionDone ? (
+          <div className="br-ui-banner" role="status">
+            <StatusPanel
+              variant={actionDone.whole ? 'success' : 'warn'}
+              headline={actionDone.text}
+            />
+            <Button variant="ghost" size="sm" onClick={() => setActionDone(null)}>
               Dismiss
             </Button>
           </div>
@@ -1321,6 +1423,14 @@ export function SessionView({
           confirmLabel="Clear"
           onConfirm={clearSiteData}
         />
+        {cookieFile ? (
+          <CookieFileDialog
+            file={cookieFile}
+            incognito={session.incognito === true}
+            onLoad={loadCookies}
+            onClose={closeCookieFile}
+          />
+        ) : null}
         <DoctorDialog
           host={host}
           open={showDoctor}
@@ -1344,6 +1454,13 @@ export function SessionView({
           />
         ) : null}
         <HandoffBar host={host} sessionId={sessionId} handoffs={handoffs} />
+        <ServerBar
+          host={host}
+          session={session}
+          on={onScreen}
+          onOpen={openUrl}
+          onReload={() => handleHistory('reload')}
+        />
         <input
           ref={cookieInputRef}
           type="file"
@@ -1524,6 +1641,13 @@ export function SessionView({
                   ? 'Nothing this tab visits is saved: no history, no cookies, no site data.'
                   : 'The agent can drive this tab too: ask it to open a page.'}
               </p>
+              <NewTabServers
+                host={host}
+                chat={chat}
+                on={onScreen}
+                otherLocalhost={session.other_localhost}
+                onOpen={openUrl}
+              />
             </div>
           ) : null}
         </div>

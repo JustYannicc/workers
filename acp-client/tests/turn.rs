@@ -70,7 +70,9 @@ async fn the_first_message_streams_thinking_text_a_tool_call_and_reports_complet
     assert_eq!(
         completed,
         json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
-               "context": {"used": 1200, "size": 200000}})
+               "context": {"used": 1200, "size": 200000},
+               "model": {"id": "fake-smart", "name": "Smart"}, "earlier": "taken",
+               "usage": {"model": "fake-smart"}})
     );
 
     assert_eq!(logged(&s, "initialize"), [initialize_params()]);
@@ -172,7 +174,8 @@ async fn usage_is_reported_as_progress() {
     assert_eq!(kinds, ["progress", "completed"]);
     assert_eq!(
         s.host.reports("s1")[0],
-        json!({"session_id": "s1", "turn_id": "t1", "kind": "progress", "context": {"used": 10, "size": 1000}})
+        json!({"session_id": "s1", "turn_id": "t1", "kind": "progress", "context": {"used": 10, "size": 1000},
+               "model": {"id": "fake-smart", "name": "Smart"}, "earlier": "taken"})
     );
 }
 
@@ -788,17 +791,20 @@ async fn what_was_said_aloud_is_a_block_after_the_persons_message() {
     let path = path_folder(true);
     let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
     let record = "[Said aloud here since the last message you got.]\nSaid aloud: Hi there";
-    let told = json!({ "said": record });
+    let note = "[Note from a hook in iii, not from the person.]\nAna likes rye.";
+    let told = json!({ "said": record, "note": note });
     s.turn("s1", "t1", told).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     s.turn("s1", "t2", json!({})).await.unwrap();
     s.completed("s1", "t2").await;
-    let said = json!({"type": "text", "text": record});
+    let block = |text: &str| json!({"type": "text", "text": text});
     let prompts = prompts(&s);
-    assert_eq!(prompts[0].as_array().unwrap()[1..], [hi(), said]);
+    let beside = [hi(), block(record), block(note)];
+    assert_eq!(prompts[0].as_array().unwrap()[1..], beside);
     assert_eq!(prompts[1], json!([hi()]));
     let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
     assert!(!transcript.contains("Said aloud"), "{transcript}");
+    assert!(!transcript.contains("rye"), "{transcript}");
 }
 
 /// The file rule is for every reply, so it follows the sentence that limits
@@ -809,6 +815,16 @@ fn iii_and_file_rules() -> String {
         "Use these only when the person's request is about iii or needs one of its functions.";
     let files = "In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.";
     format!("{iii}\n{files}")
+}
+
+#[test]
+fn the_note_says_how_to_link_a_chat() {
+    let idle = fast_run().turn_idle.unwrap();
+    let rule = r#"@session(id="<its iii session id>"), never by a bare or guessed id"#;
+    assert!(iii_cli_note(idle, None).contains(rule));
+    let system = iii_cli_system_prompt(idle, None);
+    let text = system["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(rule), "{text}");
 }
 
 #[test]

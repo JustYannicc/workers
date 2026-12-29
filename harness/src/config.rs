@@ -12,9 +12,13 @@
 //! restart.
 
 use schemars::JsonSchema;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::new_chats::setting::NewChats;
+use crate::repositories::RepositoriesConfig;
+use crate::tool_switches::ToolSwitches;
 use crate::types::turn::FunctionPolicy;
 
 /// How [`WorkerConfig::call_reconciliation`] repairs malformed call arguments.
@@ -51,6 +55,16 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_children")]
     pub max_children: u32,
 
+    /// How many new sub-agent chats one chat and everything below it start
+    /// in 24 hours before the person is asked for more; 0 never asks. Left
+    /// out of the stored entry while it is the default, as `autocompact`: an
+    /// older harness would not boot on it.
+    #[serde(
+        default = "default_max_children_per_day",
+        skip_serializing_if = "is_default_max_children_per_day"
+    )]
+    pub max_children_per_day: u32,
+
     /// Output-contract validation retries before a best-effort finalise.
     #[serde(default = "default_max_validation_retries")]
     pub max_validation_retries: u32,
@@ -61,6 +75,24 @@ pub struct WorkerConfig {
     /// llm-router.
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
+
+    /// How often a standing rule (an observer with a `rule`) notifies its session
+    /// within an hour before it slows down to every five minutes, with what it
+    /// collected in between; 0 is no limit. A clock is not slowed down.
+    // Left out of the stored entry while default, like the next: an older
+    // harness refuses a key it does not know, and must still boot on it.
+    #[serde(
+        default = "default_rule_turns_per_hour",
+        skip_serializing_if = "is_default_per_hour"
+    )]
+    pub rule_turns_per_hour: u32,
+
+    /// The same within a day, before it slows down to every half hour.
+    #[serde(
+        default = "default_rule_turns_per_day",
+        skip_serializing_if = "is_default_per_day"
+    )]
+    pub rule_turns_per_day: u32,
 
     /// Capture-time byte cap on a function result (`content` + `details`);
     /// over it, an elision marker replaces the result. 0 disables, values
@@ -188,10 +220,13 @@ pub struct WorkerConfig {
     #[serde(default = "default_folders_file_path")]
     pub folders_file_path: String,
 
-    /// Conversation descriptions written by agents (`harness::set-description`).
-    /// Read and written by devices through `harness::chat-settings::get|set`.
-    #[serde(default)]
-    pub descriptions: DescriptionsConfig,
+    /// What an earlier harness stored here (`{ agent_writes }`, whether agents
+    /// wrote conversation descriptions): read past and never written, so an
+    /// entry that holds it still boots. Not a setting any more, so the schema
+    /// only lets the key stand ([`WorkerConfig::json_schema`]).
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub descriptions: IgnoredAny,
 
     /// The global autocompact setting (chat-projects phase 3): a conversation
     /// compacts by itself at the end of a turn once its context passes
@@ -218,10 +253,56 @@ pub struct WorkerConfig {
     #[serde(skip, default = "default_handoff_budget_bytes")]
     pub handoff_budget_bytes: usize,
 
+    /// [`ChatEntry::scratch_folders`], filled from the chat entry. Never in
+    /// this entry, as `default_model`.
+    #[serde(skip, default = "default_scratch_folders")]
+    pub scratch_folders: bool,
+
     /// [`ChatEntry::claude_code`], filled from the chat entry. Never in this
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::tools`], filled from the chat entry. Never in this entry,
+    /// as `default_model`.
+    #[serde(skip)]
+    pub tools: ToolSwitches,
+    /// [`ChatEntry::worktrees`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub worktrees: WorktreesConfig,
+    /// [`ChatEntry::compaction`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub compaction: CompactionConfig,
+    /// [`ChatEntry::tell_device`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip, default = "default_tell_device")]
+    pub tell_device: bool,
+    /// [`ChatEntry::limits`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub limits: LimitsConfig,
+    /// [`ChatEntry::notices`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub notices: crate::notices::NoticesConfig,
+    /// [`ChatEntry::new_chats`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub new_chats: NewChats,
+    /// [`ChatEntry::projects_folder`], filled from the chat entry. Never in
+    /// this entry, as `default_model`.
+    #[serde(skip)]
+    pub projects_folder: Option<String>,
+    /// [`ChatEntry::repositories`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub repositories: RepositoriesConfig,
+    /// [`ChatEntry::next_prompt`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub next_prompt: NextPromptConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -261,12 +342,92 @@ pub struct ChatEntry {
     )]
     pub handoff_budget_bytes: usize,
 
+    /// Whether a new chat under "No project" gets a folder of its own,
+    /// `scratch/<date>-<first words>-<id>` in `default_filesystem_root`,
+    /// instead of sharing that one. Only where `default_filesystem_root` is
+    /// set and in no Git repository; chats that exist keep their folder. Left
+    /// out while it is the default, on.
+    #[serde(
+        default = "default_scratch_folders",
+        skip_serializing_if = "is_default_scratch_folders"
+    )]
+    pub scratch_folders: bool,
+
     /// The Chat's Claude Code settings (claude-code-skip-permissions §1):
     /// `skip_permissions`, the global default projects inherit. Read and
     /// written by devices through `harness::chat-settings::get|set`. Left
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// The skills and MCP servers that are off in every project that does not
+    /// switch them on. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while none is off.
+    #[serde(default, skip_serializing_if = "ToolSwitches::is_empty")]
+    pub tools: ToolSwitches,
+    /// Whether new chats get a git worktree of their own, for every project
+    /// that inherits it. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    #[serde(default, skip_serializing_if = "WorktreesConfig::is_default")]
+    pub worktrees: WorktreesConfig,
+    /// When a conversation is compacted besides its size ([`CompactionConfig`]). Read
+    /// and written by devices through `harness::chat-settings::get|set`. Left
+    /// out while it is the default.
+    #[serde(default, skip_serializing_if = "CompactionConfig::is_default")]
+    pub compaction: CompactionConfig,
+    /// Agents are told which device and app a message was written on
+    /// (`options.from` of `harness::send`), when the client says so. Off drops
+    /// it from every new message, whatever device it comes from. Read and written
+    /// by devices through `harness::chat-settings::get|set`. Left out while it
+    /// is on, the default.
+    #[serde(default = "default_tell_device", skip_serializing_if = "is_on")]
+    pub tell_device: bool,
+    /// What a conversation does at its provider's usage limit. Read and
+    /// written by devices through `harness::chat-settings::get|set`. Left out
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
+    pub limits: LimitsConfig,
+    /// The notices of what a conversation needs or how it ended: the function
+    /// that brings them to a phone, and what the person wants there. Left out
+    /// while it is the default.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::notices::NoticesConfig::is_default"
+    )]
+    pub notices: crate::notices::NoticesConfig,
+    /// The model new chats start with, as picked in Settings
+    /// ([`crate::new_chats`]). `harness::send` uses it when a send names no
+    /// model. Left out while none is set.
+    #[serde(default, skip_serializing_if = "NewChats::is_default")]
+    pub new_chats: NewChats,
+    /// The folder new projects go to, from an address or from nothing: an
+    /// absolute path, or one that starts with `~`. Read and written by devices
+    /// through `harness::chat-settings::get|set`. Left out while unset: the
+    /// home folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_folder: Option<String>,
+
+    /// What a merge from the console starts with, for every project that says
+    /// nothing else. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    /// Its schema says only that it is an object: one a later harness has
+    /// written never keeps this one from starting.
+    #[serde(default, skip_serializing_if = "RepositoriesConfig::is_default")]
+    #[schemars(with = "serde_json::Map<String, Value>")]
+    pub repositories: RepositoriesConfig,
+    /// Whether an open chat suggests the person's next message
+    /// (`harness::next-prompt`). Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    #[serde(default, skip_serializing_if = "NextPromptConfig::is_default")]
+    pub next_prompt: NextPromptConfig,
+}
+
+fn default_tell_device() -> bool {
+    true
+}
+
+fn is_on(on: &bool) -> bool {
+    *on
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -279,7 +440,18 @@ impl Default for ChatEntry {
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
+            scratch_folders: default_scratch_folders(),
             claude_code: ClaudeCodeConfig::default(),
+            tools: ToolSwitches::default(),
+            worktrees: WorktreesConfig::default(),
+            compaction: CompactionConfig::default(),
+            tell_device: default_tell_device(),
+            limits: LimitsConfig::default(),
+            notices: Default::default(),
+            new_chats: NewChats::default(),
+            projects_folder: None,
+            repositories: RepositoriesConfig::default(),
+            next_prompt: NextPromptConfig::default(),
         }
     }
 }
@@ -288,6 +460,16 @@ impl ChatEntry {
     /// The stored value, read key by key: a key that does not parse keeps
     /// its default (and is logged), unknown keys are ignored.
     pub fn from_stored(value: &Value) -> Self {
+        Self::read(value, false)
+    }
+
+    /// [`Self::from_stored`] for the value as it was written, each `${NAME}` in
+    /// it not filled in.
+    pub(crate) fn from_raw(value: &Value) -> Self {
+        Self::read(value, true)
+    }
+
+    fn read(value: &Value, raw: bool) -> Self {
         let mut entry = Self::default();
         let Some(map) = value.as_object() else {
             if !value.is_null() {
@@ -321,12 +503,98 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("scratch_folders") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match stored.as_bool() {
+                Some(on) => entry.scratch_folders = on,
+                None => {
+                    tracing::warn!(
+                        "unreadable scratch_folders in the harness chat entry; using the default"
+                    );
+                }
+            },
+        }
         match map.get("claude_code") {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<ClaudeCodeConfig>(stored.clone()) {
                 Ok(claude_code) => entry.claude_code = claude_code,
                 Err(error) => {
                     tracing::warn!(%error, "unreadable claude_code in the harness chat entry; using the default");
+                }
+            },
+        }
+        if let Some(stored) = map.get("repositories") {
+            entry.repositories = RepositoriesConfig::from_stored(stored);
+        }
+        if let Some(stored) = map.get("tools") {
+            entry.tools = ToolSwitches::read(stored);
+        }
+        match map.get("worktrees") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<WorktreesConfig>(stored.clone()) {
+                Ok(worktrees) => entry.worktrees = worktrees,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable worktrees in the harness chat entry; using the default");
+                }
+            },
+        }
+        match map.get("compaction") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<CompactionConfig>(stored.clone()) {
+                Ok(compaction) => entry.compaction = compaction,
+                // Somebody set something else than the default: nothing compacts
+                // by itself until it can be read.
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable compaction in the harness chat entry; idle is `never` until it is \"on_return\", \"before_cache_expires\" or \"never\"");
+                    entry.compaction.idle = IdleCompaction::Never;
+                }
+            },
+        }
+        match map.get("tell_device") {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(on)) => entry.tell_device = *on,
+            // Somebody meant to change it: say less, not more.
+            Some(_) => {
+                tracing::warn!("unreadable tell_device in the harness chat entry; it is off");
+                entry.tell_device = false;
+            }
+        }
+        match map.get("limits") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<LimitsConfig>(stored.clone()) {
+                Ok(limits) => entry.limits = limits,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable limits in the harness chat entry; using the default");
+                }
+            },
+        }
+        match map.get("notices") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match crate::notices::NoticesConfig::from_stored(stored, raw) {
+                Ok(notices) => entry.notices = notices,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable notices in the harness chat entry; using the default");
+                }
+            },
+        }
+        if let Some(stored) = map.get("new_chats") {
+            entry.new_chats = NewChats::from_stored(stored);
+        }
+        match map.get("projects_folder") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(folder)) => entry.projects_folder = Some(folder.clone()),
+            Some(_) => {
+                tracing::warn!("unreadable projects_folder in the harness chat entry; left unset");
+            }
+        }
+        match map.get("next_prompt") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<NextPromptConfig>(stored.clone()) {
+                Ok(next_prompt) => entry.next_prompt = next_prompt,
+                Err(error) => {
+                    // Not the default: somebody may have turned it off.
+                    entry.next_prompt = NextPromptConfig { enabled: false };
+                    tracing::warn!(%error, "unreadable next_prompt in the harness chat entry; turned off");
                 }
             },
         }
@@ -338,7 +606,18 @@ impl ChatEntry {
             default_model: cfg.default_model.clone(),
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
+            scratch_folders: cfg.scratch_folders,
             claude_code: cfg.claude_code.clone(),
+            tools: cfg.tools.clone(),
+            worktrees: cfg.worktrees.clone(),
+            compaction: cfg.compaction.clone(),
+            tell_device: cfg.tell_device,
+            limits: cfg.limits.clone(),
+            notices: cfg.notices.clone(),
+            new_chats: cfg.new_chats.clone(),
+            projects_folder: cfg.projects_folder.clone(),
+            repositories: cfg.repositories.clone(),
+            next_prompt: cfg.next_prompt.clone(),
         }
     }
 
@@ -347,7 +626,18 @@ impl ChatEntry {
         cfg.default_model = self.default_model;
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
+        cfg.scratch_folders = self.scratch_folders;
         cfg.claude_code = self.claude_code;
+        cfg.tools = self.tools;
+        cfg.worktrees = self.worktrees;
+        cfg.compaction = self.compaction;
+        cfg.tell_device = self.tell_device;
+        cfg.limits = self.limits;
+        cfg.notices = self.notices;
+        cfg.new_chats = self.new_chats;
+        cfg.projects_folder = self.projects_folder;
+        cfg.repositories = self.repositories;
+        cfg.next_prompt = self.next_prompt;
     }
 
     pub fn to_json(&self) -> Value {
@@ -423,6 +713,143 @@ impl ClaudeCodeConfig {
     }
 }
 
+/// [`ChatEntry::worktrees`]. Read leniently, as [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct WorktreesConfig {
+    /// A new chat in a git repository gets a worktree and a branch of its
+    /// own. Off by default. A project's `worktree` overrides it.
+    #[serde(default)]
+    pub new_chats: bool,
+    /// The base branch is fetched first, so that the worktree starts from the
+    /// remote's newest commit. On by default. Holds for every project whose
+    /// `worktree` names no `from_remote`, also one with `mode: "on"`.
+    #[serde(default = "default_true")]
+    pub from_remote: bool,
+    /// Worktrees made for chats that nobody used for this many days are
+    /// removed, once a day, when nothing gets lost with them. A whole number
+    /// from 1 to 365; `null`, the default, removes none.
+    #[serde(default, deserialize_with = "tidy_days")]
+    pub tidy_after_days: Option<u16>,
+}
+
+/// What [`WorktreesConfig::tidy_after_days`] can be.
+pub const TIDY_DAYS: std::ops::RangeInclusive<u16> = 1..=365;
+
+fn tidy_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    match Option::<u16>::deserialize(d)? {
+        Some(days) if !TIDY_DAYS.contains(&days) => Err(serde::de::Error::custom(
+            "tidy_after_days is a whole number from 1 to 365",
+        )),
+        days => Ok(days),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for WorktreesConfig {
+    fn default() -> Self {
+        Self {
+            new_chats: false,
+            from_remote: true,
+            tidy_after_days: None,
+        }
+    }
+}
+
+impl WorktreesConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::compaction`]: when a conversation is compacted besides its
+/// size ([`AutocompactConfig`]). Read leniently, as [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct CompactionConfig {
+    /// A conversation over 200,000 tokens that its provider no longer has
+    /// cached.
+    #[serde(default)]
+    pub idle: IdleCompaction,
+    /// Write the summary beside the turn, before it is due, and swap it in
+    /// between two steps or turns ([`crate::compaction::ahead`]). Its tokens
+    /// are spent even when it is not used. Off by default.
+    #[serde(default)]
+    pub background: bool,
+}
+
+/// [`CompactionConfig::idle`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleCompaction {
+    /// Clients offer to compact before the next message, and do unless the
+    /// person says to keep it whole.
+    #[default]
+    OnReturn,
+    /// As `on_return`, and the summary is written while the provider still
+    /// has the conversation cached ([`crate::compaction::ahead`]). The
+    /// conversation itself stays whole until somebody returns.
+    BeforeCacheExpires,
+    /// Nobody offers it, and no schedule does it by itself.
+    Never,
+}
+
+impl CompactionConfig {
+    /// Summaries are written before they are used.
+    pub fn writes_ahead(&self) -> bool {
+        self.background || self.idle == IdleCompaction::BeforeCacheExpires
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::limits`]: what a conversation does at its provider's usage
+/// limit. Read leniently, as [`ClaudeCodeConfig`] is.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct LimitsConfig {
+    /// A conversation whose answer hit the limit waits and carries on by
+    /// itself when the limit is back. Off by default.
+    #[serde(default)]
+    pub carry_on: bool,
+}
+
+impl LimitsConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::next_prompt`]: the suggested next prompt. Read leniently, as
+/// [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct NextPromptConfig {
+    /// After a reply, the end of an open chat goes to the small writing model,
+    /// whose provider can be another one than the chat's. On by default.
+    #[serde(default = "default_next_prompt")]
+    pub enabled: bool,
+}
+
+fn default_next_prompt() -> bool {
+    true
+}
+
+impl Default for NextPromptConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_next_prompt(),
+        }
+    }
+}
+
+impl NextPromptConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The model new conversations start with, and its thinking level
 /// ([`ChatEntry::default_model`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
@@ -436,29 +863,6 @@ pub struct DefaultModel {
     /// default.
     #[serde(default)]
     pub thinking_level: Option<String>,
-}
-
-/// [`WorkerConfig::descriptions`].
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DescriptionsConfig {
-    /// Agents keep each conversation's one-line description up to date with
-    /// `harness::set-description`, inside the turn they are running. Off
-    /// leaves the tool out of every turn's tools.
-    #[serde(default = "default_agent_writes")]
-    pub agent_writes: bool,
-}
-
-impl Default for DescriptionsConfig {
-    fn default() -> Self {
-        Self {
-            agent_writes: default_agent_writes(),
-        }
-    }
-}
-
-fn default_agent_writes() -> bool {
-    true
 }
 
 impl WorkerConfig {
@@ -488,7 +892,10 @@ impl WorkerConfig {
 
     /// The JSON Schema registered with the `configuration` worker. Field
     /// doc-comments become property descriptions; the shipped defaults are
-    /// attached as a top-level `example`.
+    /// attached as a top-level `example`. The configuration worker refuses to
+    /// hand out a stored value its schema does not allow, so the retired
+    /// `descriptions` key is allowed as a pattern: forms list only
+    /// `properties`.
     pub fn json_schema() -> Value {
         let root = schemars::schema_for!(WorkerConfig);
         let mut schema =
@@ -500,6 +907,7 @@ impl WorkerConfig {
                     serde_json::to_value(&root.definitions).expect("definitions serialize"),
                 );
             }
+            obj.insert("patternProperties".into(), json!({ "^descriptions$": {} }));
             obj.insert("example".into(), WorkerConfig::default().to_json());
         }
         schema
@@ -586,6 +994,12 @@ fn default_max_children() -> u32 {
     // while the guard still stops runaways.
     8
 }
+fn default_max_children_per_day() -> u32 {
+    60
+}
+fn is_default_max_children_per_day(limit: &u32) -> bool {
+    *limit == default_max_children_per_day()
+}
 fn default_max_validation_retries() -> u32 {
     2
 }
@@ -611,6 +1025,18 @@ fn default_handoff_budget_bytes() -> usize {
 }
 fn is_default_handoff_budget_bytes(value: &usize) -> bool {
     *value == default_handoff_budget_bytes()
+}
+fn default_rule_turns_per_hour() -> u32 {
+    20
+}
+fn default_rule_turns_per_day() -> u32 {
+    100
+}
+fn is_default_per_hour(turns: &u32) -> bool {
+    *turns == default_rule_turns_per_hour()
+}
+fn is_default_per_day(turns: &u32) -> bool {
+    *turns == default_rule_turns_per_day()
 }
 fn default_max_transient_resumes() -> u32 {
     // Provider overloads can span several generations of the same turn.
@@ -716,6 +1142,14 @@ fn expand_env(input: &str) -> String {
     out
 }
 
+fn default_scratch_folders() -> bool {
+    true
+}
+
+fn is_default_scratch_folders(on: &bool) -> bool {
+    *on
+}
+
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
@@ -723,8 +1157,11 @@ impl Default for WorkerConfig {
             default_pending_timeout_ms: default_pending_timeout_ms(),
             max_depth: default_max_depth(),
             max_children: default_max_children(),
+            max_children_per_day: default_max_children_per_day(),
             max_validation_retries: default_max_validation_retries(),
             max_transient_resumes: default_max_transient_resumes(),
+            rule_turns_per_hour: default_rule_turns_per_hour(),
+            rule_turns_per_day: default_rule_turns_per_day(),
             max_result_bytes: default_max_result_bytes(),
             prompt_cache_sections: default_prompt_cache_sections(),
             co_author: default_co_author(),
@@ -740,15 +1177,26 @@ impl Default for WorkerConfig {
             default_functions: default_functions(),
             side_chat_functions: default_side_chat_functions(),
             default_filesystem_root: None,
+            scratch_folders: default_scratch_folders(),
             filesystem_boundary: Default::default(),
             projects_file_path: default_projects_file_path(),
             folders_file_path: default_folders_file_path(),
-            descriptions: DescriptionsConfig::default(),
+            descriptions: IgnoredAny,
             autocompact: AutocompactConfig::default(),
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            tools: ToolSwitches::default(),
+            worktrees: WorktreesConfig::default(),
+            compaction: CompactionConfig::default(),
+            tell_device: default_tell_device(),
+            limits: LimitsConfig::default(),
+            notices: Default::default(),
+            new_chats: NewChats::default(),
+            projects_folder: None,
+            repositories: RepositoriesConfig::default(),
+            next_prompt: NextPromptConfig::default(),
         }
     }
 }
@@ -810,6 +1258,7 @@ mod tests {
         assert_eq!(cfg.default_max_turns, 500);
         assert_eq!(cfg.max_depth, 3);
         assert_eq!(cfg.max_children, 8);
+        assert_eq!(cfg.max_children_per_day, 60);
         assert_eq!(cfg.max_transient_resumes, 3);
         assert_eq!(cfg.max_result_bytes, 262_144);
         assert!(cfg.prompt_cache_sections);
@@ -817,8 +1266,21 @@ mod tests {
         assert_eq!(cfg.sweep_expression, "0 0 0 * * *");
         assert_eq!(cfg.projects_file_path, "data/harness-projects.json");
         assert_eq!(cfg.folders_file_path, "data/harness-folders.json");
-        assert!(cfg.descriptions.agent_writes);
         assert_eq!(cfg.autocompact.mode, AutocompactMode::Off);
+    }
+
+    // Prevents: a setting nobody changed, stored, that keeps an older harness
+    // (`deny_unknown_fields`) from booting after a rollback.
+    #[test]
+    fn the_default_day_limit_is_not_stored() {
+        let json = WorkerConfig::default().to_json();
+        assert!(json.get("max_children_per_day").is_none(), "{json}");
+        for limit in [0, 200] {
+            let set = serde_json::json!({ "max_children_per_day": limit });
+            let set = WorkerConfig::from_json(&set).unwrap();
+            assert_eq!(set.max_children_per_day, limit);
+            assert_eq!(set.to_json()["max_children_per_day"], limit);
+        }
     }
 
     /// The default stays out of the stored entry: a harness older than 1.13
@@ -860,9 +1322,6 @@ mod tests {
                 tokens: Some(160_000),
                 instructions: Some("Keep the PR numbers.".into()),
             },
-            descriptions: DescriptionsConfig {
-                agent_writes: false,
-            },
             ..WorkerConfig::default()
         };
         let stored = cfg.to_json();
@@ -874,8 +1333,15 @@ mod tests {
         }
         let old = v1_14::WorkerConfig::from_json(&stored).expect("1.14 boots on it");
         assert_eq!(old.default_max_turns, cfg.default_max_turns);
-        assert!(!old.descriptions.agent_writes);
         assert!(v1_14::WorkerConfig::from_json(&WorkerConfig::default().to_json()).is_ok());
+        // This harness leaves `descriptions` out: 1.14 then has its default,
+        // and a choice stored before this harness counts for it again.
+        assert!(stored.get("descriptions").is_none(), "{stored}");
+        assert!(old.descriptions.agent_writes);
+        let mut chosen = stored.clone();
+        chosen["descriptions"] = json!({ "agent_writes": false });
+        let old = v1_14::WorkerConfig::from_json(&chosen).expect("1.14 boots on it");
+        assert!(!old.descriptions.agent_writes);
         // What a pre-release build wrote is what 1.14 refuses, and what this
         // harness moves out.
         let mut written_by_a_pre_release = stored.clone();
@@ -907,10 +1373,13 @@ mod tests {
         let later = ChatEntry::from_stored(&serde_json::json!({
             "default_model": { "model": "a::b", "speed": "fast" },
             "folder_preload": ["coder::tree"],
+            "scratch_folders": false,
             "something_new": true,
         }));
         assert_eq!(later.default_model, None);
         assert_eq!(later.folder_preload, ["coder::tree"]);
+        assert!(!later.scratch_folders);
+        assert!(ChatEntry::default().scratch_folders);
         assert!(WorkerConfig::from_json(&serde_json::json!({ "default_model": null })).is_err());
         // The hand-off budget: absent while default, read leniently, applied,
         // never in the harness entry (a harness older than this one refuses it there).
@@ -982,6 +1451,132 @@ mod tests {
         }
     }
 
+    /// Stored as the Claude Code settings are.
+    #[test]
+    fn the_compaction_settings_live_in_the_chat_entry() {
+        let cfg = WorkerConfig::default();
+        assert_eq!(cfg.compaction.idle, IdleCompaction::OnReturn);
+        assert!(ChatEntry::of(&cfg).to_json().get("compaction").is_none());
+        let never = ChatEntry::from_stored(&serde_json::json!({
+            "compaction": { "idle": "never", "something_new": 1 }
+        }));
+        let mut applied = WorkerConfig::default();
+        never.apply(&mut applied);
+        assert_eq!(applied.compaction.idle, IdleCompaction::Never);
+        assert_eq!(
+            ChatEntry::of(&applied).to_json(),
+            serde_json::json!({ "compaction": { "idle": "never", "background": false } })
+        );
+        let ahead = ChatEntry::from_stored(&serde_json::json!({
+            "compaction": { "background": true }
+        }));
+        assert!(ahead.compaction.background);
+        assert_eq!(ahead.compaction.idle, IdleCompaction::OnReturn);
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        for odd in [
+            serde_json::json!({ "compaction": { "idle": "a mode of a later harness" } }),
+            serde_json::json!({ "compaction": { "background": "yes" } }),
+            serde_json::json!({ "compaction": true }),
+        ] {
+            let mut never = ChatEntry::default();
+            never.compaction.idle = IdleCompaction::Never;
+            assert_eq!(ChatEntry::from_stored(&odd), never, "{odd}");
+        }
+    }
+
+    /// As `claude_code`: in the chat entry only, left out while off, and a
+    /// value this harness cannot read is off.
+    #[test]
+    fn the_usage_limit_settings_live_in_the_chat_entry() {
+        assert!(!WorkerConfig::default().limits.carry_on);
+        let stored = serde_json::json!({ "limits": { "carry_on": true } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        on.apply(&mut applied);
+        assert!(applied.limits.carry_on);
+        assert!(ChatEntry::of(&applied).limits.carry_on);
+        assert!(applied.to_json().get("limits").is_none());
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        for off in [
+            serde_json::json!({ "limits": { "carry_on": false } }),
+            serde_json::json!({ "limits": { "carry_on": "yes" } }),
+            serde_json::json!({ "limits": true }),
+            serde_json::json!({ "limits": null }),
+        ] {
+            assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
+        }
+    }
+
+    /// The notices live there too, for the same reason, and are read as
+    /// leniently.
+    #[test]
+    fn the_notices_settings_live_in_the_chat_entry() {
+        use crate::notices::PhoneChoice;
+        let stored = serde_json::json!({ "notices": {
+            "phone_function": "phone::notice", "phone": "needs-you",
+            "quiet_hours": { "from": "22:00", "to": "07:00", "time_zone": "Europe/Lisbon" },
+        } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        assert_eq!(applied.notices.phone, PhoneChoice::Off);
+        assert_eq!(applied.notices.phone_function, None);
+        on.apply(&mut applied);
+        assert_eq!(applied.notices.phone, PhoneChoice::NeedsYou);
+        assert_eq!(ChatEntry::of(&applied).to_json(), stored);
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        let odd = serde_json::json!({ "notices": { "phone": "sometimes" } });
+        assert_eq!(ChatEntry::from_stored(&odd), ChatEntry::default());
+        // Quiet hours nobody can read are none, and take nothing else along.
+        let mut odd = stored.clone();
+        odd["notices"]["quiet_hours"]["to"] = serde_json::json!("7 am");
+        let read = ChatEntry::from_stored(&odd).notices;
+        assert_eq!(read.quiet_hours, None);
+        assert_eq!(read.phone, PhoneChoice::NeedsYou);
+        assert_eq!(read.phone_function.as_deref(), Some("phone::notice"));
+        // As it was written, a variable is not judged before it is filled in.
+        odd["notices"]["quiet_hours"]["to"] = serde_json::json!("${MORNING}");
+        assert_eq!(ChatEntry::from_raw(&odd).to_json(), odd);
+        assert_eq!(ChatEntry::from_stored(&odd).notices.quiet_hours, None);
+    }
+
+    /// On unless somebody turned it off, and a value this harness can't read
+    /// never turns it on: it sends the end of a chat to another model.
+    #[test]
+    fn the_next_prompt_setting_lives_in_the_chat_entry() {
+        let cfg = WorkerConfig::default();
+        assert!(cfg.next_prompt.enabled);
+        assert!(ChatEntry::of(&cfg).to_json().get("next_prompt").is_none());
+        let off = ChatEntry::from_stored(&serde_json::json!({
+            "next_prompt": { "enabled": false }
+        }));
+        assert_eq!(
+            off.to_json(),
+            serde_json::json!({ "next_prompt": { "enabled": false } })
+        );
+        let mut applied = WorkerConfig::default();
+        off.apply(&mut applied);
+        assert!(!applied.next_prompt.enabled);
+        assert!(applied.to_json().get("next_prompt").is_none());
+        for (stored, enabled) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({ "next_prompt": null }), true),
+            (serde_json::json!({ "next_prompt": { "later": 1 } }), true),
+            (
+                serde_json::json!({ "next_prompt": { "enabled": "no" } }),
+                false,
+            ),
+            (serde_json::json!({ "next_prompt": false }), false),
+        ] {
+            assert_eq!(
+                ChatEntry::from_stored(&stored).next_prompt.enabled,
+                enabled,
+                "{stored}"
+            );
+        }
+    }
+
     #[test]
     fn default_functions_allows_everything_and_is_nullable() {
         let cfg = WorkerConfig::from_json(&serde_json::json!({})).unwrap();
@@ -1033,6 +1628,37 @@ mod tests {
         assert!(
             WorkerConfig::from_json(&serde_json::json!({ "filesystem_boundary": "jail" })).is_err()
         );
+    }
+
+    /// Every harness before this one stored `descriptions`: the entry still
+    /// boots, past the configuration worker's schema check too, and the key
+    /// is no setting: not read, not written, not in the form.
+    #[test]
+    fn a_stored_descriptions_key_still_boots_and_is_no_setting() {
+        let schema = WorkerConfig::json_schema();
+        let valid = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let mut stored = WorkerConfig::default().to_json();
+        for descriptions in [
+            json!({ "agent_writes": true }),
+            json!({ "agent_writes": false }),
+            json!({}),
+        ] {
+            stored["descriptions"] = descriptions;
+            assert!(valid.is_valid(&stored), "{stored}");
+            let cfg = WorkerConfig::from_json(&stored).unwrap();
+            assert_eq!(cfg, WorkerConfig::default());
+            assert!(cfg.to_json().get("descriptions").is_none());
+        }
+        let seeded = WorkerConfig::from_yaml("descriptions:\n  agent_writes: false\n").unwrap();
+        assert_eq!(seeded, WorkerConfig::default());
+        for part in ["properties", "definitions", "example"] {
+            let text = schema[part].to_string();
+            assert!(!text.contains("agent_writes"), "{part}: {text}");
+            assert!(schema[part].get("descriptions").is_none(), "{part}");
+        }
+        // Any other unknown key is still refused.
+        assert!(!valid.is_valid(&json!({ "max_turnz": 3 })));
+        assert!(!valid.is_valid(&json!({ "descriptions_x": 3 })));
     }
 
     #[test]

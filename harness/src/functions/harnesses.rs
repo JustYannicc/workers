@@ -26,7 +26,7 @@
 //! registers `<namespace>::harness::turn` ([`resolve_route`]).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -41,14 +41,15 @@ use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
+use crate::hooks::foreign::{HookReaches, declared_reaches, own_reaches, with_prompt_notes};
 use crate::observed::{Delivered, delivered_event};
 
 pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
+     icon_svg?, account_family, limits_detail?, notice?: { text, url? }, full_only?, capabilities: { model, effort, profiles, attachments, compact, clear, goal, stop, switch_from, \
+     switch_to, fork, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -59,22 +60,25 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      `background` lists the conversation's background shells and monitors in \
      `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
-     card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
-     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
-     of one with `side_chats` have side chats (harness::side-chat::open); one with `instructions` \
+     card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` \
+     runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
+     of one with `side_chats` or `fork` have side chats (harness::side-chat::open); one with `instructions` \
      gives a send's `options.system_prompt` to its agent; one with `limits` holds a conversation to a \
      function policy that asks the person (`options.functions.ask`), and `limits_detail` says why one \
      that could doesn't now. `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
      `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
-     \"codex\"), null for none.";
+     \"codex\"), null for none. `notice` is what a person should know before the first message to it, \
+     with an https page to read more on; `full_only`: true says it can't ask before a step, so it takes \
+     no message in a conversation on manual or auto.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
      pick, { harness, providers: [{ id, display_name?, available?, configured?, default_model?, \
      default_thinking_level?, icon_svg?, … }], models: [{ id, provider, display_name?, context_window?, \
-     supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }] }, in the \
-     shape of llm-router's catalogue. Takes { harness? } (default iii). iii's are llm-router's \
+     supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }], \
+     model_options }, in the shape of llm-router's catalogue. `model_options: true` says that \
+     harness::send takes options.model_options, picks from a row's option_descriptors. Takes { harness? } (default iii). iii's are llm-router's \
      (router::provider::list, router::models::list), rows passed through; another harness answers \
      `<namespace>::harness::models`. harness::send takes a row's id as `model` and its provider as \
      `provider`. Read it again on harness::harnesses::on-models-changed.";
@@ -90,6 +94,11 @@ pub const ON_MODELS_CHANGED_FN: &str = "harness::harnesses::on-models-changed";
 pub const ON_MODELS_CHANGED_DESC: &str = "A harness's model list changed: { harness, provider? }; read \
      harness::harnesses::models { harness } again. For iii, llm-router's models or providers changed \
      (a provider registered, reconciled its models, came or went, or its credential changed).";
+
+pub const ON_CHANGED_FN: &str = "harness::harnesses::on-changed";
+pub const ON_CHANGED_DESC: &str = "A harness came or went, and this worker knows it: { connected }, the \
+     namespaces of the agent workers that can run a turn now. Read harness::harnesses::list, or \
+     harness::resume::get for a chat of one that was away, again.";
 
 /// The internal observer target that turns llm-router's change events into
 /// [`ON_MODELS_CHANGED_FN`] for `iii`.
@@ -137,16 +146,22 @@ pub const BACKGROUND_SUFFIXES: [&str; 4] = [
     "::background::on-changed",
 ];
 
+/// Of [`OPTIONS_SUFFIXES`], the one that picks a value.
+pub const OPTIONS_SET_SUFFIX: &str = "::harness::options::set";
+
 /// What an ACP harness registers for the agent options a chat picked: the person's composer reads and sets them; agents may not (they would loosen another agent's mode).
 pub const OPTIONS_SUFFIXES: [&str; 4] = [
     "::harness::options::get",
-    "::harness::options::set",
+    OPTIONS_SET_SUFFIX,
     "::harness::options::reset",
     "::harness::options::on-changed",
 ];
 
 /// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
 pub const RELEASE_SUFFIX: &str = "::harness::release";
+/// Gives a copy of a chat what the worker keeps for the original, before the
+/// copy's first turn (`capabilities.fork`).
+pub const FORK_SUFFIX: &str = "::harness::fork";
 
 /// What a routable harness registers to continue an agent session started outside iii. The import calls it; this harness only keeps agents from it.
 pub const ADOPT_SUFFIX: &str = "::harness::adopt";
@@ -174,6 +189,10 @@ const MAX_DETAIL_CHARS: usize = 200;
 /// Largest `icon_svg` a description may carry: llm-router's bound for a
 /// provider's.
 const MAX_ICON_SVG_BYTES: usize = 32 * 1024;
+/// Longest notice: one or two sentences. A longer one is left out, not cut:
+/// half of it could say something else.
+const MAX_NOTICE_CHARS: usize = 400;
+const MAX_NOTICE_URL_BYTES: usize = 500;
 
 /// Whether a harness can start a conversation now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -226,6 +245,23 @@ pub struct HarnessCapabilities {
     /// agent compacts. Without it, `harness::send` refuses `/compact`.
     #[serde(default)]
     pub compact: bool,
+    /// The `/clear` command: a fresh session in the same chat, whose history
+    /// stays. iii draws a line in its own transcript; another harness's worker
+    /// lets go of its agent session first (`<namespace>::harness::release`).
+    #[serde(default)]
+    pub clear: bool,
+    /// Going back in a chat (`harness::go-back`): the agent forgets what was left
+    /// and gets the rest as text. The harness's worker lets go of its agent
+    /// session and keeps what was picked for the chat
+    /// (`<namespace>::harness::release` with `keep_options`). A client offers it
+    /// only where this is set.
+    #[serde(default)]
+    pub go_back: bool,
+    /// The `/goal` command: the agent goes on by itself until a model says the
+    /// goal is met. Only iii's own loop has it. An agent with a `/goal` of its
+    /// own gets the command as its turn's message.
+    #[serde(default)]
+    pub goal: bool,
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
@@ -237,6 +273,18 @@ pub struct HarnessCapabilities {
     /// (`harness::switch`).
     #[serde(default)]
     pub switch_to: bool,
+    /// A copy of one of its chats (`session::fork`) goes on in it, knowing
+    /// the messages up to there: its worker answers
+    /// `<namespace>::harness::fork {session_id, from_session_id}`, called
+    /// before the copy's first turn, with `{status: "forked"}` once the copy
+    /// has what the worker keeps for the original, the options picked there
+    /// among it. `last_turn_id` comes with a copy of the whole chat: the
+    /// original's last turn, up to which an agent that can copies its own
+    /// session; `entry_id` is the original's entry the copy ends with, for one
+    /// that can cut its session there. A harness that does not declare `side_chats` runs its side
+    /// chats in such copies.
+    #[serde(default)]
+    pub fork: bool,
     /// Each turn runs on a Claude Code account (tmux's): the harness resolves
     /// it as it does for iii's `claude-code` turns (D139) and hands it to the
     /// worker as the turn's `account`, so the Chat's account controls, usage
@@ -262,6 +310,11 @@ pub struct HarnessCapabilities {
     /// message itself.
     #[serde(default)]
     pub said: bool,
+    /// What a hook tells the agent with a message (`on-pre-prompt`) reaches it
+    /// beside the message, as the turn's `note`; the worker answers `note: true`
+    /// when it goes with that message. Without it the hook is not asked.
+    #[serde(default)]
+    pub notes: bool,
     /// The conversation's background shells and monitors, in
     /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
     /// (chat-harnesses H26): the Chat shows its background tray when the
@@ -282,16 +335,17 @@ pub struct HarnessCapabilities {
     /// own settings), its permission questions are cards only the person
     /// answers, and a sub-agent turn for a conversation the person started
     /// is refused. `harness::spawn { harness }` starts a child only in a
-    /// harness that declares it and `permissions`. iii's own loop runs its
-    /// sub-agents itself and declares none.
+    /// harness that declares both it and `permissions`. iii's own loop runs its sub-agents itself and
+    /// declares none.
     #[serde(default)]
     pub delegation: bool,
     /// Its conversations have side chats (`harness::side-chat::open`). In
     /// another harness's a side chat is an iii session that consults the
     /// conversation (chat-harnesses H34): the harness answers
     /// `<id>::permissions::check` with what the conversation may do now, and
-    /// its transcript is in session-manager. A client shows no side chat
-    /// where it is not set.
+    /// its transcript is in session-manager. One that declares only `fork`
+    /// runs its side chats itself, in a copy. A client shows no side chat
+    /// where neither is set.
     #[serde(default)]
     pub side_chats: bool,
     /// A send's `options.system_prompt` reaches its agent beside the agent's
@@ -306,6 +360,23 @@ pub struct HarnessCapabilities {
     /// runs there, and only the agent's own rules hold it.
     #[serde(default)]
     pub limits: bool,
+    /// Its agent goes by a turn's `tools_off`: the skills and MCP servers a
+    /// person switched off for the conversation's project. Without it they
+    /// stay on there, and a client says so.
+    #[serde(default)]
+    pub tools_off: bool,
+}
+
+/// What a person should know of a harness before the first message to it, such
+/// as whose account pays for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessNotice {
+    /// One or two plain sentences that name the harness, at most 400
+    /// characters.
+    pub text: String,
+    /// An `https` page to read more on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// One harness in the catalogue.
@@ -337,11 +408,25 @@ pub struct HarnessEntry {
     /// of `harness::accounts::list`, `null` for none. Always written.
     #[serde(default)]
     pub account_family: Option<String>,
+    /// What a client shows before the first message to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<HarnessNotice>,
+    /// It can't ask before a step, so it takes no message in a conversation
+    /// on `manual` or `auto`. Its worker is what refuses one; a client says so
+    /// before that. Written only when it is so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_only: bool,
     /// Why a harness that can hold a conversation to its limits doesn't
     /// declare `limits` now, for the person: a rule of theirs in its agent
     /// lets it past them (chat-harnesses H56).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_detail: Option<String>,
+    /// What a hook (`harness::hooks::list`) can do in the harness's chats, by
+    /// point: `can` is what an observer may answer. A point that is missing
+    /// is never reported by the harness's worker, and without the field none
+    /// is. `pre_prompt` is there for each that declares `notes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<HookReaches>,
     pub capabilities: HarnessCapabilities,
 }
 
@@ -380,7 +465,13 @@ struct Description {
     /// Read as any JSON value too: one that is no family id is dropped.
     #[serde(default)]
     account_family: Option<Value>,
+    /// Read as any JSON value too: what cannot be true in it is left out.
     #[serde(default)]
+    hooks: Option<Value>,
+    #[serde(default)]
+    notice: Option<Value>,
+    #[serde(default)]
+    full_only: Option<Value>,
     limits_detail: Option<String>,
     #[serde(default)]
     capabilities: HarnessCapabilities,
@@ -399,26 +490,35 @@ pub fn iii_entry() -> HarnessEntry {
         icon_svg: None,
         // Its `claude-code` turns run on Claude Code's accounts (D139).
         account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
+        notice: None,
+        full_only: false,
         limits_detail: None,
+        hooks: Some(own_reaches()),
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
             profiles: true,
             attachments: true,
             compact: true,
+            clear: true,
+            go_back: true,
+            goal: true,
             stop: true,
             switch_from: false,
             switch_to: false,
+            fork: true,
             accounts: true,
             retry: true,
             steer: true,
             said: true,
+            notes: false,
             background: false,
             permissions: false,
             delegation: false,
             side_chats: true,
             instructions: true,
             limits: true,
+            tools_off: true,
         },
     }
 }
@@ -467,6 +567,13 @@ pub(crate) fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
     ids
 }
 
+/// Whether the registry knows the describe function of `harness`, answered or
+/// not.
+pub(crate) fn has_describer(snapshot: &FunctionsSnapshot, harness: &str) -> bool {
+    let ids = describe_functions(snapshot);
+    ids.iter().any(|id| namespace_of(id) == harness)
+}
+
 fn is_describe_function(function_id: &str) -> bool {
     function_id
         .strip_suffix(DESCRIBE_SUFFIX)
@@ -505,6 +612,8 @@ pub fn catalogue<'a>(
     for (function_id, value) in described {
         let declared = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
         let (declared_mark, declared_icon) = (declared("mark"), declared("icon_svg"));
+        let declared_notice = declared("notice");
+        let odd_full_only = declared("full_only") && !value["full_only"].is_boolean();
         match entry_from(function_id, value) {
             Ok(entry) if entry.id == III => {
                 tracing::warn!(%function_id, "a harness cannot claim iii; description left out");
@@ -515,6 +624,12 @@ pub fn catalogue<'a>(
                 }
                 if declared_icon && entry.icon_svg.is_none() {
                     tracing::warn!(%function_id, "harness icon_svg is not an <svg> document within 32 KiB; left out");
+                }
+                if declared_notice && entry.notice.is_none() {
+                    tracing::warn!(%function_id, "harness notice is not {{ text, url? }} with at most 400 characters and an https url; left out");
+                }
+                if odd_full_only {
+                    tracing::warn!(%function_id, "harness full_only is neither true nor false; left out");
                 }
                 let own = namespace_of(function_id) == entry.id;
                 match entries.iter_mut().find(|(e, _)| e.id == entry.id) {
@@ -565,7 +680,11 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         .map(|w| w.trim().to_string())
         .filter(|w| !w.is_empty())
         .unwrap_or_else(|| namespace.to_string());
-    let capabilities = description.capabilities;
+    // A goal is iii's own loop's: what an agent has by that name is its own.
+    let capabilities = HarnessCapabilities {
+        goal: false,
+        ..description.capabilities
+    };
     let mark = description
         .mark
         .as_ref()
@@ -597,9 +716,31 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         mark,
         icon_svg,
         account_family,
+        notice: description.notice.as_ref().and_then(accepted_notice),
+        full_only: description.full_only == Some(Value::Bool(true)),
         limits_detail: detail(description.limits_detail).filter(|_| !capabilities.limits),
+        hooks: with_prompt_notes(
+            description.hooks.as_ref().map(declared_reaches),
+            capabilities.notes,
+        ),
         capabilities,
     })
+}
+
+/// The notice a description gives, as it is, or none: one with a part a
+/// client couldn't show would say less than its worker meant.
+fn accepted_notice(notice: &Value) -> Option<HarnessNotice> {
+    let notice = notice.is_object().then(|| notice.clone())?;
+    let notice: HarnessNotice = serde_json::from_value(notice).ok()?;
+    let said = !notice.text.trim().is_empty() && notice.text.chars().count() <= MAX_NOTICE_CHARS;
+    let reachable = notice.url.as_ref().is_none_or(|url| {
+        url.len() <= MAX_NOTICE_URL_BYTES
+            && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+            && url
+                .strip_prefix("https://")
+                .is_some_and(|rest| !rest.is_empty())
+    });
+    (said && reachable).then_some(notice)
 }
 
 /// The families several harnesses share besides `claude-code` (harness-hub
@@ -695,7 +836,8 @@ pub struct ModelRow {
     /// Whether the effort can be switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_thinking_off: Option<bool>,
-    /// The efforts to pick from, `[{ effort, description? }]`.
+    /// The efforts to pick from, `[{ effort, description?, default? }]`;
+    /// `default: true` marks the one the model runs at when none is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<Value>>,
     /// Whether the model reads images.
@@ -724,6 +866,10 @@ pub struct HarnessModelsResponse {
     /// The models, in the harness's order (for `iii`, llm-router's, best
     /// first). Empty for a harness without the model control.
     pub models: Vec<ModelRow>,
+    /// This harness takes `options.model_options` on `harness::send` and hands
+    /// them on, so a row's `option_descriptors` can be picked. One without this
+    /// field passes the descriptors through and drops the picks.
+    pub model_options: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -771,6 +917,9 @@ pub struct ModelsChangedEvent {
 pub struct RouterChange {
     #[serde(default)]
     pub provider: Option<String>,
+    /// Only of a provider: `register`, `discovery`, `available` or `unavailable`.
+    #[serde(default)]
+    pub op: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -808,16 +957,27 @@ pub async fn models(
             json!({ "harness": harness }),
         ));
     };
+    described_models(deps, &function_id, entry).await
+}
+
+/// The models of a described harness: [`find_described`]'s answer.
+pub(crate) async fn described_models(
+    deps: &Deps,
+    function_id: &str,
+    entry: HarnessEntry,
+) -> Result<HarnessModelsResponse, HarnessError> {
+    let harness = entry.id;
     if !entry.capabilities.model {
         return Ok(HarnessModelsResponse {
             harness,
             providers: Vec::new(),
             models: Vec::new(),
+            model_options: true,
         });
     }
     let namespace = function_id
         .strip_suffix(DESCRIBE_SUFFIX)
-        .unwrap_or(&function_id);
+        .unwrap_or(function_id);
     let models_fn = format!("{namespace}{MODELS_SUFFIX}");
     let answer = call_for_models(deps, &models_fn).await?;
     Ok(model_list(
@@ -952,6 +1112,7 @@ pub fn model_list(
         harness,
         providers,
         models,
+        model_options: true,
     }
 }
 
@@ -976,7 +1137,14 @@ pub async fn on_router_changed(
     deps: &Deps,
     delivered: Delivered<RouterChange>,
 ) -> Result<RouterChangeAck, HarnessError> {
-    let provider = delivered_event(delivered).and_then(|change| change.provider);
+    let change = delivered_event(delivered).unwrap_or_default();
+    let provider = change.provider;
+    // A list of models that was read again, as some are every few minutes, is no sign-in.
+    if let (Some(provider), Some(op)) = (&provider, &change.op)
+        && op != "unavailable"
+    {
+        crate::limit_wait::sign_in_changed(deps, provider).await;
+    }
     let event = ModelsChangedEvent {
         harness: III.into(),
         provider,
@@ -988,6 +1156,45 @@ pub async fn on_router_changed(
     )
     .await;
     Ok(RouterChangeAck { ok: true })
+}
+
+/// `harness::harnesses::on-changed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessesChangedEvent {
+    /// The namespaces of the agent workers that can run a turn, sorted. iii's own loop is
+    /// always there and not among them.
+    pub connected: BTreeSet<String>,
+}
+
+fn connected(snapshot: &FunctionsSnapshot) -> HarnessesChangedEvent {
+    let public = snapshot.functions.iter().map(|f| &f.function_id);
+    let ids = snapshot.internal_ids.iter().chain(public);
+    let connected = ids
+        .filter_map(|id| id.strip_suffix(TURN_SUFFIX))
+        // Routing reads both, and a worker registers one after the other.
+        .filter(|namespace| registered(snapshot, &format!("{namespace}{DESCRIBE_SUFFIX}")))
+        .map(str::to_string)
+        .collect();
+    HarnessesChangedEvent { connected }
+}
+
+/// Announce each harness that came or went, after this worker's own list of functions
+/// has it: `engine::on-functions-changed` reaches others before that.
+pub fn announce_changes(iii: &Arc<IIIClient>, functions: crate::discovery::FunctionsCell) {
+    let iii = iii.clone();
+    let mut swaps = crate::discovery::subscribe_changes();
+    tokio::spawn(async move {
+        let mut known = connected(functions.read().await.as_ref());
+        while swaps.changed().await.is_ok() {
+            let now = connected(functions.read().await.as_ref());
+            if now == known {
+                continue;
+            }
+            let event = serde_json::to_value(&now).unwrap_or(Value::Null);
+            crate::events::emit_void(&iii, ON_CHANGED_FN, event).await;
+            known = now;
+        }
+    });
 }
 
 /// Observe llm-router's change events with [`ON_ROUTER_CHANGED_ID`]. Each
@@ -1121,20 +1328,28 @@ pub struct ForeignTarget {
     /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
     /// passes the command to it as its turn's message instead of refusing it.
     pub compact: bool,
+    /// The harness declares `fork`: a copy of one of its chats can go on in
+    /// it.
+    pub fork: bool,
+    /// The harness declares `clear`: its worker lets go of a chat for a fresh
+    /// session.
+    pub clear: bool,
+    /// The harness declares `go_back`: its worker lets go of a chat and keeps what
+    /// was picked for it.
+    pub go_back: bool,
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
     /// The harness declares `said`: what was said aloud reaches its agent
     /// beside the message, as the turn's `said`.
     pub said: bool,
+    /// The harness declares `notes`: a turn may carry a hook's `note`.
+    pub notes: bool,
     /// The harness declares `effort`: a turn's `thinking_level` reaches its
     /// effort control.
     pub effort: bool,
-    /// The harness declares `permissions`: its agent's permission questions
-    /// reach the person as Chat cards and the Needs-you index.
-    pub permissions: bool,
-    /// The harness declares `delegation`: its worker runs an agent's
-    /// sub-agent safely. With `permissions`, it may run one
+    /// The harness declares both `permissions` and `delegation`: its worker runs an agent's
+    /// sub-agent safely, its permission questions cards for the person
     /// (`harness::spawn { harness }`, chat-harnesses H32).
     pub delegation: bool,
     /// The harness declares `side_chats`: `<id>::permissions::check` says
@@ -1177,7 +1392,7 @@ pub struct Routes(Arc<Mutex<RouteCache>>);
 /// Harness id to its target in `described`. Only the namespace the id
 /// names serves it, so no other registrant can take a harness's
 /// conversations; a description of another namespace's id stays list-only.
-pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
+pub(crate) fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
     let mut targets = HashMap::new();
     for (function_id, value) in described {
         let Ok(entry) = entry_from(function_id, value.clone()) else {
@@ -1198,11 +1413,14 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 account_family: entry.account_family.clone(),
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
+                fork: entry.capabilities.fork,
+                clear: entry.capabilities.clear,
+                go_back: entry.capabilities.go_back,
                 steer: entry.capabilities.steer,
                 said: entry.capabilities.said,
+                notes: entry.capabilities.notes,
                 effort: entry.capabilities.effort,
-                permissions: entry.capabilities.permissions,
-                delegation: entry.capabilities.delegation,
+                delegation: entry.capabilities.permissions && entry.capabilities.delegation,
                 side_chats: entry.capabilities.side_chats,
                 instructions: entry.capabilities.instructions,
                 limits: entry.capabilities.limits,
@@ -1311,6 +1529,13 @@ pub async fn resolve_route(
             return Err(HarnessError::rejected(
                 "harness_unavailable",
                 message,
+                json!({ "harness": harness }),
+            ));
+        }
+        if has_describer(&snapshot, &harness) {
+            return Err(HarnessError::rejected(
+                "harness_unavailable",
+                format!("{harness} is not available: its worker does not answer."),
                 json!({ "harness": harness }),
             ));
         }
@@ -1459,7 +1684,7 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
-            "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
+            "stop, switch_from, switch_to, fork, accounts, retry, steer, background, permissions, \
              delegation, side_chats, instructions, limits }"
         ));
     }
@@ -1582,7 +1807,7 @@ mod tests {
         let wire = serde_json::to_value(&list).unwrap();
         assert_eq!(wire["harnesses"][0]["capabilities"]["delegation"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["delegation"], true);
-        assert!(LIST_DESC.contains("one with `delegation` and"));
+        assert!(LIST_DESC.contains("one with `delegation` runs an agent's sub-agent"));
     }
 
     // Prevents: a client that must guess whose accounts a harness runs on
@@ -1643,6 +1868,64 @@ mod tests {
                 .contains_key("account_family")
         );
         assert!(LIST_DESC.contains("`account_family` names the accounts"));
+    }
+
+    // Prevents: a person who hears of the bill only once it is there, a notice
+    // cut in half, or a harness lost over a field it got wrong.
+    #[test]
+    fn what_a_person_should_know_first_is_passed_on_as_it_is() {
+        let describe = |id: &str, notice: Value, full_only: Value| {
+            let function_id = format!("{id}::harness::describe");
+            let value = json!({ "id": id, "name": id, "state": "ready", "notice": notice,
+                "full_only": full_only });
+            (function_id, value)
+        };
+        let told =
+            json!({ "text": "Runs on your own account.", "url": "https://example.com/plans?a=b" });
+        let long = "ä".repeat(MAX_NOTICE_CHARS);
+        let good = [
+            describe("a", told.clone(), json!(true)),
+            describe("b", json!({ "text": long }), json!(false)),
+        ];
+        let bad = [
+            (Value::Null, Value::Null),
+            (json!("Runs on your own account."), json!("true")),
+            (json!(["Runs on your own account."]), json!("yes")),
+            (json!({ "text": " " }), json!(1)),
+            (json!({ "text": format!("{long}!") }), json!({})),
+            (json!({ "text": 7 }), json!([true])),
+            (
+                json!({ "text": "A", "url": "http://example.com" }),
+                Value::Null,
+            ),
+            (
+                json!({ "text": "A", "url": "javascript:alert(1)" }),
+                Value::Null,
+            ),
+            (json!({ "text": "A", "url": "https://" }), Value::Null),
+            (
+                json!({ "text": "A", "url": "https://a.example/ b" }),
+                Value::Null,
+            ),
+            (json!({ "text": "A", "url": 7 }), Value::Null),
+        ];
+        let bad = (bad.into_iter().enumerate())
+            .map(|(i, (notice, full_only))| describe(&format!("c{i}"), notice, full_only));
+        let described: Vec<(String, Value)> = good.into_iter().chain(bad).collect();
+        let list = catalogue(described.iter().map(|(id, v)| (id.as_str(), v.clone())));
+        let wire = serde_json::to_value(&list).unwrap();
+        let rows = wire["harnesses"].as_array().unwrap();
+        assert_eq!(rows.len(), 14);
+        assert_eq!(rows[1]["notice"], told);
+        assert_eq!(rows[1]["full_only"], true);
+        assert_eq!(rows[2]["notice"], json!({ "text": long }));
+        for row in [&rows[0]].into_iter().chain(&rows[3..]) {
+            assert!(row.get("notice").is_none(), "{row}");
+        }
+        for row in [&rows[0]].into_iter().chain(&rows[2..]) {
+            assert!(row.get("full_only").is_none(), "{row}");
+        }
+        assert!(LIST_DESC.contains("`full_only`: true says"));
     }
 
     #[test]
@@ -1727,6 +2010,8 @@ mod tests {
         assert_eq!(wire["models"][0]["pricing"]["input"], 5.0);
         assert_eq!(wire["providers"][0]["supports_model_listing"], true);
         assert!(wire["models"][1].get("display_name").is_none());
+        // How a client tells this harness from one that would drop its picks.
+        assert_eq!(wire["model_options"], true);
     }
 
     #[test]
@@ -1886,8 +2171,10 @@ mod tests {
 
     fn stored(harness: Option<&str>, metadata: Value) -> StoredSession {
         StoredSession {
+            has_history: false,
             harness: harness.map(str::to_string),
             metadata: metadata.as_object().cloned().unwrap_or_default(),
+            ..Default::default()
         }
     }
 
@@ -1930,6 +2217,17 @@ mod tests {
             "acp-x"
         );
         assert_eq!(wanted_harness(None, None, None).unwrap(), "iii");
+    }
+
+    // Prevents: a harness announced as back while a chat of it still can't go on.
+    #[test]
+    fn a_harness_is_connected_once_both_its_functions_are_there() {
+        let there = |internal: &[&str]| connected(&snapshot(&["state::get"], internal)).connected;
+        assert!(there(&["acp-a::harness::turn"]).is_empty());
+        let both = ["acp-a::harness::describe", "acp-a::harness::turn"];
+        assert_eq!(there(&both), BTreeSet::from(["acp-a".to_string()]));
+        // iii's own.
+        assert!(there(&["harness::turn", "harness::harnesses::list"]).is_empty());
     }
 
     fn snapshot(functions: &[&str], internal: &[&str]) -> Arc<FunctionsSnapshot> {
@@ -1979,22 +2277,25 @@ mod tests {
                 (
                     "claude-tmux::harness::describe",
                     json!({ "id": "claude-tmux", "name": "Claude Code (tmux)", "state": "ready",
-                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n") }),
+                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n"),
+                        "full_only": false }),
                 ),
                 (
                     "odd::harness::describe",
                     json!({ "id": "odd", "name": "Odd", "state": "ready",
-                        "mark": "Claude Code", "icon_svg": "<img src=x>" }),
+                        "mark": "Claude Code", "icon_svg": "<img src=x>",
+                        "full_only": "true" }),
                 ),
                 (
                     "typed::harness::describe",
                     json!({ "id": "typed", "name": "Typed", "state": "ready",
-                        "mark": 7, "icon_svg": { "svg": svg } }),
+                        "mark": 7, "icon_svg": { "svg": svg }, "full_only": 1 }),
                 ),
                 (
                     "edge::harness::describe",
                     json!({ "id": "edge", "name": "Edge", "state": "ready",
-                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES) }),
+                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES),
+                        "full_only": null }),
                 ),
                 (
                     "big::harness::describe",
@@ -2052,6 +2353,11 @@ mod tests {
                 "typed::harness::describe",
                 "big::harness::describe"
             ],
+            "{logs}"
+        );
+        assert_eq!(
+            warned("harness full_only is neither true nor false"),
+            ["odd::harness::describe", "typed::harness::describe"],
             "{logs}"
         );
     }
@@ -2140,10 +2446,13 @@ mod tests {
                 account_family: None,
                 retry: false,
                 compact: false,
+                fork: false,
+                clear: false,
+                go_back: false,
                 steer: false,
                 said: false,
+                notes: false,
                 effort: false,
-                permissions: false,
                 delegation: false,
                 side_chats: false,
                 instructions: false,

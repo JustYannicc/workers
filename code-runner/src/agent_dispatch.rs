@@ -62,6 +62,15 @@ const HOME_PERSONS: &[&str] = &[
     "home::on-session-deleted",
 ];
 
+/// What a guest does in the notifications worker. The rest is for the person's
+/// devices and settings.
+const NOTIFICATIONS_AGENTS: &[&str] = &[
+    "notifications::send",
+    "notifications::withdraw",
+    "notifications::list",
+    "notifications::settings::get",
+];
+
 /// What only the person does on the board: end a milestone, and say how many
 /// agents of a project work at once. A guest's call carries no agent's mark, so
 /// kanban would take it for the person's.
@@ -90,7 +99,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
         || IIICLOUD_PERSONS.contains(&function_id)
         // Another harness's turn controls (a message typed into its running
-        // turn included), release, the adoption of a session and the list of
+        // turn included), release, the copy of a chat, the adoption of a session and the list of
         // its agent's sessions, its background shells and monitors (read and
         // stopped from the person's tray, H26), the options a person picked for
         // its chat (a guest must not loosen them), the calls its worker makes
@@ -103,6 +112,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::harness::answer",
             "::harness::steer",
             "::harness::release",
+            "::harness::fork",
             "::harness::adopt",
             "::harness::sessions",
             "::background::list",
@@ -120,14 +130,49 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::open"
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
+        || function_id == "harness::ask::secret-card"
+        // Ends any chat's running server. Its click is the person's.
+        || function_id == "shell::servers::stop"
+        // What any chat waits for, its cards included, the person's Stop on it, and an
+        // agent's own word on what the person has to do.
+        || function_id.starts_with("harness::waiting::")
+        || function_id == "shell::list-session-jobs"
+        || function_id == "shell::stop-job"
+        || function_id == "harness::ask::secret-for"
         || function_id == "harness::switch"
+        // Puts one chat's words into another chat's context.
+        || function_id == "harness::merge-fork"
+        // Makes a chat of its own that goes on with the original's rights.
+        || function_id == "harness::fork"
+        // Goes on in any chat, also one the person stopped.
+        || function_id == "harness::resume"
+        || function_id == "harness::resume::get"
+        // Takes a part of a chat out of its agent's sight.
+        || function_id == "harness::go-back"
+        // Hold the person's queue, and send what is held there.
+        || function_id == "harness::stop_and_hold"
+        || function_id == "harness::resume_queued"
+        || function_id == "harness::send_queued"
+        || function_id == "harness::hold_queued"
         || function_id == "session::set-harness"
+        // Any conversation. An agent says it of its own with a call of its
+        // turn, never from a script.
+        || function_id == "harness::settle"
+        || function_id == "session::settle"
+        || function_id == "session::reopen"
+        // What the person keeps at the top of their list.
+        || function_id == "session::pin"
+        || function_id == "session::unpin"
         || KANBAN_PERSONS.contains(&function_id)
         // The person's word that a conversation's own limits do the asking.
         || function_id == "approval::let-through"
         || HOME_PERSONS.contains(&function_id)
+        || (function_id.starts_with("notifications::")
+            && !NOTIFICATIONS_AGENTS.contains(&function_id))
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // What was counted is the person's to throw away and to hand over.
+        || ["usage::forget", "usage::export"].contains(&function_id)
         || [
             "harness::state::",
             "harness::handoff::",
@@ -135,13 +180,19 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // allow in it, who runs Home's chat and what it may do: a guest
             // must not say yes in their place.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
+            // Pictures of apps, for the page that shows the call.
+            "harness::app::",
             "home::chat::",
             "home::state::",
+            "usage::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
+            "tailscale::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",

@@ -66,7 +66,9 @@ const CODEX: AgentOptionsView = {
   ],
   chosen: true,
   asks: true,
-  autoAllow: true,
+  autoAllow: 'chat',
+  modeFollows: false,
+  rulesFollow: false,
 }
 
 /** A handle that applies picks at once, so the story can be clicked through. */
@@ -101,7 +103,11 @@ function Menu({
   const options = useStoryOptions(CODEX, error)
   return (
     <div className="flex h-[36rem] items-end p-4">
-      <AgentOptionsMenu options={options} running={running} />
+      <AgentOptionsMenu
+        options={options}
+        running={running}
+        permissionMode="manual"
+      />
     </div>
   )
 }
@@ -110,7 +116,11 @@ function Panel({ running }: { running: boolean }) {
   const options = useStoryOptions(CODEX, null)
   return (
     <div className="max-w-115 py-4">
-      <AgentOptionsPanel options={options} running={running} />
+      <AgentOptionsPanel
+        options={options}
+        running={running}
+        permissionMode="manual"
+      />
     </div>
   )
 }

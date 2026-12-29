@@ -9,7 +9,8 @@
  *
  * `scope` says who dispatches, not who may press: a `palette` binding is live
  * only while the palette owns the keyboard, so it is documented here and
- * handled there. Only `global` reaches the window listener.
+ * handled there, and a `chat` one belongs to the chat that has the focus. Only
+ * `global` reaches the window listener.
  */
 
 import {
@@ -30,13 +31,24 @@ import {
 
 export type { Platform }
 
-export type KeybindingScope = 'global' | 'palette'
+export type KeybindingScope = 'global' | 'palette' | 'chat'
 
 export type KeybindingActionId =
   | 'palette.toggle'
   | 'app.settings'
   | 'app.shortcuts'
+  | 'app.broadcast'
   | 'chat.new'
+  | 'chat.undo'
+  | 'chat.next'
+  | 'chat.previous'
+  | 'chat.selectByIndex'
+  | 'composer.toggleSendLock'
+  | 'composer.stash'
+  | 'chat.newLocal'
+  | 'chat.newWithoutProject'
+  | 'queue.sendFirst'
+  | 'queue.editLatest'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -50,6 +62,7 @@ export type KeybindingActionId =
   | 'panel.splitLeft'
   | 'panel.next'
   | 'panel.previous'
+  | 'panel.full'
   | 'palette.next'
   | 'palette.previous'
   | 'palette.cycleFilter'
@@ -81,6 +94,11 @@ export type KeybindingDefinition = {
    * leave wherever you are.
    */
   firesWhileTyping?: boolean
+  /**
+   * Stands down while a dialog has the keyboard, although it fires while
+   * typing: what it changes lies behind the dialog.
+   */
+  outsideDialogs?: boolean
   /** Extra words the palette should match on. */
   keywords?: readonly string[]
   /**
@@ -232,6 +250,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: { mac: ['Ctrl+{'], other: ['Alt+{'] },
     keywords: ['panel', 'pane', 'focus', 'split'],
   },
+  // E for expand, on the go-to row: the same key brings the others back. It
+  // spells nothing, and the panel to look at is often the one you type in.
+  {
+    id: 'panel.full',
+    title: 'Expand panel, or show all panels',
+    group: 'Workspace',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+E'], other: ['Alt+Shift+E'] },
+    firesWhileTyping: true,
+    keywords: ['panel', 'pane', 'expand', 'maximize', 'zoom', 'full', 'width'],
+  },
   {
     id: 'app.settings',
     title: 'Open settings',
@@ -252,6 +281,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     firesWhileTyping: true,
     keywords: ['keys', 'help', 'shortcut', 'reference', 'keyboard'],
   },
+  // The page tier with H for hide. It fires while typing: it is for the
+  // moment before a screen is shared.
+  {
+    id: 'app.broadcast',
+    title: 'Turn broadcast mode on or off',
+    group: 'ADE',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+H'], other: ['Alt+Shift+H'] },
+    firesWhileTyping: true,
+    keywords: ['stream', 'share screen', 'hide', 'privacy', 'private'],
+  },
   // The chat pair is on the Mod tier: ⌘O opens a folder as a project, and
   // ⇧⌘O opens a new chat. Mod+N would be the obvious chord for a new chat,
   // but every browser opens a new window on it before the page sees the
@@ -260,12 +300,20 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
   // character, the way ⌘K is.
   {
     id: 'project.add',
-    title: 'Add folder',
+    title: 'Add project',
     group: 'Chat',
     scope: 'global',
     bindings: ['Mod+O'],
     firesWhileTyping: true,
-    keywords: ['folder', 'directory', 'open', 'working directory'],
+    keywords: [
+      'folder',
+      'directory',
+      'open',
+      'working directory',
+      'clone',
+      'repository',
+      'git',
+    ],
   },
   {
     id: 'chat.new',
@@ -276,6 +324,116 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // T3 Code's pair is Mod+Shift+] and [. On a Mac those switch the browser's
+  // tabs, as Ctrl+Tab does everywhere, so there the pair sits on the go-to
+  // keys' tier (⌃⌘). The digits are the workspaces' own with Shift: ⌘1–9 is the
+  // browser's, and ⌃⌘1 and 2 open Safari's sidebars. They all fire while typing:
+  // the caret waits in the composer of every chat they open.
+  {
+    id: 'chat.next',
+    title: 'Go to next chat',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+]'], other: ['Ctrl+Shift+]'] },
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'cycle', 'down'],
+  },
+  {
+    id: 'chat.previous',
+    title: 'Go to previous chat',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+['], other: ['Ctrl+Shift+['] },
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'cycle', 'up'],
+  },
+  {
+    id: 'chat.selectByIndex',
+    title: 'Go to chat 1–9',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Shift+1'], other: ['Alt+Shift+1'] },
+    digitIndex: true,
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'jump'],
+  },
+  // Handled by the composer the focus is in (send-lock/SendLockLatch): two
+  // chats side by side each have a lock.
+  {
+    id: 'composer.toggleSendLock',
+    title: 'Lock or unlock sending',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+L'], other: ['Alt+L'] },
+    firesWhileTyping: true,
+    keywords: ['lock', 'send', 'enter', 'composer'],
+  },
+  // Handled by the composer (stash/use-composer-stash): a page that saves with
+  // the same keys keeps them while the focus is in it.
+  {
+    id: 'composer.stash',
+    title: 'Stash the prompt, or get one back (rich text composer)',
+    group: 'Chat',
+    scope: 'global',
+    bindings: ['Mod+S'],
+    firesWhileTyping: true,
+    keywords: ['stash', 'save', 'aside', 'draft', 'prompt', 'composer'],
+  },
+  {
+    id: 'chat.undo',
+    title: 'Undo the last change to the chat list',
+    group: 'Chat',
+    scope: 'global',
+    bindings: ['Mod+Z'],
+    // Only while the list offers it, and a field takes it back on the first
+    // letter typed there (`shortcutUndo`).
+    firesWhileTyping: true,
+    keywords: ['pin', 'archive', 'restore'],
+  },
+  // The two that don't ask take ⌃⌘ and Alt+Shift, like the pages: ⇧⌘N is the
+  // browser's, and Ctrl+Alt is AltGr, which types letters on some keyboards.
+  // Safari keeps ⌃⌘N for a tab group, so that one is ⌃⇧N.
+  {
+    id: 'chat.newLocal',
+    title: 'New chat in this project',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+P'], other: ['Alt+Shift+P'] },
+    firesWhileTyping: true,
+    keywords: ['conversation', 'session', 'current', 'here', 'folder'],
+  },
+  {
+    id: 'chat.newWithoutProject',
+    title: 'New chat without a project',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Shift+N'], other: ['Alt+Shift+N'] },
+    firesWhileTyping: true,
+    keywords: ['conversation', 'session', 'no project', 'none', 'scratch'],
+  },
+  // T3 Code's two. For who sends with Mod+Enter the first is also "Steer" or
+  // "Queue it": that wins while something is written (see ChatView).
+  {
+    id: 'queue.sendFirst',
+    title: 'Send the first queued message now',
+    group: 'Chat',
+    scope: 'chat',
+    bindings: ['Mod+Shift+Enter'],
+    firesWhileTyping: true,
+    keywords: ['queue', 'steer', 'waiting'],
+  },
+  {
+    id: 'queue.editLatest',
+    title: 'Edit the latest queued message',
+    group: 'Chat',
+    scope: 'chat',
+    bindings: ['Alt+ArrowUp'],
+    firesWhileTyping: true,
+    keywords: ['queue', 'change', 'waiting'],
   },
   {
     id: 'palette.next',
@@ -382,7 +540,7 @@ export function shortcutClaimReason(
   const identity = conflictIdentity(binding, platform)
   const head = conflictIdentity(splitSequence(binding)[0] ?? binding, platform)
   for (const definition of KEYBINDINGS) {
-    if (definition.scope !== 'global') continue
+    if (definition.scope === 'palette') continue
     for (const own of resolveBindings(definition.bindings, platform)) {
       const variants = definition.digitIndex
         ? DIGITS.map((digit) => own.replace(/[1-9]$/, digit))

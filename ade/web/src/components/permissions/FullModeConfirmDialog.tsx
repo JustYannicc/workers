@@ -25,6 +25,11 @@ interface FullModeConfirmContentProps {
   className?: string
 }
 
+/** What Full does, for every place that asks for a yes to it. */
+export function fullModeMeans(target: string): string {
+  return `In full mode every function runs in ${target} with no prompt, including file writes, shell commands and messages.`
+}
+
 /** Shared warning body for modal and in-sheet confirmation flows. */
 export function FullModeConfirmContent({
   onCancel,
@@ -37,8 +42,7 @@ export function FullModeConfirmContent({
   return (
     <div className={cn('font-sans', className)}>
       <p className="text-base leading-relaxed text-ink">
-        In full mode every function runs in {target} with no prompt, including
-        file writes, shell commands and messages.
+        {fullModeMeans(target)}
       </p>
       <p className="mt-2 text-base leading-relaxed text-ink-faint">
         Switch back to manual or auto from the mode picker at any time.
@@ -47,7 +51,12 @@ export function FullModeConfirmContent({
         <Button size="lg" type="button" variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="lg" type="button" onClick={onConfirm}>
+        <Button
+          size="lg"
+          type="button"
+          data-agent-confirm={`Every function runs in ${target} without asking`}
+          onClick={onConfirm}
+        >
           Enable full
         </Button>
       </div>

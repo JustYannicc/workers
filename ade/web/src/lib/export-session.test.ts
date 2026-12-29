@@ -17,6 +17,7 @@ import type {
 import {
   buildExportFilename,
   conversationToMarkdown,
+  exportAsMarkdown,
   fetchWorkerVersions,
   formatTimestamp,
   messagesToMarkdown,
@@ -148,7 +149,7 @@ describe('conversationToMarkdown', () => {
 
   /* A chip hydrated from a `file` block lists like any other: name, type and
      size. The store id is a console-internal handle, not transcript content. */
-  it('lists a stored-file chip by metadata without its attachment id', () => {
+  it('lists a stored-file chip by metadata without its attachment id or path', () => {
     const user: UserMessage = {
       id: 'u2',
       role: 'user',
@@ -161,6 +162,7 @@ describe('conversationToMarkdown', () => {
           size: 12345,
           type: 'application/pdf',
           attachmentId: 'a_1',
+          source: 'ide:/home/ann/report.pdf',
         },
       ],
     }
@@ -169,6 +171,7 @@ describe('conversationToMarkdown', () => {
       '**Attachments:** `report.pdf` (application/pdf, 12.1 KB)',
     )
     expect(out).not.toContain('a_1')
+    expect(out).not.toContain('/home/ann')
   })
 
   it('falls back to String(value) for non-serialisable function call input', () => {
@@ -373,12 +376,134 @@ describe('messagesToMarkdown', () => {
     }
     expect(messagesToMarkdown([user])).toBe('## User\nhello')
   })
+
+  it('says once that a run was stopped, by the chat that did', () => {
+    const stop = { role: 'system', tone: 'info', createdAt: 1 } as const
+    expect(
+      messagesToMarkdown([
+        { ...stop, id: 'e_t1_stopped', content: 'stopped by user.' },
+        {
+          ...stop,
+          id: 'e_t1_stopped_by',
+          kind: 'turn-stopped',
+          content: 'Stopped by the chat "Fix login"',
+          turnStopped: {
+            by: { kind: 'session', sessionId: 's_1', title: 'Fix login' },
+            turnId: 't1',
+          },
+        },
+      ]),
+    ).toBe('## System — info\nStopped by the chat "Fix login"')
+  })
+
+  it('names the chat that sent a message', () => {
+    const from = (title?: string): UserMessage => ({
+      id: 'u1',
+      role: 'user',
+      content: 'hello',
+      createdAt: 1,
+      sender: {
+        kind: 'session',
+        sessionId: 's_1',
+        ...(title ? { title } : {}),
+      },
+    })
+    expect(messagesToMarkdown([from('Fix login')])).toBe(
+      '## From chat "Fix login" (`s_1`)\nhello',
+    )
+    expect(messagesToMarkdown([from()])).toBe('## From chat (`s_1`)\nhello')
+  })
+
+  it('names the schedule or the worker that sent a message', () => {
+    const from = (sender: UserMessage['sender']) =>
+      messagesToMarkdown([
+        { id: 'u1', role: 'user', content: 'hello', createdAt: 1, sender },
+      ])
+    expect(from({ kind: 'schedule', worker: 'cron', name: 'A\n## User' })).toBe(
+      '## From the schedule "A\\n## User"\nhello',
+    )
+    expect(from({ kind: 'workflow', worker: 'workflow' })).toBe(
+      '## From a workflow\nhello',
+    )
+    expect(from({ kind: 'worker', worker: 'slack', name: 'digest' })).toBe(
+      '## From the worker "slack", "digest"\nhello',
+    )
+  })
 })
 
 describe('formatTimestamp', () => {
   it('renders ISO timestamps', () => {
     expect(formatTimestamp(Date.UTC(2025, 0, 1, 12, 0, 0))).toBe(
       '2025-01-01T12:00:00.000Z',
+    )
+  })
+})
+
+describe('exportAsMarkdown', () => {
+  const stored = [
+    {
+      entry_id: 'e1',
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: 'from the start' }],
+        timestamp: 1,
+      },
+    },
+  ]
+  const answer = (transcript: unknown) =>
+    mockCall.mockImplementation((id: string) =>
+      id === 'session::messages'
+        ? transcript instanceof Error
+          ? Promise.reject(transcript)
+          : Promise.resolve({ messages: transcript, next_cursor: null })
+        : Promise.resolve({ workers: [] }),
+    )
+  const hello: Message = {
+    id: 'u9',
+    role: 'user',
+    content: 'the end',
+    createdAt: 9,
+  }
+
+  it('reads the chat, whatever is loaded of it here', async () => {
+    answer(stored)
+    const closed = { ...baseConversation(), hydrated: false }
+    expect(await exportAsMarkdown(closed)).toContain('from the start')
+    // A local row of the page (a notice) isn't part of the chat.
+    const loaded = { ...baseConversation([hello]), hydrated: true }
+    const out = await exportAsMarkdown(loaded)
+    expect(out).toContain('from the start')
+    expect(out).not.toContain('the end')
+  })
+
+  it('fails rather than leaving a hole, also after a load that failed', async () => {
+    answer(new Error('offline'))
+    // What a failed load leaves behind: it counts as loaded.
+    const failed = { ...baseConversation([hello]), hydrated: true }
+    await expect(exportAsMarkdown(failed)).rejects.toThrow('offline')
+    // A draft is only here.
+    const draft = { ...failed, draft: true }
+    expect(await exportAsMarkdown(draft)).toContain('the end')
+  })
+
+  it('names the pictures of a reply without fetching them', async () => {
+    answer([
+      {
+        entry_id: 'e1',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'image', mime: 'image/png', attachment_id: 'a1' }],
+          timestamp: 1,
+        },
+      },
+    ])
+    expect(await exportAsMarkdown(baseConversation())).toContain(
+      '## Assistant\n**Pictures:** `image 1` (image/png)',
+    )
+    expect(mockCall).toHaveBeenCalledWith(
+      'session::messages',
+      expect.objectContaining({ include_image_data: false }),
+      undefined,
     )
   })
 })

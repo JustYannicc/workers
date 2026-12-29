@@ -14,6 +14,7 @@ import {
   isProseRow,
   rowIndexByEntryId,
   rowsWithSpacers,
+  spaceAbove,
   WINDOW_MIN_ROWS,
   WINDOW_OPENING_ROWS,
   windowedRowIndexes,
@@ -82,6 +83,26 @@ const flat = (
   rows: Parameters<typeof flattenTimelineRows>[0],
 ): FlatTimelineRow[] => flattenTimelineRows(rows)
 
+describe('spaceAbove', () => {
+  it('sets a reply and what the agent did next to it closer', () => {
+    const [ask, batch, reply] = flat([
+      messageRow(user('u')),
+      groupRow('g', [call('c1')], assistant('summary')),
+    ])
+    expect(spaceAbove(batch, reply)).toBe(0.625)
+    expect(spaceAbove(reply, batch)).toBe(0.625)
+    expect(spaceAbove(reply, 'waiting')).toBe(0.625)
+    // Under a question it is the same whatever comes first.
+    for (const next of [batch, reply, 'waiting'] as const) {
+      expect(spaceAbove(ask, next)).toBe(1.75)
+    }
+    // Two questions, and what is over one, keep the stack's own space.
+    expect(spaceAbove(ask, ask)).toBeUndefined()
+    expect(spaceAbove(reply, ask)).toBeUndefined()
+    expect(spaceAbove(undefined, batch)).toBeUndefined()
+  })
+})
+
 describe('flattenTimelineRows', () => {
   it('gives a batch and its summary one row each, in stack order', () => {
     const rows = flat([
@@ -115,6 +136,24 @@ describe('flattenTimelineRows', () => {
     expect(row.key).toBe('fc_head')
   })
 
+  it('parts the events of a batch from the calls they set off', () => {
+    const batch = groupRow('event', [
+      call('c1', { functionCallId: 'fc_1' }),
+      call('c2', { functionCallId: 'fc_2' }),
+    ])
+    const event = {
+      kind: 'observer-activity' as const,
+      id: 'event',
+      message: user('event'),
+    }
+    const mixed = { ...batch, items: [event, ...batch.items] }
+    const parts = flat([mixed])
+    expect(parts.map((row) => row.key)).toEqual(['event', 'fc_1'])
+    // An older page can put a call before the first one of the batch.
+    const known = flattenTimelineRows([mixed], new Set(['fc_2']))
+    expect(known.map((row) => row.key)).toEqual(['event', 'fc_2'])
+  })
+
   it('keys a batch by its first item when nothing about it is known', () => {
     const [row] = flat([groupRow('g', [call('c1')])])
     expect(row.key).toBe('g')
@@ -141,8 +180,10 @@ describe('isLiveRow', () => {
   })
 
   it('pins a batch holding an ask card, answered or not', () => {
-    const ask = call('c', { functionId: 'harness::ask' })
-    expect(liveOf(groupRow('g', [call('done'), ask]))).toBe(true)
+    for (const functionId of ['harness::ask', 'harness::ask::secret']) {
+      const ask = call('c', { functionId })
+      expect(liveOf(groupRow('g', [call('done'), ask]))).toBe(true)
+    }
   })
 
   it('lets a settled batch and settled prose leave the window', () => {
@@ -213,6 +254,20 @@ describe('rowIndexByEntryId', () => {
     expect(indexes.get('a')).toBe(3)
     expect(indexes.get('absent')).toBeUndefined()
   })
+
+  it('finds every failure behind the row of a spell of trouble', () => {
+    const failed = (id: string) =>
+      ({ id, role: 'system', content: '', createdAt: 0 }) as never
+    const spell = {
+      id: 'f1',
+      role: 'system',
+      content: '',
+      createdAt: 0,
+      trouble: { events: [failed('f1'), failed('f2')] },
+    } as never
+    const indexes = rowIndexByEntryId(flat([messageRow(spell)]))
+    expect([indexes.get('f1'), indexes.get('f2')]).toEqual([0, 0])
+  })
 })
 
 describe('agentMovedPast', () => {
@@ -254,13 +309,29 @@ describe('rowsWithSpacers', () => {
   const render = (
     items: Parameters<typeof rowsWithSpacers>[0],
     total: number,
+    held?: number,
   ) =>
     rowsWithSpacers(
       items,
       total,
       (index) => `row ${index}`,
       (key, slot) => `${key} ${slot}`,
+      held,
     )
+
+  it('leaves a shift of every row to the stack', () => {
+    const plain = render([item(2, 80, 120), item(4, 160, 200)], 240)
+    for (const held of [254, 5, -5, -700]) {
+      const shifted = [
+        item(2, 80 - held, 120 - held),
+        item(4, 160 - held, 200 - held),
+      ]
+      expect(render(shifted, 240 - held, held)).toEqual(plain)
+      // The first row has nothing above it that could show the shift.
+      const top = [item(0, -held, 40 - held), item(1, 40 - held, 80 - held)]
+      expect(render(top, 80 - held, held)).toEqual(['row 0', 'row 1'])
+    }
+  })
 
   it('adds nothing around a list with every row mounted', () => {
     expect(render([item(0, 0, 40), item(1, 40, 80)], 80)).toEqual([
@@ -312,9 +383,9 @@ describe('windowedRowIndexes', () => {
     )
   })
 
-  it('mounts the viewport, its overscan and the tail of a long one', () => {
+  it('mounts the viewport, its overscan and both ends of a long one', () => {
     expect(windowedRowIndexes(range(100, 50, 51), none)).toEqual([
-      49, 50, 51, 52, 99,
+      0, 49, 50, 51, 52, 99,
     ])
   })
 
@@ -324,7 +395,7 @@ describe('windowedRowIndexes', () => {
         ...none,
         pinned: [3, 51, 500, -1],
       }),
-    ).toEqual([3, 49, 50, 51, 52, 99])
+    ).toEqual([0, 3, 49, 50, 51, 52, 99])
   })
 
   it('holds the tail while opening, whatever the offset says', () => {

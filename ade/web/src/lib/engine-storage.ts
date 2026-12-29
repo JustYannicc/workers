@@ -16,11 +16,13 @@
 import {
   activeEngineId,
   ENGINE_LIST_KEYS,
+  forgetYes,
   HOME_ENGINE_ID,
   loadSavedEngines,
   pinRawStores,
   pinTabEngine,
   rawLocalStorage,
+  waitingEngineId,
 } from './engines'
 
 /** Engines removed while a page was still writing their keys. */
@@ -30,10 +32,29 @@ const FORGET_KEY = 'iii-engine-forget'
 export const SHARED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   ...ENGINE_LIST_KEYS,
   'iii-theme',
+  'iii-language',
+  'iii-appearance',
+  // Read by index.html, which knows nothing of engines.
+  'iii-theme-paint',
+  'iii-own-css',
+  // Who is watching the screen doesn't change with the engine.
+  'iii-broadcast-mode',
+  'iii-broadcast-words',
   'iii-send-key',
+  'iii-fold-turns',
+  'iii-fold-updates',
+  'iii-follow-up',
   'iii-ui-sounds-enabled',
   'iii-completion-bell-enabled',
+  'iii-notices-device',
+  'iii-notices-system',
+  'iii-notices-refused',
+  'iii-notices-only-needs-you',
+  'iii-notices-names',
   'iii-new-chat-mode',
+  'iii-preferred-editor',
+  'iii-saved-copy',
+  'iii-file-link-target',
   'iii-email-prompt',
   'iii-telemetry-post-setup',
   'iii-ade:stale-chunk-reload-at',
@@ -171,6 +192,7 @@ export function installEngineStorage(): string {
     return installed
   }
   pinRawStores(local, session)
+  waiting = waitingEngineId()
   const engineId = activeEngineId()
   installed = engineId
   // This tab stays on what it booted on, whatever another tab picks later.
@@ -186,8 +208,19 @@ export function installEngineStorage(): string {
   return engineId
 }
 
+let waiting: string | null = null
+
+/** Read once: the engine this tab was on, whose new address is to be asked
+ *  about. Until then the tab is on home. */
+export function takeWaitingEngine(): string | null {
+  const id = waiting
+  waiting = null
+  return id
+}
+
 /** Drop a removed engine's saved state. */
 export function forgetEngineStorage(engineId: string): void {
+  forgetYes(engineId)
   const local = rawLocalStorage()
   if (!local || engineId === HOME_ENGINE_ID) return
   const prefix = enginePrefix(engineId)

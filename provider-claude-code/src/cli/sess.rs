@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::cli::hooks::futures_lite::BoxFuture;
+use crate::cli::models::started::{Options, Started};
 use crate::cli::util::{BoundedMap, BoundedSet};
 
 /// Bumped when the way `claude` starts changes: a session started otherwise
@@ -63,6 +64,9 @@ pub struct Launch {
     /// shared before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_settings: bool,
+    /// The switches its settings file had (`models/started.rs`).
+    #[serde(default, skip_serializing_if = "Started::is_empty")]
+    pub options: Started,
     /// It was started as a conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
@@ -93,10 +97,30 @@ impl Launch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Want {
     pub model: Option<String>,
+    /// `default` for none named (`models::effort::DEFAULT`); None from a turn
+    /// that does not say.
     pub effort: Option<String>,
     /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
     /// that does not resolve the setting.
     pub skip_permissions: Option<bool>,
+    /// The switches picked for the model. None: the turn says nothing of
+    /// them, and the conversation keeps what it has; else what is not picked,
+    /// the effort included, is at its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Options>,
+}
+
+/// What a hook of iii's tells Claude Code with one message (a turn's `note`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// The transcript entry of that message. It may be typed much later than
+    /// its turn came: a card can open first.
+    pub entry: String,
+    pub text: String,
+    /// The message is being typed: the next prompt is it. Any prompt before
+    /// is another one, typed in the terminal.
+    #[serde(skip)]
+    pub due: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +137,12 @@ pub struct Turn {
     pub idle_since: Option<u64>,
     /// The Chat stopped the turn: nothing more is typed for it.
     pub stopping: bool,
+    /// What it typed was put back in the prompt after a Stop, and is erased:
+    /// nothing more comes of it.
+    pub taken_back: bool,
+    /// "Switch now" stops it, or a switch that waited (`switch.rs`): the messages
+    /// that wait go on after it.
+    pub switched: bool,
     /// The turn types the person's message and has not yet: a failure now
     /// reports it `undelivered`, so the harness's retry hands it over again
     /// (chat-harnesses H23).
@@ -145,6 +175,10 @@ pub struct Turn {
     /// The message it types waited behind a card: how many turns failed
     /// before they typed it.
     pub waited: Option<u8>,
+    /// The harness ran it when this worker started, and Claude Code does
+    /// not: over, unless the harness is only now handing it over
+    /// (`Worker::end_left_turn`).
+    pub left: bool,
 }
 
 impl Turn {
@@ -158,6 +192,8 @@ impl Turn {
             started_at: now,
             idle_since: None,
             stopping: false,
+            taken_back: false,
+            switched: false,
             untyped: false,
             held: false,
             want: None,
@@ -168,6 +204,7 @@ impl Turn {
             behind: false,
             borrowed: false,
             waited: None,
+            left: false,
         }
     }
 
@@ -261,9 +298,9 @@ pub struct FailedRelay {
 /// The most kept of [`Due`] in a conversation.
 const DUE_KEPT: usize = 256;
 
-/// A call of the harness about a message from another session, kept until it
-/// is taken, over a restart too: how the message's card went, or the entry of
-/// one Claude read. Each says the same however often it is sent.
+/// A call of the harness kept until it is taken, over a restart too: how the card
+/// of a message from another session went, the entry of one Claude read, or a
+/// notice of what ended ([`Sess::keep_notice`]). Each says the same however often it is sent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Due {
     pub function: String,
@@ -333,6 +370,16 @@ pub struct OpenCall {
 pub struct Pending {
     pub request: Value,
     pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
+    /// One of Claude Code's sub-agents asks, not the conversation itself.
+    pub by_sub_agent: bool,
+}
+
+/// A card's answer that waits for the card's hook to come back.
+pub struct EarlyAnswer {
+    pub question: String,
+    pub answer: CardAnswer,
+    /// Told once the hook has it.
+    pub taken: oneshot::Sender<()>,
 }
 
 /// Runs a session's Chat writes one after another, in order.
@@ -403,12 +450,21 @@ pub struct Sess {
     /// harness hands it over again when its start call timed out after this
     /// worker typed it, and Claude Code then continues instead.
     pub typed_entry: Option<String>,
+    /// What its Claude Code session has to hear of the conversation before it
+    /// (`earlier.rs`).
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Held by a Try again (`permit.rs`): one at a time, so a second waits
     /// for the first's outcome instead of reading one off the screen.
     pub retrying: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// The Chat was told that fast mode is picked and the replies come at
+    /// normal speed, until one comes fast (`mirror.rs`).
+    pub slow_said: bool,
+    /// The model Claude Code went on with by itself since its start
+    /// (`moved_model.rs`).
+    pub went: Option<crate::cli::moved_model::Went>,
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
@@ -426,9 +482,13 @@ pub struct Sess {
     pub calls: BoundedMap<String, String>,
     /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
     pub streamed: BoundedSet<String>,
+    /// Replies that broke off, until Claude Code asked again (`stream.rs`).
+    pub cut: crate::cli::stream::Cut,
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.
     pub asks: Vec<(String, Pending)>,
+    /// Answers that were here before their hook ([`EarlyAnswer`]).
+    pub early_answers: Vec<EarlyAnswer>,
     pub waking: bool,
     /// What the last wake said in the Chat.
     pub woke_for: Option<String>,
@@ -436,7 +496,12 @@ pub struct Sess {
     pub ended_without_turn: bool,
     pub last_activity: u64,
     pub last_child_scan: u64,
+    /// How long Claude last said it keeps this conversation cached.
+    pub cache_ttl_ms: Option<u64>,
     pub last_end: Option<LastEnd>,
+    /// The turn left behind that ended ([`Turn::left`]): not accepted any
+    /// more, should the harness hand it over only now.
+    pub left_ended: Option<String>,
     pub quiet_until: u64,
     pub compacted_at: u64,
     /// Following a transcript Claude Code also rewrites in place (it shortens
@@ -465,9 +530,14 @@ pub struct Sess {
     pub delegated: bool,
     /// The harness holds its iii calls to limits (`limited.rs`).
     pub limited: bool,
+    /// The Chat was told that the person's settings turn its hooks off
+    /// (`hooks::keep_on`); hooks that are on again take it back.
+    pub hooks_off_told: bool,
     /// What was said aloud in it and Claude Code has not read, for the hook of
     /// its next prompt ([`crate::cli::turns::keep_said`]).
     pub said: Option<String>,
+    /// What a hook of iii's tells Claude Code with a message.
+    pub note: Option<Note>,
     /// What its client tells Claude Code about it, after the iii note in the
     /// system prompt (chat-harnesses Part 9, H47). Claude Code keeps the
     /// system prompt of the conversation's first request until it compacts
@@ -546,6 +616,10 @@ pub struct Sess {
     /// What the Chat typed last, while Claude Code may put it back in its
     /// prompt (`put_back.rs`).
     pub typed: Option<crate::cli::put_back::Typed>,
+    /// A stopped message Claude doesn't have, erased from the prompt, that no
+    /// turn's end names (`put_back.rs`): a retry types it, and the next
+    /// message typed drops it.
+    pub put_aside: Option<String>,
     /// The number Claude Code gave the last long paste from the Chat.
     pub pasted: Option<u32>,
     /// A Stop came while a held message's dialog was up, where Escape would
@@ -580,6 +654,12 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// The last `model_options` a turn named: a turn without them keeps
+    /// these, also those a restart still waits for.
+    pub picks: Option<Value>,
+    /// What the Chat was last told of picks the model does not have
+    /// (`models/picks.rs`).
+    pub picks_told: Option<String>,
     /// A move to another account waits (D392), and the Chat was told so:
     /// the account in use it was to move to (`in_use.rs`). Told again for
     /// another account.
@@ -617,7 +697,7 @@ pub struct Sess {
     /// Claude Code's sign-in error in a wake whose Chat turn had not come
     /// yet: that turn fails on it when it comes (D396).
     pub early_failure: Option<crate::cli::accounts::Failure>,
-    /// The name and summary the harness was last given (`named.rs`).
+    /// The name the harness was last given (`named.rs`).
     pub named: crate::cli::named::Named,
     /// The attachments saved for it, while they are as they were saved.
     pub copies: Vec<crate::cli::attachments::SavedCopy>,
@@ -641,8 +721,11 @@ impl Sess {
             turn: None,
             unsent: None,
             typed_entry: None,
+            earlier: None,
             launching: Default::default(),
             retrying: Default::default(),
+            slow_said: false,
+            went: None,
             steers: Vec::new(),
             typing: Chain::new(),
             naming: Chain::new(),
@@ -650,14 +733,18 @@ impl Sess {
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
             streamed: BoundedSet::new(500),
+            cut: Default::default(),
             chain: Chain::new(),
             asks: Vec::new(),
+            early_answers: Vec::new(),
             waking: false,
             woke_for: None,
             ended_without_turn: false,
             last_activity: 0,
             last_child_scan: 0,
+            cache_ttl_ms: None,
             last_end: None,
+            left_ended: None,
             quiet_until: 0,
             compacted_at: 0,
             tail_bytes: None,
@@ -669,8 +756,10 @@ impl Sess {
             left: Vec::new(),
             delegated: false,
             limited: false,
+            hooks_off_told: false,
             instructions: None,
             said: None,
+            note: None,
             parent: None,
             agent_id: None,
             file: None,
@@ -699,6 +788,8 @@ impl Sess {
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,
+            picks: None,
+            picks_told: None,
             move_held_told: None,
             in_use: Default::default(),
             switching: 0,
@@ -722,6 +813,7 @@ impl Sess {
             away: Vec::new(),
             prompt: None,
             typed: None,
+            put_aside: None,
             pasted: None,
             stop_owed: None,
             term_by_hand: None,
@@ -729,6 +821,43 @@ impl Sess {
             term_missed: 0,
             dialog_since: None,
         }
+    }
+
+    /// The conversation goes on without its Claude Code session: the next
+    /// turn starts a new one. What is the conversation's own stays: its
+    /// folder and account, how it was launched (a turn that names no option
+    /// keeps it), what the harness still has to take, and the locks and queues
+    /// others may hold. Its sub-agents are over with the session: their
+    /// conversations stay in the Chat, and a restart no longer follows them.
+    pub fn start_over(&mut self) {
+        let mut next = Self::new(&self.session_id, &self.cwd);
+        next.account = self.account.take();
+        next.config_dir = self.config_dir.take();
+        next.launch = self.launch.take();
+        if let Some(launch) = next.launch.as_mut() {
+            launch.forget();
+        }
+        next.in_use = std::mem::take(&mut self.in_use);
+        next.children = std::mem::take(&mut self.children);
+        next.deleted_children = std::mem::take(&mut self.deleted_children);
+        next.left = std::mem::take(&mut self.left);
+        next.delegated = self.delegated;
+        next.limited = self.limited;
+        next.instructions = self.instructions.take();
+        next.named = std::mem::take(&mut self.named);
+        next.background = std::mem::take(&mut self.background);
+        next.due = std::mem::take(&mut self.due);
+        next.failed_relays = std::mem::take(&mut self.failed_relays);
+        next.launching = self.launching.clone();
+        next.retrying = self.retrying.clone();
+        next.switch = self.switch.clone();
+        next.last_switch = self.last_switch.take();
+        std::mem::swap(&mut next.typing, &mut self.typing);
+        std::mem::swap(&mut next.naming, &mut self.naming);
+        std::mem::swap(&mut next.chain, &mut self.chain);
+        next.last_activity = self.last_activity;
+        next.stopped_ms = self.stopped_ms;
+        *self = next;
     }
 
     /// The name used in logs.
@@ -742,6 +871,19 @@ impl Sess {
 
     pub fn turn_id(&self) -> Option<String> {
         self.turn.as_ref().map(|t| t.id.clone())
+    }
+
+    /// A notice kept until the Chat has it, over a restart too. Whoever makes it sends
+    /// it ([`Worker::send_kept`]).
+    ///
+    /// [`Worker::send_kept`]: crate::cli::worker::Worker::send_kept
+    pub fn keep_notice(&mut self, message: &str) -> Due {
+        let turn = self.turn_id();
+        let entry =
+            crate::cli::chat::notice_entry(&self.session_id, turn.as_deref(), message, None);
+        let due = Due::new("session::append", entry);
+        self.keep_due(due.clone());
+        due
     }
 
     /// Keeps `due` until the harness takes it.
@@ -797,6 +939,12 @@ pub struct SavedSession {
     pub calls: Vec<(String, String)>,
     #[serde(default)]
     pub launch: Option<Launch>,
+    /// [`Sess::went`]: Claude Code goes on while the worker restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went: Option<crate::cli::moved_model::Went>,
+    /// [`Sess::picks`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<Value>,
     #[serde(default)]
     pub last_ts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -812,13 +960,20 @@ pub struct SavedSession {
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
+    /// [`Sess::earlier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// A conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hooks_off_told: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Note>,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,
@@ -855,6 +1010,9 @@ pub struct SavedSession {
     /// Where a worker before `typed` kept a `!` command.
     #[serde(default, skip_serializing)]
     pub shell: Option<String>,
+    /// [`Sess::put_aside`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put_aside: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pasted: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1001,6 +1159,7 @@ mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            options: Default::default(),
             limited: false,
         };
         // What sessions.json holds, read by that provider.

@@ -7,6 +7,11 @@ import { useEffect, useState } from 'react'
  */
 export const DESKTOP_POINTER_QUERY = '(hover: hover) and (pointer: fine)'
 
+/** A phone or a tablet: a finger is the only pointer. */
+export const TOUCH_ONLY_QUERY = '(hover: none) and (pointer: coarse)'
+/** Touch is the main pointer, so typing brings up an on-screen keyboard. */
+export const TOUCH_FIRST_QUERY = '(pointer: coarse)'
+
 /** The single-column phone layout: everything below the `sm` breakpoint. */
 export const MOBILE_LAYOUT_QUERY = '(max-width: 639px)'
 
@@ -15,6 +20,14 @@ export const WIDE_HEADER_QUERY = '(min-width: 769px)'
 
 /** The reader asked the OS for less motion: presence runs instantly. */
 export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
+/** Outside a component: whether the caret can move without a keyboard coming up. */
+export function hasDesktopPointer(): boolean {
+  return (
+    typeof window.matchMedia !== 'function' ||
+    window.matchMedia(DESKTOP_POINTER_QUERY).matches
+  )
+}
 
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() =>

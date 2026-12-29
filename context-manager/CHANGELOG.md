@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **A caller can decide before the summary.** `context::assemble` with
+  `options.defer_compaction: true` stops where it would summarise the head and
+  answers `compaction.status: "deferred"`, so the caller can ask somebody
+  first and call again. Nothing is reduced to fit then, so that answer's
+  `token_count` may be over `usable`. A call that would not summarise is
+  answered as before.
+
 ### Fixed
 
 - **A compaction keeps the last question when a notice came after it.** A
@@ -10,17 +19,31 @@
   No turn begins at one of them, so the tail starts at the question, and they
   don't use up `tail_turns`. A last turn too large to keep whole is still cut
   as before. Without the option nothing changes.
+- **A summary says what it took.** `context::compact` (`ok` and `overflow`) and the
+  `compaction` of `context::assemble` list the calls to the model in `calls`, each with
+  its provider, model and usage. Nobody could count them before. A call that was
+  given up, or that the provider reported nothing for, is listed without `usage`.
 - **A model keeps its limits while the router cannot name them.** When the
   router was away, or a provider had not declared its catalog again yet, a
   model's window was taken for 8,192 tokens: a healthy conversation was cut
   and summarised for good, or refused as `context/overflow`. The limits the
   router gave for that model since this worker started now stand in until it
-  answers again, and `context::assemble` answers `model_resolved: "remembered"`
-  for them. One case is left: a plain model id sent without its provider still
-  gets the guess when the router answers that it has no such model, so those
-  conversations can still be shortened while a provider restarts. Update the ADE
-  before this worker: an older one lets you switch to a model the router no longer
-  lists, because it only refuses `"fallback"`.
+  answers again. `context::assemble` marks them with `limits_remembered:
+  true`, and `model_resolved` stays `"fallback"`, so a caller that refuses
+  such a model goes on refusing it. One case is left: a plain model id sent
+  without its provider still gets the guess when the router answers that it
+  has no such model, so those conversations can still be shortened while a
+  provider restarts.
+
+### Added
+
+- **A summary that reads the conversation from the provider's cache.**
+  `context::compact` takes `options.chat_request`, the conversation's last
+  `router::chat` request (system prompt and sections, tools, messages,
+  thinking level). The summary is asked for in one more message of it. When
+  the reply is no whole summary, calls a function, does not fit or takes too
+  long, the head is summarised in a prompt of its own, as before. The response
+  says which way it was with `used_chat_request`.
 
 ## 1.4.0
 

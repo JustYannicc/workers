@@ -1,9 +1,12 @@
 //! A stand-in for what the admin API functions talk to: the admin API itself
 //! (a `wiremock` server on loopback) and the engine functions they call
-//! (`auth::get_token`, `secrets::*`, `state::*`), kept in memory.
+//! (`auth::get_token`, `secrets::*`, `state::*`, `configuration::*`), kept in memory.
+//! [`socket`] serves the same engine over the SDK's WebSocket, for the worker binary.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+pub mod socket;
+
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -33,8 +36,29 @@ pub struct Engine {
     pub state: HashMap<(String, String), Value>,
     /// Scopes claimed by a worker (`state::claim-namespace`).
     pub claimed: Vec<String>,
+    /// A `state` worker from before 0.24.0, without `state::entries`.
+    pub old_state: bool,
+    /// How each `tailscale::state::compare-and-set` ends, in order; `Persisted` once empty.
+    pub flushes: VecDeque<Flush>,
     /// Every call made, in order: (function id, payload).
     pub calls: Vec<(String, Value)>,
+    /// The worker's own settings entry.
+    pub config: Option<Value>,
+}
+
+/// What becomes of a compare-and-set on the claimed scope.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Flush {
+    #[default]
+    Persisted,
+    /// Swapped in memory, then the flush fails: an error, with the new value in memory.
+    Fails,
+    /// A `state` worker from before `durable`: swapped, and no word on persistence.
+    Unacknowledged,
+    /// A `state` worker that keeps everything in memory.
+    Volatile,
+    /// Someone else wrote the record first.
+    Conflict,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -42,11 +66,15 @@ pub type Shared = Arc<Mutex<Engine>>;
 pub fn engine(shared: Shared) -> EngineCall {
     Arc::new(move |function_id: String, payload: Value| {
         let shared = shared.clone();
-        Box::pin(async move { answer(&shared, &function_id, payload) })
+        Box::pin(async move {
+            // As a real engine's answer takes a while: calls made at once overlap.
+            tokio::task::yield_now().await;
+            answer(&shared, &function_id, payload)
+        })
     })
 }
 
-fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
+pub fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
     let mut engine = shared.lock().unwrap();
     engine
         .calls
@@ -56,11 +84,23 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         id if id.starts_with("secrets::") && engine.no_secrets_worker => {
             Err(format!("remote error (function_not_found): {id}"))
         }
-        "engine::functions::list" => Ok(json!({ "functions": if engine.token_hook.is_some() {
-            json!([{ "function_id": "auth::get_token" }])
-        } else {
-            json!([])
-        }})),
+        "engine::functions::list" => {
+            let mut functions = vec!["state::get"];
+            functions.extend(engine.token_hook.is_some().then_some("auth::get_token"));
+            functions.extend((!engine.old_state).then_some("state::entries"));
+            let own = tailscale::api::own_namespace();
+            let here = functions.into_iter().map(|id| (id, own.as_str()));
+            // Another namespace has both, and no call of this worker reaches them there.
+            let functions: Vec<Value> = here
+                .chain([
+                    ("state::entries", "elsewhere"),
+                    ("auth::get_token", "elsewhere"),
+                ])
+                .filter(|(id, _)| id.starts_with(&text("prefix")))
+                .map(|(id, namespace)| json!({ "function_id": id, "namespace": namespace }))
+                .collect();
+            Ok(json!({ "functions": functions }))
+        }
         "auth::get_token" => engine
             .token_hook
             .clone()
@@ -122,11 +162,28 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             }
             Ok(json!({ "swapped": true }))
         }
-        "state::claim-namespace" => {
-            for scope in payload["scopes"].as_array().into_iter().flatten() {
-                engine.claimed.push(scope.as_str().unwrap().to_string());
+        "configuration::ensure" => Ok(json!({ "id": text("id") })),
+        "configuration::get" => {
+            let mut value = engine.config.clone().unwrap_or(Value::Null);
+            if payload["raw"] != true {
+                fill_in(&mut value);
             }
-            Ok(json!({ "claimed": true }))
+            Ok(json!({ "id": text("id"), "value": value }))
+        }
+        "configuration::set" => {
+            engine.config = Some(payload["value"].clone());
+            Ok(json!({ "id": text("id") }))
+        }
+        "state::claim-namespace" => {
+            let mut claimed = false;
+            for scope in payload["scopes"].as_array().into_iter().flatten() {
+                let scope = scope.as_str().unwrap().to_string();
+                if !engine.claimed.contains(&scope) {
+                    engine.claimed.push(scope);
+                    claimed = true;
+                }
+            }
+            Ok(json!({ "claimed": claimed }))
         }
         "tailscale::state::get" => {
             let key = (text("scope"), text("key"));
@@ -140,18 +197,57 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             if !engine.claimed.contains(&key.0) {
                 return Err("remote error (FORBIDDEN): scope not claimed".to_string());
             }
+            let durable = payload["durable"] == true;
+            // Only durable writes take a planned ending: the claim's own cleanup is not one.
+            let flush = if durable {
+                engine.flushes.pop_front().unwrap_or_default()
+            } else {
+                Flush::Persisted
+            };
             let current = engine.state.get(&key).cloned();
             let matches = match payload.get("expected") {
                 None => current.is_none(),
                 Some(expected) => current.as_ref() == Some(expected),
             };
-            if !matches {
-                return Ok(json!({ "swapped": false, "current": current }));
+            if !matches || flush == Flush::Conflict {
+                return Ok(json!({ "swapped": false, "current": current, "durable": durable }));
             }
-            engine.state.insert(key, payload["value"].clone());
-            Ok(json!({ "swapped": true }))
+            if payload["value"].is_null() {
+                engine.state.remove(&key);
+            } else {
+                engine.state.insert(key, payload["value"].clone());
+            }
+            match flush {
+                Flush::Fails => Err(
+                    "remote error (FLUSH_ERROR): private state could not be persisted".to_string(),
+                ),
+                Flush::Unacknowledged => Ok(json!({ "swapped": true })),
+                Flush::Volatile => {
+                    Ok(json!({ "swapped": true, "durable": durable, "volatile": true }))
+                }
+                _ => Ok(json!({ "swapped": true, "durable": durable })),
+            }
         }
         other => Err(format!("remote error (function_not_found): {other}")),
+    }
+}
+
+/// Every `${NAME:default}` string in `value` as its default, as the configuration worker answers
+/// a read that is not `raw`.
+fn fill_in(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some((_, default)) = text
+                .strip_prefix("${")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .and_then(|rest| rest.split_once(':'))
+            {
+                *text = default.to_string();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(fill_in),
+        Value::Object(fields) => fields.values_mut().for_each(fill_in),
+        _ => {}
     }
 }
 
@@ -163,6 +259,14 @@ pub struct World {
 
 /// A stand-in API and engine. `token_hook` is what `auth::get_token` answers.
 pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiConfig)) -> World {
+    world_with(token_hook, |config| configure(&mut config.api)).await
+}
+
+/// [`world`], with the whole worker configuration to set.
+pub async fn world_with(
+    token_hook: Option<Value>,
+    configure: impl FnOnce(&mut WorkerConfig),
+) -> World {
     allow_loopback();
     let server = MockServer::start().await;
     let engine: Shared = Arc::new(Mutex::new(Engine {
@@ -171,7 +275,7 @@ pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiCon
     }));
     let mut config = WorkerConfig::default();
     config.api.base_url = server.uri();
-    configure(&mut config.api);
+    configure(&mut config);
     config.validate().expect("test configuration is valid");
     let api = Api::new(config.into_shared(), self::engine(engine.clone()));
     World {
@@ -191,4 +295,17 @@ pub fn allow_loopback() {
 /// A token from `auth::get_token`, as a credential vault would answer.
 pub fn hook_token() -> Option<Value> {
     Some(json!({ "access_token": "hook-token", "expires_at": 4_102_444_800u64 }))
+}
+
+/// A free port below the ephemeral range, which the worker's daemons draw their own ports from: a
+/// port not held for a moment must not be handed to one of them.
+pub fn route_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let base = 20_000 + (std::process::id() % 500) as u16 * 20;
+    loop {
+        let port = base + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2_000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }

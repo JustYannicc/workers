@@ -32,6 +32,11 @@
  * read-backs as the source of truth.
  */
 
+import {
+  keepReached,
+  markRecording,
+  RECORDING_CUSTOM_TYPE,
+} from '@/lib/attachments/audio'
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
 import {
   compactionMarkerText,
@@ -39,9 +44,11 @@ import {
   parseCompactionFacts,
 } from '@/lib/autocompact'
 import { attachedFileLabel, parseAttachedFileHeader } from '@/lib/file-mentions'
+import { hostNow } from '@/lib/host-clock'
 import { parseMemoryNote } from '@/lib/memory-note'
 import { isProvidersNote, parseMentionsNote } from '@/lib/mentions/notes'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
+import { parseSentFrom } from '@/lib/sent-from'
 import { parseSkillUpdate } from '@/lib/skill-update'
 import { parseSlashBlockHeader, slashChip } from '@/lib/slash-commands'
 import type {
@@ -55,6 +62,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { parseMessageSender } from './sender'
 import {
   directCallEnvelope,
   isAgentCall,
@@ -62,6 +70,7 @@ import {
   OBSERVER_FIRED_CUSTOM_TYPE,
   observerFiredOf,
 } from './stored-records'
+import { TURN_STOPPED_CUSTOM_TYPE, turnStoppedRow } from './turn-stopped'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
 export const COMPACTION_CUSTOM_TYPE = 'compaction'
@@ -135,15 +144,31 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 /** Harness or hook notice shown to the model (`{ text, kind? }`), replayed
  * to it on later steps. */
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
+/** The `kind` of the notice `harness::merge-fork` leaves in the source chat. */
+const FORK_MERGED_KIND = 'fork-merged'
+/**
+ * Text an agent showed in full while its turn still ran. The harness stores it
+ * as an assistant message with this id as its `native_stop_reason`.
+ */
+export const SEND_MESSAGE_ID = 'harness::message'
 /** Written by `harness::switch` (`{ from, to }`, harness ids). */
 const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
+/** Written by `session::go-back` where a chat left a way it had taken. */
+export const WENT_BACK_CUSTOM_TYPE = 'went_back'
 /** Harness bookkeeping records: never part of the chat. */
-const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
+const HIDDEN_CUSTOM_TYPES = new Set([
+  'message_order',
+  'runtime_context',
+  // On its file's chip instead (`markRecording`).
+  RECORDING_CUSTOM_TYPE,
+  // A reply before a hook changed what is shown of it (harness `shown_reply`).
+  'reply_as_written',
+])
 
 /**
  * Calls the transcript never shows, nor their results (chat-projects
- * §1.2.3): the agent's `harness::set-description`, whichever name the
- * harness's function exposure gave it (the function id, the native `__` wire name,
+ * §1.2.3): the `harness::set-description` of older harnesses and of the chats
+ * they wrote, whichever name the function exposure gave it (the function id, the native `__` wire name,
  * or an `agent_call` naming it).
  */
 export const HIDDEN_FUNCTION_IDS: ReadonlySet<string> = new Set([
@@ -154,6 +179,9 @@ export const HIDDEN_FUNCTION_IDS: ReadonlySet<string> = new Set([
 export function isHiddenFunctionId(functionId: string | undefined): boolean {
   return functionId !== undefined && HIDDEN_FUNCTION_IDS.has(functionId)
 }
+
+/** Written by the harness where the person opened a private card. */
+const SECRET_CARD_CUSTOM_TYPE = 'secret_card'
 
 /**
  * Map one typed custom record (however it arrived — `item.custom` on events,
@@ -177,8 +205,14 @@ function customSegments(
       return [compactionMarker(entryId, data, timestamp)]
     case HARNESS_SWITCH_CUSTOM_TYPE:
       return harnessSwitchDivider(entryId, data, timestamp)
+    case TURN_STOPPED_CUSTOM_TYPE:
+      return turnStoppedRow(entryId, data, timestamp)
+    case WENT_BACK_CUSTOM_TYPE:
+      return [wentBackLine(entryId, data, timestamp)]
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
+    case SECRET_CARD_CUSTOM_TYPE:
+      return secretCardRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
     // error the chat never shows (the session flips to "error" silently).
     case ERROR_CUSTOM_TYPE:
@@ -223,12 +257,80 @@ function commandRow(
   ]
 }
 
+/** A private card the person opened for a command that failed: the same row as
+ * one the agent asked for. It says which card stands here and nothing else;
+ * the harness's page draws the card from what the harness keeps. */
+function secretCardRow(
+  entryId: string,
+  data: unknown,
+  timestamp: number,
+): FunctionCallMessage[] {
+  const { session_id, question_id } = (data ?? {}) as Record<string, unknown>
+  if (typeof session_id !== 'string' || typeof question_id !== 'string')
+    return []
+  return [
+    {
+      id: entryId,
+      role: 'function-call',
+      functionId: 'harness::ask::secret',
+      description: 'Enter a secret for a command that failed',
+      input: {},
+      output: {
+        content: [],
+        // No turn ended on it: the person opened it.
+        details: {
+          status: 'awaiting_answer',
+          keep_working: true,
+          session_id,
+          question_id,
+        },
+      },
+      createdAt: timestamp,
+    },
+  ]
+}
+
 /** A reader's name for a note: the wrapper tag a hook put around it
  * (`<memory …>` → "memory"), else the harness's kind. */
 function noteLabel(text: string, kind: unknown): string {
   const tag = text.trimStart().match(/^<([a-z][a-z0-9_-]*)[\s>]/i)?.[1]
   const raw = tag ?? (typeof kind === 'string' ? kind.trim() : '')
   return raw.replace(/[-_]+/g, ' ')
+}
+
+/** The row where a fork was merged into this chat. */
+function mergedForkNote(
+  entryId: string,
+  text: string,
+  data: unknown,
+  timestamp: number,
+): SystemMessage {
+  const d = data as {
+    fork?: { session_id?: unknown; title?: unknown } | null
+    messages?: unknown
+    omitted?: unknown
+    timestamp?: unknown
+  }
+  const title = typeof d.fork?.title === 'string' ? d.fork.title.trim() : ''
+  return {
+    id: entryId,
+    role: 'system',
+    kind: 'model-note',
+    tone: 'info',
+    content: `Merged from ${title || 'a fork'}`,
+    note: {
+      label: 'merged fork',
+      text,
+      mergedFork: {
+        sessionId:
+          typeof d.fork?.session_id === 'string' ? d.fork.session_id : '',
+        title,
+        messages: typeof d.messages === 'number' ? d.messages : 0,
+        omitted: typeof d.omitted === 'number' ? d.omitted : 0,
+      },
+    },
+    createdAt: typeof d.timestamp === 'number' ? d.timestamp : timestamp,
+  }
 }
 
 /** One quiet activity row ("Note to the model · <label>") with the note
@@ -240,9 +342,16 @@ function modelNotice(
 ): SystemMessage[] {
   const d = (data ?? {}) as { text?: unknown; kind?: unknown }
   if (typeof d.text !== 'string' || !d.text.trim()) return []
+  // Before the text is read for anything else: it is another chat's words.
+  if (d.kind === FORK_MERGED_KIND)
+    return [mergedForkNote(entryId, d.text, data, timestamp)]
   // Under the console's broad policy any worker restart fires it: noise to
   // the person reading the chat. The model still gets the note.
   if (d.kind === 'registry-changed') return []
+  // The day, in every chat every day: the person knows it.
+  if (d.kind === 'today') return []
+  // The notice beside it tells the person the same.
+  if (d.kind === 'fresh-session' || d.kind === 'goal') return []
   // The list of mention names an agent may write: bookkeeping, every session.
   if (isProvidersNote(d.text)) return []
   const mentions = parseMentionsNote(d.text)
@@ -391,6 +500,23 @@ function observerFiredMessage(
   }
 }
 
+/** What a failure's record says of it, and that of a try after one. */
+function technicalDetailsOf(
+  d: Record<string, unknown>,
+): SystemNoticeTechnicalDetails {
+  const text = (key: string) => {
+    const value = d[key]
+    return typeof value === 'string' ? value : undefined
+  }
+  return {
+    code: text('code'),
+    class: text('class'),
+    detail: text('detail') ?? text('reason') ?? text('message'),
+    provider: text('provider'),
+    model: text('model'),
+  }
+}
+
 function lifecycleNotice(
   entryId: string,
   customType: string,
@@ -408,25 +534,8 @@ function lifecycleNotice(
   const createdAt = typeof d.timestamp === 'number' ? d.timestamp : timestamp
 
   if (customType === ERROR_CUSTOM_TYPE) {
-    const code = typeof d.code === 'string' ? d.code : undefined
-    const errorClass = typeof d.class === 'string' ? d.class : undefined
-    const detail =
-      typeof d.detail === 'string'
-        ? d.detail
-        : typeof d.reason === 'string'
-          ? d.reason
-          : typeof d.message === 'string'
-            ? d.message
-            : undefined
-    const provider = typeof d.provider === 'string' ? d.provider : undefined
-    const model = typeof d.model === 'string' ? d.model : undefined
-    const technicalDetails: SystemNoticeTechnicalDetails = {
-      code,
-      class: errorClass,
-      detail,
-      provider,
-      model,
-    }
+    const technicalDetails = technicalDetailsOf(d)
+    const { code, class: errorClass } = technicalDetails
     const hasTechnicalDetails = Object.values(technicalDetails).some(Boolean)
     const nextActions = Array.isArray(d.next_actions)
       ? d.next_actions.filter(
@@ -497,6 +606,10 @@ function lifecycleNotice(
           ? 'generation recovered after a transient interruption'
           : 'generation interrupted; attempting recovery'),
       tone: status === 'recovered' ? 'info' : 'warn',
+      recovery: { status: status === 'recovered' ? 'recovered' : 'recovering' },
+      ...(status === 'recovered'
+        ? {}
+        : { technicalDetails: technicalDetailsOf(d) }),
       createdAt,
     }
   }
@@ -531,13 +644,14 @@ function lifecycleNotice(
 }
 
 /** The harness wraps every function call in agent_call; unwrap for display. */
-function unwrapFunctionCall(
+export function unwrapFunctionCall(
   block: Extract<ContentBlock, { type: 'function_call' }>,
 ): {
   functionId: string
   input: unknown
   description?: string
   unresolvedTarget?: boolean
+  calledNamespace?: string
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -545,6 +659,7 @@ function unwrapFunctionCall(
         function?: unknown
         description?: unknown
         payload?: unknown
+        namespace?: unknown
         _streaming?: unknown
       }
       // Mid-stream, the harness supplies both incrementally reconstructed
@@ -557,6 +672,10 @@ function unwrapFunctionCall(
         args.description.trim().length > 0
           ? args.description.trim()
           : undefined
+      const calledNamespace =
+        typeof args.namespace === 'string' && args.namespace.trim()
+          ? { calledNamespace: args.namespace.trim() }
+          : {}
       if (typeof args.function === 'string' && args.function.length > 0) {
         if (streaming !== undefined) {
           const input =
@@ -572,12 +691,14 @@ function unwrapFunctionCall(
             functionId: args.function,
             input,
             description,
+            ...calledNamespace,
           }
         }
         return {
           functionId: args.function,
           input: args.payload ?? {},
           description,
+          ...calledNamespace,
         }
       }
       if (streaming !== undefined) {
@@ -657,6 +778,20 @@ export function imageBlockAttachment(
 }
 
 /**
+ * Whether nothing says that the reference at `at` was put there: no text comes
+ * after it, and not its own picture right behind it. An older message with a
+ * single picture looks like one that ends in it, and is shown that way.
+ */
+function isTrailing(blocks: ContentBlock[], at: number): boolean {
+  const [block, next] = [blocks[at], blocks[at + 1]]
+  const pair =
+    block.type === 'file' &&
+    next?.type === 'image' &&
+    next.attachment_id === block.attachment_id
+  return !pair && !blocks.slice(at + 1).some(({ type }) => type === 'text')
+}
+
+/**
  * Split a user message's blocks into visible text and attachment chips.
  * `<attached-file …>` blocks are console-authored `#file(...)` mention and
  * document expansions — rendering their full content in the user bubble would
@@ -686,13 +821,17 @@ function splitUserContent(blocks: ContentBlock[]): {
   let text = ''
   const slots: ChipSlot[] = []
   let imageIndex = 0
-  for (const block of blocks) {
+  // Pictures that could not be stored stand in the words themselves.
+  const alone: Array<{ slot: ChipSlot; offset: number }> = []
+  for (const [at, block] of blocks.entries()) {
     if (block.type === 'image') {
       imageIndex += 1
-      slots.push({
+      const slot: ChipSlot = {
         kind: 'image',
         chip: imageBlockAttachment(block, imageIndex),
-      })
+      }
+      slots.push(slot)
+      if (!block.attachment_id) alone.push({ slot, offset: text.length })
       continue
     }
     if (block.type === 'file') {
@@ -710,6 +849,7 @@ function splitUserContent(blocks: ContentBlock[]): {
           // One after all the words (every reference, on a message sent
           // before that) reads as the end.
           offset: text.length,
+          ...(isTrailing(blocks, at) ? { trailing: true as const } : {}),
         },
       })
       continue
@@ -736,6 +876,10 @@ function splitUserContent(blocks: ContentBlock[]): {
     } else {
       text += block.text
     }
+  }
+  for (const { slot, offset } of alone) {
+    // After all the words says nothing: every picture used to be there.
+    if (offset < text.length) slot.chip = { ...slot.chip, offset }
   }
   return { text, attachments: mergeFileChips(slots) }
 }
@@ -836,21 +980,26 @@ function compactionMarker(
     summary?: unknown
     tokens_before?: unknown
     timestamp?: unknown
+    cleared?: unknown
   }
   const tokensBefore = typeof d.tokens_before === 'number' ? d.tokens_before : 0
   // Phase 3 (contract C): the record says what fired it, at what size, by
   // which rule, and the whole context before and after. `/compact` and an
   // older record (no `trigger`) read as before (§3.3.5).
   const facts = markedCompaction(parseCompactionFacts(data))
+  const cleared = d.cleared === true
   return {
     id: entryId,
     role: 'system',
     kind: 'compaction',
-    content: facts
-      ? compactionMarkerText(facts)
-      : tokensBefore > 0
-        ? `compacted ${tokensBefore.toLocaleString()} tokens`
-        : 'conversation compacted',
+    content: cleared
+      ? 'New session'
+      : facts
+        ? compactionMarkerText(facts)
+        : tokensBefore > 0
+          ? `compacted ${tokensBefore.toLocaleString()} tokens`
+          : 'conversation compacted',
+    ...(cleared ? { cleared } : {}),
     tone: 'info',
     summaryText: typeof d.summary === 'string' ? d.summary : undefined,
     tokensBefore,
@@ -881,6 +1030,36 @@ function harnessSwitchDivider(
       createdAt: timestamp,
     },
   ]
+}
+
+/** The line where a chat went back. */
+function wentBackLine(
+  entryId: string,
+  data: unknown,
+  timestamp: number,
+): Message {
+  const d = (data ?? {}) as {
+    leaf?: unknown
+    messages?: unknown
+    brought_back?: unknown
+    timestamp?: unknown
+  }
+  const broughtBack = d.brought_back === true
+  return {
+    id: entryId,
+    role: 'system',
+    kind: 'went-back',
+    tone: 'info',
+    content: broughtBack
+      ? 'You brought this part back here'
+      : 'You went back here',
+    wentBack: {
+      messages: typeof d.messages === 'number' ? d.messages : 0,
+      broughtBack,
+      leadsBack: typeof d.leaf === 'string',
+    },
+    createdAt: typeof d.timestamp === 'number' ? d.timestamp : timestamp,
+  }
 }
 
 /**
@@ -918,6 +1097,7 @@ export function entrySegments(
             reaction?: unknown
             spawn?: unknown
             validation?: unknown
+            goal?: unknown
             skill_update?: unknown
           }
         | undefined
@@ -970,7 +1150,10 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
+      const goalTurn = goalTurnOf(item.entry_id, origin?.goal)
       const split = isReaction ? splitReactionTask(text) : { task: text }
+      const from = parseSentFrom(item.from)
+      const sender = parseMessageSender(item.sender)
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
@@ -979,10 +1162,13 @@ export function entrySegments(
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(isNotif ? { notification: true } : {}),
         ...(observerId ? { observerId } : {}),
+        ...(sender ? { sender } : {}),
         ...(isReaction ? { reaction: true } : {}),
         ...(isSpawn ? { spawn: true } : {}),
         ...(isValidation ? { validation: true } : {}),
+        ...(goalTurn ? { goalTurn } : {}),
         ...(split.appendix ? { reactionEvent: split.appendix } : {}),
+        ...(from ? { from } : {}),
       }
       return [msg]
     }
@@ -993,6 +1179,19 @@ export function entrySegments(
         sessionId,
         item.elided === true,
       )
+      // Also on the calls: a step without a word still says where it worked.
+      const root = item.origin?.root
+      if (root === null || (typeof root === 'string' && root.startsWith('/'))) {
+        for (const segment of segments) segment.root = root
+      }
+      if (message.native_stop_reason === SEND_MESSAGE_ID) {
+        const callId = (item.origin as { call_id?: unknown } | undefined)
+          ?.call_id
+        for (const s of segments) {
+          if (s.role === 'assistant')
+            s.sent = typeof callId === 'string' ? { callId } : {}
+        }
+      }
       // Hook annotations from the entry origin: which memory bank and
       // memories fed this generate. Tag the first assistant segment so
       // the chat renders one memory chip per reply.
@@ -1062,6 +1261,20 @@ export function entrySegments(
       return [msg]
     }
   }
+}
+
+/** The goal's turn a message starts: `{ turn, max_turns }` in its origin, and
+ * at least the turn in its id once it is read back without one. */
+function goalTurnOf(entryId: string, origin: unknown): UserMessage['goalTurn'] {
+  const { turn, max_turns: maxTurns } = (origin ?? {}) as {
+    turn?: unknown
+    max_turns?: unknown
+  }
+  if (typeof turn === 'number' && typeof maxTurns === 'number') {
+    return { turn, maxTurns }
+  }
+  const id = /^e_goal_[0-9a-f]+_turn_(\d+)$/.exec(entryId)
+  return id ? { turn: Number(id[1]) } : undefined
 }
 
 /**
@@ -1211,12 +1424,18 @@ function assistantSegments(
           model: message.model,
           ...(message.provider ? { provider: message.provider } : {}),
           stopReason: message.stop_reason,
+          ...(message.streaming ? { unfinished: true } : {}),
           createdAt: message.timestamp,
         })
         break
       case 'function_call': {
-        const { functionId, input, description, unresolvedTarget } =
-          unwrapFunctionCall(block)
+        const {
+          functionId,
+          input,
+          description,
+          unresolvedTarget,
+          calledNamespace,
+        } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
           role: 'function-call',
@@ -1224,6 +1443,7 @@ function assistantSegments(
           description,
           input,
           unresolvedTarget,
+          ...(calledNamespace ? { calledNamespace } : {}),
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,
@@ -1309,7 +1529,9 @@ export type FcallPatch = Partial<
     | 'unresolvedTarget'
     | 'unloaded'
     | 'failed'
+    | 'brief'
     | 'resultEntryId'
+    | 'resultRevision'
   >
 >
 
@@ -1324,6 +1546,51 @@ export function isCallSettled(row: FunctionCallMessage): boolean {
 }
 
 /**
+ * A call id is unique within a turn only: some models use the same ones again
+ * in the next. So an id is looked up among the rows of one session, and a row
+ * made by another transcript entry (`<entry>:<block>`) is another call.
+ */
+function rowsOfCallId(
+  messages: Message[],
+  functionCallId: string,
+  sessionId: string | undefined,
+): FunctionCallMessage[] {
+  return messages.filter(
+    (m): m is FunctionCallMessage =>
+      m.role === 'function-call' &&
+      m.functionCallId === functionCallId &&
+      (!sessionId || !m.sessionId || m.sessionId === sessionId),
+  )
+}
+
+export const isEntryRow = (m: Message) => m.id.includes(':')
+
+/** Finished, and somebody wrote since: a call of an earlier turn. */
+const isFromBefore = (messages: Message[], row: FunctionCallMessage) =>
+  isCallSettled(row) &&
+  messages.slice(messages.indexOf(row)).some((m) => m.role === 'user')
+
+/**
+ * The rows a result belongs to: the one that has it already, or the last call
+ * with its id and what the page made for that call. A call of an earlier turn
+ * is not it; then the result came ahead of its own call.
+ */
+function rowsOfResult(
+  messages: Message[],
+  functionCallId: string,
+  resultEntryId: string,
+  sessionId: string | undefined,
+): Set<Message> {
+  const rows = rowsOfCallId(messages, functionCallId, sessionId)
+  const known = rows.filter((row) => row.resultEntryId === resultEntryId)
+  if (known.length > 0) return new Set(known)
+  const last = rows.filter(isEntryRow).at(-1)
+  const own = rows.filter((row) => !isEntryRow(row) && !isCallSettled(row))
+  if (!last || isFromBefore(messages, last)) return new Set(own)
+  return new Set([last, ...own])
+}
+
+/**
  * Patch the function-call row matching `functionCallId`. Returns the same
  * array when no row matched (caller may then append a fallback row).
  */
@@ -1331,11 +1598,13 @@ export function applyFcallPatch(
   messages: Message[],
   functionCallId: string,
   patch: FcallPatch | ((row: FunctionCallMessage) => FcallPatch),
+  only: ReadonlySet<Message> | null = null,
 ): { messages: Message[]; found: boolean } {
   let found = false
   const next = messages.map((m) => {
     if (m.role !== 'function-call' || m.functionCallId !== functionCallId)
       return m
+    if (only && !only.has(m)) return m
     found = true
     return {
       ...m,
@@ -1343,6 +1612,67 @@ export function applyFcallPatch(
     } as Message
   })
   return { messages: found ? next : messages, found }
+}
+
+/**
+ * The row of a call from its entry (`segment`), with what this window already
+ * knows of the call (`existing`): its result, an approval it waits for.
+ */
+export function carryLiveCall(
+  segment: FunctionCallMessage,
+  existing: FunctionCallMessage,
+): FunctionCallMessage {
+  // A re-read page elides a call this window already holds whole (a
+  // reconnect re-hydrates the tail), or whole but for its long result.
+  // Nothing on the page is newer than the row: keep it, under the page's
+  // segment id.
+  if (
+    segment.unloaded &&
+    (!existing.unloaded || existing.input !== undefined)
+  ) {
+    return {
+      ...existing,
+      id: segment.id,
+      createdAt: segment.createdAt,
+      // A row made from an approval lacks what the agent said the call is for.
+      description: existing.description ?? segment.description,
+    }
+  }
+  // A whole entry replacing a placeholder brings the arguments, but the
+  // result is its own entry. If that result is known and still unfetched,
+  // the row stays a placeholder until it lands; a placeholder with no
+  // result on record has none coming (an interrupted call) and settles.
+  const stillUnloaded =
+    segment.unloaded === true ||
+    (existing.unloaded === true &&
+      existing.resultEntryId !== undefined &&
+      existing.output === undefined)
+  return {
+    ...segment,
+    output: existing.output,
+    durationMs: existing.durationMs,
+    running: existing.running,
+    pendingApproval: existing.pendingApproval,
+    sessionId: existing.sessionId ?? segment.sessionId,
+    namespace: existing.namespace ?? segment.namespace,
+    calledNamespace: existing.calledNamespace ?? segment.calledNamespace,
+    eachTime: existing.eachTime,
+    described: existing.described,
+    filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
+    resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
+    ...(stillUnloaded ? { unloaded: true } : {}),
+    ...(existing.failed ? { failed: true } : {}),
+    ...(existing.brief ? { brief: existing.brief } : {}),
+    ...(existing.resultRevision !== undefined
+      ? { resultRevision: existing.resultRevision }
+      : {}),
+    // A re-read placeholder keeps the label its result already resolved
+    // when the page itself only knows the wrapper name.
+    ...(segment.unloaded && !isAgentCall(existing.functionId)
+      ? { functionId: existing.functionId, unresolvedTarget: false }
+      : {}),
+    description: segment.description ?? existing.description,
+  }
 }
 
 /**
@@ -1372,13 +1702,21 @@ export function applyEntryUpsert(
     // reads can land the result first, and a row without its `input` is
     // still a placeholder (the output rides along until the call lands).
     const elided = item.elided === true
+    const { brief, revision } = item
     const result = item.message
+    const rows = rowsOfResult(
+      messages,
+      result.function_call_id,
+      item.entry_id,
+      opts?.sessionId,
+    )
     // A hidden call's result has no row to fill and gets none of its own.
     if (isHiddenFunctionId(result.function_id)) {
       const kept = messages.filter(
         (m) =>
-          m.role !== 'function-call' ||
-          m.functionCallId !== result.function_call_id,
+          !rows.has(m) ||
+          // A call of its own, cut off with the same id.
+          (m.role === 'function-call' && isEntryRow(m) && !m.unresolvedTarget),
       )
       return kept.length === messages.length ? messages : kept
     }
@@ -1386,32 +1724,51 @@ export function applyEntryUpsert(
       running: false,
       pendingApproval: false,
       resultEntryId: item.entry_id,
+      ...(revision === undefined ? {} : { resultRevision: revision }),
     }
-    const patch = elided
-      ? (row: FunctionCallMessage): FcallPatch =>
-          // A re-read page elides a result this window already holds: the
-          // output stays, and so does the settled label.
-          row.output !== undefined
-            ? settled
-            : {
-                ...settled,
-                unloaded: true,
-                functionId: result.function_id,
-                unresolvedTarget: false,
-                ...(result.is_error ? { failed: true } : {}),
-              }
-      : (row: FunctionCallMessage): FcallPatch =>
-          row.unloaded && row.input === undefined
-            ? { ...settled, output: functionResultOutput(result) }
-            : {
-                ...settled,
-                output: functionResultOutput(result),
-                unloaded: false,
-              }
+    const patch = (row: FunctionCallMessage): FcallPatch => {
+      const held = row.resultRevision
+      const known = revision !== undefined && held !== undefined
+      const changed = known && revision !== held
+      // Reads and events overlap: this one is from before what the row has.
+      if (known && revision < held) return {}
+      const failed: FcallPatch =
+        elided && result.is_error
+          ? { failed: true }
+          : row.failed
+            ? { failed: false }
+            : {}
+      if (!elided) {
+        // A row made from the result itself has no call to wait for.
+        const callToCome =
+          row.unloaded && row.input === undefined && row.id !== item.entry_id
+        return {
+          ...settled,
+          ...failed,
+          output: functionResultOutput(result),
+          brief: undefined,
+          ...(callToCome ? {} : { unloaded: false }),
+        }
+      }
+      // A re-read page elides a result this window already holds: the output
+      // stays, and so does the settled label. Not when the result has changed
+      // since: the row then reads it again.
+      if (row.output !== undefined && !changed) return settled
+      return {
+        ...settled,
+        ...failed,
+        ...(row.output === undefined ? {} : { output: undefined }),
+        unloaded: true,
+        brief: brief ?? (changed || result.is_error ? undefined : row.brief),
+        functionId: result.function_id,
+        unresolvedTarget: false,
+      }
+    }
     const { messages: patched, found } = applyFcallPatch(
       messages,
       result.function_call_id,
       patch,
+      rows,
     )
     if (found) return patched
     // Fallback (assistant snapshot lost): standalone row carrying the result.
@@ -1421,9 +1778,14 @@ export function applyEntryUpsert(
       functionId: result.function_id,
       input: undefined,
       ...(elided
-        ? { unloaded: true, ...(result.is_error ? { failed: true } : {}) }
+        ? {
+            unloaded: true,
+            ...(brief ? { brief } : {}),
+            ...(result.is_error ? { failed: true } : {}),
+          }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
+      resultRevision: revision,
       functionCallId: result.function_call_id,
       sessionId: opts?.sessionId,
       createdAt: result.timestamp,
@@ -1431,7 +1793,29 @@ export function applyEntryUpsert(
     return [...messages, row]
   }
 
-  let segments = entrySegments(item, opts?.sessionId)
+  if (item.custom?.custom_type === RECORDING_CUSTOM_TYPE) {
+    return markRecording(messages, item.custom.data)
+  }
+
+  let segments = entrySegments(item, opts?.sessionId).map((segment) =>
+    // Looked for only when there is a chip to keep it on: this runs for every
+    // entry of a transcript.
+    segment.role === 'user' && segment.attachments
+      ? keepReached(
+          segment,
+          messages.find((m) => m.id === segment.id),
+        )
+      : segment,
+  )
+
+  // An update names no device: the message keeps the one it came with.
+  segments = segments.map((segment) => {
+    if (segment.role !== 'user' || segment.from) return segment
+    const existing = messages.find((m) => m.id === segment.id)
+    return existing?.role === 'user' && existing.from
+      ? { ...segment, from: existing.from }
+      : segment
+  })
 
   // Carry over transient/local state for function-call segments and drop the
   // locally-created rows they replace (pending-approval fallback rows, which
@@ -1440,48 +1824,16 @@ export function applyEntryUpsert(
   segments = segments.map((segment) => {
     if (segment.role !== 'function-call' || !segment.functionCallId)
       return segment
-    const existing = messages.find(
-      (m): m is FunctionCallMessage =>
-        m.role === 'function-call' &&
-        m.functionCallId === segment.functionCallId,
-    )
+    const rows = rowsOfCallId(messages, segment.functionCallId, opts?.sessionId)
+    const existing =
+      rows.find((row) => belongsToEntry(row.id, item.entry_id)) ??
+      rows
+        .filter((row) => !isEntryRow(row) && !isFromBefore(messages, row))
+        .at(-1)
     if (!existing) return segment
     if (!belongsToEntry(existing.id, item.entry_id))
       absorbedLocalIds.add(existing.id)
-    // A re-read page elides a call this window already holds whole (a
-    // reconnect re-hydrates the tail). Nothing on the page is newer than the
-    // row: keep it, under the page's segment id.
-    if (segment.unloaded && !existing.unloaded) {
-      return { ...existing, id: segment.id, createdAt: segment.createdAt }
-    }
-    // A whole entry replacing a placeholder brings the arguments, but the
-    // result is its own entry. If that result is known and still unfetched,
-    // the row stays a placeholder until it lands; a placeholder with no
-    // result on record has none coming (an interrupted call) and settles.
-    const stillUnloaded =
-      segment.unloaded === true ||
-      (existing.unloaded === true &&
-        existing.resultEntryId !== undefined &&
-        existing.output === undefined)
-    return {
-      ...segment,
-      output: existing.output,
-      durationMs: existing.durationMs,
-      running: existing.running,
-      pendingApproval: existing.pendingApproval,
-      sessionId: existing.sessionId ?? segment.sessionId,
-      namespace: existing.namespace ?? segment.namespace,
-      filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
-      resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
-      ...(stillUnloaded ? { unloaded: true } : {}),
-      ...(existing.failed ? { failed: true } : {}),
-      // A re-read placeholder keeps the label its result already resolved
-      // when the page itself only knows the wrapper name.
-      ...(segment.unloaded && !isAgentCall(existing.functionId)
-        ? { functionId: existing.functionId, unresolvedTarget: false }
-        : {}),
-      description: segment.description ?? existing.description,
-    }
+    return carryLiveCall(segment, existing)
   })
 
   // While the session is working, an unpaired call (no result yet, not held
@@ -1509,12 +1861,18 @@ export function applyEntryUpsert(
   // they are the durable truth; optimistic chips only fill the gap.
   segments = segments.map((segment) => {
     if (segment.role !== 'user') return segment
-    if (segment.attachments) return segment
+    if (segment.attachments && segment.sender) return segment
     const existing = messages.find(
       (m): m is UserMessage => m.role === 'user' && m.id === segment.id,
     )
-    if (!existing?.attachments) return segment
-    return { ...segment, attachments: existing.attachments }
+    // An update event names no sender: who sent it does not change.
+    const attachments = segment.attachments ?? existing?.attachments
+    const sender = segment.sender ?? existing?.sender
+    return {
+      ...segment,
+      ...(attachments ? { attachments } : {}),
+      ...(sender ? { sender } : {}),
+    }
   })
 
   if (opts?.streaming) {
@@ -1606,6 +1964,49 @@ export function inChainOrder(
   ]
 }
 
+/** Short enough to look through for every entry in it. */
+const PART_ENTRIES = 40
+
+/** What an entry can share with another one: its own id, and its calls'. */
+function linksOf({ entry_id, message }: TranscriptItem): string[] {
+  const links = [`entry ${entryIdOfMessage(entry_id)}`]
+  if (message?.role === 'function_result')
+    links.push(`call ${message.function_call_id}`)
+  if (message?.role === 'assistant')
+    for (const block of message.content)
+      if (block.type === 'function_call') links.push(`call ${block.id}`)
+  return links
+}
+
+/**
+ * Where each part of a transcript starts, so that no entry of a later part
+ * meets a row of an earlier one. Every entry is looked up among the rows
+ * before it: over a whole long chat that takes seconds, over parts it is
+ * nothing. A chat that uses the same call ids all over stays in one part.
+ */
+function partsOf(items: TranscriptItem[]): number[] {
+  const first = new Map<string, number>()
+  const reaches = items.map((item, at) => {
+    let back = at
+    for (const link of linksOf(item)) {
+      const seen = first.get(link)
+      if (seen === undefined) first.set(link, at)
+      else back = Math.min(back, seen)
+    }
+    return back
+  })
+  const starts: number[] = []
+  let end = items.length
+  let back = items.length
+  for (let at = items.length - 1; at > 0; at--) {
+    back = Math.min(back, reaches[at])
+    if (back < at || end - at < PART_ENTRIES) continue
+    starts.push(at)
+    end = at
+  }
+  return [0, ...starts.reverse()]
+}
+
 /** Full hydration: fold the active path into an ordered message list. */
 export function transcriptToMessages(
   items: TranscriptItem[],
@@ -1618,20 +2019,28 @@ export function transcriptToMessages(
   let lastAssistantIdx = -1
   if (opts?.working) {
     for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].message?.role === 'assistant') {
+      const message = items[i].message
+      // A sent message sits between its call and the calls beside it.
+      if (
+        message?.role === 'assistant' &&
+        message.native_stop_reason !== SEND_MESSAGE_ID
+      ) {
         lastAssistantIdx = i
         break
       }
     }
   }
-  let messages: Message[] = []
-  for (const [i, item] of items.entries()) {
-    messages = applyEntryUpsert(messages, item, {
-      sessionId,
-      working: i === lastAssistantIdx,
-    })
-  }
-  return messages
+  return partsOf(items).flatMap((start, part, starts) => {
+    let messages: Message[] = []
+    const end = starts[part + 1] ?? items.length
+    for (let i = start; i < end; i++) {
+      messages = applyEntryUpsert(messages, items[i], {
+        sessionId,
+        working: i === lastAssistantIdx,
+      })
+    }
+    return messages
+  })
 }
 
 /**
@@ -1667,12 +2076,12 @@ const THOUGHT_ANCHOR_MAX_MS = 10 * 60_000
  * first frame that shows it is not when it began. A thought that opens its
  * reply (block 0) began with the model call, which is the entry's timestamp;
  * that is the start, unless the two clocks disagree past belief. Any other
- * thought starts when the window first saw it.
+ * thought starts when the window first saw it. Both on the host's clock.
  */
 export function timeThought(
   next: ThoughtMessage,
   prior: ThoughtMessage | undefined,
-  now = Date.now(),
+  now = hostNow(),
 ): ThoughtMessage {
   const { startedAt: _dropped, ...settled } = next
   if (next.durationMs > 0) return settled

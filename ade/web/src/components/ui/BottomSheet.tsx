@@ -90,13 +90,14 @@ export function useBottomSheetPageNavigation() {
 }
 
 interface BottomSheetContentProps
-  extends Omit<DialogPrimitive.Popup.Props, 'initialFocus' | 'finalFocus'> {
+  extends Omit<DialogPrimitive.Popup.Props, 'initialFocus'> {
   /** Optional visible heading for simple, single-page sheets. */
   heading?: React.ReactNode
   description?: React.ReactNode
   closeLabel?: string
   headerClassName?: string
   overlayClassName?: string
+  keepMounted?: boolean
 }
 
 /** Viewport-bounded mobile dialog with in-sheet page navigation and focus recovery. */
@@ -113,6 +114,7 @@ export const BottomSheetContent = React.forwardRef<
       closeLabel = 'Close',
       headerClassName,
       overlayClassName,
+      keepMounted,
       'aria-labelledby': ariaLabelledBy,
       'aria-describedby': ariaDescribedBy,
       ...props
@@ -210,7 +212,7 @@ export const BottomSheetContent = React.forwardRef<
           }
 
     return (
-      <SheetPortal>
+      <SheetPortal keepMounted={keepMounted}>
         <PortalScope>
           <SheetOverlay
             className={cn(

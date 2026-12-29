@@ -25,6 +25,7 @@ import {
   type ChatCapabilities,
   useChatCapabilities,
 } from '@/lib/chat-capabilities'
+import { onEngineReturned } from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { patchSessionMeta } from '@/lib/sessions/api'
@@ -659,17 +660,24 @@ export async function cancelLogin(loginId: string): Promise<void> {
   await c.call(LOGIN_CANCEL_FUNCTION_ID, { login_id: loginId })
 }
 
-/** Re-run the session's failed last turn on a newly resolved account. */
 /**
- * Re-run the session's failed last turn. The new turn has no user message
- * of its own: its start is noted here, for its reply's duration.
+ * Re-run the session's failed last turn on a newly resolved account. The new
+ * turn has no user message of its own: its start is noted here, for its
+ * reply's duration. `resumeGoal` lets the chat's goal go on that paused
+ * because the turn failed.
  */
 export async function retryTurn(
   sessionId: string,
+  resumeGoal = false,
 ): Promise<{ turnId: string | null }> {
   const c = await client()
   const asked = Date.now()
-  const r = record(await c.call(RETRY_FUNCTION_ID, { session_id: sessionId }))
+  const r = record(
+    await c.call(RETRY_FUNCTION_ID, {
+      session_id: sessionId,
+      ...(resumeGoal ? { resume_goal: true } : {}),
+    }),
+  )
   const turnId = str(r.turn_id)
   if (turnId) noteTurnStart(turnId, asked)
   return { turnId }
@@ -810,6 +818,7 @@ function start(): void {
       const c = await getIiiClient()
       if (cancelled) return
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
+      off.push(onEngineReturned(() => void refreshClaudeAccounts()))
       off.push(
         c.on(localFnId, (overview: unknown) => {
           applyUsageSnapshot(parseUsageSnapshot(record(overview).usage))

@@ -88,6 +88,7 @@ const HARNESSES = [
     worker: 'harness',
     state: 'ready',
     capabilities: { model: true },
+    hooks: { pre_call: { can: ['deny'] } },
   },
   {
     id: 'acp-codex',
@@ -144,7 +145,7 @@ async function flush() {
   })
 }
 
-async function render(caps: { agentSignIn: boolean }) {
+async function render(caps: { agentSignIn: boolean; agentRegistry?: boolean }) {
   setChatCapabilitiesForTests({ harnesses: true, ...caps })
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -191,6 +192,16 @@ afterEach(() => {
 })
 
 describe('Settings › Harnesses: signing in to an ACP agent and out of it', () => {
+  it('has the agents of the registry only with a worker that installs them', async () => {
+    const section = () => document.body.textContent?.includes('Add an agent')
+    await render({ agentSignIn: true })
+    expect(section()).toBe(false)
+    expect(count('acp-client::registry::installed')).toBe(0)
+    act(() => root?.unmount())
+    await render({ agentSignIn: true, agentRegistry: true })
+    expect(section()).toBe(true)
+  })
+
   it('shows no buttons and reads no agents without the capability', async () => {
     await render({ agentSignIn: false })
     expect(row('acp-codex')?.textContent).toContain('Codex')
@@ -200,6 +211,15 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(row('acp-codex')?.textContent).toContain(
       'Run codex login on this computer',
     )
+  })
+
+  it('says of a ready harness whether hooks reach it', async () => {
+    await render({ agentSignIn: true })
+    const line = 'Your iii hooks don’t reach it.'
+    expect(row('acp-opencode')?.textContent).toContain(line)
+    // Signed out, the row is about signing in; iii's own needs no word.
+    expect(row('acp-codex')?.textContent).not.toContain('hooks')
+    expect(row('iii')?.textContent).not.toContain('hooks')
   })
 
   it('gives each row the buttons its flags allow', async () => {
@@ -227,7 +247,7 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(gemini?.textContent).toContain('Run gemini on this computer')
     expect(gemini?.textContent).not.toContain('Signed out')
 
-    expect(button(row('iii'), 'Models and providers')).toBeDefined()
+    expect(button(row('iii'), 'Providers')).toBeDefined()
   })
 
   it('opens the dialog for that agent, and reads both lists again once it ended', async () => {
@@ -387,6 +407,59 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(row('acp-opencode')?.querySelector('.text-warn')?.textContent).toBe(
       'Signed out',
     )
+  })
+
+  it('says of a key iii keeps what a sign-out does, and what stays after it', async () => {
+    const kept = { ...AGENTS[1], kept_key: true }
+    const out = {
+      ...kept,
+      state: 'sign_in',
+      can_sign_in: true,
+      can_sign_out: false,
+    }
+    const page = 'https://example.com/dashboard/api-keys'
+    engine.agents = [kept]
+    engine.signOut = () => {
+      engine.agents = [out]
+      return {
+        ...out,
+        note: `The key stays valid at its maker, or until you delete it on ${page}.`,
+      }
+    }
+    await render({ agentSignIn: true })
+    act(() => labelled('Sign out of OpenCode')?.click())
+    expect(confirmDialog()?.textContent).toContain(
+      'iii deletes its key for OpenCode. Its chats need a new sign-in at their next message.',
+    )
+    expect(confirmDialog()?.textContent).not.toContain('outside iii')
+    act(() => button(confirmDialog(), 'Sign out')?.click())
+    await flush()
+    const note = () => row('acp-opencode')?.querySelector('[role="status"]')
+    expect(note()?.textContent).toBe(
+      `The key stays valid at its maker, or until you delete it on ${page}.`,
+    )
+    expect(note()?.querySelector('a')?.href).toBe(page)
+
+    // A new sign-in ends it, also one in another window.
+    engine.agents = [kept]
+    act(() => labelled('Sign in to OpenCode')?.click())
+    act(() =>
+      button(
+        document.querySelector('[data-sign-in-dialog]'),
+        'failed',
+      )?.click(),
+    )
+    await flush()
+    expect(note()).toBeNull()
+  })
+
+  it('shows why the maker of a kept key refused it, beside Sign in', async () => {
+    engine.agents = [{ ...AGENTS[0], kept_key: true, why: 'Invalid API key.' }]
+    await render({ agentSignIn: true })
+    expect(row('acp-codex')?.textContent).toContain('Invalid API key.')
+    // How to sign in is what the button is for.
+    expect(row('acp-codex')?.textContent).not.toContain('Run codex login')
+    expect(labelled('Sign in to Codex')).not.toBeNull()
   })
 
   it('reads the catalogue again after a sign-in ended, not the read in flight', async () => {

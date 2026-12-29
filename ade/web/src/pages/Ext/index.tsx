@@ -13,9 +13,14 @@
 
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader, PageShell } from '@/components/ui/PageChrome'
-import { usePanelContext } from '@/lib/panel-context'
+import { useFreshContext, usePanelContext } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
-import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import type {
+  JsonValue,
+  PageCommandsApi,
+  PanelContextEvent,
+  PanelSide,
+} from '@/types/injectable-ui'
 
 interface ExtPageProps {
   /** The registered page to render. */
@@ -48,11 +53,21 @@ interface ExtPageProps {
    * filesystem-shaped pages can follow the chat's folder.
    */
   workingDir?: string | null
-  /** Active chat id for session-scoped reactive pages. */
+  /** The chat the page belongs to, else the one used last. */
   conversationId?: string | null
+  /** The page is this chat's own: only what that chat sends reaches it. */
+  ownedByChat?: boolean
   /** Report unsaved work so closing the pane or workspace asks first. */
   setDirty?: (dirty: boolean | string) => void
   commands?: PageCommandsApi
+  /**
+   * A context of this page's own. Without it the page follows the one that
+   * every open copy of it shares (`host.panels.open`).
+   */
+  panelContext?: PanelContextEvent
+  /** This `paneId` never comes back: the page stores nothing under it. */
+  transient?: boolean
+  reportShown?: (context: JsonValue) => void
 }
 
 export function ExtPage({
@@ -64,10 +79,19 @@ export function ExtPage({
   onRequestClose,
   workingDir,
   conversationId,
+  ownedByChat = false,
   setDirty,
   commands,
+  panelContext: ownContext,
+  transient,
+  reportShown,
 }: ExtPageProps) {
-  const panelContext = usePanelContext(pageId)
+  const owner = ownedByChat ? (conversationId ?? null) : null
+  const sharedContext = useFreshContext(
+    paneId,
+    usePanelContext(pageId, owner ?? undefined),
+    owner,
+  )
   const pages = useExtPages()
   const page = [...pages].reverse().find((p) => p.id === pageId)
 
@@ -99,10 +123,12 @@ export function ExtPage({
         paneId={paneId}
         onRequestClose={onRequestClose}
         workingDir={workingDir}
-        panelContext={panelContext}
+        panelContext={ownContext ?? sharedContext}
         conversationId={conversationId}
         setDirty={setDirty}
         commands={commands}
+        transient={transient}
+        reportShown={reportShown}
       />
     </div>
   )

@@ -17,10 +17,12 @@
  * window — never a loop.
  */
 
+import type { Capture } from 'iii-browser-sdk'
 import {
   getIiiClient,
   type IiiClient,
   type ObserverOptions,
+  type ObserverState,
 } from '@/lib/iii-client'
 
 type ObserveClient = Pick<IiiClient, 'on' | 'observe' | 'browserId'>
@@ -40,6 +42,8 @@ export interface ObservedSelection {
   args?: Record<string, unknown>
   /** Filters on the call, each with an explicit operator. */
   filters?: Record<string, unknown>
+  /** `[]` when the handler does not read the event. */
+  capture?: Capture[]
   /** The function's namespace when it is not this console's (Compose's). */
   namespace?: string
 }
@@ -49,6 +53,9 @@ export interface SubscribeOptions {
   handler?: string
   /** The observer's options (`expires_in_ms`, `metadata`). */
   observer?: ObserverOptions
+  /** Each state the observer gets: `active` once it delivers. */
+  /** Hears when events begin to arrive, and when they can't. */
+  onState?: (state: ObserverState) => void
   /** Test seam; defaults to the shared page client. */
   client?: ObserveClient
 }
@@ -80,9 +87,11 @@ export async function subscribeObserved<P = unknown>(
         ...(selection.namespace ? { namespace: selection.namespace } : {}),
         ...(selection.args ? { args: selection.args } : {}),
         ...(selection.filters ? { filters: selection.filters } : {}),
+        ...(selection.capture ? { capture: selection.capture } : {}),
       },
       `${fnId}::${client.browserId}`,
       options.observer,
+      ...(options.onState ? [options.onState] : []),
     )
   } catch (error) {
     offHandler?.()

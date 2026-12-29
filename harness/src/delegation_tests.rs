@@ -4,10 +4,13 @@
 use super::*;
 use crate::call::ResultData;
 use crate::child_report::{Mode, Report};
-use crate::functions::ext_turn::tests::Stack;
+use crate::functions::ext_turn::tests::{NEW, Stack, started_in};
 use crate::functions::ext_turn::{ExtTurnRecord, ReportKind, ReportStatus, TurnReportRequest};
 use crate::types::turn::TurnStatus;
-use serde_json::json;
+use serde_json::{Value, json};
+
+#[path = "delegation_worktree_tests.rs"]
+mod worktree;
 
 const REGISTRY: [&str; 4] = [
     "cc::harness::describe",
@@ -122,10 +125,13 @@ async fn a_conversations_limits_go_with_its_sub_agent_or_it_does_not_start() {
         let args = task(json!({}));
         crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-1", &args, true).await
     };
-    let older = stack().await;
-    let text = refusal(spawn(&older).await);
-    assert!(text.contains("limits_not_held"), "{text}");
-    nothing_started(&older);
+    // `delegation` alone, or with the rules screen, does not hold them.
+    for permissions in [false, true] {
+        let older = stack_with(describe(permissions, true)).await;
+        let text = refusal(spawn(&older).await);
+        assert!(text.contains(if permissions { "limits_not_held" } else { "unsupported_by_harness" }), "{text}");
+        nothing_started(&older);
+    }
 
     let holds = json!({ "model": true, "effort": true, "stop": true, "permissions": true,
         "delegation": true, "limits": true });
@@ -174,13 +180,19 @@ async fn end(stack: &Stack, child: &ChildIds, status: ReportStatus, error: Optio
             turn_id: child.turn_id.clone(),
             kind: ReportKind::Completed,
             status: Some(status),
+            stopped_by: None,
             reason: None,
             result_error: error.map(str::to_string),
             error_kind: None,
             context: None,
             failure: None,
             undelivered: false,
+            read: Vec::new(),
+            lost: Vec::new(),
             account: None,
+            model: None,
+            earlier: None,
+            usage: None,
         },
     )
     .await
@@ -210,6 +222,14 @@ async fn binding(stack: &Stack) -> crate::bindings::Binding {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_spawn_naming_another_harness_starts_a_linked_child_there() {
     let stack = stack().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.made_at = Some(NEW);
+        let parent = json!({ "created_at": NEW, "origin": "worker", "chain": [],
+            "worker": "reports" });
+        let key = (crate::started_in::SCOPE.into(), "p".into());
+        data.state.insert(key, parent);
+    }
     let child = started(
         spawn(
             &stack,
@@ -232,6 +252,10 @@ async fn a_spawn_naming_another_harness_starts_a_linked_child_there() {
     assert_eq!(metadata["depth"], 1);
     assert_eq!(metadata["fs_scope"]["root"], "/work");
     assert_eq!(metadata["subagent_display"]["name"], "Coder");
+    assert_eq!(
+        started_in(&stack, "s-new"),
+        json!({ "created_at": NEW, "origin": "chat", "chain": ["p"], "worker": "reports" })
+    );
 
     let turns = stack.calls("cc::harness::turn");
     assert_eq!(turns.len(), 1);
@@ -261,6 +285,20 @@ async fn a_spawn_naming_another_harness_starts_a_linked_child_there() {
     assert_eq!(report.source.unwrap().args.unwrap()["session_id"], "s-new");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_nobody_can_record_starts_no_turn_there() {
+    let stack = stack().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.made_at = Some(NEW);
+        data.down_scope = Some(crate::started_in::SCOPE);
+    }
+    refusal(spawn(&stack, task(json!({}))).await);
+    assert_eq!(stack.calls("session::delete").len(), 1);
+    assert!(stack.calls("cc::harness::turn").is_empty());
+    assert!(report_binding(&stack).await.is_none());
+}
+
 // Prevents: a model naming another session as the parent, so the child's
 // report, linkage and stop cascade go to a session it does not run in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -283,19 +321,25 @@ async fn the_models_arguments_never_name_the_parent() {
     assert_eq!(binding(&stack).await.owner.session_id, "p");
 }
 
-// Prevents: an agent's sub-agent in a harness whose agent's permission
-// questions never reach the person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_harness_that_asks_the_person_runs_a_sub_agent() {
+async fn a_harness_that_declares_delegation_alone_runs_no_sub_agent() {
     let stack = stack_with(describe(false, true)).await;
-    let message = refusal(spawn(&stack, task(json!({}))).await);
-    assert!(
-        message.contains("\"code\":\"unsupported_by_harness\""),
-        "{message}"
-    );
-    assert!(message.contains("\"what\":\"delegation\""), "{message}");
+    let refused = spawn(&stack, task(json!({}))).await;
+    assert_eq!(code_of(refused), "unsupported_by_harness");
     nothing_started(&stack);
-    assert!(report_binding(&stack).await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_declares_delegation_later_runs_a_sub_agent_then() {
+    let stack = stack_with(describe_with(json!({ "model": true, "stop": true }))).await;
+    let refused = spawn(&stack, task(json!({}))).await;
+    assert_eq!(code_of(refused), "unsupported_by_harness");
+    nothing_started(&stack);
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert("cc".into(), describe(true, true));
+    }
+    started(spawn(&stack, task(json!({}))).await);
 }
 
 // Prevents: a sub-agent run by a worker that predates H32 (provider-claude-code
@@ -308,7 +352,7 @@ async fn a_worker_that_does_not_declare_delegation_runs_no_sub_agent() {
         json!({ "model": true, "effort": true, "stop": true, "permissions": true }),
         json!({ "model": true, "effort": true, "stop": true, "permissions": true,
             "delegation": false }),
-        json!({ "model": true, "effort": true, "stop": true, "delegation": true }),
+        json!({ "model": true, "effort": true, "stop": true }),
     ] {
         let stack = stack_with(describe_with(capabilities.clone())).await;
         let message = refusal(spawn(&stack, task(json!({}))).await);
@@ -318,12 +362,38 @@ async fn a_worker_that_does_not_declare_delegation_runs_no_sub_agent() {
         );
         assert!(message.contains("\"what\":\"delegation\""), "{message}");
         assert!(
-            message.contains("Update the provider-claude-code worker"),
+            message.contains(
+                "Claude Code cannot run a sub-agent: its worker provider-claude-code does not \
+                 declare that a sub-agent there asks the person before it does more than it may \
+                 do alone. Drop `harness` to start an iii sub-agent."
+            ),
             "{message}"
         );
         nothing_started(&stack);
         assert!(report_binding(&stack).await.is_none());
     }
+}
+
+// Prevents: a refusal that leaves the agent guessing which harness would do.
+#[test]
+fn the_refusal_names_the_harnesses_that_run_a_sub_agent() {
+    let entry = |id: &str, name: &str, state: &str, delegation: bool| {
+        let value = json!({ "id": id, "name": name, "worker": "w", "state": state,
+            "capabilities": { "permissions": true, "delegation": delegation } });
+        (format!("{id}::harness::describe"), value)
+    };
+    let described = [
+        entry("claude-code", "Claude Code", "ready", true),
+        entry("acp-codex", "Codex", "sign_in", true),
+        entry("acp-pi", "pi", "ready", false),
+    ];
+    let list = harnesses::catalogue(described.iter().map(|(f, v)| (f.as_str(), v.clone())));
+    let pi = harnesses::targets(&described)["acp-pi"].clone();
+    let message = no_delegation(&pi, &list);
+    assert!(
+        message.contains("These can: Claude Code (`claude-code`). Or drop"),
+        "{message}"
+    );
 }
 
 // Prevents: an option that configures an iii sub-agent silently dropped, so
@@ -493,6 +563,97 @@ async fn an_effort_needs_the_harnesss_effort_control() {
     );
     assert!(message.contains("\"what\":\"thinking_level\""), "{message}");
     nothing_started(&stack);
+}
+
+/// The `pre_subagent` hook sees a task for another harness, whatever its role,
+/// and what it adds is typed there too: it passes the same check as the task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_adds_to_a_task_for_another_harness_and_is_checked_like_it() {
+    let hooked = |added: Value| {
+        let answer = json!({ "mutations": { "append_task": added } });
+        async move {
+            let stack = Stack::with_hook(crate::hooks::HookPoint::PreSubagent, answer).await;
+            on(stack, describe(true, true)).await
+        }
+    };
+    let stack = hooked(json!("Run the linter.")).await;
+    let message = json!({ "role": "custom", "custom_type": "x", "timestamp": 1,
+        "content": [{ "type": "text", "text": "Fix the form." }] });
+    started(spawn(&stack, task(json!({ "task": message }))).await);
+    let asked = &stack.calls("test::hook")[0];
+    assert_eq!(asked["subagent"]["task"], "Fix the form.", "{asked}");
+    assert_eq!(asked["subagent"]["harness"], "cc", "{asked}");
+    assert_eq!(asked["session_id"], "p", "{asked}");
+    let opening = stack.appended("s-new")[0]["message"].to_string();
+    assert!(opening.contains("Fix the form."), "{opening}");
+    assert!(opening.contains("Run the linter."), "{opening}");
+
+    let stack = hooked(json!("red: \u{1b}[31mno")).await;
+    refusal(spawn(&stack, task(json!({}))).await);
+    nothing_started(&stack);
+
+    // Not text: the sub-agent doesn't start without it.
+    let stack = hooked(json!([{ "type": "text", "text": "Run the linter." }])).await;
+    let message = refusal(spawn(&stack, task(json!({}))).await);
+    assert!(message.contains("must be a string"), "{message}");
+    nothing_started(&stack);
+}
+
+/// A Stop while the hook runs starts no sub-agent, and doesn't wait for a hook
+/// that never answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_the_hook_runs_starts_no_sub_agent() {
+    for answer in [
+        json!({}),
+        json!(crate::functions::ext_turn::tests::NO_REPLY),
+    ] {
+        let stack = Stack::with_hook(crate::hooks::HookPoint::PreSubagent, answer).await;
+        let stack = on(stack, describe(true, true)).await;
+        stop_during_the_hook(&stack, "t_p");
+        // Less than a hook's own time limit.
+        let limit = std::time::Duration::from_secs(3);
+        let refused = tokio::time::timeout(limit, spawn(&stack, task(json!({}))))
+            .await
+            .expect("the stop doesn't wait for the hook");
+        assert_eq!(code_of(refused), "parent_stopping");
+        assert_eq!(stack.calls("test::hook").len(), 1);
+        assert!(stack.calls("cc::harness::models").is_empty());
+        nothing_started(&stack);
+    }
+}
+
+/// A direct spawn asks the hook too: without a turn, with the session it names
+/// as its parent. A refusal, or a Stop of that session while the hook runs,
+/// starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_spawn_asks_the_hook_and_heeds_a_stop() {
+    let deny = json!({ "decision": "deny", "reason": "Not during a release." });
+    for (answer, stopped, code) in [
+        (deny, false, "subagent_refused"),
+        (json!({}), true, "parent_stopping"),
+    ] {
+        let stack = Stack::with_hook(crate::hooks::HookPoint::PreSubagent, answer).await;
+        if stopped {
+            stop_during_the_hook(&stack, "p");
+        }
+        let request = json!({ "task": "Fix the form.", "model": "m", "parent_session_id": "p" });
+        let request: SpawnRequest = serde_json::from_value(request).unwrap();
+        let error = crate::functions::spawn::handle(&stack.deps, request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some(code), "{error}");
+        let asked = &stack.calls("test::hook")[0];
+        assert_eq!(asked["session_id"], "p", "{asked}");
+        assert!(asked.get("turn_id").is_none(), "{asked}");
+        assert_eq!(asked["subagent"]["task"], "Fix the form.", "{asked}");
+        nothing_started(&stack);
+    }
+}
+
+/// The person stops `stopped`, a turn or a session, while the hook runs.
+fn stop_during_the_hook(stack: &Stack, stopped: &str) {
+    let cancels = stack.deps.cancels.clone();
+    stack.data.lock().unwrap().stop_during = Some(("test::hook".into(), cancels, stopped.into()));
 }
 
 // Prevents: a parent link taken from a direct call's arguments (a guest's
@@ -715,6 +876,7 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
             crate::functions::status::StatusRequest {
                 session_id: child.session_id.clone(),
                 verbose,
+                ..Default::default()
             },
         )
         .await
@@ -724,6 +886,7 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
             status.result_error.as_deref(),
             Some(crate::child_report::CLAUDE_CODE_SIGN_IN)
         );
+        assert_eq!(status.result, None, "a failed turn has none");
         let status = serde_json::to_string(&status).unwrap();
         assert!(!status.contains("/login"), "{status}");
     }
@@ -796,20 +959,91 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
     );
 }
 
-// Prevents: a stopped or deleted child speaking to its parent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancelled_child_never_speaks() {
-    let stack = stack().await;
-    let child = started(spawn(&stack, task(json!({}))).await);
-    end(&stack, &child, ReportStatus::Cancelled, None).await;
+/// What the parent reads once the cancelled `child` ended; `None`: nothing.
+async fn told_of_the_cancel(stack: &Stack, child: &ChildIds) -> Option<String> {
+    end(stack, child, ReportStatus::Cancelled, None).await;
     let record = stack.record(&child.session_id).await;
     let event = crate::child_report::foreign_ended(&record, true).unwrap();
-    let report = binding(&stack).await;
+    let report = binding(stack).await;
+    let text = crate::child_report::gate(&stack.deps, &report, json!(event)).await;
+    text.ok()?.as_str().map(str::to_string)
+}
+
+async fn stop_child(stack: &Stack, child: &ChildIds) {
+    let req = crate::functions::stop::StopRequest {
+        session_id: child.session_id.clone(),
+        ..Default::default()
+    };
+    let answer = crate::functions::stop::handle(&stack.deps, req).await;
+    assert!(answer.unwrap().stopping);
+}
+
+// Prevents: a parent never notified because the person stopped its sub-agent in
+// another harness; also when the harness restarted before the turn ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_the_person_stopped_is_told_to_its_parent() {
+    let mut stack = stack().await;
+    let child = started(spawn(&stack, task(json!({}))).await);
+    write_reply(&stack, &child.session_id, "Half of it.");
+    stop_child(&stack, &child).await;
+    stack.deps.cancels = Default::default();
+    let text = told_of_the_cancel(&stack, &child).await.expect("it speaks");
+    let turn = &child.turn_id;
     assert!(
-        crate::child_report::gate(&stack.deps, &report, json!(event))
-            .await
-            .is_err()
+        text.starts_with(&format!(
+            "[notification] child ended: session s-new (turn {turn}) status=cancelled. Coder was \
+             stopped and did not finish its task. Its last reply, quoted below"
+        )),
+        "{text}"
     );
+    assert!(text.contains("<sub_agent_reply>\nHalf of it.\n</sub_agent_reply>\nIt was stopped"));
+}
+
+// Prevents: a child that was cancelled by no stop, stopped with its parent, or
+// deleted, speaking to its parent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_not_stopped_alone_is_silent() {
+    let stack_1 = stack().await;
+    let child = started(spawn(&stack_1, task(json!({}))).await);
+    assert_eq!(told_of_the_cancel(&stack_1, &child).await, None);
+
+    // The parent's stop drops the report first; here that failed.
+    let stack_2 = stack().await;
+    let child = started(spawn(&stack_2, task(json!({}))).await);
+    let asked_at = stack_2.deps.cancels.tick(None);
+    stack_2.deps.cancels.note_stop("p", asked_at + 1, None);
+    stop_child(&stack_2, &child).await;
+    assert_eq!(told_of_the_cancel(&stack_2, &child).await, None);
+
+    let stack_3 = stack().await;
+    let child = started(spawn(&stack_3, task(json!({}))).await);
+    let guard = crate::functions::delete_session_tree::GUARDS;
+    let tombstone = (
+        (guard.to_string(), child.session_id.clone()),
+        json!("delete_s-new"),
+    );
+    stack_3.data.lock().unwrap().state.extend([tombstone]);
+    stack_3.deps.liveness.invalidate();
+    stop_child(&stack_3, &child).await;
+    assert_eq!(told_of_the_cancel(&stack_3, &child).await, None);
+}
+
+// Prevents: the result of a sub-agent in another harness lost because it took
+// more than six hours.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_waits_on_while_the_child_works() {
+    use crate::child_report::{EXPIRY_MS, next_deadline};
+    let stack = stack().await;
+    let child = started(spawn(&stack, task(json!({}))).await);
+    let report = binding(&stack).await;
+    let now = report.lifecycle.expires_at.unwrap();
+    let next = next_deadline(&stack.deps, &report, now).await.unwrap();
+    assert_eq!(next, Some(now + EXPIRY_MS));
+    end(&stack, &child, ReportStatus::Completed, None).await;
+    let ended_at = stack.record(&child.session_id).await.ended_at.unwrap();
+    let long_after = ended_at + EXPIRY_MS;
+    let next = next_deadline(&stack.deps, &report, long_after).await;
+    assert_eq!(next.unwrap(), None);
 }
 
 /// The parent's next turn spawns into `s-new` again, the session's
@@ -1185,6 +1419,23 @@ async fn a_stopping_parent_starts_no_sub_agent() {
     nothing_started(&stack);
 }
 
+// Prevents: a child started in a folder inside its parent's moved to the
+// parent's own by its next task: an ACP agent begins a new session there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_re_tasked_child_stays_in_the_folder_it_started_in() {
+    let stack = stack().await;
+    let args = task(json!({ "options": { "filesystem_root": "/work/app" } }));
+    let first = started(spawn(&stack, args).await);
+    end(&stack, &first, ReportStatus::Completed, None).await;
+    let args = task(json!({ "session_id": "s-new" }));
+    let mut next = parent("/work");
+    next.turn_id = "t_p2".into();
+    started(crate::subagent::spawn_from_turn(&stack.deps, &next, "call-2", &args, true).await);
+    let turns = stack.calls("cc::harness::turn");
+    let folders: Vec<&Value> = turns.iter().map(|turn| &turn["cwd"]).collect();
+    assert_eq!(folders, ["/work/app", "/work/app"]);
+}
+
 // Prevents: a re-task silently ignoring the folder it names (the child's
 // agent keeps working where it started).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1222,4 +1473,17 @@ async fn a_stop_during_the_setup_starts_no_sub_agent() {
     );
     assert!(stack.calls("cc::harness::turn").is_empty());
     assert!(report_binding(&stack).await.is_none());
+}
+
+/// Its folder is empty until the repository is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_in_another_harness_waits_for_the_repository() {
+    use crate::projects::repository::tests::{is_cloned, waits_for_a_clone};
+    let stack = stack().await;
+    let _project = waits_for_a_clone(&stack.deps, "/work").await;
+    let refused = spawn(&stack, task(json!({}))).await;
+    assert_eq!(code_of(refused), "clone_unfinished");
+    nothing_started(&stack);
+    is_cloned(&stack.deps).await;
+    started(spawn(&stack, task(json!({}))).await);
 }

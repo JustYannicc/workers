@@ -4,8 +4,9 @@ description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
   Taildrop, certificates, and through the admin API every device and its
-  routes, auth keys and OAuth clients. Use it for anything a person would
-  otherwise do with the `tailscale` CLI, the Tailscale app or the admin console.
+  routes, auth keys and OAuth clients, the tailnet's DNS, users, settings
+  and access policy. Use it for anything a person would otherwise do with the
+  `tailscale` CLI, the Tailscale app or the admin console.
 ---
 
 # tailscale
@@ -41,7 +42,12 @@ unless `serve::reset` is called with `confirm=true`.
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
 - A person wants a device approved, tagged or removed, its routes enabled, or
-  an auth key or OAuth client created, listed or revoked.
+  an auth key or OAuth client created, listed or revoked, or the access policy
+  read, tested or changed.
+- A program's traffic must leave from another place, such as a home address,
+  while the rest of the host stays as it is.
+- A person wants a user approved, suspended or given a role, or the tailnet's
+  DNS or settings read or changed.
 
 ## Boundaries
 
@@ -50,9 +56,10 @@ unless `serve::reset` is called with `confirm=true`.
   Everything else changes the node or the network and is approval-gated; do
   not chain approvals for a person, ask once per action.
 - `whois` with a `capability` goes to approval: it reads the tailnet policy.
-- No `devices::*` or `keys::*` function is allowed by default, reads included,
-  since the admin API reads everything the credential sees. A call waits for
-  approval unless the session runs in full mode or it was already allowed.
+- No `devices::*`, `keys::*`, `dns::config::*`, `users::*`,
+  `tailnet::settings::*` or `policy::*` function is allowed by default, reads
+  included, since the admin API reads everything the credential sees. A call
+  waits for approval unless the session runs in full mode or it was already allowed.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
   says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
@@ -67,16 +74,26 @@ unless `serve::reset` is called with `confirm=true`.
   in its own settings); expect an error there.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute
   path; `file::send` paths and `cert` output paths must be absolute.
-- The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
-  edit the tailnet policy file.
-- Tag and route changes can cut devices off, the person's own included.
+- The worker does not run `tailscale ssh`, `nc`, or `web`.
+- Policy, tag, route, DNS, user and settings changes can cut devices off, the
+  person's own included: try a policy with `policy::validate` and
+  `policy::preview` first.
+- A `policy::set` or `policy::rollback` that answers has saved, also with
+  `recorded: false`: do not repeat it. When an error says the policy may have
+  been saved, or the call timed out, read `policy::get` before anything else.
+- Before sending through an egress route, call `egress::status` and stop when
+  `up` is false. `routes::set` takes the name of the secret that holds the
+  auth key, never the key.
+- An answer starting with `refused:` comes from the operator's `node_guard`
+  setting or a locked egress route, and holds for every caller: report it, do
+  not look for another way.
 
 ## Functions
 
 Node and session:
 
 - `tailscale::status` — connectivity, node identity, health, Funnel allowed, peer counts, exit node in use, active routes.
-- `tailscale::configuration` — non-secret worker settings plus the raw Serve configuration.
+- `tailscale::configuration` — non-secret worker settings, the node guard in force, and the raw Serve configuration.
 - `tailscale::connect` / `tailscale::disconnect` — `tailscale up` / `tailscale down`; connect returns a sign-in URL when the node needs a login.
 - `tailscale::login` / `tailscale::logout` — start a sign-in (returns the browser URL) or expire the node key.
 - `tailscale::version` — installed client version, optionally the latest upstream release.
@@ -96,7 +113,7 @@ Publishing:
 
 - `tailscale::share` / `tailscale::share::stop` — publish or stop the iii Console on a port and path.
 - `tailscale::serve::list` / `tailscale::serve::add` / `tailscale::serve::remove` — list every route; publish any local port, loopback URL, or directory; remove one route.
-- `tailscale::serve::reset` — remove every Serve and Funnel route on this node; needs `confirm=true`.
+- `tailscale::serve::reset` — remove every Serve and Funnel route on this node (with a node guard, those on the ports it names); needs `confirm=true`.
 
 Files and certificates:
 
@@ -117,3 +134,44 @@ Tailnet (admin API):
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
 - `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — list, read, create or revoke auth keys and OAuth clients.
+- `tailscale::dns::config::get` / `tailscale::dns::config::set` — the DNS of the whole tailnet; `dns::status` is this node's view.
+- `tailscale::users::list` / `tailscale::users::get` — who is in the tailnet.
+- `tailscale::users::approve` / `tailscale::users::suspend` / `tailscale::users::restore` / `tailscale::users::delete` / `tailscale::users::role::set` — let a user in, lock them out or back in, remove them for good, change their role.
+- `tailscale::tailnet::settings::get` / `tailscale::tailnet::settings::set` — tailnet-wide settings, such as device approval and key duration.
+- `tailscale::policy::get` / `tailscale::policy::validate` / `tailscale::policy::preview` / `tailscale::policy::set` / `tailscale::policy::rollback` — read the access policy, test a draft, see which rules match, save a validated one, undo the last save.
+
+Egress routes:
+
+- `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — the routes out through a chosen exit node, each with a proxy on loopback; create, change or remove one. Its node signs in with `auth_key` (`secret://NAME`), or with a one-time key the worker makes when `tag` is given.
+- `tailscale::egress::status` / `tailscale::egress::verify` — whether a route is up and its proxy; which public address its traffic leaves from.
+- `tailscale::egress::exit-nodes::list` — which exit nodes a route's own node sees, to choose what goes into its `exit_nodes`.
+- `tailscale::egress::use` — send a route through another of its exit nodes for a while.
+- `tailscale::egress::on-changed` — an egress route went up or down or changed exit node.
+
+## Observing events
+
+Observe `tailscale::egress::on-changed` when something must react as an egress
+route goes down or comes back: pause a job that sends through it, or tell a
+person. It saves polling `egress::status`, also after `egress::use`: a switch
+usually returns with the route still down, and the event says when it is up.
+Before a single request, `egress::status` is enough.
+
+Register the target function, then observe the event for the route you use:
+
+```typescript
+iii.observe(
+  {
+    function_id: 'tailscale::egress::on-changed',
+    filters: { 'output.route': { $eq: 'home' } },
+    capture: ['output'],
+  },
+  'jobs::on-route-changed',
+)
+```
+
+The event carries the route's whole state (`get function info` has its shape)
+and follows a change at the worker's next check, usually within
+`egress.check_seconds`. The route's proxy refuses connections while the route
+is down. What can still leave directly, on a route that is not `locked` in the
+settings: name lookups, when the exit node offers no DNS, and what is sent
+before the route's daemon reports a change.

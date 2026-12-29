@@ -411,6 +411,7 @@ pub(crate) mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            options: Default::default(),
             limited: false,
         }
     }
@@ -576,6 +577,7 @@ pub(crate) mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         }
     }
 
@@ -968,6 +970,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: engine_url.map(str::to_string),
+            models: Vec::new(),
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

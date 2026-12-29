@@ -128,6 +128,101 @@ describe('presence re-reads', () => {
     expect(seen.at(-1)).toBe(true)
   })
 
+  // Prevents: "it isn't running" is said of a worker nobody could ask about.
+  it('says when the first read got no answer, until one does', async () => {
+    reset()
+    client.call.mockRejectedValueOnce(new Error('timed out'))
+    let status: ReturnType<typeof useWorkerPresence> | undefined
+    function Probe() {
+      status = useWorkerPresence({
+        workerName: 'judge',
+        watchFnId: 'ade::test-watch',
+        enabled: true,
+      })
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<Probe />))
+    await flush()
+    expect(status).toEqual({
+      present: false,
+      loading: false,
+      failed: true,
+      answered: false,
+    })
+    workersHandler()?.({ event: 'worker_connected', worker_id: 'w-1' })
+    await flush()
+    await act(async () => client.reads.shift()?.(listed()))
+    expect(status).toEqual({
+      present: false,
+      loading: false,
+      failed: false,
+      answered: true,
+    })
+    act(() => root.unmount())
+  })
+
+  // Prevents: a worker nobody asks about any more still counts as unknown.
+  it('forgets the failure once it is not asked any more', async () => {
+    reset()
+    client.call.mockRejectedValueOnce(new Error('timed out'))
+    let status: ReturnType<typeof useWorkerPresence> | undefined
+    function Probe({ enabled }: { enabled: boolean }) {
+      status = useWorkerPresence({
+        workerName: 'judge',
+        watchFnId: 'ade::test-watch',
+        enabled,
+      })
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<Probe enabled />))
+    await flush()
+    expect(status?.failed).toBe(true)
+    await act(async () => root.render(<Probe enabled={false} />))
+    expect(status).toEqual({
+      present: true,
+      loading: false,
+      failed: false,
+      answered: false,
+    })
+    act(() => root.unmount())
+  })
+
+  it('tells a worker that is not there from a probe that failed', async () => {
+    reset()
+    let seen: ReturnType<typeof useWorkerPresence> | undefined
+    function Probe() {
+      seen = useWorkerPresence({
+        workerName: 'approval-gate',
+        watchFnId: 'ade::test-watch',
+        enabled: true,
+      })
+      return null
+    }
+    client.call.mockImplementationOnce(() => Promise.reject(new Error('gone')))
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<Probe />))
+    await flush()
+    expect(seen).toEqual({
+      present: false,
+      loading: false,
+      failed: true,
+      answered: false,
+    })
+
+    workersHandler()?.({ event: 'worker_connected', worker_id: 'w-1' })
+    await flush()
+    await act(async () => client.reads.shift()?.(listed()))
+    expect(seen).toEqual({
+      present: false,
+      loading: false,
+      failed: false,
+      answered: true,
+    })
+    act(() => root.unmount())
+  })
+
   async function failedInstall() {
     reset()
     let status: ReturnType<typeof useHarnessStatus>

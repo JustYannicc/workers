@@ -7,6 +7,7 @@ import {
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
+  harnessHooksLine,
   harnessPickable,
   harnessStateLabel,
   harnessSwitchBlock,
@@ -91,15 +92,28 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       profiles: false,
       attachments: false,
       compact: false,
+      go_back: false,
       stop: true,
       switch_from: false,
       switch_to: false,
+      fork: false,
       background: false,
+      steer: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
     // No worker named: the id stands in, as the describe contract defaults it.
     expect(catalog.harnesses[4].worker).toBe('delta')
     expect(catalog.harnesses[4].description).toBe('')
+  })
+
+  it('reads whether a message can join the running turn, false when absent', () => {
+    const steer = (capabilities: object) =>
+      parseHarnessCatalog({
+        harnesses: [{ id: 'a', name: 'A', state: 'ready', capabilities }],
+      }).harnesses[0].capabilities.steer
+    expect(steer({ steer: true })).toBe(true)
+    expect(steer({ stop: true })).toBe(false)
+    expect(steer({ steer: 'yes' })).toBe(false)
   })
 
   it('reads the two switch flags, false when absent, and never for iii', () => {
@@ -215,6 +229,43 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect('mark' in odd || 'icon_svg' in odd).toBe(false)
   })
 
+  it('reads what to know before the first message, whole or not at all', () => {
+    const read = (fields: object) => {
+      const row = { id: 'a', state: 'ready', ...fields }
+      const [entry] = parseHarnessCatalog({ harnesses: [row] }).harnesses
+      return [entry.notice, entry.full_only]
+    }
+    const words = 'Runs on your own account.'
+    expect(
+      read({
+        notice: { text: ` ${words} `, url: 'https://example.com/plans' },
+        full_only: true,
+      }),
+    ).toEqual([
+      { text: words, url: new URL('https://example.com/plans') },
+      true,
+    ])
+    expect(read({ notice: { text: words, url: null } })).toEqual([
+      { text: words },
+      undefined,
+    ])
+    // What an older harness worker answers.
+    expect(read({})).toEqual([undefined, undefined])
+    for (const notice of [
+      words,
+      [words],
+      { text: ' ' },
+      { text: 7 },
+      { text: words, url: 'http://example.com' },
+      { text: words, url: 'javascript:alert(1)' },
+      { text: words, url: 7 },
+    ])
+      expect(read({ notice, full_only: 'true' })).toEqual([
+        undefined,
+        undefined,
+      ])
+  })
+
   it('runs /compact as iii’s command only in iii; another harness gets it as a prompt (H21)', () => {
     const takes = { ...ALL_HARNESS_CAPABILITIES }
     const refuses = { ...ALL_HARNESS_CAPABILITIES, compact: false }
@@ -247,6 +298,20 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(harnessStateLabel(catalog.harnesses[0], '')).toBe('Ready')
   })
 
+  it('says Not ready, not Soon, of one that says why it can’t be used', () => {
+    const goose = { id: 'acp-reg-goose', name: 'goose', state: 'soon' }
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        { ...goose, detail: 'Install it again to go on.' },
+        { ...goose, id: 'acp-later' },
+      ],
+    })
+    const words = catalog.harnesses
+      .filter((h) => h.id !== 'iii')
+      .map((h) => harnessStateLabel(h, ''))
+    expect(words).toEqual(['Not ready', 'Soon'])
+  })
+
   it('reads a session’s harness as its own, else the agent that made it, else none (iii, D6)', () => {
     expect(sessionHarnessId({ harness: 'iii', metadata: { agent: 'x' } })).toBe(
       'iii',
@@ -261,10 +326,19 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     )
   })
 
-  it('names a harness the catalogue doesn’t list by its id, with every control', () => {
-    const entry = harnessEntry(parseHarnessCatalog(LIST), 'claude-code')
-    expect(entry).toMatchObject({ id: 'claude-code', name: 'claude-code' })
-    expect(entry.capabilities).toEqual(ALL_HARNESS_CAPABILITIES)
+  it('names a harness the catalogue doesn’t list as people know it, else by its id, with every control', () => {
+    const catalog = parseHarnessCatalog(LIST)
+    const names = ['claude-code', 'acp-codex', 'acp-other'].map(
+      (id) => harnessEntry(catalog, id).name,
+    )
+    expect(names).toEqual(['Claude Code', 'Codex', 'acp-other'])
+    const entry = harnessEntry(catalog, 'claude-code')
+    expect(entry.id).toBe('claude-code')
+    // Its worker is away: the harness says so when a chat is to be forked.
+    expect(entry.capabilities).toEqual({
+      ...ALL_HARNESS_CAPABILITIES,
+      fork: true,
+    })
     expect(harnessEntry(BUILT_IN_CATALOG, 'iii').name).toBe('iii')
   })
 
@@ -375,5 +449,42 @@ describe('switching a started chat', () => {
         ),
       ).not.toBeNull()
     }
+  })
+})
+
+describe('what a hook set in iii can do in a harness', () => {
+  const line = (hooks: unknown, ownHooks: unknown = OWN) => {
+    const { harnesses } = parseHarnessCatalog({
+      harnesses: [
+        { id: 'iii', state: 'ready', hooks: ownHooks },
+        { id: 'claude-code', state: 'ready', hooks },
+      ],
+    })
+    expect(harnessHooksLine(harnesses[0])).toBeUndefined()
+    return harnessHooksLine(harnesses[1])
+  }
+  const OWN = { pre_call: { can: ['deny', 'hold', 'mutate'] } }
+  const refuses = { pre_call: { can: ['deny'] } }
+  const tells = { pre_prompt: { can: ['mutate'] } }
+
+  // Prevents: a person whose hook names no harness, so is asked only for iii's
+  // own chats, reading that it can refuse a call here.
+  it('says what reaches it, and that a refusal takes a hook that names it', () => {
+    const named = 'hook that names this harness can refuse its calls.'
+    expect(line(refuses)).toBe(`An iii ${named}`)
+    const both = line({ ...refuses, ...tells })
+    expect(both).toContain('Your iii hooks can add to what it reads')
+    expect(both).toContain('One that names this harness can refuse')
+    expect(line(tells)).toContain('but not refuse its calls')
+  })
+
+  // Prevents: a person trusting a rule that no hook of theirs enforces there.
+  it('says when nothing does', () => {
+    for (const none of [undefined, null, {}, { pre_call: { can: [] } }, 'x'])
+      expect(line(none)).toBe('Your iii hooks don’t reach it.')
+  })
+
+  it('says nothing for an engine that does not tell', () => {
+    expect(line(undefined, null)).toBeUndefined()
   })
 })

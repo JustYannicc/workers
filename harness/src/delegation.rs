@@ -5,10 +5,9 @@
 //! link (never the model's arguments), the depth and fan-out guards, the
 //! report that notifies the parent with the child's final reply, the stop
 //! cascade and the tree delete. Its agent works with its own permissions,
-//! so only a harness that declares `permissions` (its agent's questions
-//! reach the person as cards) and `delegation` (its worker runs a sub-agent
-//! with no more permission than the person's own) runs one, and an agent
-//! still never drives it
+//! so only a harness that declares `permissions` and `delegation` runs one (its worker runs a
+//! sub-agent with no more permission than the person's own, and its agent's
+//! questions reach the person as cards), and an agent still never drives it
 //! (H18): no send, no answer, no turn control. Its only follow-up is another
 //! spawn into the same child.
 
@@ -19,14 +18,20 @@ use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::{self, TurnOpts};
-use crate::functions::harnesses::{self, ForeignTarget, HarnessModelsRequest, III, Route};
+use crate::functions::harnesses::{
+    self, ForeignTarget, HarnessModelsRequest, HarnessState, HarnessesListRequest,
+    HarnessesListResponse, III, Route,
+};
 use crate::functions::send;
 use crate::functions::spawn::SpawnRequest;
 use crate::prompt::SystemPromptStrategy;
+use crate::spawn_worktree;
 use crate::subagent::{self, ChildIds};
 use crate::types::attachment_names::words;
 use crate::types::message::AgentMessage;
-use crate::types::turn::{ParentLink, TurnRecord, fs_scope_metadata};
+use crate::types::turn::{
+    FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, ParentLink, TurnRecord, fs_scope_metadata,
+};
 
 /// The harness a spawn names, when it is not `iii`.
 pub(crate) fn foreign_harness(req: &SpawnRequest) -> Option<&str> {
@@ -87,7 +92,8 @@ pub(crate) fn iii_only_options(req: &SpawnRequest) -> Vec<&'static str> {
 /// - a `session_id` the agent names is one the harness could have made;
 /// - the task reaches the agent as a message: a terminal agent reads a
 ///   leading `!`, `/`, `&` or `#` as a command, and a control character as
-///   a key.
+///   a key; an ACP agent gets its slash commands as plain prompts, so a
+///   leading `/` cannot be told from one there either.
 pub(crate) fn admit(
     deps: &Deps,
     parent: &TurnRecord,
@@ -131,15 +137,20 @@ pub(crate) fn admit(
 
 /// A turn the person stopped starts no sub-agent: the stop's cascade may
 /// already have gone past its children.
-fn stopping(deps: &Deps, parent: &TurnRecord) -> Result<(), HarnessError> {
+pub(crate) fn stopping(deps: &Deps, parent: &TurnRecord) -> Result<(), HarnessError> {
     if parent.abort || deps.cancels.is_fired(&parent.turn_id) {
-        return Err(HarnessError::rejected(
-            "parent_stopping",
-            "Your turn is stopping: no sub-agent starts now.",
-            json!({ "turn_id": parent.turn_id }),
-        ));
+        return Err(parent_stopping(json!({ "turn_id": parent.turn_id })));
     }
     Ok(())
+}
+
+/// `parent`: the turn or the session that was stopped.
+pub(crate) fn parent_stopping(parent: Value) -> HarnessError {
+    HarnessError::rejected(
+        "parent_stopping",
+        "The parent is stopping: no sub-agent starts now.",
+        parent,
+    )
 }
 
 /// The longest `session_id` an agent may name for a sub-agent in another
@@ -192,7 +203,7 @@ fn typed_text(message: &crate::types::message::AgentMessage) -> String {
 }
 
 /// Why `task` cannot be typed for a sub-agent in `harness`, if it cannot.
-fn typed_refusal(
+pub(crate) fn typed_refusal(
     task: &crate::types::message::AgentMessage,
     harness: &str,
 ) -> Result<(), HarnessError> {
@@ -206,9 +217,9 @@ fn typed_refusal(
         return Err(HarnessError::rejected(
             "task_command_prefix",
             format!(
-                "A task for a sub-agent in {harness} cannot start with {prefix:?}: its terminal \
-                 reads a leading ! / & or # as a command, not as your message. Start the task \
-                 with a word."
+                "A task for a sub-agent in {harness} cannot start with {prefix:?}: an agent \
+                 there may read a leading ! / & or # as a command, not as your message. Start \
+                 the task with a word."
             ),
             json!({ "harness": harness, "prefix": prefix.to_string() }),
         ));
@@ -221,7 +232,7 @@ fn typed_refusal(
             "task_control_character",
             format!(
                 "A task for a sub-agent in {harness} cannot hold the control character U+{:04X}: \
-                 its terminal would read it as a key. Send plain text.",
+                 a terminal would read it as a key. Send plain text.",
                 control as u32
             ),
             json!({ "harness": harness, "character": format!("U+{:04X}", control as u32) }),
@@ -262,8 +273,9 @@ pub(crate) async fn spawn(
             "iii_only_options",
             format!(
                 "A sub-agent in {harness} runs that harness's own agent; it takes only task, \
-                 display, model, provider, session_id, options.thinking_level and \
-                 options.filesystem_root. Drop {}: they configure an iii sub-agent.",
+                 display, model, provider, session_id, options.thinking_level, \
+                 options.filesystem_root and options.isolation. Drop {}: they configure an iii \
+                 sub-agent.",
                 refused.join(", ")
             ),
             json!({ "harness": harness, "options": refused }),
@@ -276,29 +288,23 @@ pub(crate) async fn spawn(
         _ => None,
     });
     let options = req.options.clone().unwrap_or_default();
-    let cwd = child_root(cfg, parent, options.filesystem_root.as_deref())?;
-    let (route, _) =
-        harnesses::resolve_route(deps, Some(harness), req.session_id.as_deref()).await?;
-    let Route::Foreign(target) = route else {
-        return Err(HarnessError::Internal(format!(
-            "{harness} resolved to the iii harness"
-        )));
-    };
-    // Both, from the harness's own description: `permissions` (its agent's
-    // questions reach the person) and `delegation` (its worker clamps a
-    // sub-agent's permissions). A worker that predates H32 declares
-    // `permissions` but would run the child with the person's own flags.
-    if !(target.permissions && target.delegation) {
-        return Err(HarnessError::rejected(
-            "unsupported_by_harness",
-            format!(
-                "{} cannot run a sub-agent here: its worker does not run one with the person \
-                 answering its permission questions. Update the {} worker, or use another \
-                 harness.",
-                target.name, target.worker
-            ),
-            json!({ "harness": target.harness, "what": "delegation" }),
-        ));
+    let mut cwd = child_root(cfg, parent, options.filesystem_root.as_deref())?;
+    let mut target = foreign_target(deps, harness, req).await?;
+    // The harness's own description: its worker clamps a sub-agent's
+    // permissions, and its agent's questions reach the person. A worker that
+    // predates H32 would run the child with the person's own flags.
+    if !target.delegation {
+        // Read again: an ACP agent declares it only once it was checked,
+        // which changes nothing in the registry the routes are kept for.
+        let list = harnesses::list(deps, HarnessesListRequest::default()).await?;
+        target = foreign_target(deps, harness, req).await?;
+        if !target.delegation {
+            return Err(HarnessError::rejected(
+                "unsupported_by_harness",
+                no_delegation(&target, &list),
+                json!({ "harness": target.harness, "what": "delegation" }),
+            ));
+        }
     }
     if options.thinking_level.is_some() && !target.effort {
         return Err(HarnessError::rejected(
@@ -328,9 +334,16 @@ pub(crate) async fn spawn(
         ));
     }
     let (model, provider) = child_model(deps, &target, req).await?;
+    // The one folder outside the caller's that is let in: the harness just
+    // made it (`child_root` refuses any the spawn names).
+    let made = spawn_worktree::make(deps, cfg, req, Some(parent)).await?;
+    let scope = made
+        .session_metadata()
+        .unwrap_or_else(|| fs_scope_metadata(&cwd));
 
     let session = deps.session().await;
     let project = crate::functions::projects::session_project(&session, &link.session_id).await;
+    crate::projects::clones::refuse_turn(deps, project.as_deref(), Some(&cwd)).await?;
     let metadata = subagent::session_metadata_with_scope(
         subagent::child_session_metadata(
             Some(link),
@@ -340,7 +353,7 @@ pub(crate) async fn spawn(
             None,
             project.as_deref(),
         ),
-        Some(&fs_scope_metadata(&cwd)),
+        Some(&scope),
     );
     let title = display.as_ref().map(|d| d.name.as_str());
     let topology = deps.topology.lock().await;
@@ -350,6 +363,8 @@ pub(crate) async fn spawn(
             "spawn parent is absent".into(),
         ));
     }
+    let session_made;
+    let mut stored_metadata = None;
     let (child, reused) = match req.session_id.as_deref() {
         Some(id) => {
             crate::functions::delete_session_tree::ensure_live(deps, id).await?;
@@ -361,6 +376,7 @@ pub(crate) async fn spawn(
                          but cannot recreate one"
                     ))
                 })?;
+                session_made = stored.made;
                 Some((stored.metadata, stored.harness))
             } else {
                 let kind = subagent::parent_session_kind(&session, Some(link)).await?;
@@ -373,6 +389,7 @@ pub(crate) async fn spawn(
                         kind.as_deref(),
                     )
                     .await?;
+                session_made = ensured.made;
                 (!ensured.created).then_some((ensured.metadata, ensured.stored_harness))
             };
             // Re-tasking: only a child of this caller, in this harness, that
@@ -405,35 +422,69 @@ pub(crate) async fn spawn(
                     id,
                     stored.get("parent_session_id").and_then(Value::as_str),
                 )?;
+                // Not the caller's own: an ACP agent would move there.
+                let root = stored
+                    .get(FS_SCOPE_KEY)
+                    .and_then(|scope| scope.get(FS_SCOPE_ROOT_KEY))
+                    .and_then(Value::as_str);
+                if let Some(root) = root {
+                    cwd = root.to_string();
+                }
             }
-            (id.to_string(), existing.is_some())
+            let reused = existing.is_some();
+            stored_metadata = existing.map(|(stored, _)| stored);
+            (id.to_string(), reused)
         }
         None => {
             let kind = subagent::parent_session_kind(&session, Some(link)).await?;
-            let id = session
+            let created = session
                 .create(&target.harness, title, metadata.as_ref(), kind.as_deref())
                 .await?;
-            (id, false)
+            session_made = created.made;
+            (created.session_id, false)
         }
     };
     drop(topology);
+    Box::pin(crate::started_in::record(
+        deps,
+        &child,
+        session_made,
+        crate::started_in::by_chat(deps, &link.session_id),
+    ))
+    .await?;
+    let worktree = made.settle(req, &child, stored_metadata.as_ref())?;
+    if let Some(worktree) = &worktree {
+        cwd.clone_from(&worktree.folder);
+    }
 
     // Added before the turn starts, so no end can miss it.
     let added = {
         let _topology = deps.topology.lock().await;
         crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
-        crate::child_report::add_report(deps, link, Some(parent), &child, title.unwrap_or(&child))
-            .await?
+        crate::child_report::add_report(
+            deps,
+            link,
+            Some(parent),
+            &child,
+            title.unwrap_or(&child),
+            worktree.as_ref(),
+        )
+        .await?
     };
     let opts = TurnOpts {
         model,
         provider,
         thinking_level: options.thinking_level,
+        reasoning_effort: None,
+        model_options: None,
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
+        drop_if_refused: false,
+        summary: false,
         instructions: None,
         limits,
         person: false,
+        carry_on: false,
         already_runs: false,
     };
     // A stop that came while the child was being set up.
@@ -450,6 +501,7 @@ pub(crate) async fn spawn(
             return Err(error);
         }
     };
+    made.started();
     tracing::info!(
         parent = %link.session_id, child = %child, harness = %target.harness, reused,
         "an agent started a sub-agent in another harness"
@@ -459,7 +511,41 @@ pub(crate) async fn spawn(
         turn_id,
         reused,
         report: added.report(),
+        model_kept: None,
+        worktree,
     })
+}
+
+async fn foreign_target(
+    deps: &Deps,
+    harness: &str,
+    req: &SpawnRequest,
+) -> Result<ForeignTarget, HarnessError> {
+    let session_id = req.session_id.as_deref();
+    match harnesses::resolve_route(deps, Some(harness), session_id).await? {
+        (Route::Foreign(target), _) => Ok(target),
+        (Route::Iii, _) => Err(HarnessError::Internal(format!(
+            "{harness} resolved to the iii harness"
+        ))),
+    }
+}
+
+/// Why `target` runs no sub-agent, and what does.
+fn no_delegation(target: &ForeignTarget, list: &HarnessesListResponse) -> String {
+    let able: Vec<String> = (list.harnesses.iter())
+        .filter(|h| h.capabilities.permissions && h.capabilities.delegation && h.state == HarnessState::Ready)
+        .map(|h| format!("{} (`{}`)", h.name, h.id))
+        .collect();
+    let able = match able.is_empty() {
+        true => "Drop".to_string(),
+        false => format!("These can: {}. Or drop", able.join(", ")),
+    };
+    format!(
+        "{} cannot run a sub-agent: its worker {} does not declare that a sub-agent there asks \
+         the person before it does more than it may do alone. {able} `harness` to start an iii \
+         sub-agent.",
+        target.name, target.worker
+    )
 }
 
 /// The folder a foreign child works in: the caller's root, or a folder

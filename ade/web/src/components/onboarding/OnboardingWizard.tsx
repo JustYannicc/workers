@@ -22,10 +22,12 @@ import {
   DialogTitle,
 } from '@/components/ui/Dialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { useEngineSwitch } from '@/lib/engine-switch'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchOnboardingState,
@@ -149,7 +151,11 @@ export function OnboardingWizardHost() {
   const reduceMotion = useReducedMotion()
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
-  const [open, setOpen] = useState(false)
+  const [wanted, setOpen] = useState(false)
+  // Nothing is set up on this engine while the tab may be leaving it, from
+  // the question on. It opens once the person stays.
+  const switching = useEngineSwitch().phase !== 'idle'
+  const open = wanted && !switching
   const [step, setStep] = useState<WizardStepId>('welcome')
   const [visited, setVisited] = useState<ReadonlySet<WizardStepId>>(
     () => new Set(['welcome']),
@@ -177,6 +183,8 @@ export function OnboardingWizardHost() {
     () => new Set(),
   )
   const status = useRef<OnboardingStatus | null>(null)
+  /** Somebody asked for setup: opening it by itself must not move them. */
+  const requested = useRef(false)
   const refreshModels = ctx?.refreshModels
   // Setup that asks nothing: `null` until a first run starts it, and again
   // once its notice is dismissed or the wizard takes over.
@@ -239,7 +247,8 @@ export function OnboardingWizardHost() {
         ) {
           // Same default as a manual reopen: past the welcome once setup
           // has been finished.
-          if (state.status === 'completed') setStep('models')
+          if (state.status === 'completed' && !requested.current)
+            setStep('models')
           setOpen(true)
         }
       })
@@ -362,6 +371,7 @@ export function OnboardingWizardHost() {
   useEffect(
     () =>
       onOnboardingWizardRequest((target) => {
+        requested.current = true
         // Someone who finished setup has read the welcome: reopening goes
         // straight to Models.
         const next =
@@ -908,30 +918,35 @@ function FailedKitsNotice({
     <div
       role="status"
       aria-live="polite"
-      className="flex w-full flex-col gap-2 rounded-xl border border-alert/30 bg-alert-muted px-3.5 py-3 font-sans text-sm leading-5 text-ink shadow-floating"
+      className="flex w-full flex-col gap-2"
     >
       {kits.map((install) => (
-        <div key={install.kit} className="flex items-start gap-3">
-          <span className="min-w-0 flex-1 text-pretty">
-            The {install.kit} kit could not be installed
-            {install.message ? `: ${install.message}` : '.'}
-          </span>
-          <SharedButton
-            variant="ghost"
-            size="xs"
-            onClick={() => onRetry(install.kit)}
-          >
-            Try again
-          </SharedButton>
-          <IconButton
-            label={`Dismiss the ${install.kit} kit notice`}
-            tooltip="Dismiss"
-            size="xs"
-            onClick={() => onDismiss(install.kit)}
-          >
-            <X className="size-4" aria-hidden />
-          </IconButton>
-        </div>
+        <StatusPanel
+          key={install.kit}
+          variant="alert"
+          headline={`The ${install.kit} kit could not be installed`}
+          detail={install.message}
+          floating
+          action={
+            <>
+              <SharedButton
+                variant="ghost"
+                size="xs"
+                onClick={() => onRetry(install.kit)}
+              >
+                Try again
+              </SharedButton>
+              <IconButton
+                label={`Dismiss the ${install.kit} kit notice`}
+                tooltip="Dismiss"
+                size="xs"
+                onClick={() => onDismiss(install.kit)}
+              >
+                <X className="size-4" aria-hidden />
+              </IconButton>
+            </>
+          }
+        />
       ))}
     </div>
   )

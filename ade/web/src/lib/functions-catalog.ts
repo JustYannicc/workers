@@ -1,14 +1,16 @@
+import {
+  forgetEngineFunctions,
+  readListedFunctions,
+} from '@/lib/engine-functions'
 import type { FunctionEntry } from '@/lib/functions'
-import { getIiiClient } from '@/lib/iii-client'
 
-const FUNCTIONS_LIST_RPC = 'engine::functions::list'
-
-let cache: { entries: FunctionEntry[]; fetchedAt: number } | null = null
-
-function getCacheTtlMs(): number {
-  const raw = import.meta.env.VITE_FUNCTIONS_LIST_CACHE_MS
-  const parsed = raw ? Number.parseInt(raw, 10) : 10_000
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 10_000
+/** The gate's reading of the mark: a missing, null or false one is none, and
+ *  one it doesn't know counts as `each_time`. */
+function markOf(metadata: unknown): FunctionEntry['needsHuman'] {
+  if (!metadata || typeof metadata !== 'object') return undefined
+  const mark = (metadata as Record<string, unknown>).needs_human
+  if (mark === undefined || mark === null || mark === false) return undefined
+  return mark === true ? true : 'each_time'
 }
 
 function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
@@ -23,21 +25,19 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
     const id = typeof o.function_id === 'string' ? o.function_id : ''
     const description = typeof o.description === 'string' ? o.description : ''
     if (!id) continue
-    out.push({ id, description })
+    const needsHuman = markOf(o.metadata)
+    out.push({ id, description, ...(needsHuman ? { needsHuman } : {}) })
   }
   return out
 }
 
-export async function fetchFunctionsCatalog(): Promise<FunctionEntry[]> {
-  const now = Date.now()
-  const ttl = getCacheTtlMs()
-  if (cache && now - cache.fetchedAt < ttl) {
-    return cache.entries
-  }
-
-  const client = await getIiiClient()
-  const res = await client.call<unknown>(FUNCTIONS_LIST_RPC, {})
-  const entries = parseFunctionsCatalogResponse(res)
-  cache = { entries, fetchedAt: now }
-  return entries
+/** The functions the engine lists by default (no internal ones). */
+export async function fetchFunctionsCatalog({
+  fresh = false,
+}: {
+  /** Skip what is kept: something has just changed. */
+  fresh?: boolean
+} = {}): Promise<FunctionEntry[]> {
+  if (fresh) forgetEngineFunctions()
+  return parseFunctionsCatalogResponse(await readListedFunctions())
 }

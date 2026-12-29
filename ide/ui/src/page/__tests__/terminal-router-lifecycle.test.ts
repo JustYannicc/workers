@@ -14,10 +14,14 @@ vi.mock('../../function-call/AgentRunView', () => ({
 vi.mock('../../function-call/FileChangesView', () => ({
   createFileChangesRenderer: () => ({}),
 }))
+vi.mock('../../function-call/MissingSecret', () => ({
+  createMissingSecretRenderer: () => ({}),
+}))
 vi.mock('../../function-call/ScaffoldView', () => ({
   createScaffoldRenderer: () => ({}),
 }))
 vi.mock('../index', () => ({ ShellExplorerPage: () => null }))
+vi.mock('../TerminalPage', () => ({ TerminalPage: () => null }))
 vi.mock('../ShellTurnSummary', () => ({ ShellTurnSummary: () => null }))
 vi.mock('../BranchPicker', () => ({ createBranchPicker: () => () => null }))
 
@@ -43,6 +47,13 @@ describe('terminal output router lifecycle', () => {
       }
     }
     const terminalRouter = registration.render({}).props.terminalRouter
+    // The chat's terminal page draws from the same output.
+    const terminalPage = pageRegister.mock.calls[1]?.[0] as {
+      id: string
+      render: (props: object) => { props: { router: TerminalOutputRouter } }
+    }
+    expect(terminalPage.id).toBe('ide-terminal')
+    expect(terminalPage.render({}).props.router).toBe(terminalRouter)
 
     expect(terminalOutputRouterHost(terminalRouter)).toBe(host)
     expect(offOutput).not.toHaveBeenCalled()

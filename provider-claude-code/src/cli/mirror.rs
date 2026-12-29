@@ -255,7 +255,6 @@ impl Worker {
             }
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
             // Claude Code's name for the session, written again now and then.
-            Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
             Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
             _ => {}
         }
@@ -271,8 +270,10 @@ impl Worker {
             } else {
                 text
             };
+            let kind = entry["error"].as_str();
             let failure = crate::cli::accounts::Failure::Api {
                 message: message.clone(),
+                code: crate::cli::accounts::api_error_code(kind, &message),
             };
             // Noted as Claude Code said it: a sign-in error ("Not logged
             // in", a refused token) has the turn run again, or gets words
@@ -307,6 +308,9 @@ impl Worker {
         if m["model"] == "<synthetic>" {
             return;
         }
+        if self.with(id, |s| slow_in_fast_mode(s, &m["usage"])) == Some(true) {
+            self.notice(id, SLOW).await;
+        }
         let ctx = self.label_ctx(id);
         let (blocks, calls) = map_assistant_blocks(&m["content"], &ctx);
         if blocks.is_empty() {
@@ -336,6 +340,7 @@ impl Worker {
         // Already in the Chat, token by token, from the stream proxy.
         let Some(plan) = self
             .with(id, |s| {
+                s.cut.in_transcript(&msg_id);
                 for (call, function) in calls {
                     s.calls.insert(call, function);
                 }
@@ -367,6 +372,9 @@ impl Worker {
             return;
         };
         let (first, retry, entry_id, content) = plan;
+        // Claude Code can ask again without a stream.
+        self.with(id, |s| s.cut.next_reply(&msg_id));
+        self.replace_cut(id, &msg_id, &content).await;
         if first {
             let mut payload = json!({
                 "session_id": id, "entry_id": entry_id,
@@ -470,6 +478,7 @@ impl Worker {
         if text.is_empty() {
             return;
         }
+        self.with(id, |s| s.cut.stays());
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {
@@ -579,6 +588,9 @@ impl Worker {
             }
         });
         if ours != Some(false) {
+            if self.with(id, crate::cli::earlier::arrived) == Some(true) {
+                self.save_state();
+            }
             return;
         }
         // Typed straight into the session: make it a Chat message and a turn.
@@ -591,7 +603,7 @@ impl Worker {
         let sent = self
             .call(
                 "harness::send",
-                json!({ "harness": NS, "session_id": id, "message": text, "idempotency_key": format!("cc_{uuid}") }),
+                json!({ "harness": NS, "session_id": id, "message": text, "idempotency_key": typed_key(&uuid) }),
                 30_000,
             )
             .await;
@@ -687,7 +699,7 @@ impl Worker {
         }
     }
 
-    async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
+    pub(crate) async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
             // What a Stop was owed for ended (`Worker::gate`).
@@ -759,12 +771,13 @@ impl Worker {
             self.notice(id, &line).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let size =
-                    crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
-                self.call_void(
-                    "harness::turn::report",
-                    json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
-                );
+                let config_dir = self.claude_config(id).config_dir;
+                if let Some(size) = crate::cli::catalog::context_window(&config_dir, &model) {
+                    self.call_void(
+                        "harness::turn::report",
+                        json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
+                    );
+                }
             }
             return;
         }
@@ -776,6 +789,9 @@ impl Worker {
                 return self.on_command_output(id, &text).await;
             }
             return;
+        }
+        if let Some(moved) = crate::cli::moved_model::read(entry) {
+            return self.model_moved(id, &moved).await;
         }
         // "Unknown command: /x", and other warnings Claude Code prints for a command.
         let slash = self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true);
@@ -871,10 +887,81 @@ fn assistant_text(content: &Value) -> String {
     }
 }
 
+/// Said when fast mode is picked and Claude answers at normal speed. Why it
+/// does is not in the transcript, only in Claude Code's own window.
+const SLOW: &str = "Fast mode is picked, but Claude answers at normal speed. Fast mode needs \
+                    usage credits, a model that has it, and an organization that allows it; \
+                    it also pauses after a rate limit.";
+
+/// Whether the reply with this `usage` is the first at normal speed since fast
+/// mode was picked. Claude Code goes on without a word then. A `fastMode` in
+/// the person's settings says nothing here: not every model has it.
+fn slow_in_fast_mode(s: &mut crate::cli::sess::Sess, usage: &Value) -> bool {
+    let picked = |l: &crate::cli::sess::Launch| l.options.picked.fast_mode == Some(true);
+    if !s.launch.as_ref().is_some_and(picked) {
+        s.slow_said = false;
+        return false;
+    }
+    match usage["speed"].as_str() {
+        Some("fast") => {
+            s.slow_said = false;
+            false
+        }
+        Some("standard") => !std::mem::replace(&mut s.slow_said, true),
+        _ => false,
+    }
+}
+
+/// The key of words a person typed in the terminal. Readers count messages of
+/// this form as typed (`harness/contracts/typed-messages.json`).
+pub(crate) fn typed_key(id: &str) -> String {
+    format!("cc_{id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli::worker::tests_support;
+
+    // Prevents: a person who picked fast mode, and pays for it, never told
+    // that Claude Code runs without it.
+    #[tokio::test]
+    async fn fast_mode_that_does_not_run_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), crate::cli::sess::Sess::new("s1", "/tmp"));
+        let start = |options: Value| {
+            let launch = json!({
+                "version": 1, "hooks": false, "stream": false, "model": "claude-opus-5-5",
+                "effort": null, "options": options,
+            });
+            w.with("s1", |s| s.launch = serde_json::from_value(launch).unwrap());
+        };
+        let said = async |speed: &str| {
+            let before = tests_support::notices(&w).len();
+            let line = json!({ "type": "assistant", "message": {
+                "id": "m1", "role": "assistant", "model": "claude-opus-5-5",
+                "content": [{ "type": "text", "text": "Rye." }], "usage": { "speed": speed },
+            } });
+            w.on_assistant("s1", &line).await;
+            tests_support::notices(&w)[before..].to_vec()
+        };
+        // Nobody asked for it.
+        start(json!({}));
+        assert!(said("standard").await.is_empty());
+        start(json!({ "own": { "fast_mode": true } }));
+        assert!(said("standard").await.is_empty());
+
+        start(json!({ "picked": { "fast_mode": true } }));
+        assert_eq!(said("standard").await, [SLOW]);
+        assert!(said("standard").await.is_empty());
+        // It ran, and stops again.
+        assert!(said("fast").await.is_empty());
+        assert_eq!(said("standard").await, [SLOW]);
+    }
 
     fn running_with_steer(text: &str) -> crate::cli::sess::Sess {
         let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
@@ -889,6 +976,63 @@ mod tests {
             held: false,
         });
         s
+    }
+
+    /// The console reads them: `harness/contracts/entry-ids.json`. `stream.rs` holds its own copy
+    /// of a reply, `turns.rs` the ids it expects the harness to make.
+    #[tokio::test]
+    async fn the_entry_ids_are_those_of_the_contract() {
+        use tests_support::{calls, contract_ids, record_calls, worker};
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        w.world()
+            .sessions
+            .insert("s1".into(), running_with_steer("end with KIWI"));
+        record_calls(&w);
+
+        let reply = json!({ "type": "assistant", "uuid": "u1", "message": { "role": "assistant",
+            "id": "msg_1", "model": "claude", "content": [{ "type": "text", "text": "Done." }] } });
+        w.on_assistant("s1", &reply).await;
+        w.notice("s1", "Conversation compacted").await;
+
+        let ids: Vec<String> = calls(&w)
+            .into_iter()
+            .filter(|(function, _)| function == "session::append")
+            .map(|(_, payload)| payload["entry_id"].as_str().unwrap().to_string())
+            .collect();
+        let [reply, notice] = &ids[..] else {
+            panic!("{ids:?}")
+        };
+        assert_eq!(contract_ids("replies"), [reply.as_str()]);
+        // Its time and its random part, as zeros.
+        let (kind, rest) = notice.split_at("cc_n_".len());
+        let zeros = rest.replace(|c: char| c.is_ascii_hexdigit(), "0");
+        assert_eq!(contract_ids("neither"), [format!("{kind}{zeros}")]);
+    }
+
+    #[test]
+    fn words_typed_in_the_terminal_have_the_keys_of_the_contract() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../harness/contracts/typed-messages.json"
+        ))
+        .unwrap();
+        let keys: Vec<_> = contract["typed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                let sender = line["sender"].as_str().unwrap();
+                sender.starts_with("provider-claude-code")
+            })
+            .map(|line| line["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                typed_key("00000000-0000-4000-8000-000000000000"),
+                typed_key("deny_q1")
+            ]
+        );
     }
 
     // Prevents: a message sent into the turn whose words look like one of

@@ -202,8 +202,54 @@
           }
         ]
       },
+      "ChatRequest": {
+        "description": "The `router::chat` fields a provider's prompt cache depends on, exactly as the conversation's last request had them.",
+        "properties": {
+          "cache_intent": true,
+          "messages": {
+            "items": true,
+            "type": "array"
+          },
+          "session_id": {
+            "description": "The conversation's id, which some providers route their cache by.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system_prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system_sections": true,
+          "thinking_level": true,
+          "tools": {
+            "default": [],
+            "items": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "type": "object"
+      },
       "CompactOptions": {
         "properties": {
+          "chat_request": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ChatRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The conversation's last request to the model, so the summary is asked for inside it and the provider reads the history from its cache. It has to hold every message of the head. When the reply is no whole summary, or the request does not fit, the head is summarised as without it."
+          },
           "instructions": {
             "default": null,
             "description": "One-shot caller guidance for the summariser — what to keep, drop, or emphasise (e.g. the text after a user's `/compact`). Applied within the fixed summary template, never replacing it. Trimmed; blank is ignored; cut past 2000 chars. Not carried forward — pass it again to steer a later compaction.",
@@ -721,6 +767,89 @@
           }
         ]
       },
+      "ModelCall": {
+        "description": "One call to a model that a summary took.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "Absent when neither the caller nor the router named one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the provider reported. Absent when it reported nothing, or the call was given up before it answered: spent, but not known."
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "Usage": {
+        "description": "Token / cost accounting reported by providers.",
+        "properties": {
+          "cache_read": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "UsageWindow": {
         "description": "The usage window an account's limit belongs to (llm-router's `UsageWindow`).",
         "enum": [
@@ -735,6 +864,13 @@
       {
         "description": "Compaction ran; the caller should persist `summary` and map `tail_start_index` onto its own storage ids.",
         "properties": {
+          "calls": {
+            "description": "The calls to the model it took, as each provider reported them. Absent from an older context-manager.",
+            "items": {
+              "$ref": "#/definitions/ModelCall"
+            },
+            "type": "array"
+          },
           "status": {
             "enum": [
               "ok"
@@ -765,6 +901,10 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "used_chat_request": {
+            "description": "The summary was written inside `options.chat_request`.",
+            "type": "boolean"
+          },
           "used_prior_summary": {
             "type": "boolean"
           }
@@ -774,6 +914,7 @@
           "summary",
           "tokens_after",
           "tokens_before",
+          "used_chat_request",
           "used_prior_summary"
         ],
         "type": "object"
@@ -811,6 +952,13 @@
       {
         "description": "The summariser is unavailable, overflowed, or returned no summary.",
         "properties": {
+          "calls": {
+            "description": "As on `ok`: what failed can have been paid for.",
+            "items": {
+              "$ref": "#/definitions/ModelCall"
+            },
+            "type": "array"
+          },
           "failure": {
             "anyOf": [
               {

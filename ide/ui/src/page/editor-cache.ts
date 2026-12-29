@@ -2,6 +2,10 @@ import type { EditorCache, EditorCacheEntry } from './EditorPane'
 import { createPaneMemory, paneFolderKey } from './pane-memory'
 import { fileTabId, fileTarget, type TabsState } from './tabs'
 
+/** Why the editor cannot save a file that was read whole, or null. */
+export const readOnlyReason = (file: { is_utf8?: boolean | null; more_lines?: boolean | null }): EditorCacheEntry['readOnly'] =>
+  file.is_utf8 === false ? 'binary' : file.more_lines ? 'truncated' : null
+
 /** Apply a watcher read only when the editor still mirrors its last saved
     baseline. A dirty buffer must retain both that baseline and its original
     optimistic revision so a later save detects an intervening disk write. */
@@ -18,8 +22,8 @@ export function refreshCleanEditorCacheEntry(
 }
 
 /* ── surviving a remount ──
-   The console mounts only the workspace tab on screen: switching away and
-   back mounts this page afresh. Two things must not be lost on the way:
+   The console starts this page over when its workspace comes back to the
+   screen. Two things must not be lost on the way:
    the edits not saved yet, and where the reader was in each file.
 
    Kept edits are keyed by pane AND folder: their paths are relative to the
@@ -36,7 +40,7 @@ export function keepUnsavedEdits(paneKey: string, root: string | null, cache: Ed
   const key = paneFolderKey(paneKey, root)
   const dirty: EditorCache = new Map()
   for (const [path, entry] of cache) {
-    if (entry.draft !== entry.savedContent) dirty.set(path, { ...entry, image: null })
+    if (entry.draft !== entry.savedContent) dirty.set(path, { ...entry, file: null })
   }
   if (dirty.size > 0) keptEdits.write(key, dirty)
   else keptEdits.forget(key)

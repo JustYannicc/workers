@@ -3,8 +3,9 @@ import { Check, ChevronDown } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { SelectContent } from '@/components/shadcn/select'
+import { SelectContent, Select as SelectRoot } from '@/components/shadcn/select'
 import { composerPillClass } from '@/components/ui/ComposerPill'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import {
@@ -213,6 +214,8 @@ export function Select<T extends string>({
       window.requestAnimationFrame(() => triggerRef.current?.focus())
     }
   }
+  // As a page inside a sheet: Back returns to the sheet, then closes it.
+  useCloseOnBack(open && embeddedInSheet, () => closeMobilePicker(true))
 
   function handleMobileValueChange(next: string) {
     if (next !== rootValue) handleValueChange(next)
@@ -279,11 +282,18 @@ export function Select<T extends string>({
             {leading}
           </span>
         ) : null}
-        <span className="min-w-0 flex-1 truncate text-left">
+        <span
+          data-slot="select-label"
+          className="min-w-0 flex-1 truncate text-left"
+        >
           {selected?.label ?? placeholder}
         </span>
         {chevronVisible ? (
-          <span aria-hidden className="shrink-0 text-ink-faint">
+          <span
+            aria-hidden
+            data-slot="select-chevron"
+            className="shrink-0 text-ink-faint"
+          >
             <ChevronDown size={16} strokeWidth={1} />
           </span>
         ) : (
@@ -374,7 +384,7 @@ export function Select<T extends string>({
           disabled={disabled}
         />
       ) : null}
-      <SelectPrimitive.Root
+      <SelectRoot
         value={rootValue}
         onValueChange={(next) => handleValueChange(next ?? '')}
         open={open}
@@ -395,7 +405,11 @@ export function Select<T extends string>({
  ellipsis, keeping the label on one line so the trigger stays at
  its fixed height. */}
           {leading ? (
-            <span aria-hidden className="flex shrink-0 items-center">
+            <span
+              aria-hidden
+              data-slot="select-leading"
+              className="flex shrink-0 items-center"
+            >
               {leading}
             </span>
           ) : null}
@@ -474,7 +488,7 @@ export function Select<T extends string>({
                 />
               ))}
         </SelectContent>
-      </SelectPrimitive.Root>
+      </SelectRoot>
     </>
   )
 }

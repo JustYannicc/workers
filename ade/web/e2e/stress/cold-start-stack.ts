@@ -40,10 +40,20 @@ export interface ServedFile {
 
 export interface ColdStartStack {
   url: string
+  /** The ADE itself, without the recording proxy in front. */
+  adePort: number
+  /** The engine itself, for whoever plays another worker. */
+  engineUrl: string
   /** Removed with the stack: browser profiles go here. */
   dir: string
+  /** The settings forms this ADE offers: none on one older than the kind. */
+  forms: string[]
   /** What was served since the last call. */
   take(): ServedFile[]
+  /** Bytes the engine socket sent to the browser since the last call. */
+  takeSocketBytes(): number
+  /** Register one more function, as a worker that starts does. */
+  registerFunction(id: string): void
   /** Resolves once no file was in flight for `quietMs`. */
   idle(quietMs?: number): Promise<void>
   stop(): Promise<void>
@@ -51,16 +61,24 @@ export interface ColdStartStack {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function until(what: string, check: () => Promise<boolean>) {
+/** `exited` says which process is gone, if one is: then waiting is no use. */
+async function until(
+  what: string,
+  check: () => Promise<boolean>,
+  exited?: () => string | undefined,
+) {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
-    if (await check().catch(() => false)) return
+    const done = await check().catch(() => false)
+    const gone = exited?.()
+    if (gone) throw new Error(`${gone} while waiting for ${what}`)
+    if (done) return
     await sleep(100)
   }
   throw new Error(`timed out waiting for ${what}`)
 }
 
-async function listen(server: net.Server): Promise<number> {
+export async function listen(server: net.Server): Promise<number> {
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolve)
@@ -77,6 +95,7 @@ async function freePort(): Promise<number> {
 
 function recordingProxy(adePort: number) {
   let served: ServedFile[] = []
+  let socketBytes = 0
   let inFlight = 0
   let lastChange = Date.now()
   const sockets = new Set<net.Socket>()
@@ -125,7 +144,7 @@ function recordingProxy(adePort: number) {
     request.pipe(upstream)
   })
 
-  // The engine socket passes through untouched.
+  // The engine socket passes through untouched, and is counted.
   server.on('upgrade', (request, socket, head) => {
     const upstream = net.connect(adePort, '127.0.0.1', () => {
       const lines = [`${request.method} ${request.url} HTTP/1.1`]
@@ -134,6 +153,9 @@ function recordingProxy(adePort: number) {
       }
       upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
       upstream.write(head)
+      upstream.on('data', (chunk: Buffer) => {
+        socketBytes += chunk.length
+      })
       upstream.pipe(socket).pipe(upstream)
     })
     upstream.on('error', () => socket.destroy())
@@ -151,6 +173,11 @@ function recordingProxy(adePort: number) {
       served = []
       return files
     },
+    takeSocketBytes() {
+      const bytes = socketBytes
+      socketBytes = 0
+      return bytes
+    },
     async idle(quietMs = 750) {
       await until('the console to stop asking for files', async () => {
         return inFlight === 0 && Date.now() - lastChange >= quietMs
@@ -164,10 +191,72 @@ function recordingProxy(adePort: number) {
   }
 }
 
+/**
+ * A question with an editor's selection, a call with its result, a reply that
+ * was stopped, and the answer. PRIVATE marks what no browser may keep.
+ */
+function madeUpChat(title: string) {
+  const text = (words: string) => [{ type: 'text', text: words }]
+  const reply = { role: 'assistant', model: 'made-up', provider: 'made-up' }
+  return [
+    {
+      role: 'user',
+      content: text(
+        `What grows in ${title}?\n<ide_selection>PRIVATE</ide_selection>`,
+      ),
+      timestamp: 1,
+    },
+    {
+      ...reply,
+      stop_reason: 'function_call',
+      content: [
+        {
+          type: 'function_call',
+          id: 'call-1',
+          function_id: 'shell::exec',
+          arguments: { command: `cat PRIVATE-${title}` },
+        },
+      ],
+      timestamp: 2,
+    },
+    {
+      role: 'function_result',
+      function_call_id: 'call-1',
+      function_id: 'shell::exec',
+      content: text(`PRIVATE result of ${title}`),
+      timestamp: 3,
+    },
+    {
+      ...reply,
+      stop_reason: 'aborted',
+      content: text(`PRIVATE half of a reply about ${title}`),
+      timestamp: 4,
+    },
+    {
+      ...reply,
+      stop_reason: 'end',
+      content: text(
+        `Tomatoes grow in ${title}.\n\n\`\`\`sh\nTOKEN=PRIVATE-0 water\n\`\`\``,
+      ),
+      timestamp: 5,
+    },
+  ]
+}
+
 export async function startColdStartStack(options: {
   engineBin: string
   adeBin: string
   logDir: string
+  /**
+   * The real session-manager with chats of these titles, newest first, in
+   * place of the worker page files.
+   */
+  sessions?: {
+    managerBin: string
+    titles: string[]
+    /** What was said in each; one question when left out. */
+    chat?: (title: string) => unknown[]
+  }
 }): Promise<ColdStartStack> {
   await mkdir(options.logDir, { recursive: true })
   const enginePort = await freePort()
@@ -207,6 +296,13 @@ export async function startColdStartStack(options: {
     children.push(child)
   }
 
+  const exited = () => {
+    const child = children.find(
+      ({ exitCode, signalCode }) => exitCode !== null || signalCode !== null,
+    )
+    return child && `${child.spawnfile} exited (see ${options.logDir})`
+  }
+
   /**
    * Wait for our own process to say that it has its port. Another program may
    * take the port between `freePort` and the start: an engine then keeps
@@ -214,8 +310,11 @@ export async function startColdStartStack(options: {
    */
   const listening = async (name: string, line: string) => {
     const log = path.join(options.logDir, `${name}.log`)
-    await until(`"${line}" in ${log}`, async () =>
-      stripVTControlCharacters(await readFile(log, 'utf8')).includes(line),
+    await until(
+      `"${line}" in ${log}`,
+      async () =>
+        stripVTControlCharacters(await readFile(log, 'utf8')).includes(line),
+      exited,
     )
   }
 
@@ -258,7 +357,7 @@ export async function startColdStartStack(options: {
     ])
     await listening('ade', `ade http listening addr=127.0.0.1:${adePort}`)
 
-    const assets = coldStartAssets()
+    const assets = options.sessions ? [] : coldStartAssets()
     const byPath = new Map(assets.map((asset) => [asset.path, asset]))
     const worker = registerWorker(engineUrl)
     closers.push(() => worker.shutdown())
@@ -276,27 +375,75 @@ export async function startColdStartStack(options: {
         'cold-start::ui-content',
       )
     }
+    if (options.sessions) {
+      await start('session-manager', options.sessions.managerBin, [
+        '--url',
+        engineUrl,
+      ])
+      await listening('session-manager', 'session-manager ready')
+      for (const title of [...options.sessions.titles].reverse()) {
+        const session_id = title.toLowerCase().replaceAll(' ', '-')
+        await worker.call({
+          function_id: 'session::ensure',
+          payload: { session_id, title },
+        })
+        await worker.call({
+          function_id: 'session::append-many',
+          payload: {
+            session_id,
+            messages: (options.sessions.chat ?? madeUpChat)(title),
+          },
+        })
+      }
+    }
     let count = 0
-    await until('every worker page file to be served', async () => {
-      const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
-        signal: AbortSignal.timeout(5_000),
-      })
-      const manifest = (await response.json()) as { assets: { path: string }[] }
-      const served = new Set(manifest.assets.map((asset) => asset.path))
-      // The ADE and the engine add files of their own: wait for those too.
-      const settled = served.size === count
-      count = served.size
-      if (!settled) await sleep(400)
-      return settled && assets.every((asset) => served.has(asset.path))
-    })
+    let forms: string[] = []
+    await until(
+      'every worker page file to be served',
+      async () => {
+        const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
+          signal: AbortSignal.timeout(5_000),
+        })
+        const manifest = (await response.json()) as {
+          assets: { path: string; kind: string }[]
+        }
+        const served = new Set(manifest.assets.map((asset) => asset.path))
+        forms = manifest.assets
+          .filter(({ kind }) => kind === 'form')
+          .map((asset) => asset.path)
+        // The ADE and the engine add files of their own: wait for those too.
+        const settled = served.size === count
+        count = served.size
+        if (!settled) await sleep(400)
+        // An ADE older than settings forms refuses every one of them; the spec
+        // says which build must have them. One that takes them has all or waits.
+        return (
+          settled &&
+          assets.every(
+            ({ kind, path }) =>
+              served.has(path) || (kind === 'form' && forms.length === 0),
+          )
+        )
+      },
+      exited,
+    )
 
     const proxy = recordingProxy(adePort)
     const port = await listen(proxy.server)
     closers.push(() => proxy.close())
     return {
       url: `http://127.0.0.1:${port}/`,
+      adePort,
+      engineUrl,
       dir,
+      forms,
       take: proxy.take,
+      takeSocketBytes: proxy.takeSocketBytes,
+      registerFunction: (id) => {
+        worker.registerFunction(id, async () => ({}), {
+          description: `Made-up function ${id} of the cold start test.`,
+        })
+      },
       idle: proxy.idle,
       stop,
     }

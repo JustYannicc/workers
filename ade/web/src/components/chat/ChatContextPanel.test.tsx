@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react'
+import { act, type ComponentProps, type ReactNode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SOONEST_MS } from '@/components/pull-request/use-second-click'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  type ContextItems,
+  parseContextItems,
+} from '@/lib/backend/context-items'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
-import { resetFoldedGroups } from '@/lib/context-groups'
+import { NO_ANSWER, NOT_YET } from '@/lib/chat-aside'
+import { resetFoldedGroups, setSectionHidden } from '@/lib/context-groups'
+import { resetKnownChecksForTests } from '@/lib/known-checks'
+import { sureLabel } from '@/lib/merge-button'
+import { scopedContextSection } from '@/lib/ui-loader'
 import { registerExtContextSection } from '@/lib/ui-slots'
 import type { Conversation, Message } from '@/types/chat'
 import type {
@@ -19,31 +28,69 @@ import type { FinishedChecklist } from './checklist/checklist'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
+  observe: vi.fn(),
   requestPanelOpen: vi.fn(),
   askAgent: vi.fn(),
   dismiss: vi.fn(),
   unregister: vi.fn(),
   autoFix: vi.fn(),
   openConversation: vi.fn(),
+  followLink: vi.fn(),
+  beside: vi.fn(),
+  needsOpener: vi.fn(),
 }))
 
+vi.mock('@/lib/follow-link', () => ({ followLink: mocks.followLink }))
+
+vi.mock('@/lib/open-item', async (original) => ({
+  ...(await original<typeof import('@/lib/open-item')>()),
+  openItemHere: mocks.beside,
+  useNeedsOpener: mocks.needsOpener,
+}))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+  getIiiClient: () =>
+    Promise.resolve({
+      call: mocks.call,
+      observe: mocks.observe,
+      on: () => () => {},
+      browserId: 'tab',
+    }),
+}))
+vi.mock('@/lib/backend/folders', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  listSavedFolders: async () => [
+    { path: '/work/other', name: 'other', last_used_at: 1 },
+  ],
+  upsertSavedFolder: async (path: string) => ({
+    path,
+    name: 'other',
+    last_used_at: 2,
+  }),
+}))
+vi.mock('@/lib/working-dir', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  validateWorkspaceDir: async (path: string) => ({ ok: true, path }),
 }))
 vi.mock('@/lib/panel-context', () => ({
   requestPanelOpen: mocks.requestPanelOpen,
 }))
 
-import { ChatContextPanel } from './ChatContextPanel'
+import {
+  LIVE_CHECKS_MS,
+  MISSED_READS,
+  SLOW_ROUND,
+} from '@/hooks/use-live-checks'
+import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
 
 const GIT: Record<string, string> = {
   status: '## feat/x...origin/feat/x [ahead 2]\n M a.ts\n?? b.ts\n',
   diff: '5\t1\ta.ts\n',
-  remote: 'git@github.com:o/r.git\n',
 }
 
 function respond(fn: string, payload: Record<string, unknown> = {}) {
   if (fn === 'ade::context::list') return Promise.resolve({ items: [] })
+  if (fn === 'shell::scm::repository')
+    return Promise.resolve({ repository: 'o/r', host: 'github.com' })
   if (fn === 'shell::exec') {
     const args = payload.args as string[]
     const verb = args.find((arg) => arg in GIT) ?? ''
@@ -66,6 +113,11 @@ function respond(fn: string, payload: Record<string, unknown> = {}) {
           additions: 447,
           deletions: 50,
           autoMergeRequest: null,
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'BLOCKED',
+          reviewDecision: 'REVIEW_REQUIRED',
+          baseRefName: 'main',
+          headRefOid: 'c0ffee1234567890',
         },
       ])
     }
@@ -132,6 +184,14 @@ const say = (content: string): Message => ({
   createdAt: 1,
 })
 
+/** The pane around it keeps what the Project section is asked to open. */
+function Panel(props: ComponentProps<typeof ChatContextPanel>) {
+  const [asked, setAsked] = useState(false)
+  return (
+    <ChatContextPanel {...props} branchAsked={asked} onBranchAsked={setAsked} />
+  )
+}
+
 let root: Root | null = null
 let container: HTMLElement | null = null
 
@@ -140,20 +200,27 @@ async function render(
   {
     conversations = [main],
     active = true,
+    connectionState = 'connected',
     githubAvailable = true,
     kanbanAvailable = false,
     observers = [],
     finishedChecklists,
     phone,
+    folder,
     rerender = false,
+    items,
   }: {
     conversations?: Conversation[]
     active?: boolean
+    connectionState?: 'connected' | 'reconnecting'
     githubAvailable?: boolean
     kanbanAvailable?: boolean
     observers?: SessionObserverInfo[]
     finishedChecklists?: FinishedChecklist[]
     phone?: boolean
+    folder?: ChatFolderChoice
+    /** What the engine gathered from the whole chat. */
+    items?: ContextItems
     /** Render again into the root of the last render (new props). */
     rerender?: boolean
   } = {},
@@ -166,10 +233,10 @@ async function render(
   await act(async () => {
     root?.render(
       <TooltipProvider delay={0}>
-        <ChatContextPanel
+        <Panel
           conversation={main}
           conversations={conversations}
-          connectionState="connected"
+          connectionState={connectionState}
           observers={observers}
           onDisposeObserver={mocks.unregister}
           onOpenConversation={mocks.openConversation}
@@ -182,6 +249,8 @@ async function render(
           onAutoFixChange={mocks.autoFix}
           finishedChecklists={finishedChecklists}
           phone={phone}
+          folder={folder}
+          items={items}
         />
       </TooltipProvider>,
     )
@@ -189,7 +258,8 @@ async function render(
   // The git read, then the PR read it unlocks, then their state updates.
   for (let i = 0; i < 4; i += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+      else await new Promise((resolve) => setTimeout(resolve, 0))
     })
   }
   return container
@@ -205,15 +275,18 @@ beforeEach(() => {
   resetFoldedGroups()
   mocks.call.mockReset()
   mocks.call.mockImplementation(respond)
+  mocks.observe.mockReset()
   mocks.requestPanelOpen.mockReset()
   mocks.askAgent.mockReset()
   mocks.dismiss.mockReset()
   mocks.unregister.mockReset()
   mocks.autoFix.mockReset()
   mocks.openConversation.mockReset()
+  mocks.beside.mockReset().mockReturnValue(false)
 })
 
 afterEach(() => {
+  resetKnownChecksForTests()
   act(() => root?.unmount())
   container?.remove()
   root = null
@@ -221,6 +294,24 @@ afterEach(() => {
 })
 
 describe('ChatContextPanel', () => {
+  it('opens the folder in an editor from its menu', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }))
+    await act(async () =>
+      view
+        .querySelector<HTMLElement>('[aria-label="Folder /work/repo"]')
+        ?.click(),
+    )
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+    await act(async () =>
+      rows.find((row) => row.textContent?.includes('Open in Cursor'))?.click(),
+    )
+    expect(mocks.followLink).toHaveBeenCalledExactlyOnceWith(
+      'cursor://file/work/repo?windowId=_blank',
+    )
+  })
+
   it('shows the folder, branch, grouped changes and the branch PR', async () => {
     const view = await render(chat('main', { workingDir: '/work/repo' }))
     const text = view.textContent ?? ''
@@ -233,6 +324,64 @@ describe('ChatContextPanel', () => {
     expect(text).toContain('Branch PR')
     expect(text).toContain('#9 · open')
     expect(text).toContain('1 failing')
+  })
+
+  it('opens a pull request beside the chat, else on the website', async () => {
+    const website = vi.spyOn(window, 'open').mockReturnValue(null)
+    const view = await render(chat('main', { workingDir: '/work/repo' }))
+    const url = 'https://github.com/o/r/pull/9'
+    const row = view.querySelector('[aria-label^="#9 Branch"]') as HTMLElement
+    const press = (type: string, how: MouseEventInit = {}) =>
+      act(() => {
+        const init = { bubbles: true, cancelable: true, ...how }
+        row.dispatchEvent(new MouseEvent(type, init))
+      })
+    // Without the accounts at hand every click would go to the website.
+    expect(mocks.needsOpener).toHaveBeenLastCalledWith(true)
+    mocks.beside.mockReturnValue(true)
+    press('click')
+    expect(mocks.beside.mock.calls).toEqual([[url]])
+    expect(website).not.toHaveBeenCalled()
+
+    // As a link takes them.
+    press('click', { metaKey: true })
+    press('click', { ctrlKey: true })
+    press('auxclick', { button: 1 })
+    press('auxclick', { button: 2 })
+    // One of the row's own buttons isn't the row.
+    const inner = row.appendChild(document.createElement('a'))
+    act(() => {
+      const init = { bubbles: true, cancelable: true, button: 1 }
+      inner.dispatchEvent(new MouseEvent('auxclick', init))
+    })
+    inner.remove()
+    expect(mocks.beside).toHaveBeenCalledTimes(1)
+    expect(website.mock.calls.map(([to]) => to)).toEqual([url, url, url])
+
+    // The page can't show it.
+    mocks.beside.mockReturnValue(false)
+    press('click')
+    expect(website).toHaveBeenCalledTimes(4)
+    website.mockRestore()
+  })
+
+  it('opens an issue among the links beside the chat as well', async () => {
+    const website = vi.spyOn(window, 'open').mockReturnValue(null)
+    const issue = 'https://code.example/quay/tide/issues/7'
+    await render(
+      chat('main', { messages: [say(`${issue} and https://docs.rs/b`)] }),
+    )
+    expect(mocks.needsOpener).toHaveBeenLastCalledWith(true)
+    const press = (url: string) =>
+      act(() => byText(url)?.closest('button')?.click())
+    mocks.beside.mockReturnValue(true)
+    press(issue)
+    expect(mocks.beside.mock.calls).toEqual([[issue]])
+    expect(website).not.toHaveBeenCalled()
+    mocks.beside.mockReturnValue(false)
+    press('https://docs.rs/b')
+    expect(website.mock.calls[0]?.[0]).toBe('https://docs.rs/b')
+    website.mockRestore()
   })
 
   it('opens the IDE source control from the changes row', async () => {
@@ -283,21 +432,25 @@ describe('ChatContextPanel', () => {
     expect(view.querySelectorAll('button button')).toHaveLength(0)
   })
 
-  it('caps sub-agents at five and expands the rest in place', async () => {
+  it('shows six sub-agents and the rest a page at a time', async () => {
     const main = chat('main')
-    const children = Array.from({ length: 8 }, (_, i) =>
+    const children = Array.from({ length: 9 }, (_, i) =>
       chat(`id-${i + 1}`, {
         title: `helper-${i + 1}`,
         parentId: 'main',
-        status: 'done',
+        status: 'working',
+        createdAt: 100 - i,
       }),
     )
     const view = await render(main, { conversations: [main, ...children] })
-    expect(view.textContent).toContain('Show 3 more')
-    expect(view.textContent).not.toContain('helper-8')
-    act(() => byText('Show 3 more')?.click())
-    expect(view.textContent).toContain('helper-8')
-    expect(view.textContent).toContain('Show less')
+    const rows = () => view.querySelectorAll('[data-lineage-row]').length
+    expect(rows()).toBe(6)
+    const more = [...view.querySelectorAll('button')].find((el) =>
+      el.textContent?.includes('Show 3 more'),
+    )
+    act(() => more?.click())
+    expect(rows()).toBe(9)
+    expect(view.textContent).toContain('helper-9')
   })
 
   it('lists sub-agents of every depth in tree order, whatever their status', async () => {
@@ -322,23 +475,39 @@ describe('ChatContextPanel', () => {
     )
   })
 
-  it('marks an ended sub-agent with a quiet dot, never the live green', async () => {
-    // The chat's sub-agent card says "Ended" with no green; the panel row
-    // showed a green dot beside it that read as "active" (QA 2026-11-16).
-    const main = chat('main')
-    const ended = chat('e', {
-      title: 'ended-child',
-      parentId: 'main',
-      status: 'done',
+  it('lists the parent, a fork and a sub-agent in one section', async () => {
+    const main = chat('main', { title: 'Plan', parentId: 'boss' })
+    const view = await render(main, {
+      conversations: [
+        main,
+        chat('boss', { title: 'Release' }),
+        chat('f', { title: 'Another way', forkedFrom: 'main' }),
+        chat('a', { title: 'Read the code', parentId: 'main', status: 'done' }),
+        chat('b', {
+          title: 'Read the tests',
+          parentId: 'a',
+          status: 'working',
+        }),
+      ],
     })
-    const view = await render(main, { conversations: [main, ended] })
-    // The row frame: the open button, then its status and its menu.
-    const row = view.querySelector('[aria-label$="(completed)"]')?.parentElement
-    expect(row).not.toBeNull()
-    expect(row?.querySelector('.bg-ok')).toBeNull()
-    expect(row?.querySelector('.bg-accent')).toBeNull()
-    expect(row?.querySelector('.bg-ink-ghost')).not.toBeNull()
-    expect(view.textContent).not.toContain('1 active')
+    const section = view.querySelector('section[aria-label="Related chats"]')
+    expect(
+      [...(section?.querySelectorAll('[data-lineage-row]') ?? [])].map((row) =>
+        row.getAttribute('data-lineage-kind'),
+      ),
+    ).toEqual(['parent', 'fork', 'subagent', 'subagent'])
+    // The child of a child is in a list under its own parent.
+    expect(
+      section
+        ?.querySelector('ul[aria-label="Under Read the code"]')
+        ?.querySelector('[data-lineage-row="b"]'),
+    ).toBeTruthy()
+    act(() =>
+      section
+        ?.querySelector<HTMLElement>('[aria-label^="Open Release, parent"]')
+        ?.click(),
+    )
+    expect(mocks.openConversation).toHaveBeenCalledWith('boss')
   })
 
   it('survives a link with a malformed escape', async () => {
@@ -620,6 +789,152 @@ describe('ChatContextPanel', () => {
       }
     })
 
+    describe('that shows some of the observers', () => {
+      const observers: SessionObserverInfo[] = [
+        {
+          id: 'tick',
+          functionId: 'cron::on-tick',
+          label: 'Look at the build',
+          args: { expression: '0 0 * * * *' },
+          delivery: { kind: 'notify' },
+        },
+        {
+          id: 'state',
+          functionId: 'state::on-changed',
+          label: 'Watch the orders',
+          delivery: { kind: 'notify' },
+        },
+      ]
+      let given: ContextSectionProps | undefined
+      const register = (render?: (props: ContextSectionProps) => ReactNode) =>
+        registerExtContextSection({
+          id: 'cron-schedules',
+          title: 'Schedules',
+          order: 860,
+          observes: ['cron::on-tick'],
+          scope: 'cron',
+          path: 'cron/page.js',
+          render: (props) => {
+            given = props
+            return render?.(props) ?? <p>schedules</p>
+          },
+        })
+      const own = (view: HTMLElement) =>
+        [...view.querySelectorAll('[data-observer-row]')].map(
+          (row) => row.textContent ?? '',
+        )
+
+      it('leaves them out of Observers while the section says it draws them', async () => {
+        const dispose = register()
+        try {
+          const view = await render(chat('main'), { observers })
+          expect(given?.observers).toEqual([
+            {
+              id: 'tick',
+              functionId: 'cron::on-tick',
+              label: expect.any(String),
+              args: { expression: '0 0 * * * *' },
+              ended: false,
+              removable: true,
+              events: 0,
+            },
+          ])
+          // Not said yet: nothing may be missing from both.
+          expect(own(view)).toHaveLength(2)
+
+          act(() => given?.setSummary({ count: 1, observers: true }))
+          expect(own(view)).toHaveLength(1)
+          expect(own(view)[0]).toContain('Watch the orders')
+
+          act(() => given?.setSummary({}))
+          expect(own(view)).toHaveLength(2)
+        } finally {
+          dispose()
+        }
+      })
+
+      it('has them back when the section is hidden or its worker leaves', async () => {
+        const dispose = register()
+        const view = await render(chat('main'), { observers })
+        act(() => given?.setSummary({ observers: true }))
+        expect(own(view)).toHaveLength(1)
+        act(() => setSectionHidden('cron-schedules', true))
+        expect(own(view)).toHaveLength(2)
+        act(() => setSectionHidden('cron-schedules', false))
+        act(() => given?.setSummary({ observers: true }))
+        expect(own(view)).toHaveLength(1)
+        act(() => dispose())
+        expect(own(view)).toHaveLength(2)
+      })
+
+      it('has them back when the section crashes', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        let crash: () => void = () => {}
+        const dispose = registerExtContextSection({
+          id: 'cron-schedules',
+          title: 'Schedules',
+          observes: ['cron::on-tick'],
+          scope: 'cron',
+          path: 'cron/page.js',
+          render: scopedContextSection('cron', 'cron/page.js', (props) => {
+            const [crashed, setCrashed] = useState(false)
+            crash = () => setCrashed(true)
+            given = props
+            if (crashed) throw new Error('boom')
+            return <p>schedules</p>
+          }),
+        })
+        try {
+          const view = await render(chat('main'), { observers })
+          act(() => given?.setSummary({ observers: true }))
+          expect(own(view)).toHaveLength(1)
+          act(() => crash())
+          expect(view.textContent).toContain('extension crashed')
+          expect(own(view)).toHaveLength(2)
+        } finally {
+          dispose()
+          error.mockRestore()
+        }
+      })
+
+      it("opens and removes one in the panel's own dialogs", async () => {
+        const dispose = register()
+        try {
+          await render(chat('main'), { observers })
+          act(() => given?.setSummary({ observers: true }))
+          await act(async () => given?.openObserver?.('tick'))
+          expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+          await act(async () => given?.removeObserver?.('tick'))
+          // It asks first.
+          expect(document.body.textContent).toContain('Remove this observer?')
+          expect(mocks.unregister).not.toHaveBeenCalled()
+        } finally {
+          dispose()
+        }
+      })
+
+      it('gives a section that asks for none nothing', async () => {
+        const dispose = registerExtContextSection({
+          id: 'flow-runs',
+          title: 'Flow runs',
+          scope: 'flow',
+          path: 'flow/ui.js',
+          render: (props) => {
+            given = props
+            return <p>runs</p>
+          },
+        })
+        try {
+          const view = await render(chat('main'), { observers })
+          expect(given?.observers).toBeUndefined()
+          act(() => given?.setSummary({ observers: true }))
+          expect(own(view)).toHaveLength(2)
+        } finally {
+          dispose()
+        }
+      })
+    })
+
     it("keeps the panel's own sections from a worker's id", async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const dispose = registerExtContextSection({
@@ -700,9 +1015,14 @@ describe('ChatContextPanel', () => {
 
     it('shows counts and failing checks, and offers the actions', async () => {
       const view = await open()
-      const row = view.querySelector('section[aria-label="Pull requests"]')
-      expect(row?.textContent).toContain('+447')
-      expect(row?.textContent).toContain('−50')
+      const row = view.querySelector('section[aria-label="Pull requests and issues"]')
+      // One piece, so that a narrow line leaves out both or none.
+      expect(
+        [...(row?.querySelectorAll('span') ?? [])].some(
+          (el) =>
+            el.textContent === '+447−50' && el.classList.contains('shrink-0'),
+        ),
+      ).toBe(true)
       expect(row?.textContent).toContain('1 failing')
       expect(
         [...document.querySelectorAll('[role^="menuitem"]')].map(
@@ -727,14 +1047,768 @@ describe('ChatContextPanel', () => {
       }
     })
 
-    it('turns merge when ready on with gh and reads the PR again', async () => {
-      await open()
-      await act(async () => item('Merge when ready')?.click())
+    it('counts running checks, and reads them again until they end', async () => {
+      const buckets = (pending: number) =>
+        Array.from({ length: 22 }, (_, i) => ({
+          bucket: i < pending ? 'pending' : 'pass',
+        }))
+      let checks: { bucket: string }[] | null = [
+        ...buckets(9),
+        { bucket: 'skipping' },
+      ]
+      mocks.call.mockImplementation((fn: string, payload) =>
+        fn === 'github::exec' && payload.args[1] === 'checks'
+          ? Promise.resolve({
+              value: {
+                exit_code: 8,
+                stdout: checks ? JSON.stringify(checks) : '',
+                stderr: '',
+              },
+            })
+          : respond(fn, payload),
+      )
+      const timers = vi.spyOn(window, 'setInterval')
+      // An answer is shared for a while: a round is really later here.
+      let now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+      const view = await render(chat('main', { workingDir: '/work/repo' }))
+      const section = view.querySelector(
+        'section[aria-label="Pull requests and issues"]',
+      )
+      expect(section?.textContent).toContain('9 of 22 running')
+      expect(
+        view.querySelector('[aria-label$="checks: 9 of 22 running"]'),
+      ).not.toBeNull()
+
+      const tick = async () => {
+        const live = timers.mock.calls
+          .filter(([, every]) => every === LIVE_CHECKS_MS)
+          .at(-1)?.[0] as () => void
+        now += LIVE_CHECKS_MS
+        await act(async () => {
+          live()
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+      checks = buckets(3)
+      await tick()
+      expect(section?.textContent).toContain('3 of 22 running')
+      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+
+      // `gh` stops answering: the count stays, and no longer looks live.
+      expect(section?.querySelector('.pulse-dot')).not.toBeNull()
+      checks = null
+      for (let i = 0; i < MISSED_READS; i++) await tick()
+      expect(section?.textContent).toContain('last known: 3 of 22 running')
+      expect(section?.querySelector('.pulse-dot')).toBeNull()
+
+      checks = buckets(0)
+      for (let i = 0; i < SLOW_ROUND; i++) await tick()
+      await tick()
+      expect(section?.textContent).toContain('22 passed')
+      // It may have merged by itself: the pull request is read once more.
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
-      expect(ghCalls()).toContain('pr merge 9 -R o/r --auto --squash')
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+      timers.mockRestore()
+      clock.mockRestore()
+    })
+
+    it('observes a watched pull request while it is connected and in sight', async () => {
+      const gone = vi.fn()
+      let events = ['ci', 'pr']
+      let silent = false
+      const observed = vi.fn()
+      // The panel observes the folder's files too.
+      mocks.observe.mockImplementation((source) => {
+        if (source.function_id !== 'github::pr::on-event') return () => {}
+        observed(source)
+        return gone
+      })
+      mocks.call.mockImplementation((fn: string, payload) =>
+        fn !== 'github::pr::watch-status'
+          ? respond(fn, payload)
+          : silent
+            ? Promise.reject(new Error('no answer'))
+            : Promise.resolve({
+                watch_id: 'w1',
+                repo: 'o/r',
+                number: 9,
+                status: 'active',
+                events,
+                snapshot: { state: 'open' },
+                health: { held_events: 0 },
+              }),
+      )
+      const main = chat('main', { workingDir: '/work/repo' })
+      const observers: SessionObserverInfo[] = [
+        {
+          id: 'o1',
+          functionId: 'github::pr::on-event',
+          args: { watch_id: 'w1' },
+          delivery: { kind: 'notify' },
+        },
+      ]
+      await render(main)
+      expect(observed).not.toHaveBeenCalled()
+      await render(main, { observers, rerender: true })
+      expect(observed).toHaveBeenCalledTimes(1)
+      expect(observed.mock.calls[0][0]).toMatchObject({
+        args: { repo: 'o/r', number: 9 },
+      })
+      expect(gone).not.toHaveBeenCalled()
+      await render(main, {
+        observers,
+        connectionState: 'reconnecting',
+        rerender: true,
+      })
+      expect(gone).toHaveBeenCalledTimes(1)
+      await render(main, { observers, rerender: true })
+      expect(observed).toHaveBeenCalledTimes(2)
+      await render(main, { observers, active: false, rerender: true })
+      expect(gone).toHaveBeenCalledTimes(2)
+
+      // Its state can't be read any more, then it says it leaves checks out.
+      await render(main, { observers, rerender: true })
+      expect(observed).toHaveBeenCalledTimes(3)
+      const focus = () =>
+        act(async () => {
+          window.dispatchEvent(new Event('focus'))
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      silent = true
+      await focus()
+      expect(gone).toHaveBeenCalledTimes(3)
+      silent = false
+      await focus()
+      expect(observed).toHaveBeenCalledTimes(4)
+      events = ['comments', 'pr']
+      await focus()
+      expect(gone).toHaveBeenCalledTimes(4)
+      expect(observed).toHaveBeenCalledTimes(4)
+    })
+
+    const ghSays = (stdout: string, stderr = '') =>
+      Promise.resolve({
+        value: { exit_code: stderr ? 1 : 0, stdout, stderr },
+      })
+    interface Hub {
+      /** The row as it is listed. */
+      listed?: object
+      /** What differs when it is looked at again. */
+      now?: object
+      /** What GitHub has against the merge. */
+      refuses?: string
+      /** `gh` is cut off whenever it changes something. */
+      cutOff?: boolean
+      /** Why nothing can be read. */
+      down?: string
+    }
+    /** A made-up GitHub; what is changed in the answer counts from then on. */
+    const github = (hub: Hub) => {
+      mocks.call.mockImplementation(async (fn: string, payload) => {
+        const { listed = {}, now = {}, refuses = '', down } = hub
+        const verb = fn === 'github::exec' ? payload.args?.[1] : ''
+        if (verb && down) return ghSays('', down)
+        if (hub.cutOff && ['merge', 'ready'].includes(verb))
+          return { value: { exit_code: null, stdout: '', timed_out: true } }
+        if (verb === 'merge') return ghSays('', refuses)
+        if (verb === 'list') {
+          const { value } = (await respond(fn, payload)) as {
+            value: { stdout: string }
+          }
+          const [row] = JSON.parse(value.stdout)
+          return ghSays(JSON.stringify([{ ...row, ...listed }]))
+        }
+        if (verb === 'view' && payload.args.at(-1).includes('headRefOid'))
+          return ghSays(
+            JSON.stringify({
+              state: 'OPEN',
+              isDraft: false,
+              headRefOid: 'c0ffee1234567890',
+              baseRefName: 'main',
+              mergeable: 'MERGEABLE',
+              mergeStateStatus: 'BLOCKED',
+              ...listed,
+              ...now,
+            }),
+          )
+        return respond(fn, payload)
+      })
+      return hub
+    }
+    /** The list is read again, as when the window gets the focus. */
+    const reread = async () => {
+      await act(async () => void window.dispatchEvent(new Event('focus')))
+      for (let i = 0; i < 4; i += 1) await settle()
+    }
+    const settle = () =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    const merges = () => ghCalls().filter((c) => c.startsWith('pr merge'))
+    const lists = () => ghCalls().filter((c) => c.startsWith('pr list'))
+    const mergeItem = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+      ].find((el) => !el.textContent?.startsWith('Auto-fix'))
+    const label = () => mergeItem()?.getAttribute('aria-label')
+    // Only the clock: a second click counts once the words can have been read.
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+    afterEach(() => void vi.useRealTimers())
+    const readIt = () => vi.advanceTimersByTime(SOONEST_MS)
+    /** One click of a person; `detail` 2 is the second half of a double one. */
+    const clickMerge = async (detail = 1) => {
+      if (detail === 1) readIt()
+      await act(async () => {
+        mergeItem()?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, detail }),
+        )
+      })
+      await settle()
+    }
+    const press = (key: string, repeat = false) =>
+      act(async () => {
+        mergeItem()?.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            repeat,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      })
+    const merging = {
+      commit: 'c0ffee1',
+      base: 'main',
+      method: 'squash',
+      provider: 'github',
+    }
+    const ASKS = sureLabel('turn-on-auto-merge', merging)
+
+    it('asks in the menu, and the second click hands over the commit the row shows', async () => {
+      github({})
+      const view = await open()
+      expect(mergeItem()?.getAttribute('aria-description')).toContain(
+        'o/r#9, commit c0ffee1 into main.',
+      )
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(label()).toBe(ASKS)
+      expect(mergeItem()?.textContent).toContain(ASKS)
+      expect(mergeItem()?.textContent).toContain('Now at c0ffee1.')
+      const said = [...document.querySelectorAll('[role="status"]')].find(
+        (el) => el.textContent === 'Press again to confirm.',
+      )
+      expect(said).toBeDefined()
+      expect(said?.closest('[role="menu"]')).toBeNull()
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
+      ])
+      // The menu is closed, and the keyboard is back where it was opened.
+      const trigger = view.querySelector(
+        'button[aria-label="Actions for o/r#9"]',
+      )
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(trigger)
+      expect(lists()).toHaveLength(2)
+    })
+
+    it('says that it merges now when nothing is missing, and does only that', async () => {
+      const hub = github({ listed: { mergeStateStatus: 'CLEAN' } })
+      const view = await open()
+      await clickMerge()
+      expect(label()).toBe(sureLabel('merge', merging))
+      expect(mergeItem()?.textContent).toContain('Merges at once. If main has')
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+      ])
+      // Still open after that: it is in a queue, and nobody refused it.
+      expect(view.textContent).toContain('Not merged yet')
+      expect(view.textContent).toContain(`#9: ${NOT_YET}`)
+      // The queue got to it.
+      hub.listed = { state: 'MERGED' }
+      await reread()
+      expect(view.textContent).not.toContain('Not merged yet')
+    })
+
+    it('takes a double click and a held key for one', async () => {
+      github({})
+      await open()
+      await clickMerge()
+      // A slow one: the half second is over, and it still is the same click.
+      readIt()
+      await clickMerge(2)
+      expect(label()).toBe(ASKS)
+      expect(merges()).toEqual([])
+      await press('Escape')
+      expect(label()).toBe('Merge when ready')
+      await press('Enter')
+      await press('Enter', true)
+      await press('Enter', true)
+      expect(label()).toBe(ASKS)
+      // Quick presses are one as well, however long they go on.
+      for (let i = 0; i < 3; i += 1) {
+        vi.advanceTimersByTime(SOONEST_MS - 100)
+        await press('Enter')
+        expect(label()).toBe(ASKS)
+        expect(merges()).toEqual([])
+      }
+      readIt()
+      await press('Enter')
+      await settle()
+      expect(merges()).toHaveLength(1)
+    })
+
+    it('asks again when the three seconds are over and only the timer is late', async () => {
+      github({})
+      await open()
+      await clickMerge()
+      // The clock alone: the timer has not run, as on a page that was stuck.
+      vi.advanceTimersByTime(3_000)
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(label()).toBe(ASKS)
+      await clickMerge()
+      expect(merges()).toHaveLength(1)
+    })
+
+    it('takes the first click back after three seconds, a press elsewhere, or with the menu', async () => {
+      github({})
+      const view = await open()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        await act(async () => mergeItem()?.click())
+        expect(label()).toBe(ASKS)
+        await act(async () => vi.advanceTimersByTime(3_000))
+        expect(label()).toBe('Merge when ready')
+      } finally {
+        vi.useFakeTimers({ toFake: ['Date'] })
+      }
+      const trigger = view.querySelector<HTMLElement>(
+        'button[aria-label="Actions for o/r#9"]',
+      )
+      const toggle = async () => {
+        await act(async () => trigger?.click())
+        await settle()
+      }
+      // A press elsewhere closes the menu too.
+      const closes = [
+        toggle,
+        () =>
+          act(async () => {
+            view.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+          }),
+      ]
+      for (const close of closes) {
+        await clickMerge()
+        expect(label()).toBe(ASKS)
+        await close()
+        await settle()
+        expect(mergeItem()).toBeUndefined()
+        await toggle()
+        expect(label()).toBe('Merge when ready')
+      }
+      expect(merges()).toEqual([])
+    })
+
+    it.each([
+      [
+        'a newer commit',
+        { headRefOid: '2222222bbb' },
+        'A newer commit, 2222222',
+      ],
+      ['another target branch', { baseRefName: 'next' }, 'It goes into next'],
+      ['no answer', { headRefOid: '' }, 'did not say how it stands'],
+    ])(
+      'merges nothing after %s, says so and reads the list again',
+      async (_, now, words) => {
+        github({ now })
+        const view = await open()
+        await clickMerge()
+        await clickMerge()
+        expect(merges()).toEqual([])
+        const alert = [...view.querySelectorAll('[role="alert"]')].map(
+          (el) => el.textContent,
+        )
+        expect(alert.join()).toContain('#9')
+        expect(alert.join()).toContain(words)
+        expect(alert.join()).toContain('Nothing was merged.')
+        expect(lists()).toHaveLength(2)
+      },
+    )
+
+    it('merges nothing at once that was asked about for later, and asks anew', async () => {
+      const hub = github({})
+      const view = await open()
+      await clickMerge()
+      // The last check passes, and no list was read since.
+      hub.listed = { mergeStateStatus: 'CLEAN' }
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(view.textContent).toContain('Nothing is missing any more')
+      await settle()
+      await act(async () =>
+        view
+          .querySelector<HTMLElement>('button[aria-label="Actions for o/r#9"]')
+          ?.click(),
+      )
+      await clickMerge()
+      expect(label()).toBe(sureLabel('merge', merging))
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+      ])
+    })
+
+    it('keeps the row and the reason when GitHub cannot be reached', async () => {
+      const hub = github({})
+      const view = await open()
+      await clickMerge()
+      hub.down = 'no network'
+      await clickMerge()
+      for (let i = 0; i < 4; i += 1) await settle()
+      expect(lists()).toHaveLength(2)
+      expect(view.textContent).toContain('Branch PR')
+      expect(view.textContent).toContain('Checks unavailable')
+      expect(view.textContent).toContain('GitHub did not say how it stands.')
+    })
+
+    it('takes no click about a row that could not be read again', async () => {
+      const hub = github({
+        listed: { autoMergeRequest: { enabledAt: 'x' } },
+      })
+      const view = await open()
+      const toggle = async () => {
+        await act(async () =>
+          view
+            .querySelector<HTMLElement>(
+              'button[aria-label="Actions for o/r#9"]',
+            )
+            ?.click(),
+        )
+        await settle()
+      }
+      hub.down = 'HTTP 502'
+      await reread()
+      expect(mergeItem()?.textContent).toContain('GitHub gave no answer.')
+      await clickMerge()
+      await toggle()
+      // Opened again, that one is read by itself.
+      await toggle()
+      expect(mergeItem()?.textContent).toContain('HTTP 502')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      await toggle()
+      hub.down = undefined
+      hub.now = { autoMergeRequest: null }
+      await toggle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('false')
+      // The list's next answer counts more than that read.
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      // Also once the list gets no answer again.
+      hub.down = 'HTTP 502'
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      expect(mergeItem()?.textContent).toContain('GitHub gave no answer.')
+    })
+
+    it('shows that it is over when only the engine still answers', async () => {
+      const hub = github({ listed: { autoMergeRequest: { enabledAt: 'x' } } })
+      const shown = (state?: string) => ({
+        items: parseContextItems({
+          pull_requests: [
+            {
+              repo: 'o/r',
+              number: 9,
+              url: 'https://github.com/o/r/pull/9',
+              title: 'The engine has another title',
+              state,
+              entry_id: 'e-9',
+              source: 'created',
+            },
+          ],
+        }),
+      })
+      const main = chat('main', { workingDir: '/work/repo' })
+      const view = await render(main, shown('open'))
+      const row = () =>
+        view
+          .querySelector('button[aria-label="Actions for o/r#9"]')
+          ?.closest('.iii-ui-tree-item')?.textContent
+      hub.down = 'no network'
+      await reread()
+      expect(row()).toMatch(/merge when ready.*open/)
+      await render(main, { ...shown('merged'), rerender: true })
+      expect(row()).toContain('merged')
+      expect(row()).toContain('Branch PR')
+      expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
+      // Then the engine gets no answer either.
+      await render(main, { ...shown(), rerender: true })
+      await reread()
+      expect(row()).toContain('merged')
+      expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
+    })
+
+    it('believes the engine that it is merged, also over an answer that comes later', async () => {
+      github({})
+      const view = await render(chat('main', { workingDir: '/work/repo' }), {
+        items: parseContextItems({
+          pull_requests: [
+            {
+              repo: 'o/r',
+              number: 9,
+              url: 'https://github.com/o/r/pull/9',
+              state: 'merged',
+              entry_id: 'e-9',
+              source: 'created',
+            },
+          ],
+        }),
+      })
+      await reread()
+      const row = view
+        .querySelector('button[aria-label="Actions for o/r#9"]')
+        ?.closest('.iii-ui-tree-item')?.textContent
+      expect(row).toContain('Branch PR')
+      expect(row).toContain('merged')
+    })
+
+    it('reads again on opening when the newest read failed, not the list', async () => {
+      const hub = github({})
+      const view = await open()
+      const trigger = () =>
+        view
+          .querySelector<HTMLElement>('button[aria-label="Actions for o/r#9"]')
+          ?.click()
+      const toggle = async () => {
+        await act(async () => trigger())
+        await settle()
+      }
+      await toggle()
+      hub.down = 'HTTP 502'
+      await reread()
+      // A list read that takes long begins, then a menu's own, which fails.
+      const answerer = mocks.call.getMockImplementation()
+      let release = () => {}
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      mocks.call.mockImplementation(async (fn: string, payload) => {
+        if (payload?.args?.[1] !== 'list') return answerer?.(fn, payload)
+        await held
+        hub.down = undefined
+        return answerer?.(fn, payload)
+      })
+      await reread()
+      await toggle()
+      expect(mergeItem()?.textContent).toContain('HTTP 502')
+      await act(async () => release())
+      for (let i = 0; i < 4; i += 1) await settle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+      await toggle()
+      await toggle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+    })
+
+    it('asks again when a push arrives between the two clicks', async () => {
+      const hub = github({})
+      await open()
+      await clickMerge()
+      hub.listed = { headRefOid: '2222222bbb' }
+      await reread()
+      expect(label()).toBe('Merge when ready')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(mergeItem()?.textContent).toContain('Now at 2222222')
+    })
+
+    it('does not turn off what somebody else turned on since the question', async () => {
+      const hub = github({})
+      await open()
+      await clickMerge()
+      hub.listed = { autoMergeRequest: { enabledAt: 'x' } }
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      // Nor does the rest of a double click, a slow one too, or a quick press.
+      await press('Enter')
+      readIt()
+      await clickMerge(2)
+      expect(merges()).toEqual([])
+      // That was the yes. The next click is meant for what it says now.
+      await clickMerge()
+      expect(merges()).toEqual(['pr merge 9 -R o/r --disable-auto'])
+    })
+
+    describe('of the fourth pull request a chat names', () => {
+      const named = [11, 12, 13, 14].map((number) => ({
+        repo: 'o/r',
+        number,
+        url: `https://github.com/o/r/pull/${number}`,
+        title: `Change ${number}`,
+        // Without the github worker nobody has read it.
+        state: undefined,
+        entry_id: `e-${number}`,
+        source: 'mentioned',
+      }))
+      const openFourth = async () => {
+        const items = parseContextItems({ pull_requests: named })
+        const view = await render(chat('main', { workingDir: '/work/repo' }), {
+          items,
+        })
+        await act(async () =>
+          [...view.querySelectorAll('button')]
+            .find((el) => /^Show \d+ more$/.test(el.textContent ?? ''))
+            ?.click(),
+        )
+        const trigger = view.querySelector<HTMLElement>(
+          'button[aria-label="Actions for o/r#14"]',
+        )
+        const toggle = async () => {
+          await act(async () => trigger?.click())
+        }
+        return { view, toggle }
+      }
+      const reads = () =>
+        ghCalls().filter((call) => call.startsWith('pr view 14 '))
+
+      it('reads it when its menu opens, and merges like the others', async () => {
+        const hub = github({})
+        const { view, toggle } = await openFourth()
+        expect(reads()).toHaveLength(0)
+        const before = ghCalls().length
+        await toggle()
+        await settle()
+        expect(reads()).toHaveLength(1)
+        expect(ghCalls()).toHaveLength(before + 1)
+        await clickMerge()
+        expect(label()).toBe(ASKS)
+        expect(view.textContent).not.toContain('merge when ready')
+        await clickMerge()
+        expect(merges()).toEqual([
+          'pr merge 14 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
+        ])
+        // Opened again, it is read again, and the row says how it stands.
+        hub.now = { autoMergeRequest: { enabledAt: 'x' } }
+        await toggle()
+        await settle()
+        const row = view
+          .querySelector('button[aria-label="Actions for o/r#14"]')
+          ?.closest('.iii-ui-tree-item')
+        expect(row?.textContent).toContain('merge when ready')
+        // That answer is no reason to act once a newer read got none.
+        hub.down = 'HTTP 502'
+        await toggle()
+        await settle()
+        await toggle()
+        await settle()
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+        expect(mergeItem()?.textContent).toContain('HTTP 502')
+      })
+
+      it('is over once the engine says so, whatever was read before', async () => {
+        github({ now: { autoMergeRequest: { enabledAt: 'x' } } })
+        const { view, toggle } = await openFourth()
+        await toggle()
+        await settle()
+        const row = () =>
+          view
+            .querySelector('button[aria-label="Actions for o/r#14"]')
+            ?.closest('.iii-ui-tree-item')?.textContent
+        expect(row()).toContain('merge when ready')
+        await render(chat('main', { workingDir: '/work/repo' }), {
+          items: parseContextItems({
+            pull_requests: named.map((pr) =>
+              pr.number === 14 ? { ...pr, state: 'merged' } : pr,
+            ),
+          }),
+          rerender: true,
+        })
+        expect(row()).toContain('merged')
+        expect(row()).not.toMatch(/open|merge when ready/)
+      })
+
+      it('says that it is being read, and why it could not be', async () => {
+        const hub = github({})
+        const { toggle } = await openFourth()
+        hub.down = 'HTTP 502: Bad Gateway\nmore'
+        const answer = mocks.call.getMockImplementation()
+        let release = () => {}
+        const held = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        mocks.call.mockImplementation(async (fn: string, payload) => {
+          await held
+          return answer?.(fn, payload)
+        })
+        await toggle()
+        expect(mergeItem()?.textContent).toContain('reading…')
+        await act(async () => release())
+        await settle()
+        expect(mergeItem()?.textContent).toContain('HTTP 502: Bad Gateway')
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+        // Opened again, it is read again.
+        hub.down = undefined
+        await toggle()
+        await settle()
+        await toggle()
+        await settle()
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+      })
+    })
+
+    it.each(['Merge when ready', 'Convert to draft'])(
+      'says that nobody knows when "%s" is cut off, and looks',
+      async (name) => {
+        github({ cutOff: true })
+        const view = await open()
+        if (name === 'Merge when ready') {
+          await clickMerge()
+          await clickMerge()
+        } else await act(async () => item(name)?.click())
+        await settle()
+        expect(view.textContent).toContain('No answer from GitHub')
+        expect(view.textContent).toContain(`#9: ${NO_ANSWER}`)
+        expect(view.textContent).not.toMatch(/not changed|refused/)
+        expect(lists()).toHaveLength(2)
+      },
+    )
+
+    it("shows GitHub's refusal, and reads the list again", async () => {
+      github({ refuses: 'Auto merge is not allowed for this repository' })
+      const view = await open()
+      await clickMerge()
+      await clickMerge()
+      expect(view.textContent).toContain(
+        '#9: Auto merge is not allowed for this repository',
+      )
+      expect(lists()).toHaveLength(2)
+    })
+
+    it('turns it off with one click', async () => {
+      github({ listed: { autoMergeRequest: { enabledAt: 'x' } } })
+      await open()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      await clickMerge()
+      expect(merges()).toEqual(['pr merge 9 -R o/r --disable-auto'])
+    })
+
+    it('cannot ask about a row nobody has read', async () => {
+      github({ listed: { headRefOid: undefined }, now: { headRefOid: '' } })
+      await open()
+      await settle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+      expect(mergeItem()?.textContent).toContain('did not say how it stands')
+      await clickMerge()
+      await clickMerge()
+      expect(merges()).toEqual([])
     })
 
     it('dismisses a PR', async () => {
@@ -882,6 +1956,26 @@ describe('ChatContextPanel', () => {
         pageId: 'kanban-ticket',
         context: { id: 'KAN-141' },
       })
+    })
+
+    it("takes in the tickets of this chat's agents, not of forks", async () => {
+      const view = await render(chat('main'), {
+        kanbanAvailable: true,
+        conversations: [
+          chat('agent', { parentId: 'main', title: 'KAN-117' }),
+          chat('fork', { forkedFrom: 'main' }),
+          chat('its agent', { parentId: 'fork', title: 'KAN-141' }),
+          // A fork copies who started its source.
+          chat('fork of the agent', {
+            parentId: 'main',
+            forkedFrom: 'agent',
+            title: 'KAN-141',
+          }),
+        ],
+      })
+      const section = view.querySelector('section[aria-label="Tickets"]')
+      expect(section?.textContent).toContain('Empty board')
+      expect(section?.textContent).not.toContain('Filters by label')
     })
 
     it('shows nothing without the kanban worker or a ticket the board knows', async () => {
@@ -1073,11 +2167,100 @@ describe('ChatContextPanel', () => {
     })
   })
 
-  it('asks for a folder when the chat has none', async () => {
+  it('says so when the chat has no folder', async () => {
     const view = await render(chat('main'))
     expect(view.textContent).toContain('No folder')
     expect(mocks.call).toHaveBeenCalledExactlyOnceWith('ade::context::list', {
       session_id: 'main',
     })
+  })
+})
+
+describe('the folder in the Project section', () => {
+  const choice = (extra: Partial<ChatFolderChoice> = {}): ChatFolderChoice => ({
+    controls: <button type="button">switch branch</button>,
+    ...extra,
+  })
+  /** All that was due by then, by the test's clock and not the machine's. */
+  const settle = () => act(async () => vi.advanceTimersByTimeAsync(400))
+  const openFolderMenu = async () => {
+    act(() =>
+      container
+        ?.querySelector<HTMLElement>('[aria-label^="Folder /work/repo"]')
+        ?.click(),
+    )
+    await settle()
+  }
+  const item = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
+      (el) => el.textContent?.includes(label),
+    )
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  // A chat keeps the folder it was started in.
+  it('names it, and offers no other one', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }), {
+      folder: choice(),
+    })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.textContent).toContain('repo')
+    await openFolderMenu()
+    expect(
+      document.querySelectorAll('[role^="menuitem"]').length,
+    ).toBeGreaterThan(0)
+    expect(item('Change folder')).toBeUndefined()
+    expect(document.querySelector('[aria-label="Choose a folder"]')).toBeNull()
+  })
+
+  // Nothing was chosen there yet, so this isn't changing it.
+  it('offers one, once, to a chat that was started without', async () => {
+    const onChange = vi.fn()
+    const picker = { value: null, onChange, disabled: false }
+    const view = await render(chat('main'), { folder: choice({ picker }) })
+    expect(view.textContent).toContain('No folder')
+    act(() => byText('Choose a folder')?.click())
+    await settle()
+    act(() =>
+      document
+        .querySelector<HTMLElement>('button[title="/work/other"]')
+        ?.click(),
+    )
+    await settle()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('/work/other')
+  })
+
+  it('says so where none can be chosen', async () => {
+    const view = await render(chat('main'), { folder: choice() })
+    expect(view.textContent).toContain('This chat works without one.')
+    expect(byText('Choose a folder')).toBeUndefined()
+  })
+
+  it("shows the workers' controls at the branch", async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }), {
+      folder: choice(),
+    })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.textContent).toContain('switch branch')
+  })
+
+  // Prevents: a worktree that is made while a phone shows only its links, and
+  // a chat that never moves there.
+  it("keeps the workers' controls behind a phone's filter", async () => {
+    const main = chat('main', {
+      workingDir: '/work/repo',
+      messages: [say('see https://example.com/a')],
+    })
+    const view = await render(main, { folder: choice(), phone: true })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.closest('[hidden]')).toBeNull()
+    act(() =>
+      view.querySelector<HTMLElement>('[data-context-chip="links"]')?.click(),
+    )
+    expect(view.querySelector('section[aria-label="Links"]')).not.toBeNull()
+    expect(project?.isConnected).toBe(true)
+    expect(project?.textContent).toContain('switch branch')
+    expect(project?.closest('[hidden]')).not.toBeNull()
   })
 })

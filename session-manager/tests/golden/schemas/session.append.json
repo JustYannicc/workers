@@ -414,6 +414,85 @@
         ],
         "type": "string"
       },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "SentFrom": {
+        "additionalProperties": true,
+        "description": "The device and app a person wrote a message on, as their client said. Kept as written; whoever shows it or tells a model of it bounds it.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFromDevice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SentFromDevice": {
+        "additionalProperties": true,
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet` or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "StopReason": {
         "description": "Why an assistant message stopped generating.",
         "enum": [
@@ -498,6 +577,17 @@
           "null"
         ]
       },
+      "from": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SentFrom"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The device and app a person wrote `message` on, as their client said. Stored as given. A `custom` entry has none."
+      },
       "message": {
         "anyOf": [
           {
@@ -523,6 +613,17 @@
           "string",
           "null"
         ]
+      },
+      "sender": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/MessageSender"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Who sent `message`, when it is not a person at this chat: the harness names the chat whose agent sent it. Stored as given and never read as `origin` is, so the message still counts as one sent to the chat. A `custom` entry has no sender."
       },
       "session_id": {
         "type": "string"

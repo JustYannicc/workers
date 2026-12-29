@@ -53,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
     }).await?;
 
     // -> { system_prompt, messages, token_count, usable, compaction_budget,
-    //      compaction?, model_resolved,
+    //      compaction?, model_resolved, limits_remembered?,
     //      applied: { pruned, pruned_tokens, capped_parts, capped_tokens,
     //                 compacted, summary?, tail_start_index? } }
     println!("{result:#?}");
@@ -207,6 +207,18 @@ asks for less:
   2000 characters.
 - **`provider_options`** ride every `router::chat` call the summary makes,
   such as the conversation's account. `context::compact` takes them too.
+- **`chat_request`** (`context::compact` only) is the conversation's last
+  `router::chat` request: `{ system_prompt?, system_sections?, cache_intent?,
+  messages, tools, thinking_level?, session_id? }`, exactly as it was sent. The
+  summary is asked for in one more user message after it, so a provider with a
+  prompt cache reads the history from there instead of billing it again. It has
+  to hold the messages being summarised; one that lacks something said to the
+  model, or the result of a call, is not used. The functions stay in the request,
+  since taking them out would miss the cache; a reply that calls one, is not
+  the whole template, does not fit the window, is cut off or takes more than a
+  third of the time budget is thrown away, and the head is summarised in a
+  prompt of its own. A usage limit fails at once. `used_chat_request` in the
+  response says which way it was.
 
 The response says what happened:
 
@@ -216,8 +228,12 @@ The response says what happened:
   dropped the option.
 - **`compaction`** is present only when the call tried an inline compaction:
   `{ trigger: "budget" | "usable", status: "compacted" | "failed" | "busy" |
-  "skipped", failure? }`. `trigger` names the threshold the request passed:
-  the budget while still within `usable`, or `usable` itself.
+  "skipped" | "deferred", failure? }`. `trigger` names the threshold the request
+  passed: the budget while still within `usable`, or `usable` itself.
+  `deferred` answers `defer_compaction: true`: the call stopped before the
+  summary so the caller can decide, reduced nothing, and `token_count` may be
+  over `usable`. The caller calls again without the option, with
+  `allow_compaction: false` or with other `compaction_instructions`.
 
 When the summariser fails, `context::compact`'s `overflow` and the assemble's
 `compaction.failure` say why:
@@ -232,6 +248,22 @@ When the summariser fails, `context::compact`'s `overflow` and the assemble's
 kind a larger context window would fix. A `context/overflow` error that follows
 a failed inline compaction ends with `; compaction failed: ` and this object as
 JSON; the message before it is unchanged.
+
+**What a summary took.** `calls`, on `context::compact`'s `ok` and `overflow` and on
+the assemble's `compaction`, lists the calls to the model, as the router
+answered them:
+
+```jsonc
+"calls": [{ "provider": "anthropic", "model": "claude-opus-5-5",
+            "usage": { "input": 151200, "output": 1840, "cost_usd": 0.802 } }]
+```
+
+A long history takes several, and a call can be paid for though the summary
+failed. What the attempts the router retried reported is one more entry. `usage`
+is absent when nobody knows what the call used: the provider reported nothing, broke
+off, or didn't answer in time. A call that was turned down before anything came
+back cost nothing and isn't listed. An attempt that broke off without a usage, and that the
+router then retried with success, isn't either: the router doesn't say so. A `context/overflow` error doesn't carry `calls`.
 
 ### Read-only model-switch preview
 

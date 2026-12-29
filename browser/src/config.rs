@@ -295,6 +295,16 @@ pub const DEFAULT_FRAME_DENSITY: f64 = 2.0;
 /// iii-sdk 0.27 64 MiB JSON message limit.
 pub const DEFAULT_RENDER_PDF_MAX_BYTES: u64 = 47 * 1024 * 1024;
 
+/// See [`WorkerConfig::render_chromium`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RenderChromium {
+    /// Absolute path of the program.
+    pub executable: String,
+    /// Its SHA-256, 64 hexadecimal characters.
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WorkerConfig {
@@ -309,17 +319,29 @@ pub struct WorkerConfig {
     /// string auto-detects: a system install (Chrome, Chromium, Edge), or
     /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
-    /// A worker that supplies the Chromium for interactive sessions, as
-    /// `{ worker, timeout_ms }` (a plain worker name; `timeout_ms` for asking
-    /// it, the engine lookup included). Each launch of the shared browser asks
-    /// `<worker>::browser::launch` for a build (a download with its SHA-256,
-    /// kept in this worker's cache), switches to add or leave out, and
-    /// environment variables for that launch. Unset, or when the provider
-    /// fails, the browser launches its own Chromium as without it. Applies
-    /// the next time the browser process launches; Scrapling's browser tiers
-    /// never use it.
+    /// A worker that supplies the Chromium for interactive sessions and
+    /// `browser::render-pdf-page`, as `{ worker, timeout_ms }` (a plain
+    /// worker name; `timeout_ms` for asking it, the engine lookup included).
+    /// Each launch of the shared browser asks `<worker>::browser::launch` for
+    /// a build (a download with its SHA-256, kept in this worker's cache),
+    /// switches to add or leave out, and environment variables for that
+    /// launch. Unset, or when the provider fails, the browser launches its own
+    /// Chromium as without it. Applies the next time the browser process
+    /// launches; Scrapling's browser tiers and `browser::render-html` never
+    /// use it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
+    /// The one Chromium that draws documents (`browser::render-html`), as
+    /// `{ executable, sha256 }`: the absolute path of the program itself, not
+    /// of a script that starts it, and its SHA-256. With it set only this
+    /// program draws, for every caller and always in its sandbox. A file that
+    /// is missing, can't be read or has another checksum is a refusal, and so
+    /// is one value without the other; no other browser takes its place. The
+    /// tabs never use it. Unset, documents are drawn by the Chromium
+    /// `executable` leads to, or, for a page of somebody unknown, by one that
+    /// runs in its sandbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_chromium: Option<RenderChromium>,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
     /// tab), `downloads/`, and `tabs.json` (open tabs and their history, so
@@ -427,6 +449,19 @@ pub struct WorkerConfig {
     /// proxy until it closes.
     #[serde(deserialize_with = "proxy_list")]
     pub allowed_proxies: Vec<String>,
+    /// Hosts neither a tab nor a scraping function may reach, as Chromium's
+    /// patterns: a host, an address or `host:port`, with `*` and `?`
+    /// (`*.internal.example`, `10.*`, `fd??:*`, or `*:3113` for a port under
+    /// every name). IPv6 without brackets. They hold for pages, frames,
+    /// scripts, sockets and redirects, with and without a proxy, for people
+    /// and agents alike. Chromium engine and safe scraping mode only. Applies
+    /// to tabs when the browser next launches, to scraping calls at once.
+    pub blocked_hosts: Vec<String>,
+    /// Hosts that stay reachable although `blocked_hosts` covers them, as
+    /// `host` or `host:port`, without wildcards. A tab cannot have a proxy
+    /// beside them. The private addresses that safe scraping mode refuses stay
+    /// refused.
+    pub allowed_hosts: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
     pub scrapling: ScraplingConfig,
@@ -448,6 +483,7 @@ impl Default for WorkerConfig {
             engine: BrowserEngine::Chromium,
             executable: String::new(),
             chromium_provider: None,
+            render_chromium: None,
             data_dir: "./data/browser".to_string(),
             headless: true,
             max_sessions: 4,
@@ -475,6 +511,8 @@ impl Default for WorkerConfig {
             allow_cookie_import: true,
             allow_attach: false,
             allowed_proxies: Vec::new(),
+            blocked_hosts: Vec::new(),
+            allowed_hosts: Vec::new(),
             scrapling: ScraplingConfig::default(),
             allow_loopback: false,
             max_bulk_concurrency: 5,
@@ -534,6 +572,20 @@ impl WorkerConfig {
         }
         for (index, entry) in self.allowed_proxies.iter().enumerate() {
             normalize_proxy(entry).map_err(|e| format!("allowed_proxies[{index}]: {e}"))?;
+        }
+        crate::blocked_hosts::check_patterns(self)?;
+        if !self.blocked_hosts.is_empty() && self.engine != BrowserEngine::Chromium {
+            return Err("blocked_hosts needs the chromium engine".to_string());
+        }
+        if !self.blocked_hosts.is_empty() && self.allow_attach {
+            return Err(
+                "blocked_hosts cannot hold in an attached browser: turn allow_attach off"
+                    .to_string(),
+            );
+        }
+        // Compat scraping follows redirects and opens pages without asking.
+        if !self.blocked_hosts.is_empty() && self.scrapling.security_mode == SecurityMode::Compat {
+            return Err("blocked_hosts needs browser.scrapling.security_mode=safe".to_string());
         }
         Ok(())
     }
@@ -1057,6 +1109,7 @@ mod tests {
         assert!(props.get("engine").is_some());
         assert!(props.get("executable").is_some());
         assert!(props.get("headless").is_some());
+        assert!(props.get("render_chromium").is_some());
         assert_eq!(props["frame_density"]["minimum"], 1.0);
         assert_eq!(props["frame_density"]["maximum"], 3.0);
         assert_eq!(props["frame_density"]["default"], 2.0);
@@ -1223,5 +1276,26 @@ mod tests {
         }
         let schema = WorkerConfig::json_schema().to_string();
         assert!(schema.contains("chromium_provider"), "{schema}");
+    }
+
+    #[test]
+    fn blocked_hosts_are_refused_where_they_could_not_hold() {
+        let read = |json: serde_json::Value| WorkerConfig::from_json(&json);
+        assert!(WorkerConfig::default().blocked_hosts.is_empty());
+        assert!(read(serde_json::json!({ "blocked_hosts": ["10.*", "*:3113"] })).is_ok());
+        for bad in [
+            serde_json::json!({ "blocked_hosts": ["a, MAP * b"] }),
+            serde_json::json!({ "allowed_hosts": ["*.inside.example"] }),
+            serde_json::json!({ "blocked_hosts": ["10.*"], "engine": "lightpanda" }),
+            serde_json::json!({ "blocked_hosts": ["10.*"], "allow_attach": true }),
+        ] {
+            assert!(read(bad.clone()).is_err(), "{bad} should be refused");
+        }
+        let mut compat = WorkerConfig::default();
+        compat.scrapling.security_mode = SecurityMode::Compat;
+        assert_eq!(compat.validate_with_compat_support(true), Ok(()));
+        compat.blocked_hosts = vec!["10.*".to_string()];
+        let refused = compat.validate_with_compat_support(true).unwrap_err();
+        assert!(refused.contains("security_mode=safe"), "{refused}");
     }
 }

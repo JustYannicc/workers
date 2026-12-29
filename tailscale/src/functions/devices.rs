@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{FunctionSpec, register_api_fn, spec};
-use crate::api::{Api, Request, segment};
+use crate::api::{Api, Request, segment, this_node};
 
 pub const LIST_ID: &str = "tailscale::devices::list";
 pub const GET_ID: &str = "tailscale::devices::get";
@@ -319,19 +319,53 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         AUTHORIZE_ID,
         AUTHORIZE_DESC,
         AuthorizeInput,
-        authorize
+        authorize,
+        needs_human: true
     );
-    register_api_fn!(iii, api, DELETE_ID, DELETE_DESC, DeviceInput, delete);
-    register_api_fn!(iii, api, EXPIRE_ID, EXPIRE_DESC, DeviceInput, expire);
-    register_api_fn!(iii, api, RENAME_ID, RENAME_DESC, RenameInput, rename);
-    register_api_fn!(iii, api, TAGS_SET_ID, TAGS_SET_DESC, TagsInput, tags_set);
+    register_api_fn!(
+        iii,
+        api,
+        DELETE_ID,
+        DELETE_DESC,
+        DeviceInput,
+        delete,
+        needs_human: true
+    );
+    register_api_fn!(
+        iii,
+        api,
+        EXPIRE_ID,
+        EXPIRE_DESC,
+        DeviceInput,
+        expire,
+        needs_human: true
+    );
+    register_api_fn!(
+        iii,
+        api,
+        RENAME_ID,
+        RENAME_DESC,
+        RenameInput,
+        rename,
+        needs_human: true
+    );
+    register_api_fn!(
+        iii,
+        api,
+        TAGS_SET_ID,
+        TAGS_SET_DESC,
+        TagsInput,
+        tags_set,
+        needs_human: true
+    );
     register_api_fn!(
         iii,
         api,
         ROUTES_SET_ID,
         ROUTES_SET_DESC,
         RoutesInput,
-        routes_set
+        routes_set,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -339,9 +373,18 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         KEY_EXPIRY_SET_ID,
         KEY_EXPIRY_SET_DESC,
         KeyExpiryInput,
-        key_expiry_set
+        key_expiry_set,
+        needs_human: true
     );
-    register_api_fn!(iii, api, IP_SET_ID, IP_SET_DESC, IpInput, ip_set);
+    register_api_fn!(
+        iii,
+        api,
+        IP_SET_ID,
+        IP_SET_DESC,
+        IpInput,
+        ip_set,
+        needs_human: true
+    );
 }
 
 fn device_path(device: &str, rest: &str) -> Result<String, String> {
@@ -394,6 +437,7 @@ fn routes_output(device: &str, body: &Value) -> RoutesOutput {
 /// error, and a 2xx POST has applied whatever its body; once it has succeeded the change stands, so a failed read back is reported in
 /// the answer, never as a failure a caller would retry the change for.
 async fn change(api: &Api, device: &str, rest: &str, body: Value) -> Result<ChangeOutput, String> {
+    this_node::allow_device(api, device).await?;
     // The POST's answer is never read: a 2xx status alone means the change applied.
     api.send(Request::post(device_path(device, rest)?, body).discard_body())
         .await?;
@@ -430,6 +474,7 @@ pub async fn authorize(api: &Api, input: AuthorizeInput) -> Result<ChangeOutput,
 }
 
 pub async fn delete(api: &Api, input: DeviceInput) -> Result<DeleteOutput, String> {
+    this_node::allow_device(api, &input.device).await?;
     api.send(Request::new(
         reqwest::Method::DELETE,
         device_path(&input.device, "")?,
@@ -463,6 +508,7 @@ pub async fn tags_set(api: &Api, input: TagsInput) -> Result<ChangeOutput, Strin
 }
 
 pub async fn routes_set(api: &Api, input: RoutesInput) -> Result<RoutesOutput, String> {
+    this_node::allow_device(api, &input.device).await?;
     let response = api
         .send(Request::post(
             device_path(&input.device, "/routes")?,

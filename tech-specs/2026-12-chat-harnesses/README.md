@@ -88,7 +88,7 @@ Non-goals (later parts):
 - `acp` is an ACP server only (editors into iii); the only ACP client is
   inside `cursor/src/cli.ts`.
 - The Chat's model picker (the ADE's `models-catalog.ts` and
-  `model-picker-catalog.ts`, the app's `RouterApi.kt`) reads llm-router
+  `model-picker/use-picker-bridge.tsx`, the app's `RouterApi.kt`) reads llm-router
   directly: `router::provider::list` for the groups, `router::models::list`
   for the models (name, context window, efforts, vision, …), and observes
   `router::models::on-changed` and `router::provider::on-changed`. llm-router
@@ -125,6 +125,8 @@ type SessionMeta = {
   // …
   kind: SessionKind;
   harness?: string;   // "iii", "claude-code"; set at creation, changed only by harness::switch (H1)
+  // the harnesses that ran it before, each once, last run last, at most 8; written by set-harness
+  earlier_harnesses?: { harness: string; message_count: number }[];
   metadata?: Record<string, unknown>;
 };
 
@@ -163,12 +165,15 @@ keeps its harness whatever a later `ensure` names.
     detail?: string;       // what to do about the state, at most 200
     mark?: string;         // the provider mark that stands for it, by provider id (H20)
     icon_svg?: string;     // its own mark: one monochrome <svg>, at most 32 KiB (H20)
+    notice?: { text: string; url?: string };  // to know before the first message, at most 400; https
+    full_only?: true;      // it can't ask before a step: no message on manual or auto
     capabilities: {
       model: boolean;      // the model picker, from harness::harnesses::models
       effort: boolean; profiles: boolean; attachments: boolean;
       compact: boolean;    // /compact; a foreign harness gets it as the turn's message (H21)
       stop: boolean;
       switch_from: boolean; switch_to: boolean;  // harness::switch (H7)
+      fork: boolean;       // a copy of a chat goes on in it; its side chats, without side_chats
       accounts: boolean; retry: boolean;         // H22, H23
       steer: boolean;      // a send while a turn runs goes into that turn (H24)
       background: boolean; // <id>::background::* lists its background shells and monitors (H26)
@@ -202,6 +207,8 @@ function:
   detail?: string;         // "Run claude login on this computer"
   mark?: string;           // "claude-code": the provider whose agent it runs (H20)
   icon_svg?: string;       // its own monochrome <svg>, when the apps carry no mark for it (H20)
+  notice?: { text: string; url?: string };  // "Runs on your … account, which pays for it."
+  full_only?: boolean;     // its worker refuses a turn on manual or auto; the apps say so before
   capabilities?: { … };    // as in §2; missing controls are unsupported
 }
 ```
@@ -342,18 +349,31 @@ turn always ends; "D2" is that no permission question goes to the approvals
 screen, only to the Chat's question card. The file and line references are
 the code as the design read it, before Part 2.
 
-With `auto_allow` off, an ACP agent's permission request becomes that
-question card. When the `acp-client` entry's `auto_allow` is on (the default: an entry without the
-key reads as on, `false` brings the cards back, and a value that is not a
-boolean reads as off), the worker
-answers every request made during a turn at once with its first `allow_once`
-option, else its first `allow_always` option, and opens no card: the agent
-then acts with no approval from iii, as in its own `auto` mode. The setting
+An ACP agent's permission request becomes that question card, unless
+`acp-client` allows it by itself. By default the chat's permission mode decides
+(`approval::get-settings`, read per request): on Full an approval is allowed,
+on Manual and Auto, or with no answer from approval-gate, it is a card. The
+`acp-client` entry's `auto_allow` overrides that for every chat: `true` allows
+each approval, `"edits"` reads and file changes in the chat's folder, `false`
+none, and a value it does not know reads as `false`. Where every approval is
+allowed, the worker answers each one made during a turn at once with its first
+`allow_once` option and opens no card: the agent then acts with no approval
+from iii, as in its own `auto` mode. A request with no `allow_once` option, a
+question sent as a permission request, and an MCP server's yes or no or link
+that Codex hands on still get a card. The setting
 is read per request, and a re-read of the entry that fails turns it off. A
 request with no allow option takes the usual path: a card, or declined when
-it cannot be one or a card is already open. A request made while the worker
+it cannot be one. A request that comes while a card is open waits for its
+own. A request made while the worker
 probes the agent or replays a loaded session is answered `cancelled`, as it
 is with the setting off.
+
+Where the chat's permission mode decides, it sets the mode of an agent with
+Codex's modes too, before each turn: `workspace-write` on Manual, `agent` on
+Auto, and on Full the one the session started in. A mode picked in the chat's
+options, the entry's `mode` and an `auto_allow` written out leave it alone,
+and so does a stricter start mode or a permission profile of the person's.
+When approval-gate goes away, a chat whose mode it had set counts as Manual.
 
 An agent's form question (ACP `elicitation/create`, form mode) becomes the
 same question card, and `auto_allow` never answers it. A question the person
@@ -494,6 +514,10 @@ describe function:
 { session_id, turn_id,
   kind: "progress" | "completed",
   status?: "completed" | "cancelled" | "failed",   // kind completed; absent means completed
+  stopped_by?: "person" | "switch" | "agent",      // status cancelled without harness::stop: after "person" what
+                                                   // waits is held; after "switch" (the worker moves the chat to
+                                                   // another account), "agent" (it ended its turn by itself) and
+                                                   // without the field the queue goes on
   reason?, result_error?,
   error_kind?: "auth_required" | "agent_exited" | "agent_stalled" | "worker_restarted",
   context?: { used: number, size: number },        // tokens in the window, the window
@@ -567,7 +591,8 @@ deadline, by a failed start, or by the liveness check.
 
 - The record takes its terminal status.
 - `session::set-status`: `done` for completed, `done` with reason `stopped`
-  for cancelled, `error` with the reason for failed.
+  for cancelled, `error` with the reason for failed, and its `failure` as
+  `{ code, resets_at_ms? }` when the record has one.
 - Cancelled: the stop notice `e_<turn>_stopped`, in iii's shape. A failure
   the worker did not write itself (failed start, worker gone): the error
   notice `e_<turn>_error` with the reason. An end without the worker also
@@ -582,7 +607,10 @@ stopped reads `running`), `open_asks`, `result_error`, `stop_reason`,
 `account {id, source}` and a context snapshot with `total = used`,
 `usable = size`, `free = size - used`. `harness::stop` reads the record first,
 sets `stopping`, calls `<ns>::harness::cancel` without waiting, and arms the
-Stop deadline. Queued messages run after a stop, as in iii.
+Stop deadline. What waits in the queue then is held, whoever stopped the turn:
+no message from before a stop runs by itself, except what the harness's own worker
+queued, work its agent already runs. The person's next message takes
+the held ones along, and so does `harness::resume_queued`.
 
 The timers:
 
@@ -717,14 +745,14 @@ permissions, so the person, never the agent, decides what it may do.
 
 | # | Decision | Why |
 |---|---|---|
-| H32 | `harness::spawn` takes `harness`, an id of `harness::harnesses::list`; absent or `iii`, nothing changes. Another id starts the child as a session of that harness, from an agent's turn only (the turn-loop intercept and the approval release path); a direct call that names one is `delegation_outside_turn`. The child gets an iii child's linkage from the turn (`parent_session_id`, `parent_turn_id`, `function_call_id`, `depth`, `spawned_by`; a model's `parent_session_id` is ignored), the same depth and fan-out guards, the same answer `{child_session_id, child_turn_id, reused, report}` and the same report: the child's end notifies the parent with `[notification] child <name> finished: …` and the last text its agent wrote in the child's transcript (after the task's entry), quoted between `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the person's words (the reply cannot close the quote early), or `child ended: … status=failed error=…`, in modes `all` and `failures`; a cancelled child is silent. That reply enters the parent's context as the child's output: a prompt-injection channel like any function's result (what the child read, a file or a page, can speak through it), which the parent weighs as data. A failure the harness holds for the person's retry (the worker never handed the task over: `holds_queue`) is no ending, neither for the report nor for `on-turn-completed`'s `terminal`: the parent is notified once, when the retried turn ends. The turn runs through part 2's contract: `<ns>::harness::turn` gets `parent_session_id` (kept on the turn record and on every later turn of that session, so the worker knows the conversation is delegated), the named `model`/`provider` (checked against `harness::harnesses::models {harness}`: `unknown_model`), `thinking_level` only when the harness declares `effort`, and `cwd`: the caller's folder, or `options.filesystem_root` only inside it (`outside_caller_root`), with its links resolved, so the path checked is the path used. Options that configure an iii agent are refused by name (`iii_only_options`), and so is `options.filesystem_root` on a re-task (the child keeps its folder). The child's agent runs with the person's own permissions in that harness. With approval-gate, each delegation needs the person's approval, whatever the caller's function policy allows: the gate holds every `harness::spawn` naming another harness for the person (part of its floor, after `never` and before `always_ask`: in every mode, past an allow rule, a trust entry, an "approve always" grant or the policy function's allow; a `never` pattern, a deny rule, or the policy's deny or failure still deny it), and while `approval::gate` observes the pre-call hook (the hook registry's view, no engine round trip) the harness starts one only on the release of that gate's hold (`delegation_needs_approval` otherwise: an older gate, or a binding that does not cover the call, so a gate that fails to hold it starts nothing). Without approval-gate, delegation follows the engine's trust like every other agent call: the spawn starts with no approval, and every other guard stands. An agent cannot release a held call itself (`harness::function::resolve` joins the calls an agent never makes). Its permission questions come to the person as cards. Before anything is read for it: a parent turn that is stopping starts none (`parent_stopping`, checked again just before the child's turn starts); a named `session_id` is letters, digits, `_` and `-`, at most 128 (`invalid_session_id`); and the task, typed into the agent's terminal, cannot start with a character Claude Code reads as a command (`!` shell mode, which runs with no permission question; `/` a command or skill; `&` a background or cloud task; `#` a memory entry before 2.0.70: `task_command_prefix`) nor hold a control character, which the terminal reads as a key (`task_control_character`). Only a harness that declares both `permissions` and `delegation` runs one (`unsupported_by_harness`, `what: "delegation"`). `delegation` is a catalogue capability like the others (absent reads `false`; iii declares `false`, its own sub-agents are not delegation): the worker says it runs a sub-agent's turn clamped, as below. The agent's only follow-up is a spawn naming the child's `session_id` again: allowed when the session's metadata names the caller as parent and the turn record shows a sub-agent since its first turn (`not_a_delegated_child`), and no card waits on the person (`child_waits_on_person`); it queues behind a running turn, never steers. Everything else of H18 stands: an agent's `harness::send` to the child, its turn controls, `harness::ask::answer`. The parent's Stop and a session-tree delete call `<ns>::harness::cancel` for each foreign member. provider-claude-code runs a delegated conversation (a turn with `parent_session_id`, saved as `delegated`) with no more permission than the person's own: `--dangerously-skip-permissions` and a `bypassPermissions` mode (args or settings) become `--permission-mode default`, its own settings file adds `permissions.disableBypassPermissionsMode`, the rules screen never shows bypass for it, its permission questions are the same Chat cards, a turn of it is refused while a card waits (the message would answer the card), and a delegated turn for a conversation the person already started is refused, before anything of the conversation changes; the person's `--settings` and `--setting-sources` are dropped from its arguments, so only its own settings apply; nothing typed into it starts with a command character or holds a control character (the turn fails instead); and it starts only in a folder that still resolves to itself (a link put on the way after the harness's check refuses the start); it declares `delegation: true`. | The reported call shape was the natural one, and the only working alternative (an MCP or `claude-code::*` call) is denied to agents. A sub-agent is what the agent asked for: linked, bounded, reported back, stopped with its parent. H18 forbade driving an agent that runs with its own permissions; with the person answering every permission question of the child (the cards land in the parent's tree, so Needs-you shows them there, H30), the agent only hands it a task, as a person would. ACP agents declare no `permissions`, so their questions could not reach the person: they stay out. `permissions` alone is not enough: provider-claude-code 0.7.0 declares it but ignores `parent_session_id`, and would run the child with the person's own flags, bypass included. With the worker's own `delegation`, any deploy order is safe: the feature starts once both the harness and the worker are new. Where approval-gate runs, the person's approval of each delegation is not the agent's policy to waive: the child acts with the person's rules, not the agent's. Where it does not (the person chose to run none), there is no one to ask: the engine already trusts every agent call, and delegation keeps that trust, with the child's permission questions still the person's cards. The task is typed where the person types, so what the person can do there by a first character (Claude Code's `!` runs a command unasked) must stay out of it. |
+| H32 | `harness::spawn` takes `harness`, an id of `harness::harnesses::list`; absent or `iii`, nothing changes. Another id starts the child as a session of that harness, from an agent's turn only (the turn-loop intercept and the approval release path); a direct call that names one is `delegation_outside_turn`. The child gets an iii child's linkage from the turn (`parent_session_id`, `parent_turn_id`, `function_call_id`, `depth`, `spawned_by`; a model's `parent_session_id` is ignored), the same depth and fan-out guards, the same count per day (`max_children_per_day`: past it the call waits for the person's card), the same answer `{child_session_id, child_turn_id, reused, report}` and the same report: the child's end notifies the parent with `[notification] child <name> finished: …` and the last text its agent wrote in the child's transcript (after the task's entry), quoted between `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the person's words (the reply cannot close the quote early), or `child ended: … status=failed error=…`, in modes `all` and `failures`; a child stopped alone, by a person or another chat, says so once (`child ended: … status=cancelled`, who stopped it and its last text), and any other cancelled child (stopped with its parent or by it, deleted, or ended by its worker with no Stop) is silent. A child that works longer than the report's 6 h still reports: the deadline moves on while its turn runs. That reply enters the parent's context as the child's output: a prompt-injection channel like any function's result (what the child read, a file or a page, can speak through it), which the parent weighs as data. A failure the harness holds for the person's retry (the worker never handed the task over: `holds_queue`) is no ending, neither for the report nor for `on-turn-completed`'s `terminal`: the parent is notified once, when the retried turn ends. The turn runs through part 2's contract: `<ns>::harness::turn` gets `parent_session_id` (kept on the turn record and on every later turn of that session, so the worker knows the conversation is delegated), the named `model`/`provider` (checked against `harness::harnesses::models {harness}`: `unknown_model`), `thinking_level` only when the harness declares `effort`, and `cwd`: the caller's folder, or `options.filesystem_root` only inside it (`outside_caller_root`), with its links resolved, so the path checked is the path used. Options that configure an iii agent are refused by name (`iii_only_options`), and so is `options.filesystem_root` on a re-task (the child keeps its folder). The child's agent runs with the person's own permissions in that harness. With approval-gate, each delegation needs the person's approval, whatever the caller's function policy allows: the gate holds every `harness::spawn` naming another harness for the person (part of its floor, after `never` and before `always_ask`: in every mode, past an allow rule, a trust entry, an "approve always" grant or the policy function's allow; a `never` pattern, a deny rule, or the policy's deny or failure still deny it), and while `approval::gate` observes the pre-call hook (the hook registry's view, no engine round trip) the harness starts one only on the release of that gate's hold (`delegation_needs_approval` otherwise: an older gate, or a binding that does not cover the call, so a gate that fails to hold it starts nothing). Without approval-gate, delegation follows the engine's trust like every other agent call: the spawn starts with no approval, and every other guard stands. An agent cannot release a held call itself (`harness::function::resolve` joins the calls an agent never makes). Its permission questions come to the person as cards. Before anything is read for it: a parent turn that is stopping starts none (`parent_stopping`, checked again just before the child's turn starts); a named `session_id` is letters, digits, `_` and `-`, at most 128 (`invalid_session_id`); and the task, typed into the agent's terminal, cannot start with a character Claude Code reads as a command (`!` shell mode, which runs with no permission question; `/` a command or skill; `&` a background or cloud task; `#` a memory entry before 2.0.70: `task_command_prefix`) nor hold a control character, which the terminal reads as a key (`task_control_character`). Only a harness that declares `delegation` runs one (`unsupported_by_harness`, `what: "delegation"`, with the ready ones that do in its message); `permissions` promises the functions of the rules screen and is not asked for. `delegation` is a catalogue capability like the others (absent reads `false`; iii declares `false`, its own sub-agents are not delegation): the worker says it runs a sub-agent's turn clamped, as below. The agent's only follow-up is a spawn naming the child's `session_id` again: allowed when the session's metadata names the caller as parent and the turn record shows a sub-agent since its first turn (`not_a_delegated_child`), and no card waits on the person (`child_waits_on_person`); it queues behind a running turn, never steers. Everything else of H18 stands: an agent's `harness::send` to the child, its turn controls, `harness::ask::answer`. The parent's Stop and a session-tree delete call `<ns>::harness::cancel` for each foreign member. provider-claude-code runs a delegated conversation (a turn with `parent_session_id`, saved as `delegated`) with no more permission than the person's own: `--dangerously-skip-permissions` and a `bypassPermissions` mode (args or settings) become `--permission-mode default`, its own settings file adds `permissions.disableBypassPermissionsMode`, the rules screen never shows bypass for it, its permission questions are the same Chat cards, a turn of it is refused while a card waits (the message would answer the card), and a delegated turn for a conversation the person already started is refused, before anything of the conversation changes; the person's `--settings` and `--setting-sources` are dropped from its arguments, so only its own settings apply; nothing typed into it starts with a command character or holds a control character (the turn fails instead); and it starts only in a folder that still resolves to itself (a link put on the way after the harness's check refuses the start); it declares `delegation: true`. acp-client declares it for an agent whose last list of modes has Codex's `read-only`, `workspace-write` and `agent`, so not before its first probe: a delegated conversation (`SessionRow.delegated`, saved) runs in `read-only`, or in `workspace-write` once the person picked it, whatever the entry's `mode`, `auto_allow` or the chat's permission mode say; each permission request is a card; the turn fails before its prompt when the agent does not take the mode, and the agent is stopped when it reports another one than it was given (unless `read-only`); the folder check and the refusal for a conversation the person started are the same. The promise is that it asks the person before it leaves its sandbox, not before each command. | The reported call shape was the natural one, and the only working alternative (an MCP or `claude-code::*` call) is denied to agents. A sub-agent is what the agent asked for: linked, bounded, reported back, stopped with its parent. H18 forbade driving an agent that runs with its own permissions; with the person answering every permission question of the child (the cards land in the parent's tree, so Needs-you shows them there, H30), the agent only hands it a task, as a person would. An ACP agent without Codex's modes stays out: nobody knows what it does without asking. `permissions` is not enough: provider-claude-code 0.7.0 declares it but ignores `parent_session_id`, and would run the child with the person's own flags, bypass included. With the worker's own `delegation`, any deploy order is safe: the feature starts once both the harness and the worker are new. Where approval-gate runs, the person's approval of each delegation is not the agent's policy to waive: the child acts with the person's rules, not the agent's. Where it does not (the person chose to run none), there is no one to ask: the engine already trusts every agent call, and delegation keeps that trust, with the child's permission questions still the person's cards. The task is typed where the person types, so what the person can do there by a first character (Claude Code's `!` runs a command unasked) must stay out of it. |
 | H33 | A message another session sent that the harness's agent holds for the person is a card of its own: `harness::ask::open` takes `held_message` (with `permission`, `trust` and `terminal`, at most one), the Needs-you index lists it as `message` (`high`, no quick answer), and `harness::ask::withdraw` takes `expired`. provider-claude-code fills it for Claude Code's "Held message from another session": `cc_msg_` cards with the sender, the text and Deliver, Always deliver in this conversation (a ledger rule, `kind: peer_messages`), Always deliver in every conversation (Claude Code's `crossSessionInbound`, through `claude-code::inbox::get` and `::set`, internal), Decline; the relay's `detail` says what became of the message (`delivered`, `declined`, `dropped`, `expired`, `closed_in_terminal`). A message Claude read, held or not, is one `user` entry, `[notification] Message from <name>` and its text, with `origin.peer_message {v, msg_id, sender, how, question_id?}`: another session's words, so no title is made from it. |
+| H34 | Every stop of a turn another harness runs, also one in the agent's own terminal when its worker reports it (`stopped_by`), holds what waits in its queue, whoever stops it, also for a sender that did not set `hold_on_restart` (in iii's own loop that option decides). A caller of `harness::stop` changes nothing: the call and its answer stay the same, and the person's next typed message sends what is held, unless it only answers a card. It counts as theirs when its client sends an `idempotency_key`; `harness::resume_queued` (internal) is the same for a client with a button. What the harness's own worker queued is not held. What a caller still wants done after a stop, it sends after the stop; so does a parent that stopped its sub-agent. | These agents take one message per turn, so the end of a stopped turn started the next message and the agent went on. A wrong hold costs one message, but one that was sent cannot be taken back. |
 
 ```typescript
 // harness::spawn { task, harness?, model?, provider?, session_id?, display?,
 //                  options?: { thinking_level?, filesystem_root? } }
-// harness/rejected {"code":"unsupported_by_harness","harness","what":"delegation"}       not both `permissions`
-//                                                                                     and `delegation`
+// harness/rejected {"code":"unsupported_by_harness","harness","what":"delegation"}       no `delegation`
 // harness/rejected {"code":"unsupported_by_harness","harness","what":"thinking_level"}   no `effort`
 // harness/rejected {"code":"iii_only_options","harness","options"}       agent, options.system_prompt,
 //                  system_prompt_strategy, max_turns, max_output_tokens, output, max_validation_retries,
@@ -770,6 +798,7 @@ By default it is `gpt-6-luna`, on the key that talks (choice 1).
 | H39 | The connection lives in **provider-openai**: `provider::openai::talk`, behind `router::talk`, over GPT-Live's WebSocket. The app sends its microphone to the voice worker (`voice::talk::*`), as in today's call; voice passes sound and text on. | The key is the one the OpenAI provider already has (`router::provider::resolve`, one set-up). It never enters voice, the app, a log or a trace. No app needs a WebRTC library. |
 | H40 | Both sides are written to the session. Voice joins the fragments into stretches (`harness::side-chat::said`); GPT-Live marks no turns, and writes the person's last words down after it began to answer: words within 1.5 s of the last go on with it. | The side chat reads the same afterwards, spoken or typed, and "Bring back" works on it. |
 | H41 | Nothing leaves before a yes, per device, engine and provider: `talk` for who talks, `consult` for a consulting model whose provider is not the conversation's own, typed side chats included. The three yeses voice has (sound, text, answers) count for neither. Without them `voice::talk::start` and the side chat's send refuse `not_agreed`. | Here the conversation's text goes too. |
+| H42 | Supersedes H34's "other harnesses answer `side_chat_unsupported`", and H22's "a foreign session is a plain conversation", for a harness that declares `fork` and not `side_chats`: its side chat is a copy (`session::fork`) that runs in that harness, on the model, effort, folder and account of the conversation's last turn there, kept in the side chat's lock. Before its first turn the harness calls `<ns>::harness::fork {session_id, from_session_id}`, and the worker gives the copy what it keeps for the original; without `{status: "forked"}` no copy stays. A harness that declares neither still answers `side_chat_unsupported`; one that declares both gets H34's kind. | A side chat that consults needs a harness that says what its conversations may do (H38), and an ACP agent has nothing that answers that. In a copy the agent itself keeps to the mode picked in the conversation, so nobody has to judge its calls from outside. |
 
 **Closed as before:** the side chat never writes to the conversation, answers its
 cards, steers or stops it, starts sub-agents, or changes a Claude Code rule.
@@ -1003,8 +1032,8 @@ from today's main, on top of the rules of the decision bar already there.
 - A phrase taken back takes the name it gave the side chat along.
 - `voice::talk::options` reads the key afresh, so a key just added serves at once.
 - **Versions:** an older app opens such a side chat and types in it, with no Talk;
-  an app of now on an older voice shows no Talk either. Without `side_chats` in
-  the harness nobody shows a side chat at all.
+  an app of now on an older voice shows no Talk either. Without `side_chats` or
+  `fork` in the harness nobody shows a side chat at all.
 
 Measured before, with Haiku as the one who consults: the whole conversation in the
 prompt 130 thousand tokens, 5 of 5 right; outline and search 34 thousand (22
@@ -1197,7 +1226,7 @@ Nothing here knows of it.
 | H73 | A standing observer (`once: false`) of a conversation with limits is **not told of what that conversation did itself**: a call it or a sub-agent of its made, or a message, turn or other `session::*` event of its own. The delivery is recorded as `own-call`. An observer that fires once, and a sub-agent's report, come as before. | A chat that observes what it does notifies itself, for as long as nobody looks, and pays for each turn. |
 | H58 | `harness::switch` refuses such a conversation (`not_switchable`), and an iii conversation with limits starts a sub-agent only in a harness that declares `limits` (`limits_not_held`), whatever `unheld` says. | The policy is in the record a switch drops. |
 | H71 | In a conversation with limits the worker is told which messages **a person wrote** (`person: true`, by the rule that lets a message answer an iii card: not one said aloud). Any other one is typed as a message: never a command of the agent's (`!ls`, `/logout`), which is refused with the reason, and never the answer to an open card, which it waits behind. | A notification or another agent could otherwise run a shell line, or say "Allow once", as the person. |
-| H67 | `approval::let-through {session_id, limits: true}` (approval-gate): the person says once that this conversation's own limits do the asking. The gate then holds no call that only its mode held, and that only while the harness says, with each call, that the conversation has limits. `never`, `always_ask`, the `rules`, a `policy` function and a sub-agent in another harness stay as they are. | In its default setting the gate asks about every call, and its card comes first: the one with "Always allow this here" was never seen. The grants it has (`approve-always`) go over the operator's own rules. |
+| H67 | `approval::let-through {session_id, limits: true}` (approval-gate): the person says once that this conversation's own limits do the asking. The gate then holds no call that only its mode held, and that only while the harness says, with each call, that the conversation has limits. `never`, `always_ask`, the `rules`, a `policy` function, a sub-agent in another harness, a function its own worker marks (`metadata.needs_human`) and a write to the gate's own configuration entry stay as they are. | In its default setting the gate asks about every call, and its card comes first: the one with "Always allow this here" was never seen. The grants it has (`approve-always`) go over the operator's own rules. |
 | H68 | A card of `ask` offers **Always allow this here**: this conversation, this exact function and its machine, any device. Never for `ask_each`. It is kept apart from the policy, and `deny` and `ask_each` still win over it; neither a sub-agent nor a new conversation has it. | A person who meets the same card ten times stops reading cards. |
 
 ### The wire
@@ -1231,7 +1260,7 @@ forget { session_id } -> { forgotten: number }
 // harness::hook::on-pre-call input, and approval::evaluate, gain
 limited?: true              // the conversation has limits: the harness judges the call by them too
 
-// approval::let-through (approval-gate, human only)
+// approval::let-through (approval-gate, only a caller its `deciders` names)
 { session_id, limits: boolean } -> { settings }   // `settings.limits_ask`; `false` takes it back
 
 // harness/rejected

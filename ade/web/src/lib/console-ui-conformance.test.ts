@@ -21,6 +21,7 @@ import type * as ConsoleUi from '@iii-dev/console-ui'
 import componentNames from '@iii-dev/console-ui/component-names'
 import tokenNames from '@iii-dev/console-ui/token-names'
 import uiClasses, { uiClassNames } from '@iii-dev/console-ui/ui-classes'
+import { compile } from 'tailwindcss'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
@@ -186,6 +187,7 @@ import {
   PageShell,
   PageSidebar,
 } from '@/components/ui/PageChrome'
+import { Pressable } from '@/components/ui/Pressable'
 import { RawValueInput } from '@/components/ui/RawValueInput'
 import { SearchField } from '@/components/ui/SearchField'
 import { Select } from '@/components/ui/Select'
@@ -228,6 +230,7 @@ import { TerminalStream } from '@/components/ui/TerminalStream'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { components } from '@/lib/console-api'
+import { InertMarkdown } from '@/lib/inert-markdown'
 import { Markdown } from '@/lib/markdown'
 import { CodeHighlight, JsonHighlight } from '@/lib/syntax'
 import { WorkerConfigurationDialog } from '@/pages/Workers/components/WorkerConfigurationDialog'
@@ -236,6 +239,7 @@ import type {
   DecisionChatHandle,
   DecisionChatRequest,
   Host,
+  ReplyActionProps,
 } from '@/types/injectable-ui'
 
 /**
@@ -303,6 +307,7 @@ const conformance: {
   IconButton: typeof ConsoleUi.IconButton
   ImageThumbnailButton: typeof ConsoleUi.ImageThumbnailButton
   ImageViewer: typeof ConsoleUi.ImageViewer
+  InertMarkdown: typeof ConsoleUi.InertMarkdown
   Input: typeof ConsoleUi.Input
   JsonHighlight: typeof ConsoleUi.JsonHighlight
   List: typeof ConsoleUi.List
@@ -323,6 +328,7 @@ const conformance: {
   Popover: typeof ConsoleUi.Popover
   PopoverContent: typeof ConsoleUi.PopoverContent
   PopoverTrigger: typeof ConsoleUi.PopoverTrigger
+  Pressable: typeof ConsoleUi.Pressable
   RawValueInput: typeof ConsoleUi.RawValueInput
   Select: typeof ConsoleUi.Select
   SegmentedControl: typeof ConsoleUi.SegmentedControl
@@ -418,6 +424,7 @@ const conformance: {
   TabsContent: typeof ConsoleUi.TabsContent
   TabsList: typeof ConsoleUi.TabsList
   TabsTrigger: typeof ConsoleUi.TabsTrigger
+  SharedTerminal: typeof ConsoleUi.SharedTerminal
   TerminalCommandLine: typeof ConsoleUi.TerminalCommandLine
   TerminalStream: typeof ConsoleUi.TerminalStream
   Toggle: typeof ConsoleUi.Toggle
@@ -488,6 +495,7 @@ const conformance: {
   IconButton,
   ImageThumbnailButton,
   ImageViewer,
+  InertMarkdown,
   Input,
   JsonHighlight,
   List,
@@ -508,6 +516,7 @@ const conformance: {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Pressable,
   RawValueInput,
   Select,
   SegmentedControl,
@@ -603,6 +612,9 @@ const conformance: {
   TabsContent,
   TabsList,
   TabsTrigger,
+  // The shared terminal is lazy in the record; reference the record's own
+  // object so the identity check holds without a static engine import here.
+  SharedTerminal: components.SharedTerminal,
   TerminalCommandLine,
   TerminalStream,
   Toggle,
@@ -636,6 +648,11 @@ function expectSameNames(
 }
 
 describe('@iii-dev/console-ui surface', () => {
+  it('mirrors the entries of the selection bar', () => {
+    expectTypeOf<
+      NonNullable<ConsoleUi.Host['chat']>['registerSelectionAction']
+    >().toEqualTypeOf<Host['chat']['registerSelectionAction']>()
+  })
   it('mirrors the decision chat request, handle and optional capabilities', () => {
     expectTypeOf<ConsoleUi.DecisionChatRequest>().toEqualTypeOf<DecisionChatRequest>()
     expectTypeOf<ConsoleUi.DecisionChatHandle>().toEqualTypeOf<DecisionChatHandle>()
@@ -645,6 +662,24 @@ describe('@iii-dev/console-ui surface', () => {
     expectTypeOf<
       NonNullable<ConsoleUi.Host['chat']>['rebindDecisionChat']
     >().toEqualTypeOf<Host['chat']['rebindDecisionChat']>()
+  })
+  it('mirrors the buttons under a reply', () => {
+    expectTypeOf<ConsoleUi.ReplyActionProps>().toEqualTypeOf<ReplyActionProps>()
+    expectTypeOf<
+      NonNullable<ConsoleUi.Host['chat']>['registerReplyAction']
+    >().toEqualTypeOf<Host['chat']['registerReplyAction']>()
+  })
+
+
+  it('has every name in the checked-in shim that pages import', () => {
+    const shim = readFileSync(
+      new URL('../../public/vendor/console-ui.js', import.meta.url),
+      'utf8',
+    )
+    const missing = componentNames.filter(
+      (name) => !shim.includes(`\n  ${name},\n`),
+    )
+    expect(missing).toEqual([])
   })
   it('the curated components record matches the package manifest', () => {
     expectSameNames(
@@ -679,14 +714,27 @@ describe('@iii-dev/console-ui surface', () => {
     expect(workerUseConfirm).toBe(useConfirm)
   })
 
-  it('publishes only tokens declared by the Console theme', () => {
-    const themeCss = readFileSync(
-      new URL('../index.css', import.meta.url),
-      'utf8',
+  it('publishes only tokens that are on the page', async () => {
+    // Tailwind says it itself, with not one class in use: a variable of the
+    // inline theme is on the page only while the console happens to use it.
+    const own = new URL('../../node_modules/tailwindcss/', import.meta.url)
+    const { build } = await compile(
+      readFileSync(new URL('../index.css', import.meta.url), 'utf8'),
+      {
+        base: '',
+        loadStylesheet: async (id) => ({
+          path: id,
+          base: '',
+          content:
+            id === 'tailwindcss'
+              ? readFileSync(new URL('index.css', own), 'utf8')
+              : '',
+        }),
+      },
     )
-    for (const token of tokenNames) {
-      expect(themeCss, token).toContain(`${token}:`)
-    }
+    const page = build([])
+    const missing = tokenNames.filter((token) => !page.includes(`${token}:`))
+    expect(missing).toEqual([])
   })
 
   it('publishes stable class names backed by shared CSS recipes', () => {

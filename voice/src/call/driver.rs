@@ -28,6 +28,7 @@ use crate::functions::speak;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::problem::{Problem, Side};
+use crate::sent_from::{self, SentFrom};
 use crate::session::{self, Output, Session, Sessions, TakenBack, now_ms};
 use crate::speech_text::TextFormat;
 
@@ -214,6 +215,16 @@ struct Left {
 /// What hears the person. Its reader closes once nothing writes any more.
 struct Ear {
     session: Arc<Mutex<Session>>,
+    replacing: bool,
+}
+
+impl Ear {
+    fn new(session: Arc<Mutex<Session>>) -> Self {
+        Self {
+            session,
+            replacing: false,
+        }
+    }
 }
 
 /// What a call was, once it is over.
@@ -304,7 +315,7 @@ impl Call {
         }
         let turn = self.line.turn(seq).await.map_err(Refused::Other)?;
         let mut hears = self.ear.lock().await;
-        let Some(ear) = hears.as_mut() else {
+        let Some(ear) = hears.as_mut().filter(|ear| !ear.replacing) else {
             drop((hears, turn));
             // Its last words are being written: then it is saying why it ended.
             let _ = self.over.clone().wait_for(Option::is_some).await;
@@ -384,15 +395,20 @@ impl Call {
         self.off.load(Ordering::SeqCst)
     }
 
-    /// Whether `agreed` has no yes to who hears the person now.
-    async fn heard_without(&self, iii: &IIIClient, agreed: &Agreed) -> bool {
-        let had = match &*self.ear.lock().await {
-            Some(ear) => ear.session.lock().await.had.clone(),
-            None => return false,
-        };
-        agreed::held(iii, had, Side::Listening, agreed)
-            .await
-            .is_err()
+    /// Serialize with pushes so a late chunk cannot switch the listener
+    /// between the consent check and the end of the old call.
+    async fn check_replacement(&self, agreed: &Agreed) {
+        if agreed.is_told()
+            && let Some(ear) = self.ear.lock().await.as_mut()
+        {
+            if Session::hold_last_listener(&ear.session, agreed)
+                .await
+                .is_err()
+            {
+                self.take_back();
+            }
+            ear.replacing = true;
+        }
     }
 
     /// End the call and wait until nothing of it runs.
@@ -450,6 +466,8 @@ pub struct Start {
     pub tap: Option<&'static str>,
     /// The sessions a worker holds at a time.
     pub most: usize,
+    /// What the person speaks on.
+    pub from: Option<SentFrom>,
 }
 
 impl Calls {
@@ -498,12 +516,7 @@ impl Calls {
             if call.session_id == start.session_id {
                 // The last word of the person on who hears them: what they were
                 // saying in the other one goes by it too.
-                if call
-                    .heard_without(&state.iii, &start.agreed.listening)
-                    .await
-                {
-                    call.take_back();
-                }
+                call.check_replacement(&start.agreed.listening).await;
                 // To the last: its end must not stop a turn of the new one.
                 call.finish(EndReason::Replaced).await;
             }
@@ -517,9 +530,7 @@ impl Calls {
             id: id.clone(),
             token: uuid::Uuid::new_v4().simple().to_string(),
             session_id: start.session_id.clone(),
-            ear: Mutex::new(Some(Ear {
-                session: session.clone(),
-            })),
+            ear: Mutex::new(Some(Ear::new(session.clone()))),
             taken_back: session.lock().await.taken_back.clone(),
             off: AtomicBool::new(false),
             line: Line::default(),
@@ -545,6 +556,7 @@ impl Calls {
             voice: start.voice,
             reads: Mutex::new(start.cfg),
             agreed: start.agreed.reading,
+            from: start.from,
         });
         tracing::info!(call_id = %id, "call started");
         let calls = Arc::downgrade(self);
@@ -582,13 +594,17 @@ impl Calls {
         .to_string())
     }
 
-    /// End every call: the worker is stopping.
-    pub async fn stop_all(&self) {
-        let mut ends = JoinSet::new();
-        for call in self.open_calls() {
-            ends.spawn(async move { call.end(EndReason::Shutdown).await });
+    /// End every call: the worker is stopping, or voice chat was switched off.
+    /// Those that are open now, not when the answer gets its turn.
+    pub fn stop_all(&self, reason: EndReason) -> impl Future<Output = ()> + Send + use<> {
+        let open = self.open_calls();
+        async move {
+            let mut ends = JoinSet::new();
+            for call in open {
+                ends.spawn(async move { call.end(reason).await });
+            }
+            while ends.join_next().await.is_some() {}
         }
-        while ends.join_next().await.is_some() {}
     }
 
     /// One delivery of an observer of a call.
@@ -1105,6 +1121,7 @@ struct Chat {
     /// The settings that read the sentence before.
     reads: Mutex<Arc<WorkerConfig>>,
     agreed: Agreed,
+    from: Option<SentFrom>,
 }
 
 impl Chat {
@@ -1138,12 +1155,14 @@ impl World for Chat {
         if let Some(heard) = heard {
             voice["heard"] = json!(heard);
         }
+        // A call never brings a deleted side chat back.
+        let mut options = json!({ "require_existing_session": true, "voice": voice });
+        sent_from::put(self.from.as_ref(), &mut options);
         let payload = json!({
             "session_id": self.session_id,
             "message": text,
             "idempotency_key": key,
-            // A call never brings a deleted side chat back.
-            "options": { "require_existing_session": true, "voice": voice },
+            "options": options,
         });
         let answer = ask(&self.iii, "harness::send", payload, SEND_TIMEOUT_MS)
             .await
@@ -1209,9 +1228,9 @@ impl World for Chat {
             *reads = agreed::held_or(&self.iii, now, Side::Reading, &self.agreed, &reads).await;
             reads.clone()
         };
-        let spoken = speak::read(
+        let spoken = speak::for_call(
             &state,
-            &cfg,
+            cfg,
             speak::Request {
                 text: text.to_string(),
                 // Prose already.
@@ -1288,7 +1307,9 @@ pub async fn waiting(iii: &IIIClient, session_id: &str) -> Result<Vec<Approval>,
     let items = list["items"]
         .as_array()
         .ok_or("harness::needs-you::list answered no items")?;
-    Ok(items.iter().filter_map(read_approval).collect())
+    // What the person has to do elsewhere takes no tap here.
+    let taps = items.iter().filter(|item| item["kind"] != "action");
+    Ok(taps.filter_map(read_approval).collect())
 }
 
 fn read_approval(item: &Value) -> Option<Approval> {
@@ -2390,7 +2411,7 @@ mod tests {
             id: id.into(),
             token: format!("token of {id}"),
             session_id: format!("side chat of {id}"),
-            ear: Mutex::new(ear.map(|session| Ear { session })),
+            ear: Mutex::new(ear.map(Ear::new)),
             taken_back,
             off: AtomicBool::new(false),
             line: Line::default(),
@@ -2431,6 +2452,7 @@ mod tests {
             agreed: BySide::default(),
             tap: None,
             most: 2,
+            from: None,
         };
         let open: Vec<_> = ["c_1", "c_2"].map(|id| kept(id, None)).into();
         for kept in &open {
@@ -2515,7 +2537,7 @@ mod tests {
             let (words, heard) = mpsc::unbounded_channel();
             let output = Output::Reader(words);
             let session = sessions.open(output, Some("pt-BR".into())).await.unwrap();
-            (Ear { session }, heard)
+            (Ear::new(session), heard)
         };
         let ended = |ear: Ear, mut heard: mpsc::UnboundedReceiver<TranscriptEvent>| {
             let (kept, sessions) = (kept("c_1", None), &sessions);

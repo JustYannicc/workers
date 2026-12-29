@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { effortStopLabel } from './ReasoningEffortSlider'
+import { choiceLabel } from './model-picker/lib/iii-models'
 import { forkStripText, lockPresentation } from './side-chats'
 
 const options = [
@@ -41,7 +41,7 @@ describe('the locked model label (chat-projects §2.3.2, D97)', () => {
     expect(lock.label).toBe('Claude Sonnet 5 · Default')
     expect(lock.short).toBe('Sonnet 5 · Default')
     expect(lock.meta).toBe('Claude Sonnet 5 · Default')
-    expect(effortStopLabel('default')).toBe('Default')
+    expect(choiceLabel('default')).toBe('Default')
   })
 
   it('names it too for a side chat made before the engine locked it', () => {
@@ -78,6 +78,18 @@ describe('the locked model label (chat-projects §2.3.2, D97)', () => {
 })
 
 describe('the fork strip', () => {
+  it("does not call another chat's message yours", () => {
+    expect(
+      forkStripText({
+        at: 0,
+        fromUser: true,
+        sender: { kind: 'session', sessionId: 's_login' },
+        parentTitle: 'Webhook retries',
+        compact: true,
+      }),
+    ).toMatch(/^Forked from a message from another chat at /)
+  })
+
   it('says where it was forked, wide and on a phone', () => {
     const at = new Date(2026, 10, 24, 14, 2).getTime()
     expect(

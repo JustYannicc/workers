@@ -18,12 +18,11 @@
  */
 
 import { Button, CodeEditor, type Host, JsonHighlight, StatusDot, StatusPanel } from '@iii-dev/console-ui'
-import { formatDateTime } from '@iii-dev/console-ui/format'
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Play, Square } from '@iii-workers/icons'
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDuration } from './ActivityFeed'
 import { asCliCommand } from './cli-command'
+import { ClockTime } from './clock'
 import { type InvokeOutcome, invoke } from './engine'
 import { schemaFieldNames } from './SchemaTable'
 import { pretty, schemaProblems, templateFromSchema } from './schema'
@@ -41,6 +40,8 @@ let attemptSeq = 0
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
+
+const prefilled = (value: unknown) => pretty(value) || '{}'
 
 export function InvokePanel({
   host,
@@ -67,8 +68,7 @@ export function InvokePanel({
       Mod+Enter command can reach it without lifting this form up. */
   runRef?: MutableRefObject<(() => void) | null>
 }) {
-  useDateTimeFormat()
-  const [body, setBody] = useState('{}')
+  const [body, setBody] = useState(() => (prefill ? prefilled(prefill.value) : templateFromSchema(requestSchema)))
   const [running, setRunning] = useState(false)
   const [attempts, setAttempts] = useState<Attempt[]>([])
   const [invalid, setInvalid] = useState<string | null>(null)
@@ -77,19 +77,24 @@ export function InvokePanel({
   // drops the previous function's attempts with it. Keyed on the schema's
   // CONTENT, not its identity — live catalog refreshes rebuild the object
   // every tick, and resetting on identity would wipe a body mid-edit.
-  const schemaKey = JSON.stringify(requestSchema) ?? 'none'
-  useEffect(() => {
+  // Compared while rendering, not in an effect: effects also run when the page
+  // comes back to the screen, and would wipe what was typed.
+  const selection = JSON.stringify([functionId, namespace, requestSchema])
+  const [shown, setShown] = useState(selection)
+  if (shown !== selection) {
+    setShown(selection)
     setBody(templateFromSchema(requestSchema))
     setAttempts([])
     setInvalid(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [functionId, namespace, schemaKey])
-
-  useEffect(() => {
-    if (!prefill) return
-    setBody(pretty(prefill.value) || '{}')
-    setInvalid(null)
-  }, [prefill])
+  }
+  const [filled, setFilled] = useState(prefill)
+  if (filled !== prefill) {
+    setFilled(prefill)
+    if (prefill) {
+      setBody(prefilled(prefill.value))
+      setInvalid(null)
+    }
+  }
 
   const completions = useMemo(() => schemaFieldNames(requestSchema), [requestSchema])
 
@@ -147,13 +152,13 @@ export function InvokePanel({
   }
   const stop = () => stopRef.current?.()
 
-  if (runRef) runRef.current = run
   useEffect(() => {
+    if (!runRef) return
+    runRef.current = run
     return () => {
-      if (runRef) runRef.current = null
+      runRef.current = null
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  })
 
   const request = (
     <>
@@ -234,7 +239,7 @@ export function InvokePanel({
           {outcome.ok ? 'Success' : 'Error'}
         </span>
         <span className="result-meta">
-          {latest ? clockTime(latest.atMs) : null}
+          {latest ? <ClockTime ms={latest.atMs} /> : null}
           <span>{formatDuration(outcome.durationMs)}</span>
           {outcome.ok ? <CopyIconButton value={pretty(outcome.data) || 'null'} label="Copy response" /> : null}
         </span>
@@ -261,7 +266,9 @@ export function InvokePanel({
             title="Put this body back in the editor"
           >
             <StatusDot tone={attempt.outcome.ok ? 'ok' : 'alert'} />
-            <span className="time">{clockTime(attempt.atMs)}</span>
+            <span className="time">
+              <ClockTime ms={attempt.atMs} />
+            </span>
             <span className="body">{oneLine(attempt.body)}</span>
             <span className="duration">{formatDuration(attempt.outcome.durationMs)}</span>
           </button>
@@ -289,10 +296,6 @@ export function InvokePanel({
       </section>
     </div>
   )
-}
-
-function clockTime(ms: number): string {
-  return formatDateTime(ms, { date: false, time: { hour12: false } })
 }
 
 function safeJson(text: string): unknown {

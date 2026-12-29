@@ -37,6 +37,7 @@ vi.mock('@/hooks/use-container-narrow', () => ({
 }))
 
 vi.mock('@/hooks/use-hash-route', () => ({
+  ENGINES_SETTINGS_HASH: '#/configuration/engines',
   hashForWorkersConfiguration: (id: string) => `#/configuration/${id}`,
   replaceHash: vi.fn(),
   useWorkersConfigurationRoute: () => [
@@ -64,8 +65,12 @@ vi.mock('./tabs/WorkersTab/hooks', () => ({
   useWorkerRegistryReactivity: () => undefined,
 }))
 
-vi.mock('./tabs/ConsoleSettingsTab', () => ({
-  ConsoleSettingsTab: () => <div data-testid="general-settings" />,
+vi.mock('./tabs/GeneralTab', () => ({
+  GeneralTab: () => <div data-testid="general-settings" />,
+}))
+
+vi.mock('./tabs/EnginesTab', () => ({
+  EnginesTab: () => <div data-testid="engines" />,
 }))
 
 vi.mock('./tabs/WorkersTab/WorkerEditor', () => ({
@@ -123,6 +128,7 @@ const KNOWN_WORKER_CONFIGURATION_IDS = [
   'web',
   'workflow',
   'worktree',
+  'writing',
 ] as const
 
 function renderConfiguration() {
@@ -180,6 +186,21 @@ describe('Configuration settings workspace', () => {
     expect(html).toContain('Browser')
     expect(html).toContain('Database')
     expect(html).toContain('aria-current="page"')
+  })
+
+  it('shows Engines as a page beside General, and finds it', () => {
+    harness.route = {
+      open: false,
+      configurationId: null,
+      fieldPath: [],
+      engines: true,
+    }
+    const html = renderConfiguration()
+    expect(html).toContain('data-testid="engines"')
+    expect(html).not.toContain('data-testid="general-settings"')
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1)
+    const [result] = searchSettings(sidebarIndex(), 'access token')
+    expect(result.doc.name).toBe('Engines')
   })
 
   it('lists and finds an entry without offering links to fields it cannot edit', () => {
@@ -378,6 +399,7 @@ describe('Configuration settings workspace', () => {
     expect(html).not.toContain('data-iii-icon="box"')
     expect(html).toContain('data-iii-icon="layout-template"')
     expect(html).toContain('data-iii-icon="workflow"')
+    expect(html).toContain('data-iii-icon="pen-line"')
   })
 
   it('keeps the family identity while distinguishing named instances', () => {

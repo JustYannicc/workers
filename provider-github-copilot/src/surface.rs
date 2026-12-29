@@ -14,9 +14,10 @@
 
 use llm_router::types::router::{
     ProviderAbortRequest, ProviderAbortResponse, ProviderReadyAck, ProviderStreamInput,
-    ProviderStreamOutput, RefreshModelsRequest, RefreshModelsResponse, RouterReadyEvent,
+    ProviderStreamOutput, RefreshModelsResponse, RouterReadyEvent,
 };
 
+use crate::discovery::RefreshModelsRequest;
 use crate::login::{LoginPollRequest, LoginPollResponse, LoginStartRequest, LoginStartResponse};
 
 pub const STREAM_ID: &str = "provider::github-copilot::stream";
@@ -93,3 +94,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
     ]
 }
+
+/// Inputs published by the stream function for Chat Completions.
+/// The tests in `wire/messages.rs` hold this list to the wire mapping.
+/// Only user messages carry images. Function results lose them, so this
+/// route cannot promise inline images across the conversation.
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[InputMapping::new(
+        "chat_completions",
+        InputKind::Text,
+        InputTransport::Inline,
+    )]
+};

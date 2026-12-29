@@ -28,10 +28,13 @@ be involved — and routes the human's answer back to the parked turn. It is a
 that answers `continue` / `deny` / `hold` from a per-session permission model
 (mode + two allow-lists) with an inline config-`rules` fallback and an
 optional policy function for calls no rule matched, under a deployment
-floor no mode lifts (`never`, `always_ask`); a decision
-plane (`approval::resolve` + settings RPCs, human/console-only); and an
+floor no mode lifts (`never`, `always_ask`, `always_judge`); a decision
+plane (`approval::resolve` + settings RPCs, only for a caller `deciders` names), where an
+allow leaves a single-use receipt the released function can take
+(`approval::receipt::consume`), once `deciders` names who allows; and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
-functions) that exists only while calls are held. It never executes the held
+functions) that exists only while calls are held. A third event function
+says when a session's settings changed. It never executes the held
 function itself — on allow it asks the harness to release the call through
 its own call pipeline (`harness::function::resolve`, `action: "execute"`); on
 deny it delivers an `is_error` result. No decision history is kept: the
@@ -49,6 +52,8 @@ flowchart LR
   R -- "execute / deliver" --> H
   R -- "delete (emit gate)" --> S
   R -. "approval::on-pending-resolved" .-> N
+  UI -- "settings RPCs" --> P[(approval_settings)]
+  P -. "approval::on-settings-changed" .-> N
   C[(configuration entry\napproval-gate)] -. "reactive reload" .-> G
 ```
 
@@ -57,11 +62,14 @@ flowchart LR
 | Term | Meaning |
 |---|---|
 | **hold** | The gate's hook answer that parks the call: the harness checkpoints it `pending` with `held_by`, the turn parks, and the inbox record is the human-facing handle. |
-| **pending record** | `approval_pending/<session_id>/<function_call_id>` — self-describing, redacted, ephemeral; exists only while the call is held. |
+| **pending record** | `approval_pending/<session_id>/<function_call_id>` — self-describing, redacted (but for `policy_reason`, which only `get_pending` returns), ephemeral; exists only while the call is held. |
 | **emit gate** | The rule that whoever reads the record's live value at deletion (and only them) calls `approval::on-pending-resolved` — exactly-once across racing deletion paths. |
 | **mode** | Per-session permission mode: `manual` (default) / `auto` / `full`. |
 | **`approved_always`** | Per-session grants from an approval prompt; honoured in **every** mode (remembered human decisions). |
 | **`always_allow`** | Curated trust list (seeded from the deployment's `always_allow_seed`); consulted **only in auto mode**, dormant under manual. |
+| **approval receipt** | `<session_id>/<function_id>/<arguments_digest>`, in the gate's memory — issued by `approval::resolve` for an allow just before the release, withdrawn when the harness call ends; taken once by `approval::receipt::consume`. Evidence that a connection `deciders` names allowed exactly these arguments, not proof that a person did. |
+| **arguments digest** | `sha256:<hex>` of the canonical JSON of a held call's whole arguments (keys sorted, no whitespace, integral numbers as integers, the engine's top-level `_caller_worker_id` left out), kept only in the gate's own copy of the call. |
+| **deciders** | The callers, by the name the engine stamps (`caller.worker_name`), whose decisions the gate accepts. Default `*` (every other caller); `harness`, `mcp-server`, `iii-engine` and names starting with `rbac-proxy:` never. |
 | **lazy seeding** | Settings records materialize on first mutation only; reads compute effective settings from configuration defaults in memory. |
 
 ## Standalone status

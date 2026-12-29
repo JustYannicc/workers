@@ -7,6 +7,7 @@
  */
 
 import { listSavedFolders } from '@/lib/backend/folders'
+import { errText } from '@/lib/errors'
 import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient } from '@/lib/iii-client'
 import type { WorkingDirScope } from '@/types/chat'
@@ -24,18 +25,22 @@ interface HarnessFilesystemInfoResult {
   default_root?: string | null
 }
 
+/** The message as it came, codes and all: the readers below look inside. */
+function rawMessage(err: unknown): string {
+  const message =
+    err && typeof err === 'object'
+      ? (err as { message?: unknown }).message
+      : err
+  return typeof message === 'string' ? message : errText(err)
+}
+
 /**
  * iii calls reject with a plain object `{ code, message }`, not an Error,
  * and the message is often a nested `handler error: {"code":"C211","message":"…"}`.
  * Pull out the human-readable inner message.
  */
 export function errMsg(err: unknown): string {
-  const raw =
-    err instanceof Error
-      ? err.message
-      : err && typeof err === 'object' && 'message' in err
-        ? String((err as { message: unknown }).message)
-        : String(err)
+  const raw = rawMessage(err)
   // Errors nest: `handler error: {"code":"C211","message":"…"}`. Prefer the
   // innermost (last) message and tolerate escaped quotes inside it.
   const matches = [...raw.matchAll(/"message"\s*:\s*"((?:[^"\\]|\\.)*)"/g)]
@@ -43,17 +48,12 @@ export function errMsg(err: unknown): string {
   return matches[matches.length - 1][1].replace(/\\(.)/g, '$1')
 }
 
-function errCode(err: unknown): string | undefined {
+export function errCode(err: unknown): string | undefined {
   if (err && typeof err === 'object' && 'code' in err) {
     const code = String((err as { code: unknown }).code)
     if (/^[A-Z]\d{3}$/.test(code)) return code
   }
-  const raw =
-    err instanceof Error
-      ? err.message
-      : err && typeof err === 'object' && 'message' in err
-        ? String((err as { message: unknown }).message)
-        : String(err)
+  const raw = rawMessage(err)
   const nested = [...raw.matchAll(/"code"\s*:\s*"([A-Z]\d{3})"/g)]
   return nested.at(-1)?.[1] ?? raw.match(/\b([A-Z]\d{3})\b/)?.[1]
 }
@@ -170,11 +170,17 @@ export function fetchDefaultWorkingDir(): Promise<string | null> {
  * shell-validated; when the catalog is empty, unreachable, or its top entry
  * no longer validates, the stack default from `fetchDefaultWorkingDir`.
  * Not cached: the last-used folder moves with every selection.
+ *
+ * `isBeingCloned`: whether a project waits for this folder. It is on no disk
+ * yet, and the chat waits for it too.
  */
-export async function fetchNewChatWorkingDir(): Promise<string | null> {
+export async function fetchNewChatWorkingDir(
+  isBeingCloned: (dir: string) => boolean = () => false,
+): Promise<string | null> {
   try {
     const [latest] = await listSavedFolders()
     if (latest) {
+      if (isBeingCloned(latest.path)) return latest.path
       const validated = await validateWorkspaceDir(latest.path)
       if (validated.ok) return validated.path
     }
@@ -183,6 +189,26 @@ export async function fetchNewChatWorkingDir(): Promise<string | null> {
     // fall through to the stack default.
   }
   return fetchDefaultWorkingDir()
+}
+
+/**
+ * The folder every chat without one works in, in each spelling chats keep it:
+ * the harness writes it as it is set, a pick here as the shell resolves it
+ * (a link to it has two). Empty when there is none. Rejects while the harness
+ * or the shell can't say.
+ */
+export async function fetchSharedFolders(): Promise<string[]> {
+  const client = await getIiiClient()
+  const info = await client.call<HarnessFilesystemInfoResult>(
+    HARNESS_FILESYSTEM_INFO_FUNCTION_ID,
+    {},
+  )
+  const root = info?.default_root
+  if (!root) return []
+  const resolved = await validateWorkspaceDir(root)
+  if (resolved.ok) return [root, resolved.path]
+  if (isInvalidWorkspace(resolved)) return [root]
+  throw new Error(resolved.error)
 }
 
 type DefaultWorkingDirResolution =
@@ -210,7 +236,8 @@ async function resolveLiveDefaultWorkingDir(): Promise<DefaultWorkingDirResoluti
   }
 }
 
-function isInvalidWorkspace(
+/** The folder itself is the problem, not the check. */
+export function isInvalidWorkspace(
   result: Extract<WorkspaceValidation, { ok: false }>,
 ): boolean {
   if (

@@ -116,6 +116,88 @@ def test_the_shared_case_tables_run_memory_consolidate(
     assert "memory-consolidate" not in payload["source_changed"]
 
 
+def test_the_vectors_of_the_format_for_pages_run_github(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["docs/sops/items-for-pages/vectors.json"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "github" in payload["by_language"]["rust"]
+    assert payload["source_changed"] == []
+
+
+def test_the_shells_calls_that_the_harness_makes_run_ide(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    path = "harness/tests/fixtures/shell_work.json"
+    assert (SCRIPTS.parents[1] / path).is_file()
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"harness", "ide"} <= set(payload["by_language"]["rust"])
+    assert "ide" not in payload["source_changed"]
+
+
+def test_the_list_of_addresses_runs_both_of_its_readers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    path = "ide/tests/fixtures/repository-addresses.json"
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"ide", "harness"} <= set(payload["changed_workers"])
+    assert "harness" not in payload["source_changed"]
+
+
+def test_the_contract_for_entry_ids_runs_who_makes_and_reads_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["harness/contracts/entry-ids.json"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    contract = json.loads((SCRIPTS.parents[1] / "harness/contracts/entry-ids.json").read_text())
+    makers = {line["maker"] for lines in contract.values() if isinstance(lines, list) for line in lines}
+    assert makers <= set(payload["changed_workers"])
+
+
+def test_the_contract_for_typed_messages_runs_its_senders_and_readers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["harness/contracts/typed-messages.json"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"harness", "provider-claude-code", "wrapped"} <= set(payload["changed_workers"])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "browser/tests/golden/schemas/browser.render-html.json",
+        "mcp-client/tests/fixtures/server_with_an_app.json",
+    ],
+)
+def test_what_the_app_picture_test_reads_of_others_runs_harness(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "harness" in payload["changed_workers"]
+    assert "harness" not in payload["source_changed"]
+
+
 @pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )
@@ -145,6 +227,33 @@ def test_fp_sources_run_the_workflow_suite(
     payload = json.loads(capsys.readouterr().out)
     assert {"fp", "workflow"} <= set(payload["changed_workers"])
     assert "workflow" not in payload["source_changed"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["packages/public-models/models.json", "harness/tests/golden/schemas/harness.metrics.usage.json"],
+)
+def test_what_usage_reads_of_others_runs_its_suite(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "usage" in payload["changed_workers"]
+    assert "usage" not in payload["source_changed"]
+@pytest.mark.parametrize("worker", ["queue", "session-manager", "state"])
+def test_the_workers_the_harness_tests_start_run_its_suite(
+    worker: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [f"{worker}/src/main.rs"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"harness", worker} <= set(payload["changed_workers"])
+    assert "harness" not in payload["source_changed"]
 
 
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
@@ -216,6 +325,7 @@ def test_a_console_ui_change_rebuilds_the_workers_whose_ui_bundles_it(
     [
         ("packages/editor-prefs/src/index.ts", {"ade", "ide"}),
         ("packages/terminal-font/src/index.ts", {"ade", "ide", "tmux"}),
+        ("packages/draw/src/index.ts", {"ade"}),
         ("packages/agent-terminal-ui/src/index.tsx", {"claude-code", "pi"}),
     ],
 )
@@ -351,8 +461,14 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/console-ui/format.mjs",
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
+        "packages/draw/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
+        "harness/src/side_chat/consult/mask.cases.json",
+        "harness/contracts/typed-messages.json",
         "acp-client/src/builtin.rs",
+        "session-manager/tests/golden/streamed-replies.json",
+        "acp-client/tests/fixtures/skill-blocks.json",
+        "ade/evals/auto-fix/run.py",
         "judge/assets/marks/laya.svg",
         "provider-openai/assets/icon.svg",
         "pnpm-lock.yaml",
@@ -394,6 +510,36 @@ def test_a_worker_ui_change_runs_the_ade_web_suite(
     assert "needs.discover.outputs.ade_web == 'true'" in ci
 
 
+@pytest.mark.parametrize(
+    ("path", "runs"),
+    [
+        ("ade/web/src/components/chat/MessageList.tsx", True),
+        ("ade/web/e2e/stress/transcript-page.ts", True),
+        ("ade/web/package.json", True),
+        ("ade/ui/src/catalog/index.ts", False),
+        ("iii-directory/ui/styles.css", False),
+        ("packages/console-ui/format.mjs", False),
+        ("pnpm-lock.yaml", False),
+        (".github/workflows/ci.yml", False),
+    ],
+)
+def test_the_lists_run_in_a_browser_only_for_the_console_itself(
+    path: str,
+    runs: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    github_output: Path,
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    assert json.loads(capsys.readouterr().out)["ade_lists"] is runs
+    assert f"ade_lists={str(runs).lower()}" in github_output.read_text().splitlines()
+    ci = Path(".github/workflows/ci.yml").read_text()
+    assert "${{ steps.bucket.outputs.ade_lists }}" in ci
+    assert "needs.discover.outputs.ade_lists == 'true'" in ci
+
+
 def test_sdk_docs_alone_rebuild_no_worker(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -409,8 +555,14 @@ def test_a_draft_selects_no_heavy_job(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
-    # ci.yml turns every suite on; a worker and a crate fill the matrices.
-    files = [".github/workflows/ci.yml", "harness/src/main.rs", "crates/llama-native/src/lib.rs"]
+    # ci.yml turns every suite on; a worker and a crate fill the matrices, and
+    # only the console's own sources turn its lists on.
+    files = [
+        ".github/workflows/ci.yml",
+        "harness/src/main.rs",
+        "crates/llama-native/src/lib.rs",
+        "ade/web/src/App.tsx",
+    ]
     monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
 
     def outputs(*args: str) -> dict[str, object]:
@@ -424,5 +576,5 @@ def test_a_draft_selects_no_heavy_job(
     light = {"changed_workers", "source_changed"}
     assert "harness" in draft["changed_workers"]
     assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
-    assert ready["rust"] and ready["crates"] and ready["integration_changed"]
+    assert ready["rust"] and ready["crates"] and ready["integration_changed"] and ready["ade_lists"]
     assert not any(value for key, value in draft.items() if key not in light | {"any"})

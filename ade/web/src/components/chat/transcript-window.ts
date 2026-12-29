@@ -11,19 +11,16 @@ import {
   type TimelineMessageListRow,
   timelineActivityPresentationKey,
 } from '@/components/observer-activity/grouping'
-import type { AssistantMessage, Message } from '@/types/chat'
+import { isQuestionCardFunction } from '@/lib/chat-activity'
+import type { AssistantMessage, Message, UserMessage } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
 export const WINDOW_MIN_ROWS = 20
-/** Rows kept mounted past each edge of the viewport. */
-export const WINDOW_OVERSCAN_ROWS = 6
+/** Rows kept mounted past each edge of the viewport. A line about a call is only
+ *  28 px high: with half as many, scrolling fast showed an empty chat. */
+export const WINDOW_OVERSCAN_ROWS = 12
 /** Rows mounted at the tail while there is no scroll offset to compute from. */
 export const WINDOW_OPENING_ROWS = 12
-/**
- * Slot of a row that has never been measured. It sizes the spacers, so it only
- * moves the scrollbar: a row's real height replaces it as soon as it mounts.
- */
-export const estimateRowSlot = () => 320
 
 /** One direct child of the transcript stack. Windowing counts these. */
 export type FlatTimelineRow =
@@ -32,12 +29,17 @@ export type FlatTimelineRow =
       key: string
       row: TimelineActivityGroupRow
       staggerIndex: number
+      /** What a closed fold leaves of the batch: the ids that stay in sight. */
+      kept?: ReadonlySet<string>
+      /** Its fold has just closed: the row is on its way out. */
+      leaving?: true
     }
   | {
       kind: 'summary'
       key: string
       message: AssistantMessage
       staggerIndex: number
+      leaving?: true
     }
   | {
       kind: 'message'
@@ -46,12 +48,24 @@ export type FlatTimelineRow =
       staggerIndex: number
       /** Thought ids folded into this row after its own (`mergeThoughtRuns`). */
       absorbedIds?: readonly string[]
+      leaving?: true
+    }
+  | {
+      /** Stands for entries that are hidden, and opens them (`turn-folds.ts`). */
+      kind: 'fold'
+      key: string
+      label: string
+      open: boolean
+      staggerIndex: number
     }
 
 /**
  * `knownKeys` are the keys already in use. A group is keyed by its first item,
  * so an older page merging into the head batch would rename it; it keeps the
  * key it is mounted and measured under instead.
+ *
+ * Events and the calls they set off are two rows: the calls fold away once the
+ * turn is over, and the event is the reason for the answer.
  */
 export function flattenTimelineRows(
   rows: readonly TimelineMessageListRow[],
@@ -60,14 +74,23 @@ export function flattenTimelineRows(
   const flat: FlatTimelineRow[] = []
   rows.forEach((row, rowIndex) => {
     if (row.kind === 'activity-group') {
-      flat.push({
-        kind: 'activity-group',
-        key:
-          row.items
-            .map(timelineActivityPresentationKey)
-            .find((key) => knownKeys.has(key)) ?? row.id,
-        row,
-        staggerIndex: rowIndex,
+      const calls = row.items.findIndex((item) => item.kind === 'function-call')
+      const parts =
+        calls > 0
+          ? [row.items.slice(0, calls), row.items.slice(calls)]
+          : [row.items]
+      parts.forEach((items, part) => {
+        const id =
+          part === 0 ? row.id : timelineActivityPresentationKey(items[0])
+        flat.push({
+          kind: 'activity-group',
+          key:
+            items
+              .map(timelineActivityPresentationKey)
+              .find((key) => knownKeys.has(key)) ?? id,
+          row: parts.length === 1 ? row : { ...row, id, items },
+          staggerIndex: rowIndex,
+        })
       })
       // Summaries remain direct children of the transcript stack. If late
       // protocol data reclassifies existing prose as a phase summary, the
@@ -102,6 +125,47 @@ export function isProseRow(flat: FlatTimelineRow | undefined): boolean {
   )
 }
 
+/** What the agent did on the way: its calls, what it thought, and the line that
+ *  says it is at it. */
+export function isWorkRow(
+  flat: FlatTimelineRow | 'waiting' | undefined,
+): boolean {
+  if (flat === 'waiting') return true
+  return (
+    flat?.kind === 'activity-group' ||
+    (flat?.kind === 'message' && flat.message.role === 'thought')
+  )
+}
+
+/**
+ * The space between two rows, in rem, where it isn't the stack's own: what
+ * belongs together stands closer. The distances are T3 Code's, but for a
+ * question: there it keeps 44 px, for a line of buttons that ours has on the
+ * bubble.
+ */
+export function spaceAbove(
+  above: FlatTimelineRow | undefined,
+  below: FlatTimelineRow | 'waiting' | undefined,
+): number | undefined {
+  if (isOwnMessageRow(above) && below !== undefined) {
+    return below !== 'waiting' && isOwnMessageRow(below) ? undefined : 1.75
+  }
+  if (isProseRow(above) && isWorkRow(below)) return 0.625
+  if (below !== 'waiting' && isWorkRow(above) && isProseRow(below)) return 0.625
+  return undefined
+}
+
+/** What the person wrote: the other user rows are a worker's. */
+export function isOwnMessageRow(
+  flat: FlatTimelineRow | undefined,
+): flat is Extract<FlatTimelineRow, { kind: 'message' }> & {
+  message: UserMessage
+} {
+  if (flat?.kind !== 'message' || flat.message.role !== 'user') return false
+  const { notification, reaction, spawn, validation } = flat.message
+  return !(notification || reaction || spawn || validation)
+}
+
 /** An observer fire notice: one compact row, stacked tight with its neighbors. */
 export function isObserverFireRow(flat: FlatTimelineRow | undefined): boolean {
   return (
@@ -116,7 +180,8 @@ export function isObserverFireRow(flat: FlatTimelineRow | undefined): boolean {
  * unmounting one would drop an in-flight approval (the keyboard commands read
  * those from the DOM) or a reply being written out. An ask card counts for as
  * long as it exists: it only knows it was answered while mounted, and remounted
- * it would offer its form, and a stale answer, again.
+ * it would offer its form, and a stale answer, again. A secret's card would
+ * also lose what is typed in it.
  */
 export function isLiveRow(flat: FlatTimelineRow): boolean {
   if (flat.kind === 'activity-group') {
@@ -125,9 +190,10 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
         item.kind === 'function-call' &&
         (item.message.running === true ||
           item.message.pendingApproval === true ||
-          item.message.functionId === 'harness::ask'),
+          isQuestionCardFunction(item.message.functionId)),
     )
   }
+  if (flat.kind === 'fold') return false
   const { message } = flat
   return (
     message.role === 'thought' ||
@@ -136,25 +202,40 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
 }
 
 /**
- * Every transcript entry id to the row showing it. A batch shows its calls, and
- * a call that absorbed its observer notification shows that entry too.
+ * The transcript entry ids a row shows. A batch shows its calls, and a call
+ * that absorbed its observer notification shows that entry too, as a row of
+ * trouble shows each failure. What a closed
+ * fold hides of a batch, it doesn't show.
  */
+export function rowEntryIds(flat: FlatTimelineRow): string[] {
+  if (flat.kind === 'fold') return []
+  if (flat.kind !== 'activity-group') {
+    const { message } = flat
+    const absorbed = flat.kind === 'message' ? flat.absorbedIds : undefined
+    const failures = message.role === 'system' ? message.trouble?.events : null
+    return [
+      message.id,
+      ...(absorbed ?? []),
+      ...(failures ?? []).slice(1).map((event) => event.id),
+    ]
+  }
+  const { kept } = flat
+  return flat.row.items.flatMap((item) => {
+    if (kept && !kept.has(item.message.id)) return []
+    return item.kind === 'observer-activity' && item.notification
+      ? [item.message.id, item.notification.id]
+      : [item.message.id]
+  })
+}
+
+/** Every transcript entry id, and every row key, to the row showing it. */
 export function rowIndexByEntryId(
   flatRows: readonly FlatTimelineRow[],
 ): Map<string, number> {
   const indexes = new Map<string, number>()
   flatRows.forEach((flat, index) => {
     indexes.set(flat.key, index)
-    if (flat.kind === 'message') {
-      for (const id of flat.absorbedIds ?? []) indexes.set(id, index)
-    }
-    if (flat.kind !== 'activity-group') return
-    for (const item of flat.row.items) {
-      indexes.set(item.message.id, index)
-      if (item.kind === 'observer-activity' && item.notification) {
-        indexes.set(item.notification.id, index)
-      }
-    }
+    for (const id of rowEntryIds(flat)) indexes.set(id, index)
   })
   return indexes
 }
@@ -223,6 +304,9 @@ export function windowedRowIndexes(
   // The tail is always there: a row appended live decides its entry animation
   // in the one commit it first appears.
   const indexes = new Set<number>([...base, count - 1, ...pinned])
+  // And so is the first one, for a screen reader's way to the top. Not in the
+  // two moments when a row that is new would be measured into the position.
+  if (!opening && !frozen) indexes.add(0)
   return [...indexes]
     .filter((index) => index >= 0 && index < count)
     .sort((a, b) => a - b)
@@ -274,6 +358,21 @@ export function observeNonEmptyRect(
 }
 
 /**
+ * How far the virtualizer holds its rows back: a correction that it can't write
+ * yet, on an iPhone while a finger or its momentum scrolls, in any WebKit just
+ * after the wheel. Until then it reports every row shifted by this much, and
+ * `scrollOffset` is this much ahead of the element. Spacers can't show such a
+ * shift, as there is none above the first row: the whole stack moves.
+ */
+export function heldOffset(
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+): number {
+  const [first] = instance.getVirtualItems()
+  const own = first && instance.measurementsCache[first.index]
+  return own ? own.start - first.start : 0
+}
+
+/**
  * The mounted rows in order, with a spacer for each run of unmounted ones.
  * `slot` is what the run adds to the list, gaps included; a spacer is a flex
  * child too, so it subtracts the one gap it brings itself.
@@ -283,9 +382,11 @@ export function rowsWithSpacers(
   totalSize: number,
   renderRow: (index: number) => ReactNode,
   renderSpacer: (key: string, slot: number) => ReactNode,
+  /** What `items` and `totalSize` are short by (`heldOffset`). */
+  held = 0,
 ): ReactNode[] {
   const nodes: ReactNode[] = []
-  let previousEnd = 0
+  let previousEnd = -held
   for (const item of items) {
     if (item.start > previousEnd) {
       nodes.push(renderSpacer(`spacer:${item.key}`, item.start - previousEnd))
@@ -300,7 +401,7 @@ export function rowsWithSpacers(
 }
 
 /** The stack child a node belongs to. Group items carry the attribute too. */
-export const TOP_LEVEL_ROW_SELECTOR = '.chat-message-stack > [data-message-row]'
+const TOP_LEVEL_ROW_SELECTOR = '.chat-message-stack > [data-message-row]'
 
 export function topLevelRowKey(target: Element | null): string | undefined {
   return (

@@ -18,9 +18,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bindings::brake::Stopped;
 use crate::bindings::{Binding, ConditionSpec};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::observe::Rule;
 use crate::subscriptions::fired;
 
 pub const OBSERVERS_LIST_ID: &str = "harness::observers::list";
@@ -67,6 +69,17 @@ pub struct ObserverRow {
     /// Human-readable event text declared as `action`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// The rule the observer carries out, declared as `rule`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+    /// Events a busy rule has collected and delivers together, soon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collected: Option<u64>,
+    /// Set when the rule set itself off again and again and was stopped: when,
+    /// and how many events it missed since. When the user wants it to go on, remove it and observe
+    /// again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
     pub once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_fires: Option<u64>,
@@ -74,6 +87,10 @@ pub struct ObserverRow {
     pub expires_at: Option<i64>,
     pub fires: u64,
     pub created_at: i64,
+    /// Since when it is paused (epoch ms), because its conversation is
+    /// archived: it delivers nothing until `session::unarchive`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -122,11 +139,18 @@ fn row_from(binding: &Binding) -> ObserverRow {
         conditions: binding.conditions.clone(),
         label,
         action: binding.event_action().map(str::to_string),
+        rule: binding.rule().map(|text| Rule {
+            text: text.into(),
+            how: binding.rule_how().map(str::to_string),
+        }),
+        collected: binding.brake.as_ref().and_then(|brake| brake.collected()),
+        stopped: binding.brake.as_ref().and_then(|brake| brake.stopped),
         once: binding.lifecycle.once,
         max_fires: binding.lifecycle.max_fires,
         expires_at: binding.lifecycle.expires_at,
         fires: binding.fires,
         created_at: binding.created_at,
+        paused_at: binding.paused_at,
     }
 }
 
@@ -170,12 +194,17 @@ pub async fn waiting(
 /// Group the live notifying observers by the session they deliver into. Pure —
 /// the store read is the only I/O. An observer past its deadline still counts:
 /// until the expiry pass retires it, it owes its session the expiry notice,
-/// which notifies it all the same (`bindings::is_active_observer`).
+/// which notifies it all the same (`bindings::is_active_observer`). One an
+/// archive paused notifies nobody and does not count.
 fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
     bindings.sort_by_key(|b| b.created_at);
     let mut sessions: Vec<WaitingSession> = Vec::new();
     for binding in &bindings {
-        if binding.target.function_id != crate::functions::SEND_ID || binding.is_spent() {
+        if binding.target.function_id != crate::functions::SEND_ID
+            || binding.is_spent()
+            || binding.is_stopped()
+            || binding.paused_at.is_some()
+        {
             continue;
         }
         let session_id = crate::bindings::expiry::notified_session(binding);
@@ -227,6 +256,24 @@ pub async fn dispose(
     deps: &Deps,
     req: ObserversDisposeRequest,
 ) -> Result<ObserversDisposeResponse, HarnessError> {
+    remove(deps, req, false).await
+}
+
+/// [`dispose`] for a person who no longer wants the chat to wait: an agent that is not
+/// at work is not told, which would start it. With nothing left to wait for, its
+/// exchange ends as a stopped one.
+pub(crate) async fn dispose_quietly(
+    deps: &Deps,
+    req: ObserversDisposeRequest,
+) -> Result<ObserversDisposeResponse, HarnessError> {
+    remove(deps, req, true).await
+}
+
+async fn remove(
+    deps: &Deps,
+    req: ObserversDisposeRequest,
+    quietly: bool,
+) -> Result<ObserversDisposeResponse, HarnessError> {
     let session_id = required_session_id(req.session_id.as_deref())?;
     let store = deps.bindings().await;
     let Some(binding) = store.get(&req.observer_id).await? else {
@@ -239,15 +286,38 @@ pub async fn dispose(
         )));
     }
     let was_active_observer = crate::bindings::expiry::is_unfired_observer(&binding);
+    // Read before anything is removed: when that fails, the observer is still there for
+    // another try.
+    let parked = match quietly && super::waiting::running(deps, session_id).await?.is_none() {
+        true => {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            Some(crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?)
+        }
+        false => None,
+    };
     if binding.observer_id.is_some() {
         crate::bindings::dispose_observer(deps, &binding.id).await;
     }
     store.delete(&binding.id).await?;
+    // A turn that runs is told either way: it may be about to end on this observer. One
+    // can have begun since.
+    let began = || super::waiting::running(deps, session_id);
+    let parked = match parked {
+        Some(last) if !matches!(began().await, Ok(Some(_))) => Some(last),
+        _ => None,
+    };
     // Removing an active observer from outside the owner's own turn strands
     // the parked owner silently — tell it, same as an expiry would.
-    if was_active_observer {
-        crate::bindings::expiry::report_observer_removed(deps, &binding, OBSERVERS_DISPOSE_ID)
-            .await;
+    if let Some(last) = parked {
+        record_disposed(deps, &binding).await;
+        if let Some(turn) = last {
+            crate::turn_loop::finish_stopped_exchange(deps, session_id, &turn.turn_id, crate::turn_loop::ExchangeEnd::Stopped).await;
+        }
+    } else if was_active_observer {
+        let cause = crate::bindings::expiry::ObserverLost::Unregistered {
+            by: OBSERVERS_DISPOSE_ID,
+        };
+        crate::bindings::expiry::report_observer_lost(deps, &binding, cause).await;
     } else {
         record_disposed(deps, &binding).await;
     }
@@ -345,6 +415,9 @@ mod tests {
             })),
             fires: 3,
             claimed_at: None,
+            brake: None,
+            paused_at: None,
+            gap: None,
             created_at,
         }
     }

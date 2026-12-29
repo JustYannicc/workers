@@ -19,8 +19,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
-import { type BrowserContext, expect, test } from '@playwright/test'
-import { FIXTURE_SCRIPTS } from './cold-start-fixture'
+import { type BrowserContext, expect, type Page, test } from '@playwright/test'
+import { FIXTURE_FORMS, FIXTURE_SCRIPTS } from './cold-start-fixture'
 import {
   type ColdStartStack,
   LATENCY_MS,
@@ -63,15 +63,17 @@ type Figure =
 const LIMITS: Record<Visit, Record<Figure, number>> = {
   first: {
     files: 155,
-    appKilobytes: 6_700,
+    // 570 of these before compression are the React Compiler's: every screen
+    // draws less for it.
+    appKilobytes: 2_100,
     workerFiles: 129,
-    workerKilobytes: 16_500,
+    workerKilobytes: 4_800,
     workerFilesInARow: 50,
     workerFilesAhead: 60,
   },
   again: {
     files: 10,
-    appKilobytes: 25,
+    appKilobytes: 12,
     // Nothing changed, so the browser has them all.
     workerFiles: 0,
     workerKilobytes: 0,
@@ -121,12 +123,11 @@ function aheadOfVendor(files: ServedFile[]): number {
 const kilobytes = (files: ServedFile[]) =>
   Math.round(files.reduce((sum, file) => sum + file.bytes, 0) / 1_000)
 
-async function visit(
-  context: BrowserContext,
-  stack: ColdStartStack,
-): Promise<Sample> {
-  stack.take()
-  const page = await context.newPage()
+/**
+ * Open the console and wait until every worker page is set up. Returns the
+ * page failures, which go on being collected.
+ */
+async function visitPage(page: Page, stack: ColdStartStack): Promise<string[]> {
   const failures: string[] = []
   page.on('console', (message) => {
     if (message.type() === 'error' && message.text().startsWith('[iii-ui]'))
@@ -142,6 +143,16 @@ async function visit(
       { message: 'every worker page is set up', timeout: 60_000 },
     )
     .toEqual({ failures: [], scripts: FIXTURE_SCRIPTS })
+  return failures
+}
+
+async function visit(
+  context: BrowserContext,
+  stack: ColdStartStack,
+): Promise<Sample> {
+  stack.take()
+  const page = await context.newPage()
+  const failures = await visitPage(page, stack)
   const times = await page.evaluate(async () => {
     // The service worker fetches the shell once more when it installs.
     await Promise.race([
@@ -167,6 +178,10 @@ async function visit(
   const failed = files.filter(({ status }) => status !== 200 && status !== 304)
   expect(failed, 'every file is served').toEqual([])
   const workerFiles = files.filter((file) => file.path.startsWith('/ui/'))
+  expect(
+    workerFiles.filter(({ path }) => stack.forms.includes(path.slice(4))),
+    'no settings form is downloaded before someone opens it',
+  ).toEqual([])
   const appFiles = files.filter((file) => !file.path.startsWith('/ui/'))
   return {
     files: files.length,
@@ -223,6 +238,9 @@ test('opening the console stays within the startup limit', async ({
         }),
       )
     }
+    expect(stacks.at(-1)?.forms, 'the ADE offers every form').toHaveLength(
+      FIXTURE_FORMS,
+    )
     for (let round = 0; round < ROUNDS; round++) {
       const order = builds.map((_, i) => i)
       if (round % 2 === 1) order.reverse()
@@ -317,5 +335,89 @@ test('opening the console stays within the startup limit', async ({
         )
         .toBeLessThanOrEqual(limit)
     }
+  }
+})
+
+/** Functions a console with many workers lists: about 1.5 MB as one list. */
+const FUNCTIONS = 7_000
+/** Workers that start while the page is open, one after another. */
+const STARTING_WORKERS = 5
+/**
+ * How often the page may ask for every function. Opening it does so once, for
+ * the Traces pane and after everything else, although the page's own handlers
+ * change the list several times meanwhile. A worker that starts brings none.
+ */
+const WHOLE_LISTS = { first: 1, again: 1, startingWorkers: 0 }
+/** kB the page receives over the engine socket, for less than one more list. */
+const SOCKET_LIMITS = { first: 2_300, again: 2_300, startingWorkers: 200 }
+
+/** Whether a frame asks the engine for all its functions, not for a few. */
+function asksForWholeList(frame: string | Buffer): boolean {
+  const text = String(frame)
+  if (!text.includes('"engine::functions::list"')) return false
+  const { type, data } = JSON.parse(text) as {
+    type?: string
+    data?: Record<string, unknown> | null
+  }
+  const narrowed = ['prefix', 'search', 'worker', 'workers']
+  return type === 'invokefunction' && !narrowed.some((key) => data?.[key])
+}
+
+test('the open page does not read the whole function list several times', async ({
+  page,
+}) => {
+  const stack = await startColdStartStack({
+    engineBin: required('III_ENGINE_BIN'),
+    adeBin: required('COLD_START_ADE_BIN'),
+    logDir: path.join(REPORT_DIR, 'cold-start-logs', 'functions'),
+  })
+  let wholeLists = 0
+  page.on('websocket', (socket) => {
+    socket.on('framesent', ({ payload }) => {
+      if (asksForWholeList(payload)) wholeLists++
+    })
+  })
+  const kB: Record<string, number> = {}
+  const lists: Record<string, number> = {}
+  /** What came since the last step, under this step's name. */
+  const note = (step: string) => {
+    kB[step] = Math.round(stack.takeSocketBytes() / 1_000)
+    lists[step] = wholeLists
+    wholeLists = 0
+  }
+  const open = async () => {
+    stack.takeSocketBytes()
+    await visitPage(page, stack)
+    // What the page still reads once its workers' pages are set up.
+    await page.waitForTimeout(4_000)
+  }
+  try {
+    for (let i = 0; i < FUNCTIONS; i++) {
+      stack.registerFunction(`cold-start::made-up-${i}`)
+    }
+    // Registered, and the event about it is out, before the page opens.
+    await page.waitForTimeout(1_000)
+    await open()
+    note('first')
+    await open()
+    note('again')
+    for (let i = 0; i < STARTING_WORKERS; i++) {
+      stack.registerFunction(`cold-start::late-${i}`)
+      // Longer than the engine folds changes, and than the page settles.
+      await page.waitForTimeout(2_000)
+    }
+    note('startingWorkers')
+    console.log('kB over the engine socket:', kB, 'whole lists:', lists)
+    if (BASELINE) return
+    for (const [step, limit] of Object.entries(SOCKET_LIMITS)) {
+      expect.soft(kB[step], `${step}, in kB`).toBeLessThanOrEqual(limit)
+    }
+    for (const [step, limit] of Object.entries(WHOLE_LISTS)) {
+      expect
+        .soft(lists[step], `${step}, whole lists`)
+        .toBeLessThanOrEqual(limit)
+    }
+  } finally {
+    await stack.stop()
   }
 })

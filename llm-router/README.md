@@ -63,6 +63,43 @@ request: an omitted id is generated internally and is not returned in the
 response. Caller timeouts still require explicit `router::abort` with that
 same caller-supplied `request_id`.
 
+Both also accept an optional `tool_choice`, which says whether the model may,
+must or must not call one of the turn's `tools`: `"auto"` (the model decides,
+as when it is omitted), `"none"` (no call), `"required"` (at least one call)
+or `{"function_id": "<id>"}` (a call to that function, which must be one of
+`tools`). A caller can tell whether a router takes it from the functions'
+`request_schema`. The router reports `router/invalid_request` with `tool_choice`
+in the message before calling a provider if:
+
+- `"required"` or a named function is requested with no `tools`.
+- The named function is missing from `tools`, shares its encoded name with
+  another tool or would decode to a different id. Providers receive `::` as
+  `__`, so a literal `__` or an `_` immediately before `::` cannot round trip.
+- The choice requires support that the provider has not declared. Without
+  `supports_tool_choice: true`, the router accepts `"auto"`. It accepts
+  `"none"` only when the caller supplies no tools and the provider explicitly
+  declares `runs_own_tools: false`.
+
+Before each attempt, retries included, the router checks non-`"auto"` choices
+for providers that declare support against the worker serving
+`provider::<id>::stream` in the router's own namespace. If its request
+schema has no `tool_choice` (an older build put back behind the same
+declaration), the turn fails the same way before the provider is called.
+This includes `"none"` with no client tools, since a provider may have
+tools of its own (xAI's Agent Tools).
+`router::count_tokens` checks `provider::<id>::count_tokens` the same way,
+so an older counter does not count a different prompt. That costs one
+`engine::functions::info` call per such attempt (at most 5 s) before the
+first token. Only the engine's `not_found` marker leaves the call to report
+a missing function; if the engine cannot answer otherwise, the call fails
+as `router/stream_setup_failed`, marked transient so the caller may retry it
+(`retry_max` does not; a count fails as `router/provider_unavailable`), and
+an abort during the check ends the call as aborted. A worker replaced
+between the check and the call is not caught.
+
+The router forwards `tool_choice` verbatim. See [Tool choice](#tool-choice)
+for provider mappings and model restrictions.
+
 ## Functions
 
 ### Consumer surface
@@ -76,15 +113,16 @@ same caller-supplied `request_id`.
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
 | `router::models::supports` | Check one capability flag for one model. |
+| `router::models::older` | Internal: which of `{ids}` are older models by the model file, whoever lists them. The harness marks the lists of other harnesses with it. |
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[], local_only?}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. `local_only` keeps the call on this machine (see [Where a provider runs](#where-a-provider-runs)). |
 | `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
-| `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
-| `router::transcribe_live` | Speech to text while it is said: `{model?, provider?, audio, sample_rate?, partials, language?}`, where `audio` is a stream to read and `partials` a stream to write → once `audio` ends, the same reply as `router::transcribe`. See [Speech while it is said](#speech-while-it-is-said). |
+| `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?, terms?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
+| `router::transcribe_live` | Speech to text while it is said: `{model?, provider?, audio, sample_rate?, partials, language?, terms?}`, where `audio` is a stream to read and `partials` a stream to write → once `audio` ends, the same reply as `router::transcribe`. See [Speech while it is said](#speech-while-it-is-said). |
 | `router::talk` | Somebody talks with a model that hears and speaks at once: `{provider, model?, voice?, instructions, history[{role, text}]?, sample_rate?, input, output}`, where `input` is a stream to read and `output` a stream to write → when it ends, `{provider, model, seconds, reason, confirmed}`. `provider` has no default. See [Talking](#talking). |
 | `router::talk::options` | The providers `router::talk` can use, and whether each can start now: `{provider?, model?}` → `{providers[{provider, name, state: ready\|no_key\|key_refused\|no_model\|unknown, detail?, key_name?, model, models[{id, name, usd_per_minute?}], voice, voices[{id, name, language, gender?}]}]}`. Costs nothing. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?, search?}` → `{voices[{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
-| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
+| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?, tool_choice?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat`, its `tool_choice` checked as `router::chat` checks it, and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
 | `router::provider::check` | What a provider's key may do, for the person who just typed it: `{provider, spend?}` → `{provider, supported, checks[{id, name, state: yes\|no\|unknown, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url?, sample?{audio_base64, mime}}`, from `provider::<id>::check`; `supported: false` for a provider without one. Spends nothing unless `spend` is true, and never returns the key. See [Checking a key](#checking-a-key). |
 
@@ -112,7 +150,9 @@ and `resets_at_ms` in milliseconds since the epoch. `usage_limit: true` means
 the account's usage limit is reached (`provider-claude-code` and
 `provider-anthropic` set it from Anthropic's `anthropic-ratelimit-unified-*`
 headers, `provider-openai` from a 429 whose error type is `usage_limit_reached`,
-`provider-antigravity` from Antigravity's quota). The kind stays
+`provider-antigravity` from Antigravity's quota). `provider-anthropic` and
+`provider-openai` also set it for a 429 that asks to wait two minutes or more,
+as a gateway with no account left does. The kind stays
 `rate_limited` and the code `router/provider_rate_limited`, but the router does
 not retry it, the `error` object says `retryable: false`, and it carries the
 same `error_details`. The field is omitted when absent, and readers that do not
@@ -134,7 +174,9 @@ rejected here, with `messages[i].content` in the message. Everything else in a
 message is forwarded verbatim, so a provider newer than the router can accept
 roles and block types the router does not know. When the provider's typed input
 rejects a message, the caller gets the provider's own permanent
-`provider/invalid_request`, never a retried stream failure.
+`provider/invalid_request`, never a retried stream failure. A `tool_choice`
+that is present (not `null`) and not one of its four forms fails as `router/invalid_request` before
+dispatch.
 
 ### Provider protocol
 
@@ -185,13 +227,19 @@ provider must not hold the fallback for good.
 `router::provider::list` and `router::embed::providers` report a `locality`
 for each provider:
 
-- `local`: its effective `api_url` is a loopback address, or it has none and
-  declares `locality: "local"` (llama.cpp, which then looks for a server on
-  this machine).
-- `remote`: any other `api_url`, a server on the local network included, or a
-  provider that declares `locality: "remote"` because it always uses an account
-  service (Claude Code, Codex, Copilot, Antigravity).
+- `local`: its effective `api_url` is a loopback address that `relay_urls`
+  does not list, or it has none and declares `locality: "local"` (llama.cpp,
+  which then looks for a server on this machine).
+- `remote`: any other `api_url`, a server on the local network and a loopback
+  address listed under `relay_urls` included, or a provider that declares
+  `locality: "remote"` because it always uses an account service (Claude Code,
+  Codex, Copilot, Antigravity).
 - `unknown`: neither says. Treat it as remote.
+
+`relay_urls` in a provider's slice lists addresses that pass requests on to
+the vendor unchanged, such as a gateway on this machine. `resolve` hands the
+list to the provider, which can then send such an address what the vendor
+documents for its own. `provider-openai` does, for audio.
 
 An embed-only worker says it in the metadata of `provider::<id>::embed`
 (`"locality": "local"`), as `minilm` does. A `router::embed` call with
@@ -278,6 +326,8 @@ request handlers never poll `configuration::get`.
 | `stream_timeout_ms` | `1500000` | Hard budget for one provider stream attempt. Expiry ends the turn with `router/stream_timeout` and is not retried. |
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
+| `model_manifest_url` | the file in this repository | Where the model file is downloaded from every hour (see [Thinking levels](#thinking-levels)). Set another address for a mirror, or `""` to download nothing. |
+| `models_refresh_s` | `900` | How often each running provider is asked for its models again, in seconds, so a new model or effort level shows without a restart. `0` asks only when a provider starts, its key changes or somebody presses refresh. |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
 
 A provider slice's `max_tokens` caps every request's output for that
@@ -413,7 +463,7 @@ the event; none takes args, so observers select events with filters on
 
 | Function | Called when | Event | Filter on |
 |---|---|---|---|
-| `router::models::on-changed` | a provider reconciles its catalog slice | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
+| `router::models::on-changed` | a provider reconciles its catalog slice, or a new model file changes how its models read | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
 | `router::provider::on-changed` | the registry changes: a declaration, a discovery result or an availability flip | `{ "provider": "<id>", "op": "register" \| "discovery" \| "available" \| "unavailable" }` | `input.provider`, `input.op` |
 | `router::on-ready` | the router is ready: each observer receives the event once the router has booted and the observer is accepted, once per router start and once more when its worker reconnects within the observer grace period | `{}` | — |
 
@@ -483,9 +533,9 @@ A provider worker must:
    the provider's.
 
 A provider may also register `provider::<id>::count_tokens` (`{model,
-system_prompt?, tools?, messages, thinking_level?, response_format?}` →
-`{model, tokens, estimator}`; the last two are the turn's `router::chat`
-values, sent only when set) to serve
+system_prompt?, tools?, messages, thinking_level?, response_format?,
+tool_choice?}` → `{model, tokens, estimator}`; the last three are the turn's
+`router::chat` values, sent only when set) to serve
 `router::count_tokens`: an exact count from a provider metering API
 (`estimator: "provider"`) or a local tokenizer estimate (`estimator:
 "tiktoken"`). Providers without it simply make `router::count_tokens` return
@@ -520,6 +570,11 @@ providers) never reports one. `default_thinking_level` is copied from the
 declaration; absent means the caller should omit the level and let the
 provider apply its own default.
 
+`defaults.prompt_cache_ttl_ms` says how long the provider keeps a conversation
+cached after a request; `router::provider::list` carries it as
+`prompt_cache_ttl_ms`. Only a provider that knows declares it (the Claude
+providers do), so an entry without it means "unknown".
+
 A declaration may also carry `context_overflow_hint`: one or two plain
 sentences a console shows under a context-overflow failure on one of the
 provider's models, for causes compacting cannot fix (a self-hosted server
@@ -548,16 +603,64 @@ switch reasoning off sends its lowest effort instead and reports a warning.
 A model's own levels are its `reasoning_efforts`, least first, in the vendor's
 words (`max` included, which `thinking_level` has no word for). A caller names
 one with `provider_options: {"<provider>": {"reasoning_effort": "max"}}`, which
-only `provider-anthropic` and `provider-openai-codex` read so far. They come
-from the provider's live model list. Where that list leaves them out, as a
-gateway that sends ids and limits only does, the router fills them,
-`supports_xhigh` and `supports_thinking_off` (and `supports_thinking: false`
-for a model that cannot) from its model file
+only `provider-anthropic`, `provider-openai` and `provider-openai-codex` read
+so far. They come from the provider's live model list. Where that list leaves
+them out, as OpenAI's own does and that of a gateway that sends ids and limits
+only, the router fills them, `supports_xhigh` and `supports_thinking_off` (and
+`supports_thinking: false` for a model that cannot) from its model file
 ([`model-manifest.json`](model-manifest.json), by provider id and the vendor's
 model id; a gateway's prefix, a snapshot date and dots in the version make no
 difference). What a provider reports is never replaced, and a model neither of
 them describes stays unknown. The file is applied when the catalog is read, so
-the stored rows are the provider's own.
+the stored rows are the provider's own. A vendor's word for no reasoning
+(OpenAI's `none`) is `supports_thinking_off` and not one of the levels, so a
+picker shows one Off. One level may carry `default: true`: the model runs at it
+when a request names none. Vendors rarely say so in their lists, so the file
+marks it also on a list the provider reported, unless the provider marked one
+itself. No mark means that nobody says, or that the model does not reason
+unless it is told to (GPT-5.4, 5.2 and 5.1).
+
+A new model needs an edit of that file and no release: the router downloads it
+from this repository every hour and keeps the last good copy in its state for
+the next start. The copy built into the router covers a machine that has never
+been online. Every edit must move `updated_at` forward, a revert too: a router
+starts on the newer of its kept and its built-in copy, and of two with the same
+time on the built-in one. CI refuses an edit that does not. A file that is
+unreachable, broken or older than the built-in copy changes nothing, and no
+request waits for a download. When a new file changes how a
+provider's models read, `router::models::on-changed` is sent for it. The log
+names a kept or downloaded file by its `updated_at` when it replaces the one in
+use. The download is a plain request for that file, with no key and no model
+names in it; `settings.model_manifest_url` points it elsewhere or, empty, turns
+it off (the last copy stays in use).
+
+### Options for a picker
+
+A row of `router::models::list` also carries `option_descriptors`: everything a
+person can choose for the model, as one list a picker draws without knowing any
+of it. Each entry is a choice or a switch:
+
+```json
+[
+  { "id": "effort", "label": "Reasoning", "type": "select", "role": "reasoning",
+    "options": [{ "id": "low", "label": "Low" },
+                { "id": "medium", "label": "Medium", "isDefault": true }] },
+  { "id": "fastMode", "label": "Fast Mode", "type": "boolean" }
+]
+```
+
+The router builds it from what the row says: `effort` from `reasoning_efforts`,
+with `off` where the model has that switch, and `fastMode` or, with several,
+`serviceTier` from `speeds`. Exactly one choice is the default: the level the
+model runs at by itself, or `default` where nobody says. What a person picks
+goes to `harness::send` as `options.model_options`. Another harness can
+answer the same list for its own models. The older fields stay on the row.
+
+`legacy: true` marks an older model, by the model file, so that a picker can fold
+it away. The one before the newest can still be unmarked. The model's name
+decides, whoever lists it: a gateway's `anthropic/…`, a subscription's row, or
+Claude Code's name with `[1m]`. One the file does not know is not marked, nor a
+name with an effort in it (`…-high`). For another harness's list the harness asks `router::models::older`.
 
 ### Pricing tiers
 
@@ -579,7 +682,8 @@ asks for one with a neutral `speed` in the provider's options slice,
 `provider_options: {"<provider>": {"speed": "fast"}}` — the same channel as
 `reasoning_effort` — and the provider maps it onto its own wire field
 (Anthropic and Claude Code `speed: "fast"`; OpenAI, Codex, Gemini, xAI and
-OpenRouter `service_tier: "priority"`).
+OpenRouter `service_tier: "priority"`; Codex sends its other tiers, such as
+`ultrafast`, by their own name).
 Absent, blank or `standard` sends the request unchanged. A provider sends a
 tier only for a model whose descriptor lists it; otherwise it runs at
 standard speed and reports a warning. A fast request the upstream refuses
@@ -612,15 +716,14 @@ needed.
   that metadata per function id in `engine::functions::info`, so a reader
   learns it from the build that serves the call, not from a declaration
   that may describe a different build. A build that lists nothing is
-  unknown. A
-  provider tests its list against its own mapping with
+  unknown. A provider tests its list against its own mapping with
   `provider_scaffold::inputs::probe`, which checks that the wire built from
-  text and images (including an image inside a function result) carries
-  each declared kind as a part of its own. The wire must omit the file
-  reference and the audio, video and document bytes. A schema can accept a
-  block its mapper drops. The probe shows what a build sends, not that the
-  vendor accepts that shape, so a route whose shape is unproven stays
-  undeclared.
+  text, images and audio (the last two inside a function result as well)
+  carries each declared kind as a part of its own. The wire must omit the
+  file reference, undeclared audio, and the video and document bytes. A
+  schema can accept a block its mapper drops. The probe shows what a build
+  sends, not that the vendor accepts that shape, so a route whose shape is
+  unproven stays undeclared.
 
 `provider_scaffold::inputs::effective` combines the two for a given route:
 `yes` only when the vendor documents it and the build declares it, `no` when
@@ -628,15 +731,30 @@ the vendor says `no` or the build declares and leaves it out, `unknown`
 otherwise, which a caller treats as `no`. Which route a provider uses for a
 call is its own choice (a configured URL, or the tools a request asks for)
 and is not published, so a reader that cannot tell the route takes the
-answer for every route the provider might use. Today only text and inline
-images can be declared for chat. `provider-openai`,
-`provider-anthropic`, `provider-xai` and `provider-deepseek` (text only: it
-replaces an image with a marker) declare their mappings; `provider-xai`
-declares images on Chat Completions only, since its Responses body reuses the
-Chat Completions image part, which nothing shows `/v1/responses` accepts.
-Other providers list nothing yet. A new kind or transport needs the router
-upgraded before a provider declares it: an older router reads a value it
-does not know as nothing known.
+answer for every route the provider might use. Today only text, inline
+images and inline audio can be declared for chat.
+
+Every `provider-*` chat worker declares inline text. Support for inline
+images depends on the route. The `cursor` worker is a chat provider too and
+lists nothing yet.
+
+- `provider-anthropic`, `provider-antigravity`, `provider-claude-code`,
+  `provider-command-code`, `provider-gemini`, `provider-llamacpp`,
+  `provider-openai`, `provider-openai-codex`, `provider-opencode-go` and
+  `provider-zai` declare inline images on every chat route.
+- `provider-openai` also declares inline audio, on Responses only.
+- `provider-sarvam` builds image parts for both positions but declares only
+  text, since Sarvam lists the chat models on this route as text only.
+- `provider-xai` declares images on Chat Completions only. Its Responses
+  body reuses the Chat Completions image part, which nothing shows
+  `/v1/responses` accepts.
+- `provider-github-copilot`, `provider-kimi` and `provider-openrouter` send
+  user images but drop images in function results. They declare only text,
+  since an image declaration covers both positions.
+- `provider-deepseek` declares only text. It replaces images with markers.
+
+A new kind or transport needs the router upgraded before a provider
+declares it. An older router reads a value it does not know as nothing known.
 
 ### Content blocks
 
@@ -645,13 +763,74 @@ The chat schema also defines `audio`, `video` and `document` blocks with a
 inline bytes of input kind `file`. The existing `file` block still refers to
 an upload by ID and carries no bytes.
 
-No chat provider maps these inline blocks yet. `router::chat`,
-`router::complete` and `router::count_tokens` reject the whole request
-before dispatch and report the block's path. Direct calls to provider
-streams and token counters also reject them. Messages and blocks need named
-fields. The check follows content inside `function_result` blocks and
-leaves function arguments alone.
-More than four nested results cause a refusal even for text alone.
+`router::chat` and `router::complete` send audio only when the model's
+descriptor documents it inline (`inputs`) and the build serving the provider
+declares it (`chat_inputs`), both on the same route. The router asks the
+engine for that declaration before every attempt, retries included, so a
+build put in place in between is judged by its own list. A provider can map a
+kind on some of its routes only, and just the provider knows which one a call
+takes, so it refuses audio on its other routes before it sends anything.
+`provider-openai` sends audio to `gpt-6.3-astra` on OpenAI's own Responses
+endpoint, as WAV, MP3, M4A, WebM or Ogg up to 50 MiB as a data URL. A custom
+`api_url` gets none unless the provider's `relay_urls` lists it.
+
+No chat provider maps video or document blocks yet, and
+`router::count_tokens` takes no audio either. The router rejects such a
+request as a whole before dispatch and reports the block's path. Direct
+calls to provider streams and token counters also reject undeclared blocks.
+Messages and blocks need named fields. The check follows content inside
+`function_result` blocks and leaves function arguments alone. More than
+four nested results cause a refusal even for text alone.
+
+### Tool choice
+
+The router checks `tool_choice` against `tools` and forwards it verbatim to
+`provider::<id>::stream`. The choices are `"auto"`, `"none"`, `"required"` or
+`{"function_id": "<id>"}`. Absent means the provider's default, the request
+it sent before the field existed. A provider maps it onto its own field and
+sends it only with tools, encoding a named function the way it encodes that
+function's `tools` entry:
+
+| Provider | `required` | `{function_id}` |
+|---|---|---|
+| Anthropic | `{type: "any"}` | `{type: "tool", name}` |
+| OpenAI (Chat Completions), xAI | `"required"` | `{type: "function", function: {name}}` |
+| OpenAI (Responses) | `"required"` | `{type: "function", name}` |
+
+`auto` and `none` keep their names (Anthropic wraps them as `{type}`).
+Anthropic's Opus and Sonnet 5.5 and 5.6 and Fable and Mythos 5.1 and 5.2
+reject forced calls regardless of thinking settings. The provider returns
+`provider/invalid_request` for those models before sending a request. It
+forwards the requested choice for other models and reports any upstream
+refusal. On models that support forced calls, adaptive thinking can stay on.
+xAI's Agent Tools route cannot steer its server-side tools and refuses
+any choice other than `"auto"` with the same error.
+
+Register a Rust provider's stream with
+`provider_scaffold::registration::typed_stream`, passing its declaration,
+handler, error mappers and input mappings. Direct callers can skip the
+router. The registration checks for undeclared media before decoding,
+then checks the choice against the serving build's declaration and the
+offered tools before the handler opens the writer. An unsupported choice, a forced
+call without tools or an invalid function selection returns
+`provider/invalid_request`. The Anthropic, OpenAI and xAI token counters
+also check forced calls against the offered tools on direct calls.
+
+A provider that maps the field declares `supports_tool_choice: true` at
+registration. Today that is `provider-anthropic`, `provider-openai` and
+`provider-xai`.
+
+Set `runs_own_tools: true` if the provider can use tools without a caller's
+`tools` list. Set it to `false` if it only uses the caller's tools. This is
+independent of tool choice support. Cursor declares its own tools but cannot
+enforce a per-request tool list, so the router refuses `"none"`. Cursor's
+stream accepts only an omitted choice, `null` or `"auto"`. xAI declares
+both flags and refuses the choice on its Agent Tools route.
+
+An absent or null `runs_own_tools` means the provider's own tool use is
+unknown. Without tool choice support, that provider cannot accept `"none"`,
+even with an empty tool list. This applies to older registrations too.
+Omitting `tool_choice` or using `"auto"` keeps the provider's usual behavior.
 
 ### Speech providers
 
@@ -675,8 +854,8 @@ of a modality. A picker then offers two words instead of two ids.
 
 | Function | Request | Response |
 |---|---|---|
-| `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
-| `provider::<id>::transcribe_live` | `{model?, audio, sample_rate, partials, language?}` | the same as `transcribe` |
+| `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?, terms?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
+| `provider::<id>::transcribe_live` | `{model?, audio, sample_rate, partials, language?, terms?}` | the same as `transcribe` |
 | `provider::<id>::talk` | `{model?, voice?, instructions, history, sample_rate?, input, output}` | `{model, seconds, reason, confirmed}` |
 | `provider::<id>::talk_options` | `{model?}` | what `router::talk::options` says of one provider |
 | `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
@@ -688,6 +867,13 @@ default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
 `opus`); answer with the container you produced and say so in `mime`.
 Credentials resolve through `router::provider::resolve` exactly as for
 chat providers.
+
+`terms` are names and terms the speaker may say, the most important first, for
+a service that can listen for words. They arrive only when the caller sent some.
+Send what the service takes (`provider_scaffold::terms` cuts them to its
+limits), and leave the rest out without an error. A service that only reads a
+text as context gets nothing from `terms`: it may write words of it that nobody
+said.
 
 `duration_secs` is optional for a provider. The router uses a positive
 numeric duration when supplied. Otherwise it preserves the audio and

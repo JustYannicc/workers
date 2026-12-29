@@ -209,23 +209,31 @@ result = answer["value"]
 ## What this cannot do
 
 The in-process Node and Python bus bridges refuse `state::claim-namespace`,
-`harness::state::*`, `provider-openai-codex::state::*`,
+`harness::state::*`, `provider-openai-codex::state::*`, `tailscale::state::*`,
 `provider::openai-codex::{login,auth}::*`, `mcp-client::*`,
 `engine::observers::dispose` and `secrets::*`, except the metadata reads
 `secrets::{list,get,status,detect}`. They also refuse what drives an agent
 that runs in another harness with its own permissions:
 `<namespace>::harness::{turn,cancel,answer,release,adopt,sessions}`,
 `harness::turn::report`, `harness::ask::{open,answer}`, `harness::switch`,
-`session::set-harness`, `harness::handoff::*`, `kanban::question::answer`,
+`session::set-harness`, `session::pin`, `session::unpin`, `harness::handoff::*`, `kanban::question::answer`,
 `acp-client::*` and `ade::conversations::*` (an import that continues a
-session, and an attach, call the agent's `adopt`); and a `harness::send` to a
+session, and an attach, call the agent's `adopt`); `shell::servers::stop`, the
+person's click that ends any chat's running server; what any chat waits for,
+the person's Stop on it and what an agent says of it (`harness::waiting::*`,
+`shell::list-session-jobs`, `shell::stop-job`); `harness::app::*`, which is the console's; and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
-stored one). A guest gives no yes in the person's place either: refused are
+stored one). So are `harness::merge-fork`, which puts one chat's words into
+another's context, and `harness::fork`, whose copy goes on with the original's
+rights. A guest gives no yes in the person's place either: refused are
 `harness::limits::*` (what a conversation asks them about, and what they always
-allow in it), `approval::let-through`, `voice::talk::*` (a call that is charged
+allow in it), `harness::usage-limits::*` (what a chat does at its usage limit),
+`approval::let-through`, `voice::talk::*` (a call that is charged
 by the minute), `home::chat::*` (who runs Home's chat, and what it may do) and
 the rest of home that is not an agent's: `home::state::*` and
-`home::{import,here,on-engine-change,on-session-deleted}`. Nor does it end a
+`home::{import,here,on-engine-change,on-session-deleted}`. Of notifications a
+guest sends, takes back and lists them, and reads the settings; it switches
+none and speaks for no device. Nor does it end a
 milestone or say how many agents of a project work at once:
 `kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
 refused, as is `kanban::working::*`, by which kanban hears who works. What only the person

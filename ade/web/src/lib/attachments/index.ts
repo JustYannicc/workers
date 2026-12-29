@@ -15,6 +15,7 @@
  */
 
 import type { Attachment } from '@/types/chat'
+import { isAudioAttachment } from './audio'
 import { expandDocumentAttachments, isDocumentAttachment } from './documents'
 import {
   type ExpandedImages,
@@ -22,6 +23,7 @@ import {
   isImageAttachment,
 } from './images'
 import { expandPdfAttachments, isPdfAttachment } from './pdf'
+import { isTextFile } from './recognise'
 import { extensionOf, failureBlock, reportDropped } from './shared'
 import { expandTextAttachments, isTextAttachment } from './text'
 
@@ -35,17 +37,14 @@ export type {
 } from './shared'
 export { isTextAttachment } from './text'
 
-import type {
-  AttachmentFailure,
-  AttachmentImageBlock,
-  AttachmentReadSummary,
-} from './shared'
+import type { PlacedImageBlock } from './placement'
+import type { AttachmentFailure, AttachmentReadSummary } from './shared'
 
 export interface ExpandedAttachments {
   /** `<attached-file …>` text blocks, appended to the outgoing message. */
   blocks: string[]
   /** Native image content blocks, appended after the text. */
-  images: AttachmentImageBlock[]
+  images: PlacedImageBlock[]
   /** New chip labels, keyed by attachment id. */
   read: AttachmentReadSummary[]
   /** Everything that could not be read, for the notices above the composer. */
@@ -69,7 +68,13 @@ export function hasExpandableAttachments(attachments: Attachment[]): boolean {
 }
 
 /** The one path an attachment takes. */
-export type AttachmentKind = 'pdf' | 'document' | 'image' | 'text' | 'unknown'
+export type AttachmentKind =
+  | 'pdf'
+  | 'document'
+  | 'image'
+  | 'text'
+  | 'audio'
+  | 'unknown'
 
 /**
  * Which path this file takes — exactly one.
@@ -85,7 +90,8 @@ export type AttachmentKind = 'pdf' | 'document' | 'image' | 'text' | 'unknown'
  * structure only their worker can reconstruct. Markup — SVG, HTML, XML — is
  * text a model reads directly, and is worth more as characters than as a
  * picture it may not be able to decode. A raster image is worth more as pixels
- * than as the bytes underneath. Everything else that is text goes in as text.
+ * than as the bytes underneath. Everything else that is text goes in as text;
+ * what is `unknown` by name and type is recognised by its bytes when it is sent.
  */
 export function classifyAttachment(attachment: Attachment): AttachmentKind {
   if (isPdfAttachment(attachment)) return 'pdf'
@@ -93,6 +99,7 @@ export function classifyAttachment(attachment: Attachment): AttachmentKind {
   if (isMarkupAttachment(attachment)) return 'text'
   if (isImageAttachment(attachment)) return 'image'
   if (isTextAttachment(attachment)) return 'text'
+  if (isAudioAttachment(attachment)) return 'audio'
   return 'unknown'
 }
 
@@ -138,8 +145,12 @@ export async function expandAttachments(
   if (withBytes.length === 0) return EMPTY_EXPANSION
 
   const byKind = new Map<AttachmentKind, Attachment[]>()
-  for (const attachment of withBytes) {
-    const kind = classifyAttachment(attachment)
+  for (let attachment of withBytes) {
+    let kind = classifyAttachment(attachment)
+    if (kind === 'unknown' && (await isTextFile(attachment.file as File))) {
+      kind = 'text'
+      attachment = { ...attachment, type: 'text/plain' }
+    }
     byKind.set(kind, [...(byKind.get(kind) ?? []), attachment])
   }
   const of = (kind: AttachmentKind) => byKind.get(kind) ?? []
@@ -176,12 +187,15 @@ export async function expandAttachments(
     ...imagery.failures,
     ...texts.failures,
   ]
-  const images: AttachmentImageBlock[] = [...imagery.images]
+  const images: PlacedImageBlock[] = [...imagery.images]
 
   // Anything left over reached the agent as nothing at all before this router
   // existed. Naming it in the message is the whole point: an unreadable
   // attachment the model knows about beats a silent one it does not.
-  for (const attachment of of('unknown')) {
+  // A stored recording is the harness's to hand over; one that is not stored
+  // reaches nobody.
+  const lost = of('audio').filter((a) => !a.attachmentId)
+  for (const attachment of [...of('unknown'), ...lost]) {
     const kind = attachment.type || extensionOf(attachment.name) || 'unknown'
     const reason = `${kind} is not a file the ADE can read into a message`
     blocks.push(failureBlock(attachment.name, reason, attachment.attachmentId))

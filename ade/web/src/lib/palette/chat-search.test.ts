@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSearchHit } from '@/lib/sessions/api'
-import { chatSearchEntries, focusSnippet } from './chat-search'
+import { chatSearchEntries, focusSnippet, markedWords } from './chat-search'
 
 function hit(partial: Partial<SessionSearchHit>): SessionSearchHit {
   return {
@@ -55,6 +55,25 @@ describe('focusSnippet surrogates', () => {
   })
 })
 
+describe('markedWords', () => {
+  it('takes the words as they stand, and those side by side together', () => {
+    const text = '…a retry is lost, then the retry policy of the hook'
+    const at = (word: string, from = 0): [number, number] => {
+      const start = text.indexOf(word, from)
+      return [start, start + word.length]
+    }
+    const second = at('retry', 20)
+    const alone = { words: 'retry', word: 'retry' }
+    expect(markedWords(text, [at('retry')])).toEqual(alone)
+    expect(markedWords(text, [at('retry'), second, at('policy')])).toEqual({
+      words: 'retry policy',
+      word: 'policy',
+    })
+    expect(markedWords(text, [at('retry'), at('hook')])).toEqual(alone)
+    expect(markedWords(text, [])).toBeNull()
+  })
+})
+
 describe('chatSearchEntries', () => {
   const chats = new Map([
     ['s_1', { id: 's_1', title: 'Setup notes', updatedAt: 0 }],
@@ -62,7 +81,7 @@ describe('chatSearchEntries', () => {
   ])
 
   it('keeps the chat row id, the server order and only known chats', () => {
-    const opened: string[] = []
+    const opened: unknown[] = []
     const rows = chatSearchEntries(
       [
         hit({ session_id: 's_2', title: 'Old title', title_ranges: [[0, 3]] }),
@@ -79,7 +98,7 @@ describe('chatSearchEntries', () => {
         }),
       ],
       chats,
-      (id) => opened.push(id),
+      (id, at) => opened.push([id, at]),
     )
     expect(rows.map((row) => row.id)).toEqual(['chat:s_2', 'chat:s_1'])
     // Ranges measured on another title do not fit this one.
@@ -90,6 +109,42 @@ describe('chatSearchEntries', () => {
       ranges: [[0, 10]],
     })
     rows[1].run()
-    expect(opened).toEqual(['s_1'])
+    expect(opened).toEqual([
+      ['s_1', { entryId: 'e1', words: 'streamline', word: 'streamline' }],
+    ])
+    // Found by its title: there is no message to go to.
+    rows[0].run()
+    expect(opened[1]).toEqual(['s_2', null])
+  })
+
+  it('names the pull request or the branch of a hit without a message', () => {
+    const line = (partial: Partial<SessionSearchHit>) =>
+      chatSearchEntries([hit(partial)], chats, () => {})[0].snippet
+    expect(line({ matched_in: 'branch', branch: 'feat/login-fix' })).toEqual({
+      text: 'feat/login-fix',
+      ranges: [],
+    })
+    const pull_request = {
+      repo: 'acme/shop',
+      number: 12,
+      url: 'https://github.com/acme/shop/pull/12',
+      source: 'created',
+    } as const
+    expect(line({ matched_in: 'pull_request', pull_request })).toEqual({
+      text: 'acme/shop#12',
+      ranges: [],
+    })
+    // A message says more, and a title hit marks its title.
+    const snippet: SessionSearchHit['snippet'] = {
+      entry_id: 'e1',
+      role: 'user',
+      text: 'the login fix',
+      ranges: [[4, 9]],
+    }
+    expect(line({ branch: 'feat/login-fix', snippet })).toEqual({
+      text: 'the login fix',
+      ranges: [[4, 9]],
+    })
+    expect(line({ matched_in: 'title' })).toBeUndefined()
   })
 })

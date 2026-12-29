@@ -54,6 +54,7 @@ export interface DictationStopResponse {
   text: string
   segments: Segment[]
   duration_secs: number
+  final_models?: string[]
   /** The recognizer's words before the clean-up pass changed them. */
   raw_text?: string
   /** The `provider::model` that cleaned the text up. */
@@ -67,6 +68,7 @@ export interface DictationStopResponse {
 export interface DictationListEntry {
   session_id: string
   model: string
+  final_models?: string[]
   started_at_ms: number
   duration_secs: number
   segments: number
@@ -98,11 +100,27 @@ export interface SetupLanguageResponse {
 }
 
 export type SpeakRequest = {
+  if_speech_version?: number
+  if_instance?: string
+  if_tts_revision?: number
+  require_provider?: boolean
+  if_router_provider?: string
+  local_only?: boolean
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */
   text_format?: 'markdown' | 'plain'
   voice?: string
   rate_wpm?: number
+  /** Ask when each word is spoken; a voice that can't say answers without. */
+  words?: boolean
+  /** An answer in a voice chat: the switch of that counts, not the one of reading aloud. */
+  voice_chat?: boolean
+  /** Preset id from the speech settings; not together with `voice`. */
+  preset?: string
+  /** BCP-47 language of the text; picks the language's preset. */
+  language?: string
+  /** Speaking-rate multiplier, 0.25 to 4; 1 is the voice's own pace. */
+  speed?: number
 }
 
 /** Every backend returns audio to the caller; speech_id identifies the synthesis result.
@@ -113,6 +131,16 @@ export interface SpeakResponse {
   played: boolean
   audio_base64?: string
   mime?: string
+  /** When each word begins, from the voices that say so; read by `read/timing`. */
+  words?: unknown
+  provider?: string
+  model?: string
+  voice?: string
+  duration_secs?: number
+  /** The preset that read the text, and whether an entry failed before it answered. */
+  preset?: string
+  fell_back?: boolean
+  language?: string
 }
 
 export type SpeakStopRequest = {
@@ -168,13 +196,20 @@ export interface ModelsRemoveResponse {
 }
 
 export interface DoctorResponse {
+  /** Snapshot used for automatic speech routing. Absent on older workers. */
+  speech_version?: number
+  worker_instance?: string
+  tts_revision?: number
+  chat_router_provider?: string
+  chat_problem?: string
   /** Saved by Voice Setup after the selected models are ready. */
   setup_completed?: boolean
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */
   fn_key?: { available: boolean; problem?: string }
   stt: {
-    backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
+    backend: 'local' | 'whisper_cpp' | 'openai' | 'router' | 'off'
     model: string
+    dictation_model?: string
     installed: boolean
     loaded: boolean
     whisper_device?: 'cpu' | 'vulkan' | 'metal'
@@ -201,6 +236,17 @@ export interface DoctorResponse {
     available: boolean
     /** Legacy server playback count, now zero; browsers own playback. */
     playing: number
+    /**
+     * Set when a language has a preset: calls naming no preset or voice may
+     * read through llm-router instead of `backend`. Absent on older workers.
+     */
+    presets?: {
+      languages: number
+      renderable_languages?: number
+      max_attempts?: number
+      available: boolean
+      problem?: string
+    }
   }
   /** The clean-up pass over finished dictations; absent on workers before 0.2. */
   cleanup?: {
@@ -208,6 +254,8 @@ export interface DoctorResponse {
     model: string
     problem?: string
   }
+  /** What Voice does here at all; absent (everything) on workers from before the switches. */
+  parts?: { dictation: boolean; read_aloud: boolean; voice_chat: boolean }
   /** Whether Read aloud / Voice chat show above the composer; absent (shown) on workers before 0.2. */
   chat_controls?: boolean
   sessions: number
@@ -274,6 +322,15 @@ export interface SessionMessagesResponse {
 export interface ComposerActionProps {
   sessionId: string | null
   isStreaming: boolean
+  /** The composer's own send, on consoles that lend it. */
+  sending?: ComposerSending
+}
+
+export interface ComposerSending {
+  /** What the Send button does: the draft goes, or joins the queue. */
+  send(): void
+  /** Finish something before the next send; the draft goes on `true`. Asked once. The answer takes it back. */
+  finishFirst(finish: () => Promise<boolean>): () => void
 }
 
 /** A key in the console's shortcut syntax, one chord or one per platform. */
@@ -294,11 +351,31 @@ export interface ComposerActionRegistration {
   id: string
   render: ComponentType<ComposerActionProps>
   command?: ComposerActionCommand
+  /** Whether it can be offered is not known yet: something else takes its place. */
+  pending?: boolean
 }
 
 /** `host.chat` on a console that ships the composer toolbar slot; feature-detect the method. */
 export interface ComposerCapableChat {
   registerComposerAction?(action: ComposerActionRegistration): () => void
+}
+
+/** What the console hands a button under a finished text of a reply. */
+export interface ReplyActionProps {
+  sessionId: string
+  messageId: string
+  /** Can change when a chat is read again: a reply is known by its message and its text. */
+  textId: string
+  /** The whole reply, in Markdown. */
+  text: string
+  /** The element it is drawn in; null while it isn't on the page. */
+  element(): HTMLElement | null
+  reveal(): void
+}
+
+/** `host.chat` on a console that takes it; feature-detect the method. */
+export interface ReplyCapableChat {
+  registerReplyAction?(action: { id: string; order?: number; render: ComponentType<ReplyActionProps> }): () => void
 }
 
 /* ── llm-router speech models, as `router::models::list` returns them ─── */

@@ -18,14 +18,31 @@ pub struct WorkerConfig {
     /// Local iii Console URL. Empty asks this project's ADE (`ade::status`) at share time.
     /// Only loopback HTTP(S) targets are accepted.
     pub console_url: String,
-    /// HTTPS port used when a share request does not provide one.
+    /// HTTPS port used when a share request does not provide one; 0: a request must name its port,
+    /// so nothing is published on a port by accident.
     pub default_https_port: u16,
     /// Permit public Tailscale Funnel shares. False keeps this worker tailnet-only.
     pub allow_funnel: bool,
     /// Maximum time for one Tailscale CLI invocation.
     pub command_timeout_ms: u64,
-    /// The tailnet admin API (`tailscale::devices::*` and `tailscale::keys::*`).
+    /// The tailnet admin API (devices, keys, DNS, users, tailnet settings and the access
+    /// policy).
     pub api: ApiConfig,
+    /// Egress routes: ways out to the internet through a chosen exit node, for the programs
+    /// pointed at them (`tailscale::egress::*`).
+    pub egress: crate::egress::config::EgressConfig,
+    /// What the worker may change on this node, whoever calls: the serve ports and node-wide
+    /// actions named here, nothing else. Unset, nothing is guarded.
+    ///
+    /// A map of `ports`, a list of HTTPS port numbers, and `allow`, a list of `reset`, `funnel`,
+    /// `exit-node`, `shields`, `prefs`, `logout`, `login`, `down`, `account-switch`, `update`,
+    /// `this-device`, `cert`, `file-send`, `file-receive`, `drive`, `bugreport`. Any other value
+    /// is stored too, and then the worker refuses every change to this node.
+    #[serde(deserialize_with = "crate::guard::read_guard")]
+    // Open on purpose: the engine refuses what the schema does not accept and keeps the value
+    // from before, which may be no guard at all. A mistake has to reach `read_guard`.
+    #[schemars(with = "serde_json::Value")]
+    pub node_guard: Option<crate::guard::NodeGuard>,
 }
 
 impl Default for WorkerConfig {
@@ -37,6 +54,8 @@ impl Default for WorkerConfig {
             allow_funnel: false,
             command_timeout_ms: 20_000,
             api: ApiConfig::default(),
+            egress: crate::egress::config::EgressConfig::default(),
+            node_guard: None,
         }
     }
 }
@@ -65,6 +84,11 @@ pub struct ApiConfig {
     pub api_key: String,
     /// Maximum time for one admin API request.
     pub timeout_ms: u64,
+    /// Access-policy tests every policy this worker saves must also pass, in the
+    /// policy file's `tests` shape (`{"src": …, "accept": […], "deny": […]}`).
+    /// Each needs a `src` and something in `accept` or `deny`. Use them to keep yourself
+    /// from being locked out.
+    pub policy_required_tests: Vec<serde_json::Value>,
 }
 
 impl Default for ApiConfig {
@@ -78,6 +102,7 @@ impl Default for ApiConfig {
             oauth_scopes: String::new(),
             api_key: String::new(),
             timeout_ms: 20_000,
+            policy_required_tests: Vec::new(),
         }
     }
 }
@@ -106,6 +131,25 @@ impl ApiConfig {
         }
         if !self.oauth_client_secret.is_empty() && self.oauth_client_id.trim().is_empty() {
             return Err("api.oauth_client_secret needs api.oauth_client_id".to_string());
+        }
+        for (nth, test) in self.policy_required_tests.iter().enumerate() {
+            let entry = format!("api.policy_required_tests[{nth}]");
+            let src = test.get("src").and_then(serde_json::Value::as_str);
+            if src.is_none_or(|src| src.trim().is_empty()) {
+                return Err(format!("{entry} needs a `src`"));
+            }
+            // With none of them the test passes on every policy and guards nothing. `allow` is
+            // Tailscale's old name for `accept`, which it still takes.
+            let names_some = |field: &str| {
+                test.get(field)
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|list| !list.is_empty())
+            };
+            if !["accept", "allow", "deny"].into_iter().any(names_some) {
+                return Err(format!(
+                    "{entry} checks nothing: give it an `accept` or a `deny` list with at least one destination"
+                ));
+            }
         }
         Ok(())
     }
@@ -181,16 +225,14 @@ impl WorkerConfig {
         if self.tailscale_binary.trim().is_empty() {
             return Err("tailscale_binary must not be empty".to_string());
         }
-        if self.default_https_port == 0 {
-            return Err("default_https_port must be between 1 and 65535".to_string());
-        }
         if self.command_timeout_ms == 0 {
             return Err("command_timeout_ms must be greater than zero".to_string());
         }
         if !self.console_url.is_empty() {
             validate_console_url(&self.console_url)?;
         }
-        self.api.validate()
+        self.api.validate()?;
+        self.egress.validate()
     }
 }
 
@@ -236,6 +278,42 @@ mod tests {
             assert!(validate_api_base_url("http://localhost:8080").is_err());
         }
         assert!(validate_api_base_url("https://api.tailscale.com").is_ok());
+    }
+
+    #[test]
+    fn a_required_policy_test_names_its_source_and_checks_something() {
+        let with = |test: serde_json::Value| {
+            let fine = serde_json::json!({"src": "a@example.com", "deny": ["tag:tv:22"]});
+            let tests = serde_json::json!([fine, test]);
+            WorkerConfig::from_json(&serde_json::json!({"api": {"policy_required_tests": tests}}))
+        };
+        for (test, why) in [
+            (serde_json::json!({"accept": ["tag:server:22"]}), "`src`"),
+            (
+                serde_json::json!({"src": " ", "accept": ["tag:server:22"]}),
+                "`src`",
+            ),
+            (
+                serde_json::json!({"src": "a@example.com"}),
+                "checks nothing",
+            ),
+            (
+                serde_json::json!({"src": "a@example.com", "accept": [], "deny": []}),
+                "checks nothing",
+            ),
+            (
+                serde_json::json!({"src": "a@example.com", "acept": ["tag:server:22"]}),
+                "checks nothing",
+            ),
+        ] {
+            let error = with(test).unwrap_err();
+            assert!(error.contains("api.policy_required_tests[1]"), "{error}");
+            assert!(error.contains(why), "{error}");
+        }
+        for field in ["accept", "allow", "deny"] {
+            let test = serde_json::json!({"src": "a@example.com", field: ["tag:server:22"]});
+            assert!(with(test).is_ok(), "{field}");
+        }
     }
 
     #[test]

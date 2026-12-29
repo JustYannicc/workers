@@ -82,12 +82,28 @@ export type AgentMessage =
 /** `SessionMeta.kind`: who the session is for. Fixed at creation. */
 export type SessionKind = 'user' | 'automation' | 'e2e'
 
+/** One harness of `SessionMeta.earlier_harnesses`. */
+export type EarlierHarness = {
+  harness: string
+  /** The session's `message_count` when it last left this harness. */
+  message_count: number
+}
+
 export type SessionMeta = {
   session_id: string
   title: string
   description: string
   status: SessionStatus
   status_reason?: string
+  /**
+   * Why the last turn failed, as a code (`llm.usage_limit`, with the limit's
+   * reset when the provider said it). Only on `error`; absent from an older
+   * session-manager or harness.
+   */
+  status_failure?: { code: string; resets_at_ms?: number }
+  /** When the status last changed (epoch ms); absent on older records. */
+  /** When the status last changed; absent from an older session-manager. */
+  status_since?: number
   /**
    * Who the session is for. Absent from a session-manager that predates
    * kinds — read it as `user`.
@@ -100,9 +116,21 @@ export type SessionMeta = {
    * `metadata.agent`, else `iii` (`sessionHarnessId`).
    */
   harness?: string
+  /**
+   * The harnesses that ran the session before a `harness::switch`, each once,
+   * the one that ran last at the end. The current one is in it too after a
+   * chat came back to it. Absent when there are none and from an older
+   * session-manager.
+   */
+  earlier_harnesses?: EarlierHarness[]
   /** App-defined; console keys coexist with harness linkage/presentation. */
   metadata?: Record<string, unknown>
   forked_from?: string
+  /**
+   * Where the chat it was forked from was cut, under both ids of the entry.
+   * Absent on copies made before session-manager kept it.
+   */
+  fork_point?: { source_entry_id: string; entry_id: string }
   /**
    * Unsent composer input parked via `session::set-draft` (event-silent,
    * never bumps `updated_at`); absent when nothing is parked.
@@ -130,6 +158,9 @@ export type SessionMeta = {
  * a `function_result` keeps its pairing fields with `content: []`. It says
  * "fetch me later through `session::messages-range`", never "this message was
  * that small".
+ *
+ * With `brief`, only the result's content and details were left out, because
+ * the read asked for the briefs of that function's long results.
  */
 export type TranscriptItem = {
   entry_id: string
@@ -138,7 +169,26 @@ export type TranscriptItem = {
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
+  /** The device and app a person wrote it on, as their client said. */
+  from?: unknown
+  /** What sent it (`parseMessageSender`); absent when nothing is known. */
+  sender?: unknown
   elided?: boolean
+  brief?: ResultBrief
+  /** Of a function result, when the read asked with `brief_results`. */
+  revision?: number
+}
+
+/**
+ * What a closed row needs of a long result that did not fail: the shape of
+ * the whole, texts cut to their first and last line, lists at their length
+ * with the first items, no pictures.
+ */
+export type ResultBrief = {
+  /** JSON bytes of the whole `content` and `details`. */
+  bytes: number
+  content: unknown[]
+  details: unknown
 }
 
 /** session-manager's event functions, observed with `input.session_id` filters. */
@@ -146,6 +196,8 @@ export const SESSION_FUNCTIONS = [
   'session::on-created',
   'session::on-message-added',
   'session::on-message-updated',
+  'session::on-message-streamed',
+  'session::on-result-brief',
   'session::on-status-changed',
   'session::on-meta-updated',
   'session::on-deleted',
@@ -171,8 +223,10 @@ export type MessageAddedEvent = {
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
+  from?: unknown
+  sender?: unknown
   timestamp: number
-}
+} & InBrief
 
 export type MessageUpdatedEvent = {
   session_id: string
@@ -181,6 +235,38 @@ export type MessageUpdatedEvent = {
   revision: number
   origin?: Record<string, unknown>
   timestamp: number
+} & InBrief
+
+/** A long result without its content and details, from `ResultBriefEvent`. */
+type InBrief = Pick<TranscriptItem, 'elided' | 'brief'>
+
+/**
+ * A function result was appended (`revision` 0) or changed. Newer than the
+ * other events: an older session-manager never sends it.
+ */
+export type ResultBriefEvent = MessageUpdatedEvent & {
+  parent_id: string | null
+}
+
+/**
+ * What one write to a streaming reply changed. The write that ends it is a
+ * `MessageUpdatedEvent` alone. Newer than the other events: an older
+ * session-manager never sends it.
+ */
+export type MessageStreamedEvent = {
+  session_id: string
+  entry_id: string
+  revision: number
+  /** The revision `changes` apply to; absent when they hold every block. */
+  after?: number
+  /** How many content blocks the message has now. */
+  blocks: number
+  changes: Array<
+    /** `append` goes on the block's `text`, which was `at` long before. */
+    | { index: number; at: number; append: string }
+    | { index: number; block: ContentBlock }
+  >
+  timestamp: number
 }
 
 export type StatusChangedEvent = {
@@ -188,7 +274,12 @@ export type StatusChangedEvent = {
   status: SessionStatus
   previous_status: SessionStatus
   status_reason?: string
+  /** `SessionMeta.status_failure` after this change. */
+  status_failure?: SessionMeta['status_failure']
+  /** `SessionMeta.status_since` after this change. */
+  status_since?: number
   timestamp: number
+  session_metadata?: Record<string, unknown>
 }
 
 export type MetaUpdatedEvent = {
@@ -205,6 +296,11 @@ export type MetaUpdatedEvent = {
    * is present and differs from the harness you hold.
    */
   harness?: string
+  /**
+   * `SessionMeta.earlier_harnesses` after this write. When it is absent, keep
+   * the ones you hold: a switch never empties them.
+   */
+  earlier_harnesses?: EarlierHarness[]
 }
 
 export type SessionDeletedEvent = {

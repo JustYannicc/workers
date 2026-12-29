@@ -14,6 +14,8 @@
 
 import type { LucideIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import { errText } from '@/lib/errors'
+import { readListedFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 
 export type PaletteKind =
@@ -21,9 +23,11 @@ export type PaletteKind =
   | 'function'
   | 'page'
   | 'chat'
+  | 'project'
   | 'workspace'
   | 'command'
   | 'action'
+  | 'setting'
   | 'file'
   | 'item'
 
@@ -38,8 +42,8 @@ export type PaletteGroup = PaletteKind | 'recent' | 'best'
  */
 /**
  * The empty palette is a navigator: it opens pages, workspaces and chats, and
- * jumps to a worker's view. Once the user types, commands and actions join the
- * search so the `All` filter behaves like its name. Functions and files remain
+ * jumps to a worker's view. Once the user types, projects, commands, actions and settings
+ * join the search so the `All` filter behaves like its name. Functions and files remain
  * behind their prefix or explicit filter because their inventories are large.
  */
 export const DEFAULT_KINDS: readonly PaletteKind[] = [
@@ -51,8 +55,10 @@ export const DEFAULT_KINDS: readonly PaletteKind[] = [
 
 export const BARE_SEARCH_KINDS: readonly PaletteKind[] = [
   ...DEFAULT_KINDS,
+  'project',
   'command',
   'action',
+  'setting',
 ]
 
 export const PREFIX_MODES: Record<string, readonly PaletteKind[]> = {
@@ -124,6 +130,8 @@ export interface PaletteEntry {
   /** A line of the content that matched, shown under the title: the
    *  message a chat was found by. Replaces `detail` on the row. */
   snippet?: { text: string; ranges: readonly MatchRange[] }
+  /** It opens a page of the palette, which stays. */
+  keepOpen?: boolean
   run: () => void
 }
 
@@ -131,12 +139,21 @@ export interface PaletteEntry {
  * A first-party search the palette runs as the query is typed, beside the
  * worker sources: rows whose answer lives on the server (a chat found by its
  * messages). A row that shares an id with a local row replaces it, so the
- * server's richer answer wins over the title-only one.
+ * server's richer answer wins over the title-only one. `unread` counts the
+ * matching chats that could not be loaded and have no row for that reason.
+ * `more` is what takes longer and nobody should wait for: it goes below.
  */
 export type PaletteLiveSearch = (input: {
   text: string
   signal: AbortSignal
-}) => Promise<PaletteEntry[]>
+}) => Promise<PaletteLiveAnswer & { more?: Promise<PaletteLiveAnswer> }>
+
+export interface PaletteLiveAnswer {
+  entries: PaletteEntry[]
+  unread: number
+  /** A sentence about what could not be searched. */
+  missed?: string
+}
 
 export interface EngineSnapshot {
   workers: Array<{
@@ -156,7 +173,7 @@ function str(value: unknown, fallback = ''): string {
 }
 
 function reasonText(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return errText(reason)
 }
 
 function num(value: unknown): number {
@@ -175,7 +192,7 @@ export async function readEngine(): Promise<EngineSnapshot> {
     // times out should not also cost you the function list.
     const [workerResult, functionResult] = await Promise.allSettled([
       client.call<{ workers?: unknown }>('engine::workers::list', {}),
-      client.call<{ functions?: unknown }>('engine::functions::list', {}),
+      readListedFunctions(),
     ])
     const failures = [
       workerResult.status === 'rejected'
@@ -296,8 +313,17 @@ function scoreIntent(
   return 0
 }
 
+/** A setting stays below what does or opens the thing right away: "tab" is
+ *  typed for a new one more often than for how many there may be. */
+const SETTING_SHARE = 0.7
+
 export function scoreEntry(entry: PaletteEntry, query: string): number {
   if (!query) return 1
+  const score = scoreText(entry, query)
+  return entry.kind === 'setting' ? score * SETTING_SHARE : score
+}
+
+function scoreText(entry: PaletteEntry, query: string): number {
   const haystacks = [
     entry.title,
     entry.detail ?? '',
@@ -394,9 +420,11 @@ export const KIND_LABEL: Record<PaletteGroup, string> = {
   function: 'Functions',
   page: 'Pages',
   chat: 'Chats',
+  project: 'Projects',
   workspace: 'Workspaces',
   command: 'Commands',
   action: 'Actions',
+  setting: 'Settings',
   file: 'Files',
   item: 'Results',
 }
@@ -406,10 +434,12 @@ export const KIND_ORDER: PaletteKind[] = [
   'page',
   'workspace',
   'chat',
+  'project',
   'worker',
   'file',
   'command',
   'action',
+  'setting',
   'item',
   'function',
 ]

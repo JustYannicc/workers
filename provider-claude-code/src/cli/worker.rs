@@ -16,9 +16,10 @@
 //!   shows the turn as working and its Stop button reaches the session.
 //! - Claude Code's dialogs come to the Chat: AskUserQuestion and permission
 //!   prompts become question cards (hooks), sub-agents become child
-//!   conversations, the Chat's model and effort pickers restart the session
-//!   with `--model` and `--effort`, attachments are saved and named in the
-//!   prompt, and output that starts without a prompt opens a turn of its own.
+//!   conversations, the Chat's pickers of the model and its options restart
+//!   the session with `--model`, `--effort` and the conversation's settings,
+//!   attachments are saved and named in the prompt, and output that starts
+//!   without a prompt opens a turn of its own.
 //!
 //! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9, H24).
 
@@ -87,6 +88,8 @@ pub struct Worker {
     /// What `claude --version` last said, where the binary's name doesn't
     /// (`needs.rs`).
     pub(crate) version_said: Mutex<Option<String>>,
+    /// What the harness said of the chats' iii hooks (`iii_hooks.rs`).
+    pub(crate) known: crate::cli::iii_hooks::Known,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -194,15 +197,20 @@ impl Worker {
             s.offset = saved.offset;
             s.started = saved.started;
             s.launch = saved.launch;
+            s.went = saved.went;
+            s.picks = saved.picks;
             s.last_ts = saved.last_ts;
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.earlier = saved.earlier;
             s.limited = saved.limited;
+            s.hooks_off_told = saved.hooks_off_told;
             s.instructions = saved.instructions;
             s.said = saved.said;
+            s.note = saved.note;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -218,6 +226,7 @@ impl Worker {
             s.prompt = saved.prompt;
             let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
             s.typed = saved.typed.or(command);
+            s.put_aside = saved.put_aside;
             s.pasted = saved.pasted;
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
@@ -237,6 +246,7 @@ impl Worker {
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
                 self.messages_while_away(&id, end);
+                self.earlier_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
@@ -413,6 +423,8 @@ impl Worker {
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
                 launch: s.launch.clone(),
+                went: s.went.clone(),
+                picks: s.picks.clone(),
                 last_ts: s.last_ts.clone(),
                 account: s.account.clone(),
                 config_dir: s.config_dir.clone(),
@@ -420,9 +432,12 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                earlier: s.earlier.clone(),
                 limited: s.limited,
+                hooks_off_told: s.hooks_off_told,
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
+                note: s.note.clone(),
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -433,6 +448,7 @@ impl Worker {
                 prompt: s.prompt.clone(),
                 typed: s.typed.clone(),
                 shell: None,
+                put_aside: s.put_aside.clone(),
                 pasted: s.pasted,
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
@@ -480,12 +496,15 @@ impl Worker {
             description: "The interactive Claude Code, in Claude Code's own background sessions. What you type in the terminal (claude attach) shows here, and the other way around.".into(),
             // The apps draw the Claude Code mark they carry (harness catalogue `mark`).
             mark: "claude-code".into(),
+            hooks: crate::cli::iii_hooks::reach(self.hooks_on.load(Ordering::SeqCst)),
             capabilities: Capabilities {
                 model: true,
                 effort: true,
                 attachments: true,
                 stop: true,
                 compact: self.config.compact,
+                clear: true,
+                go_back: true,
                 // A conversation runs on its Claude Code account (the turn's
                 // `account`): Claude Code signed in as it (`folder.rs`), the
                 // stream proxy its safety net. Declared even with the proxy
@@ -501,6 +520,7 @@ impl Worker {
                 steer: true,
                 // Its prompt hook gives it to Claude Code beside the message.
                 said: self.hooks_on.load(Ordering::SeqCst),
+                notes: self.hooks_on.load(Ordering::SeqCst),
                 // The background shells and monitors, from the transcript
                 // and the task files (`claude-code::background::*`, H26).
                 background: true,
@@ -669,6 +689,8 @@ pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
     if let Ok(binary) = std::fs::canonicalize(&worker.config.claude_bin) {
         worker.spawn_check(binary.to_string_lossy().into_owned());
     }
+    // Asked now, so the first picker finds the answer.
+    crate::cli::models::refresh(&worker.config);
     let w = worker.clone();
     tokio::spawn(async move {
         if let Err(error) = w.boot().await {
@@ -697,6 +719,7 @@ impl Worker {
         accounts: Arc<dyn AccountSource>,
     ) -> Arc<Self> {
         let (resumed, _) = tokio::sync::watch::channel(false);
+        let known = crate::cli::iii_hooks::Known::load(&config.hook_socket());
         Arc::new(Worker {
             iii,
             accounts,
@@ -713,6 +736,7 @@ impl Worker {
             saving: Mutex::new(()),
             grants: Default::default(),
             version_said: Mutex::new(None),
+            known,
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -743,6 +767,12 @@ impl Worker {
             let me = self.clone();
             tokio::spawn(async move { me.end_children_of_a_gone_process(&id).await });
         }
+
+        // A deleted chat's stays while a session may still start on its file.
+        self.known.retain(|chat| {
+            self.with(chat, |_| ()).is_some()
+                || self.config.conversation_settings_file(chat).exists()
+        });
 
         // Hooks: the dialogs as Chat cards.
         let on_hook: hooks::OnHook = {
@@ -904,6 +934,10 @@ fn register(worker: &Arc<Worker>) {
                 let w = w.clone();
                 async move {
                     w.wait_resumed().await;
+                    // The harness shows an error's words, not a refusal's.
+                    if let Some(why) = w.picks_refusal(&payload) {
+                        return Err(Error::Handler(why));
+                    }
                     Ok::<Value, Error>(w.on_turn(payload).await)
                 }
             }),
@@ -930,13 +964,39 @@ fn register(worker: &Arc<Worker>) {
 
     let w = worker.clone();
     iii.register_function(
+        surface::RELEASE_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::ReleaseRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a release request: {e}")))?;
+                    // Never waits for the start's pick-up: the harness holds
+                    // the conversation's lock meanwhile.
+                    if !w.is_resumed() {
+                        let reason = surface::BusyReason::Turn;
+                        return Ok(surface::ReleaseResponse::Busy { reason });
+                    }
+                    w.on_release(&request.session_id)
+                        .await
+                        .map_err(Error::Handler)
+                }
+            }),
+            surface::RELEASE_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
         surface::ANSWER_ID,
         typed(
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
                 async move {
+                    let since = now_ms();
                     w.wait_resumed().await;
-                    Ok::<Value, Error>(w.on_answer(payload).await)
+                    Ok::<Value, Error>(w.on_answer_since(payload, since).await)
                 }
             }),
             surface::ANSWER_ID,
@@ -966,9 +1026,7 @@ fn register(worker: &Arc<Worker>) {
         typed(
             RegisterFunction::new_async(move |_: Value| {
                 let w = w.clone();
-                async move {
-                    Ok::<Value, Error>(crate::cli::catalog::model_list(&w.config.config_dir))
-                }
+                async move { Ok::<Value, Error>(crate::cli::models::model_list(&w.config).await) }
             }),
             surface::MODELS_ID,
         )
@@ -1345,13 +1403,30 @@ pub(crate) mod tests_support {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
 
+    /// The entry ids the contract with the console gives this worker in `list`.
+    pub fn contract_ids(list: &str) -> Vec<String> {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../harness/contracts/entry-ids.json"))
+                .unwrap();
+        let lines = contract[list].as_array().unwrap().iter();
+        lines
+            .filter(|line| line["maker"] == "provider-claude-code")
+            .map(|line| line["entry_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     /// From now on `w`'s engine calls are kept, each answered `{}`.
+    /// Nothing came before any conversation, unless [`reply`] says otherwise.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());
+        (w.replies.lock().unwrap())
+            .entry(crate::cli::earlier::RENDER_FN.into())
+            .or_insert_with(|| Arc::new(|_: &Value| Value::Null));
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
@@ -1393,7 +1468,9 @@ pub(crate) mod tests_support {
     pub fn turn_reports(w: &Worker) -> Vec<(String, String)> {
         calls(w)
             .into_iter()
-            .filter(|(function, _)| function == "harness::turn::report")
+            .filter(|(function, payload)| {
+                function == "harness::turn::report" && payload["kind"] == "completed"
+            })
             .map(|(_, payload)| {
                 (
                     payload["turn_id"].as_str().unwrap_or_default().to_string(),
@@ -1503,6 +1580,13 @@ mod tests {
         // The one taken while away is gone; the untyped one stays for the
         // start to say it was lost.
         assert_eq!(left(&again), ["e1", "e3"]);
+        // The harness hears that it was read, on the next tick.
+        let owed = again.with("s1", |s| s.due.clone()).unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(
+            (&owed[0].payload["read"], owed[0].next_ms),
+            (&json!(["e2"]), 0)
+        );
         // The start (the harness runs no turn here: its answers are `{}`).
         super::tests_support::record_calls(&again);
         again.resume_turns().await;
@@ -1851,9 +1935,15 @@ mod tests {
         let work = dir.path().join("accounts/work");
         add(&w, "pinned", Some(("work", "project")));
         add(&w, "global", None);
+        // Claude Code goes on with that model while the worker restarts.
+        let went = crate::cli::moved_model::Went {
+            from: "a".into(),
+            to: "b".into(),
+        };
         w.with("pinned", |s| {
             s.config_dir = Some(work.clone());
             s.bg = Some("ab12cd34".into());
+            s.went = Some(went.clone());
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks: true,
@@ -1866,6 +1956,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
                 limited: false,
             });
         });
@@ -1883,6 +1974,10 @@ mod tests {
         // A restart finds each session in its folder's daemon again.
         let again = worker(dir.path());
         again.load_state().await;
+        assert_eq!(
+            again.with("pinned", |s| s.went.clone()).flatten(),
+            Some(went)
+        );
         assert_eq!(
             again.with("pinned", |s| s.config_dir.clone()).flatten(),
             Some(work.clone())

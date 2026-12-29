@@ -101,7 +101,7 @@ impl MessageOrder {
         json!({ "after": self.after, "moved": self.moved })
     }
 
-    fn from_data(data: &Value) -> Option<Self> {
+    pub(crate) fn from_data(data: &Value) -> Option<Self> {
         let after = data.get("after")?.as_str()?.to_string();
         let moved = data
             .get("moved")?
@@ -155,6 +155,61 @@ pub fn replayed(message: &Value) -> Option<Value> {
     serde_json::to_value(notice_message(&notice_data("", message))?).ok()
 }
 
+/// The [`MODEL_NOTICE`] kind of what the `post_session_start` hook said.
+pub const SESSION_START_NOTICE_KIND: &str = "session-start";
+
+/// Whether the model was never asked on this path: it holds no reply (an empty
+/// one is stored before the first request) and nothing the
+/// `post_session_start` hook said, which an earlier attempt may have stored.
+pub fn session_starts(entries: &[LoadedEntry]) -> bool {
+    !entries.iter().any(|e| {
+        matches!(e.message, Some(AgentMessage::Assistant(_)))
+            || e.custom.as_ref().is_some_and(|c| {
+                c.custom_type == MODEL_NOTICE
+                    && c.data.get("kind").and_then(Value::as_str) == Some(SESSION_START_NOTICE_KIND)
+            })
+    })
+}
+
+/// The [`MODEL_NOTICE`] kind of what the `post_folder_opened` hook said.
+pub const FOLDER_OPENED_NOTICE_KIND: &str = "folder-opened";
+
+/// The most the hooks of one such point may tell the model together, in
+/// characters.
+const SESSION_START_CHARS: usize = 10_000;
+
+/// What the `post_session_start` hooks said ([`hook_note`]).
+pub fn session_start_text(messages: &[Value]) -> Option<String> {
+    hook_note(messages, "at the session's start")
+}
+
+/// What the `post_folder_opened` hooks said ([`hook_note`]).
+pub fn folder_opened_text(messages: &[Value]) -> Option<String> {
+    hook_note(messages, "that set this folder up")
+}
+
+/// What the hooks of a point said, under a line that names its source: the model reads it as a user message. Its text only, cut to
+/// [`SESSION_START_CHARS`]. It stays in the conversation, so an empty block, a
+/// stray call or a whole build log would fail this turn and every later one.
+fn hook_note(messages: &[Value], which: &str) -> Option<String> {
+    let texts = messages.iter().filter_map(|message| {
+        let data = notice_data("", &replayed(message)?);
+        let text = data["text"].as_str()?.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    });
+    let said = texts.collect::<Vec<_>>().join("\n\n");
+    if said.is_empty() {
+        return None;
+    }
+    let kept = crate::functions::observer_deliver::truncate_chars(&said, SESSION_START_CHARS);
+    if kept != said {
+        tracing::warn!("cut what the hooks {which} said to {SESSION_START_CHARS} characters");
+    }
+    Some(format!(
+        "NOTE from a hook {which}, not from the person:\n{kept}"
+    ))
+}
+
 /// The latest [`MODEL_NOTICE`] text of `kind` still in `window`, if any: a
 /// notice a compaction summarized away no longer tells the model anything.
 pub fn latest_notice_text<'a>(
@@ -162,6 +217,15 @@ pub fn latest_notice_text<'a>(
     window: &Window,
     kind: &str,
 ) -> Option<&'a str> {
+    latest_notice(entries, window, kind).map(|(_, text)| text)
+}
+
+/// [`latest_notice_text`] with where it stands in the window.
+pub fn latest_notice<'a>(
+    entries: &'a [LoadedEntry],
+    window: &Window,
+    kind: &str,
+) -> Option<(usize, &'a str)> {
     entries
         .iter()
         .rev()
@@ -170,8 +234,13 @@ pub fn latest_notice_text<'a>(
             c.custom_type == MODEL_NOTICE
                 && c.data.get("kind").and_then(Value::as_str) == Some(kind)
         })
-        .find(|(id, _)| window.candidate.iter().any(|(shown, _)| shown == id))
-        .and_then(|(_, c)| c.data.get("text").and_then(Value::as_str))
+        .find_map(|(id, c)| {
+            Some((
+                window.candidate.iter().position(|(shown, _)| shown == id)?,
+                c,
+            ))
+        })
+        .and_then(|(at, c)| Some((at, c.data.get("text")?.as_str()?)))
 }
 
 /// A non-error FunctionResult for `function_id` in the window whose assistant
@@ -241,7 +310,9 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
     (last > 0 && complete).then_some(last)
 }
 
-/// Build the window of `session_id`: every message entry (and replayed notice)
+/// Build the window of `session_id` (a message another chat sent opens with
+/// the line that says so, [`crate::sender_note`], and the first from another
+/// device with one that names it, [`crate::sent_from`]): every message entry (and replayed notice)
 /// in log order, `file` references rewritten as `<attachment>` blocks that
 /// name `session::read-attachment` for this session and their names in place
 /// of their tokens (`known`: those named before the window, from its
@@ -278,6 +349,9 @@ pub fn build(
         let model_message = match (&entry.message, &entry.custom) {
             _ if own_reply == Some(entry.entry_id.as_str()) => None,
             (Some(AgentMessage::Custom(_)), _) => None,
+            // Its text is in the arguments of the call that sent it, and an
+            // entry between a call and its result is a shape providers reject.
+            (Some(message), _) if crate::functions::message::is_sent(message) => None,
             // Failed generations can leave a blank streamed entry. Keep it in
             // the log for accounting and retry with the original model input.
             (Some(AgentMessage::Assistant(reply)), _) if !reply.has_content() => None,
@@ -355,17 +429,23 @@ pub fn build(
     // every window it is in ([`files_before`]).
     let mut files = known.clone();
     for (id, message) in &mut list {
-        match &entries[logged_at[id]].message {
+        let entry = &entries[logged_at[id]];
+        match &entry.message {
             // Each stored file becomes an <attachment> block that names the
             // read call; persisted entries keep the refs.
             Some(logged) => {
                 message.strip_file_blocks(Some(session_id), &files);
+                // Another chat's agent wrote it: say so, here only. After the
+                // names, so none of them ends up in the line.
+                crate::sender_note::add(message, entry.sender.as_ref());
                 files.remember(logged.content());
             }
             // A notice goes as it was first sent. Its files have names too.
             None => files.remember(message.content()),
         }
     }
+    // In that order too, and after the names, as the line above.
+    crate::sent_from::mark(&mut list, entries);
     Window {
         candidate: list,
         new_order,
@@ -398,7 +478,7 @@ pub fn files_before(
 
 /// The marks in the origin of a user message that a turn wrote to itself: a
 /// skills update, a rejected result's nudge, a cut reply's.
-const OWN_MESSAGE_MARKS: [&str; 3] = ["skill_update", "validation", "resume"];
+pub(crate) const OWN_MESSAGE_MARKS: [&str; 3] = ["skill_update", "validation", "resume"];
 
 /// Where `candidate` has user messages that nobody sent: notices, and what a
 /// turn wrote to itself. Each goes on with the exchange it is in, so no
@@ -542,7 +622,44 @@ mod tests {
             message: Some(message),
             custom: None,
             origin: None,
+            sender: None,
+            from: None,
         }
+    }
+
+    /// Prevents: another chat's words read as the user's, and a line that
+    /// changes between two requests and breaks the prompt cache.
+    #[test]
+    fn a_message_from_another_chat_says_so_and_stays_the_same() {
+        let sender = crate::calling_chat::Sender::session("s_2", Some("Fix login bug".into()));
+        let (hello, task) = (user("hello"), user("do it"));
+        let mut entries = vec![
+            msg("u1", hello.clone()),
+            msg("u2", task.clone()),
+            msg("a1", reply("on it")),
+        ];
+        entries[1].sender = Some(sender);
+        let shown = |entries: &[LoadedEntry]| {
+            let window = build("s_test", entries, 0, None, None);
+            let shown = window.candidate.iter();
+            shown
+                .map(|(_, message)| serde_json::to_value(message).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let first = shown(&entries);
+        assert_eq!(first[0], serde_json::to_value(hello).unwrap());
+        assert_eq!(
+            first[1]["content"],
+            json!([
+                { "type": "text", "text":
+                    "[Sent by the agent in chat s_2, titled \"Fix login bug\", not by the user.]" },
+                { "type": "text", "text": "do it" },
+            ])
+        );
+        let stored = entries[1].message.as_ref().unwrap();
+        assert_eq!(*stored, task, "the entry is untouched");
+        entries.push(msg("u3", user("and now?")));
+        assert_eq!(shown(&entries)[..3], first[..]);
     }
 
     fn custom(id: &str, custom_type: &str, data: Value) -> LoadedEntry {
@@ -554,6 +671,8 @@ mod tests {
                 data,
             }),
             origin: None,
+            sender: None,
+            from: None,
         }
     }
 
@@ -622,6 +741,32 @@ mod tests {
         assert_eq!(
             ids(&build("s_test", &entries, 0, None, None)),
             ["question", "call", "result", "followup"]
+        );
+    }
+
+    /// A sent message sits between its call and the result, where providers
+    /// reject an entry; the call's arguments already hold its text.
+    #[test]
+    fn a_sent_message_is_not_sent_to_the_model_twice() {
+        let mut call = empty_assistant("p", "m");
+        call.content = vec![ContentBlock::FunctionCall {
+            id: "c1".into(),
+            function_id: crate::functions::message::ID.into(),
+            arguments: json!({ "message": "draft" }),
+        }];
+        let mut sent = empty_assistant("p", "m");
+        sent.content = vec![ContentBlock::text("draft")];
+        sent.native_stop_reason = Some(crate::functions::message::ID.into());
+        let entries = [
+            msg("u1", user("go")),
+            msg("call", AgentMessage::Assistant(call)),
+            msg("sent", AgentMessage::Assistant(sent)),
+            msg("result", result("shown")),
+            msg("a2", reply("Done.")),
+        ];
+        assert_eq!(
+            ids(&build("s_test", &entries, 0, None, None)),
+            ["u1", "call", "result", "a2"]
         );
     }
 
@@ -1159,6 +1304,46 @@ mod tests {
             ids(&build("s_test", &entries, 0, Some("r1"), Some("a2"))),
             ["u", "a1", "r1"]
         );
+    }
+
+    #[test]
+    fn a_session_starts_until_the_model_is_asked_or_the_hook_has_spoken() {
+        let mut entries = vec![msg("u", user("task"))];
+        let hook = json!({"role": "user", "content": [{"type": "text", "text": "A"}]});
+        entries.push(custom("n", MODEL_NOTICE, notice_data("hook", &hook)));
+        assert!(session_starts(&entries), "another notice is no start");
+        let mut told = entries.clone();
+        let start = notice_data(SESSION_START_NOTICE_KIND, &hook);
+        told.push(custom("s", MODEL_NOTICE, start));
+        assert!(!session_starts(&told));
+        entries.push(msg("a", reply("")));
+        assert!(!session_starts(&entries));
+    }
+
+    #[test]
+    fn what_the_start_hooks_say_is_one_text_the_model_can_take() {
+        let say = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+        let call = json!({"role": "user", "content": [
+            {"type": "function_call", "id": "c", "function_id": "a::b", "arguments": {}}]});
+        let nothing = [
+            say(" \n"),
+            call,
+            json!({"role": "user", "content": []}),
+            json!(1),
+        ];
+        assert_eq!(session_start_text(&nothing), None);
+        assert_eq!(session_start_text(&[]), None);
+
+        let mut messages = nothing.to_vec();
+        messages.extend([say("A"), say("B")]);
+        let text = session_start_text(&messages).unwrap();
+        let (source, said) = text.split_once('\n').unwrap();
+        assert!(source.contains("not from the person"), "{source}");
+        assert_eq!(said, "A\n\nB");
+
+        let long = session_start_text(&[say(&"é".repeat(SESSION_START_CHARS + 1))]).unwrap();
+        assert_eq!(long.matches('é').count(), SESSION_START_CHARS);
+        assert!(long.ends_with("(truncated)"), "the model sees the cut");
     }
 
     #[test]

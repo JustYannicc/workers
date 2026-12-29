@@ -1,0 +1,506 @@
+/**
+ * Draw a workspace tab with its chats' panels, and take an edited one apart
+ * again. The model, and why it is one, is in `lib/chat-panels.ts`.
+ */
+
+import {
+  type ChatPanel,
+  type ChatPanels,
+  type ShownChat,
+  type ShownChats,
+  withPanelsOf,
+} from '@/lib/chat-panels'
+import { type PaneTab, paneTabsOf } from '@/lib/pane-tabs'
+import type { PartOf } from '@/lib/session-parents'
+import {
+  isChatScreen,
+  minColumnFraction,
+  type TabScreen,
+  tabPaneIds,
+  tabSizes,
+  type WorkspaceState,
+  type WorkspaceTab,
+} from '@/lib/workspace-tabs'
+
+/** Widths closer than this are the same width. */
+const SAME_SIZE = 0.001
+
+function sameSizes(a: readonly number[], b: readonly number[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((size, index) => Math.abs(size - b[index]) < SAME_SIZE)
+  )
+}
+
+/** `sizes` scaled to `total` together, with at least `least` for each: what a
+    narrow one lacks, the others give up. Sizes that fit stay as they are. */
+function withLeast(
+  sizes: readonly number[],
+  total: number,
+  least: number,
+): number[] {
+  const narrow = new Set<number>()
+  for (;;) {
+    const wide = sizes.filter((_, index) => !narrow.has(index))
+    const scale =
+      (total - narrow.size * least) / wide.reduce((sum, size) => sum + size, 0)
+    const next = sizes.map((size, index) =>
+      narrow.has(index) ? least : size * scale,
+    )
+    const found = next.findIndex((size) => size < least - 1e-9)
+    if (found < 0) return next
+    narrow.add(found)
+  }
+}
+
+/** The chat columns `tab` still has, one per chat, in column order. */
+function chatColumns(
+  tab: WorkspaceTab,
+  shown: readonly ShownChat[],
+): ShownChat[] {
+  const seen = new Set<string>()
+  return tabPaneIds(tab).flatMap((paneId, index) => {
+    const screen = tab.screens[index] ?? null
+    const entry = shown.find((candidate) => candidate.paneId === paneId)
+    if (!entry || screen === null || !isChatScreen(screen)) return []
+    if (seen.has(entry.chatId)) return []
+    seen.add(entry.chatId)
+    return [entry]
+  })
+}
+
+/**
+ * As far up as `crates/calling-chat` looks. */
+const MAX_PARENTS = 8
+
+/** The chat on screen that `owner`'s panels stand beside: itself, else the
+    nearest chat it is part of. */
+export function chatBeside(
+  owner: string,
+  chats: readonly ShownChat[],
+  partOf?: PartOf,
+): ShownChat | undefined {
+  let id: string | undefined = owner
+  for (let up = 0; id !== undefined && up <= MAX_PARENTS; up += 1) {
+    const chat = chats.find((candidate) => candidate.chatId === id)
+    if (chat) return chat
+    id = partOf?.(id)?.parent
+  }
+  return undefined
+}
+
+const tabsOf = (panel: ChatPanel): PaneTab[] =>
+  panel.tabs ?? [{ id: panel.id, screen: panel.screen }]
+
+/** A page about to be opened for a chat, which may reuse only what that chat
+    has: no other chat's panels, nor its sub-agents' copy of the page. */
+interface Opening {
+  chatId: string
+  screen: TabScreen
+}
+
+/** The panels to draw beside `chat`: its own, then those of its sub-agents and
+    side chats, without the pages that already stand there. */
+function panelsBeside(
+  chat: ShownChat,
+  chats: readonly ShownChat[],
+  all: ChatPanels,
+  partOf?: PartOf,
+  opening?: TabScreen,
+): { panel: ChatPanel; chatId: string }[] {
+  const own = (all[chat.chatId]?.panels ?? []).map((panel) => ({
+    panel,
+    chatId: chat.chatId,
+  }))
+  const pages = new Set(
+    own.flatMap(({ panel }) => tabsOf(panel).map((tab) => tab.screen)),
+  )
+  if (opening !== undefined) pages.add(opening)
+  // In the order they were started: stored, a chat just edited comes last.
+  const since = (id: string) => partOf?.(id)?.since ?? 0
+  const parts = Object.keys(all)
+    .filter(
+      (id) => id !== chat.chatId && chatBeside(id, chats, partOf) === chat,
+    )
+    .sort((a, b) => since(a) - since(b) || (a < b ? -1 : 1))
+  const theirs = parts.flatMap((chatId) =>
+    all[chatId].panels.flatMap((panel) => {
+      const tabs = tabsOf(panel).filter((tab) => !pages.has(tab.screen))
+      if (tabs.length === 0) return []
+      for (const tab of tabs) pages.add(tab.screen)
+      if (tabs.length === tabsOf(panel).length) return [{ panel, chatId }]
+      const front = tabs.find((tab) => tab.screen === panel.screen) ?? tabs[0]
+      return [{ panel: { ...panel, screen: front.screen, tabs }, chatId }]
+    }),
+  )
+  return [...own, ...theirs]
+}
+
+/** A tab as this browser draws it: its columns plus the panels of its chats
+    and of their sub-agents and side chats.
+ *
+ * `share` is one width for every chat ("Shared panel width"): the part of the
+ * tab a chat's panels take together, instead of the widths they are stored
+ * with. Every column then has at least the least width, and the shared width
+ * gives way for it. Chats side by side keep their own, so that a divider moves
+ * only the panel beside it.
+ */
+export function projectTab(
+  tab: WorkspaceTab,
+  all: ChatPanels,
+  shown: readonly ShownChat[] = [],
+  partOf?: PartOf,
+  opening?: Opening,
+  share?: number,
+): WorkspaceTab {
+  const paneIds = tabPaneIds(tab)
+  const slots = new Map<string, { panel: ChatPanel; chatId: string }[]>()
+  const panels: ChatPanel[] = []
+  let count = paneIds.length
+  let own = 0
+  const chats = chatColumns(tab, shown)
+  for (const chat of chats) {
+    const { paneId, chatId } = chat
+    if (opening && opening.chatId !== chatId) continue
+    for (const entry of panelsBeside(
+      chat,
+      chats,
+      all,
+      partOf,
+      opening?.screen,
+    )) {
+      const { panel } = entry
+      // A pane is drawn once; one the tab holds itself wins.
+      if (paneIds.includes(panel.id)) continue
+      const beforeChat = paneIds[paneIds.indexOf(paneId) - 1] ?? ''
+      const anchor =
+        panel.after !== undefined &&
+        (panel.after === '' || paneIds.includes(panel.after))
+          ? panel.after
+          : panel.side === 'right'
+            ? paneId
+            : beforeChat
+      slots.set(anchor, [...(slots.get(anchor) ?? []), entry])
+      panels.push(panel)
+      own += panel.size
+      count += 1
+    }
+  }
+  if (slots.size === 0) return tab
+
+  // Panels that ask for more than a divider could give them (two chats side by
+  // side, each with half a tab of panels) leave every shared column its least
+  // width. A width somebody dragged is drawn as it is. One for every chat may
+  // come from a tab with fewer columns, so it leaves every column that much.
+  const least = minColumnFraction(count)
+  const most = 1 - paneIds.length * least
+  const shared = share !== undefined && shown.length === 1
+  const drawn = shared
+    ? Math.min(most, Math.max(panels.length * least, share))
+    : own > 1 - least + SAME_SIZE
+      ? most
+      : own
+  const widths = (sizes: number[], total: number, scale: number) =>
+    shared ? withLeast(sizes, total, least) : sizes.map((size) => size * scale)
+  const panelSizes = widths(
+    panels.map((panel) => panel.size),
+    drawn,
+    drawn / own,
+  )
+  const sharedSizes = widths(tabSizes(tab), 1 - drawn, 1 - drawn)
+  const screens: (TabScreen | null)[] = []
+  const drawnIds: string[] = []
+  const sizes: number[] = []
+  const paneTabs = { ...tab.paneTabs }
+  const paneChats: Record<string, string> = {}
+  const drawSlot = (anchor: string) => {
+    for (const { panel, chatId } of slots.get(anchor) ?? []) {
+      screens.push(panel.screen)
+      drawnIds.push(panel.id)
+      sizes.push(panelSizes[panels.indexOf(panel)])
+      paneChats[panel.id] = chatId
+      if (panel.tabs) paneTabs[panel.id] = panel.tabs
+    }
+  }
+  drawSlot('')
+  paneIds.forEach((paneId, index) => {
+    screens.push(tab.screens[index] ?? null)
+    drawnIds.push(paneId)
+    sizes.push(sharedSizes[index])
+    drawSlot(paneId)
+  })
+  return {
+    ...tab,
+    columns: screens.length,
+    screens,
+    paneIds: drawnIds,
+    sizes,
+    ...(Object.keys(paneTabs).length > 0 ? { paneTabs } : {}),
+    paneChats,
+  }
+}
+
+/** The part of a drawn tab its chats' panels take together at `sizes`. */
+export function panelShareOf(
+  tab: WorkspaceTab,
+  sizes: readonly number[],
+): number {
+  return tabPaneIds(tab).reduce(
+    (sum, paneId, index) =>
+      tab.paneChats?.[paneId] === undefined ? sum : sum + sizes[index],
+    0,
+  )
+}
+
+/** Which chat asked for an edit, and which pages are every chat's. */
+export interface ChatViewRules {
+  shown: ShownChats
+  /** The chat the person used last; a page it opens is its own. */
+  asking: string | null
+  /** Pages that stay the same whichever chat is on screen. */
+  isShared: (screen: TabScreen) => boolean
+  /** Which conversation a sub-agent or a side chat is part of. */
+  partOf?: PartOf
+  /** The page the edit opens for the asking chat. */
+  opening?: Opening
+  /** One width for every chat, when the edit is made on tabs drawn that way
+      (`projectTab`). The width a chat's panels are stored with, all together,
+      then stays; an edit only changes how they split it. */
+  share?: number
+}
+
+/** Whose each pane of an edited tab is, in column order (`null`: every chat's). */
+function ownersOf(
+  before: WorkspaceTab | undefined,
+  after: WorkspaceTab,
+  chatIds: readonly string[],
+  rules: ChatViewRules,
+): (string | null)[] {
+  const beforeIds = before ? tabPaneIds(before) : []
+  const asking =
+    rules.asking !== null && chatIds.includes(rules.asking)
+      ? rules.asking
+      : rules.opening
+        ? null
+        : (chatIds[0] ?? null)
+  const owners = tabPaneIds(after).map((paneId, index) => {
+    const screen = after.screens[index] ?? null
+    if (screen === null || isChatScreen(screen)) return null
+    const owner = after.paneChats?.[paneId]
+    if (owner !== undefined) return owner
+    const wasFilled =
+      (before?.screens[beforeIds.indexOf(paneId)] ?? null) !== null
+    return wasFilled || rules.isShared(screen) ? null : asking
+  })
+  // Panels leave with their chat's column, but a tab is never left without
+  // one: "Close other panes" on a panel keeps that panel, as the tab's own.
+  return owners.includes(null) ? owners : owners.map(() => null)
+}
+
+/** Take a drawn and edited tab apart into its own columns and its chats'. */
+function settleTab(
+  stored: WorkspaceTab | undefined,
+  before: WorkspaceTab | undefined,
+  after: WorkspaceTab,
+  all: ChatPanels,
+  rules: ChatViewRules,
+): { tab: WorkspaceTab; panels: ChatPanels } {
+  const { paneChats: _drawnFor, paneTabs: drawnTabs, ...drawn } = after
+  const chats = chatColumns(after, rules.shown[after.id] ?? [])
+  const chatIds = chats.map((chat) => chat.chatId)
+  const paneIds = tabPaneIds(after)
+  const owners = ownersOf(before, after, chatIds, rules)
+  const touched = new Set([
+    ...Object.values(before?.paneChats ?? {}),
+    ...owners.filter((owner) => owner !== null),
+  ])
+  if (touched.size === 0) {
+    const { paneChats: _none, ...tab } = after
+    return { tab, panels: all }
+  }
+
+  const sizes = tabSizes(after)
+  const beforeIds = before ? tabPaneIds(before) : []
+  const beforeSizes = before ? tabSizes(before) : []
+  const sharedIds = paneIds.filter((_, index) => owners[index] === null)
+  // Panels nobody resized keep the width they asked for, not the one that fit.
+  const ownIds = paneIds.filter((_, index) => owners[index] !== null)
+  const resized = !sameSizes(
+    ownIds.map((id) => sizes[paneIds.indexOf(id)]),
+    ownIds.map((id) => beforeSizes[beforeIds.indexOf(id)] ?? -1),
+  )
+  /** The tabs of a panel left out here, because their pages stand there. */
+  const leftOut = (panel: ChatPanel) => {
+    const drawnHere = before?.paneTabs?.[panel.id]
+    if (!drawnHere || !beforeIds.includes(panel.id)) return []
+    return tabsOf(panel).filter(
+      ({ id }) => !drawnHere.some((tab) => tab.id === id),
+    )
+  }
+  /** What stays of a panel that was closed or given away here. */
+  const remains = (panel: ChatPanel): ChatPanel[] => {
+    const tabs = leftOut(panel)
+    if (tabs.length === 0) return []
+    const [{ id: first }] = tabs
+    const front = tabs.find((tab) => tab.screen === panel.screen) ?? tabs[0]
+    // The pane may live on with what was given away. The same id each time:
+    // an edit is made again on what the server has.
+    const id = paneIds.includes(first) ? `${first}:rest` : first
+    return [{ ...panel, id, screen: front.screen, tabs }]
+  }
+  const keptAt = (index: number) =>
+    all[owners[index] ?? '']?.panels.find(
+      (panel) => panel.id === paneIds[index],
+    )
+  const sumOwn = (sizeAt: (index: number) => number) =>
+    owners.reduce(
+      (sum, owner, index) => (owner === null ? sum : sum + sizeAt(index)),
+      0,
+    )
+  const toStored =
+    resized && rules.share !== undefined
+      ? sumOwn((index) => keptAt(index)?.size ?? sizes[index]) /
+        sumOwn((index) => sizes[index])
+      : 1
+  const panelAt = (index: number, chatId: string): ChatPanel => {
+    const id = paneIds[index]
+    const kept = keptAt(index)
+    const chatPane = chatBeside(chatId, chats, rules.partOf)?.paneId ?? ''
+    const left = paneIds.slice(0, index).filter((id) => sharedIds.includes(id))
+    const behind = left[left.length - 1] ?? ''
+    const next = sharedIds[sharedIds.indexOf(behind) + 1]
+    const besideChat = behind === chatPane || next === chatPane
+    // A spot behind a pane only another workspace tab has is that tab's.
+    const elsewhere =
+      kept?.after && !sharedIds.includes(kept.after) ? kept.after : undefined
+    const place = besideChat ? elsewhere : behind
+    const { after: _after, tabs: _tabs, ...rest } = kept ?? {}
+    let screen = after.screens[index] as TabScreen
+    let tabs = drawnTabs?.[id]
+    const missing = kept ? leftOut(kept) : []
+    if (kept && missing.length > 0) {
+      if (before?.screens[beforeIds.indexOf(id)] === screen)
+        screen = kept.screen
+      // An edit of any pane drops lists that hold only a pane's first tab.
+      tabs = paneTabsOf(after, id)
+      for (const tab of missing) tabs.splice(tabsOf(kept).indexOf(tab), 0, tab)
+    }
+    return {
+      ...rest,
+      id,
+      screen,
+      size: resized || !kept ? sizes[index] * toStored : kept.size,
+      side: index > paneIds.indexOf(chatPane) ? 'right' : 'left',
+      ...(place === undefined ? {} : { after: place }),
+      ...(tabs ? { tabs } : {}),
+    }
+  }
+
+  const shownElsewhere = (chatId: string) =>
+    Object.entries(rules.shown).some(
+      ([tabId, list]) =>
+        tabId !== after.id && chatBeside(chatId, list, rules.partOf),
+    )
+  let panels = all
+  for (const chatId of touched) {
+    const own = owners.flatMap((owner, index) =>
+      owner === chatId ? [index] : [],
+    )
+    const storedPanels = all[chatId]?.panels ?? []
+    const closed = (id: string) =>
+      beforeIds.includes(id) && !own.some((index) => paneIds[index] === id)
+    panels = withPanelsOf(
+      panels,
+      chatId,
+      chatBeside(chatId, chats, rules.partOf)
+        ? [
+            ...own.map((index) => panelAt(index, chatId)),
+            // Not drawn here, so not this edit's to drop.
+            ...storedPanels.flatMap((panel) =>
+              own.some((index) => paneIds[index] === panel.id)
+                ? []
+                : beforeIds.includes(panel.id)
+                  ? remains(panel)
+                  : [panel],
+            ),
+          ]
+        : // Its column went: the panels wait for the chat as they were, and
+          // the chat may still be on screen in another workspace tab.
+          storedPanels.flatMap((panel) =>
+            !sharedIds.includes(panel.id) &&
+            (shownElsewhere(chatId) || !closed(panel.id))
+              ? [panel]
+              : remains(panel),
+          ),
+    )
+  }
+
+  const sharedSizes = sizes.filter((_, index) => owners[index] === null)
+  const total = sharedSizes.reduce((sum, size) => sum + size, 0)
+  const nextSizes = sharedSizes.map((size) => size / total)
+  const storedSizes = stored ? tabSizes(stored) : []
+  // One width for every chat may have lifted a narrow column. Where the edit
+  // left them alone, the tab's own columns stay as they are stored.
+  const untouched =
+    rules.share !== undefined &&
+    stored !== undefined &&
+    tabPaneIds(stored).join() === sharedIds.join() &&
+    sameSizes(
+      sharedSizes,
+      sharedIds.map((id) => beforeSizes[beforeIds.indexOf(id)] ?? -1),
+    )
+  const paneTabs = Object.fromEntries(
+    Object.entries(drawnTabs ?? {}).filter(([id]) => sharedIds.includes(id)),
+  )
+  return {
+    tab: {
+      ...drawn,
+      columns: sharedIds.length,
+      screens: after.screens.filter((_, index) => owners[index] === null),
+      paneIds: sharedIds,
+      sizes:
+        untouched || sameSizes(nextSizes, storedSizes)
+          ? storedSizes
+          : nextSizes,
+      ...(Object.keys(paneTabs).length > 0 ? { paneTabs } : {}),
+    },
+    panels,
+  }
+}
+
+/** Run a workspace edit on the tabs as this browser draws them, and store what
+    comes out where it belongs. */
+export function inChatView(
+  update: (state: WorkspaceState) => WorkspaceState,
+  rules: ChatViewRules,
+): (state: WorkspaceState) => WorkspaceState {
+  return (state) => {
+    const stored = state.chatPanels ?? {}
+    const drawn = state.tabs.map((tab) =>
+      projectTab(
+        tab,
+        stored,
+        rules.shown[tab.id],
+        rules.partOf,
+        rules.opening,
+        rules.share,
+      ),
+    )
+    const next = update({ ...state, tabs: drawn })
+    let panels = stored
+    const tabs = next.tabs.map((after) => {
+      const index = drawn.findIndex((tab) => tab.id === after.id)
+      if (index >= 0 && drawn[index] === after) return state.tabs[index]
+      const settled = settleTab(
+        state.tabs[index],
+        drawn[index],
+        after,
+        panels,
+        rules,
+      )
+      panels = settled.panels
+      return settled.tab
+    })
+    return { ...next, tabs, chatPanels: panels }
+  }
+}

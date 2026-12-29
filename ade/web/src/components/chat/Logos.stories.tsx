@@ -15,9 +15,9 @@ import { JUDGE_OPTIONS } from '@/lib/onboarding/catalog'
 import { HarnessesSection } from '@/pages/Configuration/tabs/HarnessesSection'
 import type { ModelOption } from '@/types/chat'
 import { HarnessMark } from './HarnessMark'
-import { HarnessPicker } from './HarnessPicker'
 import { Message } from './Message'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import type { HarnessChoice } from './model-picker/types'
 import { ProviderIcon } from './ProviderIcon'
 
 /*
@@ -53,11 +53,14 @@ export const HARNESSES: readonly HarnessEntry[] = [
   harness('acp-antigravity', 'Antigravity'),
   harness('acp-omp', 'omp'),
   harness('acp-opencode', 'OpenCode'),
+  harness('acp-amp', 'Amp'),
   harness('acp-auggie', 'Auggie CLI'),
   harness('acp-autohand', 'Autohand Code'),
+  harness('acp-bob', 'Bob'),
   harness('acp-cline', 'Cline'),
   harness('acp-codebuddy', 'Codebuddy Code'),
   harness('acp-copilot', 'GitHub Copilot'),
+  harness('acp-cortex', 'Cortex Code'),
   harness('acp-corust', 'Corust Agent'),
   harness('acp-crow', 'crow-cli'),
   harness('acp-cursor', 'Cursor'),
@@ -65,6 +68,9 @@ export const HARNESSES: readonly HarnessEntry[] = [
   harness('acp-dimcode', 'DimCode'),
   harness('acp-dirac', 'Dirac'),
   harness('acp-droid', 'Factory Droid'),
+  harness('acp-duo', 'GitLab Duo'),
+  harness('acp-fast-agent', 'fast-agent'),
+  harness('acp-fx', 'fx'),
   harness('acp-gemini', 'Gemini CLI'),
   harness('acp-glm-acp', 'GLM ACP Agent'),
   harness('acp-goose', 'goose'),
@@ -76,11 +82,16 @@ export const HARNESSES: readonly HarnessEntry[] = [
   harness('acp-kimi', 'Kimi Code'),
   harness('acp-kiro', 'Kiro CLI'),
   harness('acp-minimax', 'MiniMax Code'),
+  harness('acp-minion-code', 'Minion Code'),
+  harness('acp-muse', 'Muse Code'),
   harness('acp-pi', 'pi'),
+  harness('acp-poolside', 'Poolside'),
   harness('acp-qoder', 'Qoder CLI'),
   harness('acp-qwen', 'Qwen Code'),
+  harness('acp-sigit', 'siGit Code'),
   harness('acp-stakpak', 'Stakpak'),
   harness('acp-vibe', 'Mistral Vibe'),
+  harness('acp-vtcode', 'VT Code'),
   harness('acp-own-logo', 'Unknown, brings its logo', { icon_svg: own }),
   harness('acp-no-logo', 'Unknown, no logo'),
 ]
@@ -122,6 +133,14 @@ export const PROVIDERS: readonly ProviderListEntry[] = [
   provider('no-logo', 'No logo, unknown'),
 ]
 
+/** A chat that can run in any of them. */
+const choice: HarnessChoice = {
+  entries: [...HARNESSES],
+  reasonFor: () => null,
+  note: null,
+  onPick: () => ({ asks: false }),
+  onOpen: () => {},
+}
 const catalog: HarnessCatalog = { default: 'iii', harnesses: [...HARNESSES] }
 const optionOf = (id: string): ModelOption => ({
   id: `${id}::made-up-1`,
@@ -178,11 +197,14 @@ export function LogoSheet() {
             className="grid auto-cols-fr grid-flow-col items-center"
           >
             <div className="min-w-0 p-1">
-              <HarnessPicker
-                catalog={catalog}
-                value={entry.id}
-                locked={false}
+              <ModelPicker
+                value="openai::gpt-5"
+                options={[{ id: 'openai::gpt-5', label: 'gpt-5' }]}
+                harness={entry.id}
+                choice={choice}
+                thinkingLevel="default"
                 onChange={noop}
+                onThinkingLevelChange={noop}
               />
             </div>
             <div className="min-w-0 p-1">
@@ -205,7 +227,7 @@ export function LogoSheet() {
       </Spots>
       <Spots
         title="Model services"
-        columns={['Picker', 'Reply', 'Beside its name', 'Large']}
+        columns={['Reply', 'Beside its name', 'Large']}
       >
         {PROVIDERS.map((entry) => (
           <div
@@ -213,16 +235,6 @@ export function LogoSheet() {
             data-logo-row={`provider:${entry.id}`}
             className="grid auto-cols-fr grid-flow-col items-center"
           >
-            <div className="min-w-0 p-1">
-              <ModelPicker
-                value={optionOf(entry.id).id}
-                options={[optionOf(entry.id)]}
-                providers={[entry]}
-                thinkingLevel="medium"
-                onChange={noop}
-                onThinkingLevelChange={noop}
-              />
-            </div>
             <div className="min-w-0 p-1">
               {entry.icon_svg ? (
                 <span className="text-xs text-ink-faint">
@@ -292,11 +304,12 @@ export function LogoSheet() {
           value={null}
           options={PROVIDERS.map((entry) => optionOf(entry.id))}
           providers={[...PROVIDERS]}
+          choice={choice}
           thinkingLevel="medium"
           onChange={noop}
           onThinkingLevelChange={noop}
           showReasoningEffort={false}
-          autoFocusFilter={false}
+          onClose={noop}
         />
       </section>
       <section data-logo-list="settings">

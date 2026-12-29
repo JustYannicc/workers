@@ -16,6 +16,8 @@
 //!   with `bash -c`, a host its commands may reach), and never asks about
 //!   what calls iii behind one again. The card of a command that calls iii
 //!   has the harness's "Always allow this here" where the harness gives one.
+//! - More access for a whole turn or longer is refused: a yes holds for one
+//!   command.
 //! - Its shell has this worker's engine as `III_URL`, or its turn fails:
 //!   without it the iii command line follows a `worker-compose.yaml` of the
 //!   folder.
@@ -50,10 +52,10 @@ pub(crate) enum Said {
     Ask(Value),
 }
 
-/// The command a request asks to run, as a shell reads it: one text, or a
-/// list of words. `Some(None)` when it is neither.
-fn command_of(params: &Value) -> Option<Option<String>> {
-    match params.pointer("/toolCall/rawInput/command")? {
+/// The command a request's `tool_call` asks to run, as a shell reads it: one
+/// text, or a list of words. `Some(None)` when it is neither.
+pub(crate) fn command_of(tool_call: &Value) -> Option<Option<String>> {
+    match tool_call.pointer("/rawInput/command")? {
         Value::Null => None,
         Value::String(command) => Some(Some(command.clone())),
         Value::Array(words) => {
@@ -87,10 +89,22 @@ fn line(words: &[&str]) -> Option<String> {
     (!quoted.is_empty()).then(|| quoted.join(" "))
 }
 
+/// Whether the request asks for more access and not for one command. Codex
+/// marks a yes for the whole turn as "once", so it is known by what it asks.
+pub(crate) fn asks_for_access(params: &Value) -> bool {
+    let wanted = params.pointer("/toolCall/rawInput/permissions");
+    wanted.is_some_and(|wanted| !wanted.is_null())
+}
+
 /// What the limits of `session_id` say of the request `params`; `None` when
 /// it runs no command that calls iii. With no answer, the person is asked.
 pub(crate) async fn say(host: &dyn Host, session_id: &str, params: &Value) -> Option<Said> {
-    let Some(command) = command_of(params)? else {
+    if asks_for_access(params) {
+        return Some(Said::Deny(
+            "In this conversation a yes holds for one command.".into(),
+        ));
+    }
+    let Some(command) = command_of(&params["toolCall"])? else {
         return Some(Said::Ask(Value::Null));
     };
     let payload = json!({"session_id": session_id, "command": command});

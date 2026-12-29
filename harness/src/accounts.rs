@@ -7,6 +7,8 @@
 //!   account tmux makes global now. Always a concrete id, written into
 //!   `provider_options["claude-code"].account` after every other writer of
 //!   the options; a client's own `account` never reaches the provider.
+//! - **A chat's account ([`chat`]).** The same decision for a client that
+//!   shows it (`harness::accounts::list { session_id }`), for every harness.
 //! - **`harness::retry` (D142).** Re-runs a session's failed last turn from
 //!   its transcript, on a newly resolved account.
 //! - **The usage ledger (D133).** `claude-code` models carry no prices, so
@@ -20,6 +22,8 @@
 //! `tmux::usage::claude_outside`). With no tmux worker on the engine, no
 //! account is set and the provider keeps its own single sign-in.
 
+mod chat;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -29,12 +33,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts_facade::conversations::{Given, Removal};
+use crate::child_report::ChildTurn;
 use crate::clients::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::resume::Picked;
 use crate::projects::Project;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::{ParentLink, TurnOptions, TurnRecord, TurnStatus};
+
+pub(crate) use chat::chat_account;
 
 /// The provider whose turns run on a tmux account.
 pub const PROVIDER: &str = "claude-code";
@@ -541,6 +549,23 @@ async fn side_chat_account(
     parent: &str,
     metadata: &Map<String, Value>,
 ) -> Result<Resolved, HarnessError> {
+    let (resolved, unset) = side_chat_choice(deps, session, session_id, parent, metadata).await?;
+    if let (Resolved::Account(account), Some(mut lock)) = (&resolved, unset) {
+        lock.account = Some(account.clone());
+        set_account_option(&mut lock.provider_options, &account.id);
+        crate::side_chat::relock(deps, &lock).await?;
+    }
+    Ok(resolved)
+}
+
+/// The account of a side chat, and its lock when that names none yet.
+async fn side_chat_choice(
+    deps: &Deps,
+    session: &SessionClient,
+    session_id: &str,
+    parent: &str,
+    metadata: &Map<String, Value>,
+) -> Result<(Resolved, Option<crate::side_chat::SideChatLock>), HarnessError> {
     if crate::side_chat::consult::record(deps, session_id)
         .await?
         .is_some()
@@ -548,11 +573,11 @@ async fn side_chat_account(
         // It runs on the account of the conversation's next message, read
         // again for each reply; one in progress keeps the one it began on.
         let parent = session.metadata_of(parent).await?.unwrap_or_default();
-        return Ok(resolve_session(deps, &parent).await);
+        return Ok((resolve_session(deps, &parent).await, None));
     }
-    let Some(mut lock) = crate::side_chat::load_lock(deps, session_id).await? else {
+    let Some(lock) = crate::side_chat::load_lock(deps, session_id).await? else {
         // Unlocked (its conversation had no turn), it runs as a conversation.
-        return Ok(resolve_session(deps, metadata).await);
+        return Ok((resolve_session(deps, metadata).await, None));
     };
     let locked = lock.account.clone().or_else(|| {
         lock.account_id().map(|id| TurnAccount {
@@ -565,16 +590,11 @@ async fn side_chat_account(
         })
     });
     if let Some(account) = locked {
-        return Ok(settled(tmux_accounts(deps).await, account, session_id));
+        let settled = settled(tmux_accounts(deps).await, account, session_id);
+        return Ok((settled, None));
     }
     let parent_metadata = session.metadata_of(parent).await?.unwrap_or_default();
-    let resolved = resolve_session(deps, &parent_metadata).await;
-    if let Resolved::Account(account) = &resolved {
-        lock.account = Some(account.clone());
-        set_account_option(&mut lock.provider_options, &account.id);
-        crate::side_chat::relock(deps, &lock).await?;
-    }
-    Ok(resolved)
+    Ok((resolve_session(deps, &parent_metadata).await, Some(lock)))
 }
 
 async fn session_metadata(
@@ -692,8 +712,8 @@ const FOREIGN_RETRY_MS: u64 = 500;
 /// (chat-harnesses H22; harness-hub W8: `account_family`, not only
 /// `accounts`): resolved as a conversation of its own resolves (D139), from
 /// the session's metadata, every time one of its turns starts: its own
-/// choice, its project's pin, else the family's default account. Sub-agents
-/// and side chats are iii's: a foreign session is a plain conversation.
+/// choice, its project's pin, else the family's default account. A side chat
+/// there runs on the account its lock holds, in a family another worker holds.
 /// The family's owner, the projects or the session store that cannot answer
 /// are asked once more before the turn fails with
 /// [`ACCOUNTS_UNAVAILABLE_CODE`].
@@ -707,17 +727,40 @@ pub(crate) async fn resolve_foreign(deps: &Deps, session_id: &str, family: &str)
 }
 
 /// A metadata read that fails is a refusal like tmux's, not an error: the
-/// turn's message is already in the transcript (a queued one has left the
-/// queue), so the turn must fail with it kept for a retry.
+/// turn's message is already in the transcript (a queued one leaves the queue
+/// as this turn is written), so the turn must fail with it kept for a retry.
 async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Resolved {
     let session = deps.session().await;
     match session_metadata(&session, session_id).await {
         Ok(metadata) if family == PROVIDER => resolve_session(deps, &metadata).await,
-        Ok(metadata) => resolve_owned(deps, family, &metadata).await,
+        Ok(metadata) => match locked_in(deps, session_id, family, &metadata).await {
+            Ok(locked) => resolve_owned(deps, family, &metadata, locked).await,
+            Err(error) => Resolved::Unavailable(format!(
+                "the side chat's account could not be read: {error}"
+            )),
+        },
         Err(error) => Resolved::Unavailable(format!(
             "the conversation's metadata could not be read: {error}"
         )),
     }
+}
+
+/// The account of `family` that a side chat's lock holds: the one its
+/// conversation's last turn ran on. None for a conversation.
+async fn locked_in(
+    deps: &Deps,
+    session_id: &str,
+    family: &str,
+    metadata: &Map<String, Value>,
+) -> Result<Option<(String, AccountSource)>, HarnessError> {
+    if crate::side_chat::side_chat_parent(metadata).is_none() {
+        return Ok(None);
+    }
+    let lock = crate::side_chat::load_lock(deps, session_id).await?;
+    let account = lock.and_then(|lock| lock.account);
+    Ok(account
+        .filter(|account| account.family() == family)
+        .map(|account| (account.id, account.source)))
 }
 
 /// D139 for a family another worker holds (`codex`, D460): its pins are
@@ -725,16 +768,26 @@ async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Re
 /// With no worker holding the family there is nothing to run on but the
 /// agent's own sign-in, as before (`None`); a pin is then never kept on
 /// another account (D308, D462): the turn can't be decided.
-async fn resolve_owned(deps: &Deps, family: &str, metadata: &Map<String, Value>) -> Resolved {
+///
+/// `locked` is the account of a side chat ([`locked_in`]), which no pin and
+/// no other default changes.
+async fn resolve_owned(
+    deps: &Deps,
+    family: &str,
+    metadata: &Map<String, Value>,
+    locked: Option<(String, AccountSource)>,
+) -> Resolved {
     let projects = match projects_for(deps, family, metadata).await {
         Ok(projects) => projects,
         Err(error) => return Resolved::Unavailable(error),
     };
-    let pin = pin_of(family, metadata, &projects);
+    let mut pin = pin_of(family, metadata, &projects);
+    pin.account = locked.or(pin.account);
     match crate::accounts_facade::owner_family(deps, family).await {
         Ok(Some(listed)) => pick_owned(family, &listed, pin),
         Ok(None) => match pin.account {
-            None => fallback(deps, family, pin.project_id),
+            // A side chat's lock may name the default: nobody chose it.
+            None | Some((_, AccountSource::Global)) => fallback(deps, family, pin.project_id),
             Some((id, _)) => Resolved::Unavailable(format!(
                 "no worker holds the {} accounts, and the conversation runs on {id}",
                 family_name(family).unwrap_or(family)
@@ -923,8 +976,8 @@ pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have fail
      the parent is notified again when the retried turn ends (`report_to_parent`, default true). A \
      conversation in another harness is retried by its worker when that harness declares `retry` \
      (a turn with `retry: true` and no message), else refused with `unsupported_by_harness`. Refused \
-     with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns \
-     the new turn's id.";
+     with `nothing_to_retry` when the last turn did not fail or a fresh session began since, or never handed over a message sent with \
+     `options.drop_if_refused`, and `busy` while a turn runs. Returns the new turn's id.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RetryRequest {
@@ -933,6 +986,11 @@ pub struct RetryRequest {
     /// again when the retried turn ends (chat-ux W3.6). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to_parent: Option<bool>,
+    /// The chat's goal paused because this turn failed: let it go on with the
+    /// retried one. Only for a person's own press on "Try again"; from anybody
+    /// else it does nothing, and the goal stays paused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_goal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -976,41 +1034,177 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// the failed turn left partial output), seeded with the failed turn's
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
+    let caller = iii_sdk::current_invocation();
+    let resume_goal = req.resume_goal && crate::functions::send::is_from_a_client(caller.as_ref());
+    let asked_at = resume_goal.then(|| deps.cancels.tick(None));
+    // Asking the harnesses what they are can take seconds. Before the lock, so
+    // the look-up under it is answered from memory; it also says what is wrong.
+    let _ = crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await;
+    // The turn's first step takes the same lock: the nudge lands before it reads.
+    let _guard = deps.locks.guard(&req.session_id).await;
+    retry_locked(deps, &req, crate::limit_wait::Trier::Person, asked_at).await
+}
+
+/// [`retry`] under the session lock its caller holds, for whoever starts it:
+/// a chat whose wait for its usage limit is over starts the same way.
+pub(crate) async fn retry_locked(
+    deps: &Deps,
+    req: &RetryRequest,
+    by: crate::limit_wait::Trier,
+    asked_at: Option<i64>,
+) -> Result<RetryResponse, HarnessError> {
     let session_id = req.session_id.as_str();
     // Another harness's session: its worker continues the conversation
     // when the harness declares `retry`, else the retry is refused.
-    if let Some(turn_id) = crate::functions::ext_turn::retry(deps, session_id).await? {
+    let foreign = crate::functions::ext_turn::retry_locked(deps, session_id, by).await?;
+    if let Some(turn_id) = foreign {
         return Ok(RetryResponse { turn_id });
     }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
     let cfg = deps.cfg().await;
     let session = deps.session().await;
-    if let Some(metadata) = session.metadata_of(session_id).await? {
-        crate::functions::send::ensure_writable(&metadata, session_id)?;
+    let metadata = session.metadata_of(session_id).await?;
+    if let Some(metadata) = &metadata {
+        crate::functions::send::ensure_writable(metadata, session_id)?;
     }
-    // The turn's first step takes the same lock: the nudge lands before it reads.
-    let _guard = deps.locks.guard(session_id).await;
     let failed = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     retry_gate(failed.as_ref(), session_id)?;
     let failed = failed.expect("the gate refuses a missing turn");
+    crate::fresh::refuse_turn_before_line(deps, session_id, failed.created_at).await?;
     // The session's current options, as a send naming nothing would take
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).
-    let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
-    let lineage = crate::functions::send::TurnLineage::continuing(&failed);
-    // A sub-agent's parent heard the failure: it hears the retried end too.
-    let readded = match req.report_to_parent {
-        Some(false) => None,
-        _ => crate::child_report::observe_again_for_retry(deps, &failed).await,
+    let options =
+        crate::functions::send::next_turn_options(deps, &cfg, &failed, &Picked::default()).await?;
+    let nudge = (failed.result.is_some()).then(|| crate::turn_loop::retry_nudge(&failed));
+    let report = req.report_to_parent != Some(false);
+    let turn_id = run_on(deps, &failed, options, None, report, nudge, by).await?;
+    if let Some(asked_at) = asked_at {
+        crate::goal::after_retry(deps, session_id, &failed.turn_id, asked_at).await;
+    }
+    Ok(RetryResponse { turn_id })
+}
+
+/// `harness::resume` of a turn iii's own loop ran, asked for at `asked_at`: as
+/// [`retry`], also after a stop, a step limit or an error of any kind. `None`: the
+/// session has moved on since `turn_id` was read, or was stopped again.
+pub(crate) async fn go_on(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    picked: &Picked,
+    asked_at: i64,
+) -> Result<Option<String>, HarnessError> {
+    use crate::functions::send::{ask_model_switch, model_switch_refused, next_turn_options};
+    crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
+    let mut asked_at = asked_at;
+    let mut allowed = None;
+    // As a send that names another model: a hook may refuse the switch. Asked without
+    // the session lock, which a Stop waits for, and a hook can take its time.
+    if picked.names_model() {
+        let Some((last, at)) = still_over(deps, session_id, turn_id, asked_at).await? else {
+            return Ok(None);
+        };
+        asked_at = at;
+        let options = next_turn_options(deps, &deps.cfg().await, &last, picked).await?;
+        allowed = Box::pin(ask_model_switch(deps, session_id, Some(&last), &options)).await?;
+    }
+    let _guard = deps.locks.guard(session_id).await;
+    // Again: the session can have moved on, or been stopped, while the hook ran.
+    let Some((last, asked_at)) = still_over(deps, session_id, turn_id, asked_at).await? else {
+        return Ok(None);
+    };
+    let options = next_turn_options(deps, &deps.cfg().await, &last, picked).await?;
+    let check = deps.hooks.switch_check(session_id, allowed.as_ref());
+    if !check.covers(&last.options, &options)
+        && let Some(switch) = crate::hooks::ModelSwitch::between(&last.options, &options)
+    {
+        let reason = "it was not asked about this one";
+        return Err(model_switch_refused(session_id, &switch, reason));
+    }
+    // Before its first reply, the person's message is the last thing it reads.
+    let nudge = (last.turn_count > 0 || last.result.is_some())
+        .then(|| crate::functions::resume::GO_ON.to_string());
+    let by = crate::limit_wait::Trier::Person;
+    let turn_id = run_on(deps, &last, options, Some(asked_at), true, nudge, by).await?;
+    Ok(Some(turn_id))
+}
+
+/// The session's last turn while that is `turn_id`, is over and was not stopped since
+/// `asked_at`, with that stamp as [`crate::locks::TurnCancels::later_than`] the turn's own
+/// stop has it.
+async fn still_over(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    asked_at: i64,
+) -> Result<Option<(TurnRecord, i64)>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let last = crate::state::get_turn(&deps.iii, session_id, timeout).await?;
+    let is_over =
+        |turn: &TurnRecord| turn.status.is_terminal() && !turn.continues && !turn.owes_completion;
+    let Some(last) = last.filter(|turn| turn.turn_id == turn_id && is_over(turn)) else {
+        return Ok(None);
+    };
+    if crate::fresh::is_before_line(deps, session_id, last.created_at).await? {
+        return Ok(None);
+    }
+    let asked_at = deps.cancels.later_than(asked_at, last.stopped_at);
+    let stopped = deps.cancels.stopped_since(session_id, Some(asked_at));
+    Ok(stopped.is_none().then_some((last, asked_at)))
+}
+
+/// Starts the turn that goes on from `last`, with `nudge` for the agent to read.
+/// `asked_at`: when a person asked for it, as [`TurnRecord::written_at`]. `by`: who
+/// starts it, for a chat at its usage limit. The caller
+/// holds the session lock: the turn's first step waits for it, and so for the nudge.
+async fn run_on(
+    deps: &Deps,
+    last: &TurnRecord,
+    mut options: TurnOptions,
+    asked_at: Option<i64>,
+    report_to_parent: bool,
+    nudge: Option<String>,
+    by: crate::limit_wait::Trier,
+) -> Result<String, HarnessError> {
+    let session_id = last.session_id.as_str();
+    let cfg = deps.cfg().await;
+    if crate::autocompact::asks_to_compact_first(&last.options) {
+        crate::autocompact::mark_compact_first(&mut options);
+    }
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    options.carry_on = last.options.carry_on
+        && (by == crate::limit_wait::Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
+    let metadata = deps.session().await.metadata_of(session_id).await?;
+    crate::projects::clones::refuse_turn(
+        deps,
+        crate::projects::clones::member_of(metadata.as_ref()),
+        options.filesystem_root(),
+    )
+    .await?;
+    let lineage = crate::functions::send::TurnLineage::continuing(last);
+    // A sub-agent's parent heard the turn end: it hears this one's end too.
+    let readded = if report_to_parent {
+        let last = ChildTurn::Iii(Box::new(last.clone()));
+        crate::child_report::observe_again_for_retry(deps, &last).await
+    } else {
+        None
     };
     let started = match crate::functions::send::seed_new(
         deps,
         &cfg,
         session_id,
         options,
-        Some(&failed),
+        Some(last),
         crate::functions::send::Opening {
-            preview: failed.message_preview.clone(),
+            preview: last.message_preview.clone(),
+            opened_by: last.opened_by.clone(),
+            written_at: asked_at,
+            by,
+            // It answers the same messages again.
+            recordings: last.recordings.clone(),
+            fired_observers: last.fired_observers.clone(),
             ..Default::default()
         },
         &lineage,
@@ -1025,15 +1219,12 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
             return Err(error);
         }
     };
-    if failed.result.is_some() {
-        let reason = failed.result_error.as_deref().unwrap_or("the turn failed");
+    if let Some(nudge) = nudge {
         // Entry 0: the turn's own transient resumes number theirs from 1.
-        crate::turn_loop::append_resume_nudge(&session, session_id, &started.turn_id, 0, reason)
-            .await?;
+        let session = deps.session().await;
+        crate::turn_loop::append_nudge(&session, session_id, &started.turn_id, 0, nudge).await?;
     }
-    Ok(RetryResponse {
-        turn_id: started.turn_id,
-    })
+    Ok(started.turn_id)
 }
 
 // ── the usage ledger (D133) ──

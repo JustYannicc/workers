@@ -4,7 +4,8 @@
  * working draft via `onChange`; dirty tracking, save/reset and error
  * mapping stay host-owned (the console's save bar drives
  * `configuration::set`). Every field of WorkerConfig (voice/src/config.rs)
- * is here in plain words, grouped as a person thinks about it: which
+ * but `speech`, the speech settings record with functions of its own, is
+ * here in plain words, grouped as a person thinks about it: which
  * speech model, how sentences end, how replies are read, and limits.
  */
 
@@ -28,10 +29,12 @@ import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
 import { VoicePicker } from '../lib/VoicePicker'
-import { booleanAt, DEFAULTS, NONE, numberAt, setPath, stringAt } from '../lib/config'
+import { booleanAt, DEFAULTS, NONE, numberAt, partsWith, stringAt } from '../lib/config'
+import { PARTS } from '../page/PartsCard'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
 import type { ModelInfo } from '../lib/types'
+import { DictionaryWorker, editVoiceSetting, type InvalidWorker } from './DictionaryWorker'
 
 function describeModel(m: ModelInfo): string {
   return `${m.name} · ${formatBytes(m.size_bytes)} · ${m.installed ? 'installed' : 'not downloaded'}`
@@ -81,7 +84,9 @@ export function createVoiceConfigForm(host: Host) {
       }
     }, [])
 
-    const set = (path: readonly string[], next: JsonValue | undefined) => onChange(setPath(value, path, next))
+    const [invalidWorker, setInvalidWorker] = useState<InvalidWorker | null>(null)
+    const draft = { value, onChange, invalid: invalidWorker, onInvalid: setInvalidWorker }
+    const set = (path: readonly string[], next: JsonValue | undefined) => editVoiceSetting(draft, path, next)
     const setNumber = (path: readonly string[], raw: string, integer: boolean, min = 0) => {
       if (raw.trim() === '') {
         set(path, undefined)
@@ -139,6 +144,19 @@ export function createVoiceConfigForm(host: Host) {
     return (
       <>
         {downloadError ? <StatusPanel variant="alert" headline="Couldn't load or download models" detail={downloadError} /> : null}
+        <SettingsSection title="What Voice does" description="What is off is gone from every screen, and no model is loaded for it.">
+          <SettingsList>
+            {PARTS.map(({ id, label, hint }) => (
+              <SettingsField key={id} label={label} description={hint} controlSize="compact"
+                renderControl={(c) => (
+                  <Switch id={c.id} checked={booleanAt(value, ['parts', id], true)}
+                    onChange={(event) => set(['parts'], partsWith(value, id, event.target.checked).parts)} />
+                )}
+              />
+            ))}
+          </SettingsList>
+        </SettingsSection>
+
         <SettingsSection
           title="Speech to text"
           description="Local engines keep your audio on this machine."
@@ -156,6 +174,7 @@ export function createVoiceConfigForm(host: Host) {
                     { value: 'whisper_cpp', label: 'whisper.cpp on this machine' },
                     { value: 'router', label: 'A speech provider through llm-router' },
                     { value: 'openai', label: 'OpenAI-compatible endpoint' },
+                    { value: 'off', label: 'Off' },
                   ]}
                 />
               )}
@@ -465,11 +484,11 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="provider::model. A small, fast model keeps it quick."
+                  description="provider::model. Empty takes the one chosen under Writing, else the provider's default."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
-                      placeholder="provider default"
+                      placeholder="as for Writing"
                       value={stringAt(value, ['stt', 'cleanup', 'model'])}
                       onChange={(raw) => set(['stt', 'cleanup', 'model'], raw)}
                     />
@@ -521,6 +540,11 @@ export function createVoiceConfigForm(host: Host) {
             />
             <SettingsField
               label="Engine"
+              description={
+                ttsBackend === 'off'
+                  ? 'Off also stops language presets from reading.'
+                  : 'A language with a preset in the speech settings is read by that preset first, through llm-router to its provider, even with a local engine; a failed preset does not fall back here. This engine reads text no preset is picked for.'
+              }
               renderControl={(c) => (
                 <OptionSelect
                   id={c.id}
@@ -712,6 +736,12 @@ export function createVoiceConfigForm(host: Host) {
                 )}
               />
             ) : null}
+          </SettingsList>
+        </SettingsSection>
+
+        <SettingsSection title="Dictionary">
+          <SettingsList>
+            <DictionaryWorker {...draft} />
           </SettingsList>
         </SettingsSection>
 

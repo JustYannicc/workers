@@ -45,6 +45,81 @@ describe('harness::send names the conversation’s harness (chat harnesses M2)',
     })
     expect(sent()).not.toHaveProperty('harness')
   })
+
+  it('names the model’s options once the chat chose one, an empty list too', async () => {
+    const options = async (
+      modelOptions?: Array<{ id: string; value: string | boolean }>,
+    ) => {
+      call.mockClear()
+      await realBackend.queueMessage?.('hi', 'anthropic::claude-x' as never, {
+        sessionId: 's-1',
+        messageId: 'm-1',
+        modelOptions,
+      })
+      return sent().options as Record<string, unknown>
+    }
+    const chosen = [{ id: 'ultracode', value: true }]
+    expect((await options(chosen)).model_options).toEqual(chosen)
+    expect((await options([])).model_options).toEqual([])
+    expect(await options()).not.toHaveProperty('model_options')
+  })
+})
+
+describe('harness::send asks for a hold after a restart', () => {
+  const call = vi.fn()
+  const sent = () => call.mock.calls.find(([id]) => id === 'harness::send')?.[1]
+  const ids = { sessionId: 's-1', messageId: 'm-1' }
+  const model = 'anthropic::claude-x' as never
+
+  beforeEach(() => {
+    call.mockReset().mockResolvedValue({})
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call,
+      browserId: 'b',
+      on: () => () => {},
+      observe: () => () => {},
+    } as never)
+  })
+
+  it.each([
+    ['a chat', {}],
+    ['a side chat', { sideChatLocked: true }],
+  ])('for a message of %s that is queued', async (_where, more) => {
+    await realBackend.queueMessage?.('hi', model, { ...ids, ...more })
+    expect(sent().options.hold_on_restart).toBe(true)
+  })
+
+  it.each([
+    ['a chat', {}],
+    ['a side chat', { sideChatLocked: true }],
+  ])(
+    'a message of %s waits for the end only when asked to',
+    async (_where, more) => {
+      await realBackend.queueMessage?.('hi', model, { ...ids, ...more })
+      expect(sent().options.after_turn).toBeUndefined()
+      call.mockClear()
+      await realBackend.queueMessage?.('hi', model, {
+        ...ids,
+        ...more,
+        afterTurn: true,
+      })
+      expect(sent().options.after_turn).toBe(true)
+    },
+  )
+
+  it('for a message that opens a stream', async () => {
+    call.mockRejectedValue(new Error('refused'))
+    for await (const _ of realBackend.stream('hi', model, {
+      ...ids,
+      approvalGateAvailable: false,
+    }));
+    expect(sent().options.hold_on_restart).toBe(true)
+  })
+
+  it('for a /compact, which can wait for the agent', async () => {
+    await realBackend.sendCompactCommand?.('s-1', model, '/compact', 'm-1')
+    expect(sent().options.hold_on_restart).toBe(true)
+  })
 })
 
 describe('harness::switch', () => {
@@ -183,4 +258,61 @@ describe('harness::send refusal', () => {
       code: 'harness_mismatch',
     })
   })
+})
+
+it('says that the harness has the message, also after a Stop', async () => {
+  let answer: (value: unknown) => void = () => {}
+  const call = vi.fn(async (id: string) =>
+    id === 'harness::send'
+      ? new Promise((resolve) => {
+          answer = resolve
+        })
+      : {},
+  )
+  vi.mocked(getIiiClient).mockResolvedValue({
+    call,
+    browserId: 'b',
+    on: () => () => {},
+    observe: () => () => {},
+  } as never)
+  const stop = new AbortController()
+  const onSendEnded = vi.fn()
+  const events = realBackend.stream('hi', 'anthropic::claude-x' as never, {
+    sessionId: 's-1',
+    messageId: 'm-1',
+    approvalGateAvailable: false,
+    signal: stop.signal,
+    onSendEnded,
+  })
+  const over = events[Symbol.asyncIterator]().next()
+  await vi.waitFor(() =>
+    expect(call.mock.calls.some(([id]) => id === 'harness::send')).toBe(true),
+  )
+  stop.abort()
+  expect((await over).done).toBe(true)
+  expect(onSendEnded).not.toHaveBeenCalled()
+  answer({ session_id: 's-1', turn_id: 't-1', accepted: true })
+  await vi.waitFor(() =>
+    expect(onSendEnded).toHaveBeenCalledExactlyOnceWith(null),
+  )
+})
+
+it('says once that a send failed, without a Stop too', async () => {
+  vi.mocked(getIiiClient).mockResolvedValue({
+    call: async (id: string) => {
+      if (id === 'harness::send') throw new Error('made-up refusal')
+      return {}
+    },
+    browserId: 'b',
+    on: () => () => {},
+    observe: () => () => {},
+  } as never)
+  const onSendEnded = vi.fn()
+  for await (const _event of realBackend.stream(
+    'hi',
+    'anthropic::claude-x' as never,
+    { sessionId: 's-1', messageId: 'm-1', onSendEnded },
+  ));
+  expect(onSendEnded).toHaveBeenCalledOnce()
+  expect(onSendEnded.mock.calls[0][0]?.message).toContain('made-up refusal')
 })

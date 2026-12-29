@@ -1,9 +1,15 @@
 import type { Page } from '@playwright/test'
-import { expect, expectPassingResult, openSession, test } from './harness-stack'
+import {
+  CHROME_ON_LINUX,
+  expect,
+  expectPassingResult,
+  openSession,
+  test,
+} from './harness-stack'
 
 const SECOND_MESSAGE = 'Return the second trace phrase.'
 
-test.use({ scenario: 'multi-turn-traces' })
+test.use({ scenario: 'multi-turn-traces', userAgent: CHROME_ON_LINUX })
 
 test('shows two traces and exposes function arguments in trace events', async ({
   page,
@@ -19,6 +25,11 @@ test('shows two traces and exposes function arguments in trace events', async ({
       hasText: 'recorded once',
     }),
   ).toHaveCount(1)
+
+  // A fresh workspace is the chat alone. Open before the second turn, so that
+  // the page sees that one arrive.
+  await stack.invoke('ade::workspace::open', { screen: 'traces' })
+  await expect(page.getByRole('region', { name: 'traces' })).toBeVisible()
 
   const composer = page.getByLabel('message composer')
   const secondCompleted = stack.waitForTurnCompleted()

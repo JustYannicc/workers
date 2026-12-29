@@ -5,16 +5,25 @@
 
 use iii_sdk::IIIClient;
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 use crate::config::WorkerConfig;
 use crate::error::ApprovalError;
+use crate::functions::Deps;
 use crate::permissions::split_namespace_pattern;
 use crate::state;
 use crate::types::{
-    AlwaysAllowEntry, ApprovalSettings, GrantedBy, SettingsSource, now_ms, validate_id,
+    AlwaysAllowEntry, ApprovalSettings, GrantedBy, SettingsChangedEvent, SettingsSource, now_ms,
+    validate_id,
 };
 
 pub const SETTINGS_SCOPE: &str = "approval_settings";
+
+/// Held from a mutation's read to its write. Two at once would both start
+/// from the same record, and the second write would take the first one back:
+/// an "always allow" on its way brought back the mode of before a new pick.
+/// One lock for all sessions: mutations are human-driven and rare.
+static WRITES: Mutex<()> = Mutex::const_new(());
 
 /// Tolerant parse: missing fields fall back to their defaults (serde
 /// `#[serde(default)]` on every field); a non-object or unparseable value
@@ -92,45 +101,66 @@ pub async fn read_strict(
     Ok(parse_settings(&reply))
 }
 
-/// First mutation materializes the record from the current defaults, then
-/// applies the mutation; from then on the stored record wins (a later
-/// seed change does not retroactively edit it). The whole record is
-/// written in one `state::set` — mutations are human-driven and rare, so
-/// read-modify-write of one small record is sufficient.
-pub async fn materialize_and<F>(
-    iii: &IIIClient,
+/// Change a session's settings: every mutation goes through here, one after
+/// the other. The first one materializes the record from the current defaults,
+/// then applies the mutation; from then on the stored record wins (a later
+/// seed change does not retroactively edit it). The whole record is written in
+/// one `state::set`. A mutation that leaves the stored record as it was writes
+/// nothing; every other one calls `approval::on-settings-changed`.
+pub async fn change<F>(
+    deps: &Deps,
     session_id: &str,
-    cfg: &WorkerConfig,
     mutate: F,
 ) -> Result<ApprovalSettings, ApprovalError>
 where
     F: FnOnce(ApprovalSettings, i64) -> ApprovalSettings,
 {
     validate_id("session_id", session_id)?;
+    let cfg = deps.config().await;
+    let one_at_a_time = WRITES.lock().await;
     let now = now_ms();
-    let base = read_strict(iii, session_id)
-        .await?
-        .unwrap_or_else(|| seeded_from(cfg, now));
+    let stored = read_strict(&deps.iii, session_id).await?;
+    let base = stored.clone().unwrap_or_else(|| seeded_from(&cfg, now));
     let next = mutate(base, now);
-    state::set(
-        iii,
-        SETTINGS_SCOPE,
-        session_id,
-        serde_json::to_value(&next).unwrap_or(Value::Null),
-    )
-    .await
-    .map_err(|e| ApprovalError::StateUnavailable(format!("settings write failed: {e}")))?;
+    if stored.as_ref() != Some(&next) {
+        let written = state::set(
+            &deps.iii,
+            SETTINGS_SCOPE,
+            session_id,
+            serde_json::to_value(&next).unwrap_or(Value::Null),
+        )
+        .await;
+        drop(one_at_a_time);
+        // Also when it failed: a write without an answer may have been made.
+        say_changed(deps, session_id, now).await;
+        written
+            .map_err(|e| ApprovalError::StateUnavailable(format!("settings write failed: {e}")))?;
+    }
     Ok(next)
 }
 
 /// Drop the stored record (the session reverts to configuration
 /// defaults). Returns whether a record existed.
-pub async fn clear(iii: &IIIClient, session_id: &str) -> Result<bool, ApprovalError> {
+pub async fn clear(deps: &Deps, session_id: &str) -> Result<bool, ApprovalError> {
     validate_id("session_id", session_id)?;
-    let old = state::delete(iii, SETTINGS_SCOPE, session_id)
-        .await
+    let one_at_a_time = WRITES.lock().await;
+    let removed = state::delete(&deps.iii, SETTINGS_SCOPE, session_id).await;
+    drop(one_at_a_time);
+    if !removed.as_ref().is_ok_and(Value::is_null) {
+        say_changed(deps, session_id, now_ms()).await;
+    }
+    let old = removed
         .map_err(|e| ApprovalError::StateUnavailable(format!("settings delete failed: {e}")))?;
     Ok(!old.is_null())
+}
+
+async fn say_changed(deps: &Deps, session_id: &str, changed_at: i64) {
+    deps.sink
+        .settings_changed(&SettingsChangedEvent {
+            session_id: session_id.to_string(),
+            changed_at,
+        })
+        .await;
 }
 
 /// Idempotent append keyed on exact `(namespace, function_id)` (prior art:

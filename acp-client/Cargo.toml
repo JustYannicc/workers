@@ -35,12 +35,20 @@ iii-attachment-download = { path = "../crates/attachment-download" }
 iii-attachment-names = { path = "../crates/attachment-names" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
+# Installed agents go under the project folder.
+iii-worker-paths = { path = "../crates/worker-paths" }
+# The public list of agents, and what a person installs from it.
+flate2 = "1"
+bzip2 = "0.6"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"
 sha2 = "0.10"
 # A normal dependency: the probe opens its session in an empty temporary folder.
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "0.8"
@@ -49,6 +57,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 uuid = { version = "1", features = ["v4"] }
+# The trace tags of a turn and its trace context, for a call that runs beside
+# it; re-exports the `opentelemetry` the SDK uses. In the tests also the SDK's
+# own trace masking, run over the sign-in's answers.
+# Not `=`: the lock holds 0.27.1, which masks more.
+iii-helpers = "0.27.0"
+# Antigravity's own record of a conversation, only read.
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -58,9 +73,8 @@ portable-pty = "0.9.0"
 [dev-dependencies]
 # `start_paused` for the timing tests.
 tokio = { version = "1", features = ["test-util"] }
-# The SDK's own trace masking, run over the sign-in's answers.
-# Not `=`: the lock holds 0.27.1, which masks more.
-iii-helpers = "0.27.0"
+# Collects the spans of a turn.
+opentelemetry_sdk = { version = "0.32", features = ["testing"] }
 
 [profile.release]
 lto = "thin"

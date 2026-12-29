@@ -51,6 +51,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
@@ -92,9 +93,14 @@ impl FunctionsSnapshot {
 /// `function_id` is certainly not registered: the snapshot has been seeded
 /// (generation > 0) and lists it neither as callable nor as internal.
 pub fn known_absent(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
-    snapshot.generation > 0
-        && !snapshot.internal_ids.contains(function_id)
-        && !snapshot
+    snapshot.generation > 0 && !known_present(snapshot, function_id)
+}
+
+/// `function_id` is registered, as far as the snapshot knows. For what nobody
+/// asked for: before the snapshot is seeded, nothing is.
+pub fn known_present(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+    snapshot.internal_ids.contains(function_id)
+        || snapshot
             .functions
             .iter()
             .any(|f| f.function_id == function_id)
@@ -310,13 +316,14 @@ const INFO_BATCH_MAX: usize = 32;
 /// forward and fetching only new/unresolved ids — one `engine::functions::info`
 /// `function_ids` batch per namespace and 32 ids, with a per-id fallback for
 /// engines that predate batch support. A per-id failure keeps the descriptor
-/// with `parameters: None`.
+/// with `parameters: None`, and so does one that `limit` leaves no time for.
 // ponytail: engine include_schemas-on-list would replace this with the one list call reload already makes
 async fn hydrate(
     engine: &EngineClient,
     cell: &FunctionsCell,
     functions: Vec<FunctionDescriptor>,
     mode: Hydration,
+    limit: Duration,
 ) -> Vec<FunctionDescriptor> {
     let prev = prev_params(cell).await;
     let (mut carried, needs_fetch) = plan_hydration(functions, &prev, mode);
@@ -330,30 +337,37 @@ async fn hydrate(
         by_namespace.entry(ns).or_default().push(id);
     }
     let mut fetched: HashMap<(String, String), Option<Value>> = HashMap::new();
-    let mut batch_supported = true;
-    for (ns, ids) in &by_namespace {
-        for chunk in ids.chunks(INFO_BATCH_MAX) {
-            if batch_supported {
-                match engine.functions_info_batch(ns, chunk).await {
-                    Some(descriptors) => {
-                        // Keyed by the namespace asked, whatever the row says.
-                        for d in descriptors {
-                            fetched.insert((ns.clone(), d.function_id), d.parameters);
+    let read = async {
+        let mut batch_supported = true;
+        for (ns, ids) in &by_namespace {
+            for chunk in ids.chunks(INFO_BATCH_MAX) {
+                if batch_supported {
+                    match engine.functions_info_batch(ns, chunk).await {
+                        Some(descriptors) => {
+                            // Keyed by the namespace asked, whatever the row says.
+                            for d in descriptors {
+                                fetched.insert((ns.clone(), d.function_id), d.parameters);
+                            }
+                            continue;
                         }
-                        continue;
+                        // Old engine (single-id only): fall through to per-id calls
+                        // for this and every later chunk.
+                        None => batch_supported = false,
                     }
-                    // Old engine (single-id only): fall through to per-id calls
-                    // for this and every later chunk.
-                    None => batch_supported = false,
                 }
-            }
-            for id in chunk {
-                if let Some(d) = engine.functions_info(ns, id).await {
-                    fetched.insert((ns.clone(), id.clone()), d.parameters);
+                for id in chunk {
+                    if let Some(d) = engine.functions_info(ns, id).await {
+                        fetched.insert((ns.clone(), id.clone()), d.parameters);
+                    }
+                    // failure: keep the carried value below (never dropped).
                 }
-                // failure: keep the carried value below (never dropped).
             }
         }
+    };
+    if tokio::time::timeout(limit, read).await.is_err() {
+        tracing::warn!(
+            "not every function's schema was read in time; the others stay as they were"
+        );
     }
     apply_fetched(&mut carried, &fetched);
     carried
@@ -373,16 +387,29 @@ fn apply_fetched(
     }
 }
 
+/// One read of the registry at a time. A worker's announce re-reads every
+/// schema, which takes a while; a change that came meanwhile would be read and
+/// swapped in first, and then overwritten with the older list.
+static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How long one list and all schemas may take each. A call the engine never
+/// answers, because it restarted meanwhile, would hold up every read after it.
+const READ_LIMIT_MS: u64 = 15_000;
+
 /// Fetch the authoritative registry, hydrate schemas, and swap the snapshot;
-/// returns the count. `mode: None` is an `engine::on-functions-changed` event: the
-/// hydration is picked by [`change_hydration`] from what the read moved.
+/// returns the count. A list that can't be read leaves the snapshot, and
+/// schemas that can't be read in time stay as they were. `mode: None` is an
+/// `engine::on-functions-changed` event: the hydration is picked by
+/// [`change_hydration`] from what the read moved.
 async fn reload(
     iii: &Arc<IIIClient>,
     cell: &FunctionsCell,
     timeout_ms: u64,
     mode: Option<Hydration>,
 ) -> usize {
-    let engine = EngineClient::new(iii.clone(), timeout_ms);
+    let _reading = READING.lock().await;
+    let limit_ms = timeout_ms.min(READ_LIMIT_MS);
+    let engine = EngineClient::new(iii.clone(), limit_ms);
     let (functions, internal_ids, adapter) = tokio::join!(
         engine.functions_list(),
         engine.internal_function_ids(),
@@ -390,6 +417,14 @@ async fn reload(
     );
     // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
     crate::policy::learn_sandbox_adapter(adapter);
+    let Some(functions) = functions else {
+        return cell.read().await.functions.len();
+    };
+    // Nothing is known yet: the list alone serves until its schemas are read
+    // (`build_tools` tolerates `None` schemas).
+    if cell.read().await.generation == 0 {
+        apply_with_internal(cell, functions.clone(), internal_ids.clone()).await;
+    }
     let mode = match mode {
         Some(mode) => mode,
         None => {
@@ -397,7 +432,8 @@ async fn reload(
             change_hydration(&cached, &functions, internal_ids.as_ref())
         }
     };
-    let functions = hydrate(&engine, cell, functions, mode).await;
+    let limit = Duration::from_millis(limit_ms);
+    let functions = hydrate(&engine, cell, functions, mode, limit).await;
     let count = functions.len();
     apply_with_internal(cell, functions, internal_ids).await;
     count
@@ -412,21 +448,11 @@ pub async fn refresh(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64
 }
 
 /// Seed the snapshot from the registry. The change event comes only on change, so
-/// without this the cache would stay empty until the first change. The
-/// unhydrated list is applied first for a fast boot (`build_tools` tolerates
-/// `None` schemas), then hydrated and re-applied.
+/// without this the cache would stay empty until the first change. Changes are
+/// observed before it ([`observe_function_changes`]): one that comes while it
+/// reads waits for its turn, and is read after it.
 pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) {
-    let engine = EngineClient::new(iii.clone(), timeout_ms);
-    let (functions, internal_ids, adapter) = tokio::join!(
-        engine.functions_list(),
-        engine.internal_function_ids(),
-        engine.sandbox_router_adapter()
-    );
-    crate::policy::learn_sandbox_adapter(adapter);
-    apply_with_internal(cell, functions.clone(), internal_ids).await;
-    let hydrated = hydrate(&engine, cell, functions, Hydration::Missing).await;
-    let count = hydrated.len();
-    apply(cell, hydrated).await;
+    let count = reload(iii, cell, timeout_ms, Some(Hydration::Missing)).await;
     tracing::info!(count, "seeded function-registry cache");
 }
 
@@ -446,8 +472,9 @@ pub struct OnFunctionsChangeResponse {
 }
 
 /// Register the internal change handler and observe
-/// `engine::on-functions-changed` with it. The seeded snapshot serves until
-/// the first change, and worker announces refresh it as well. The handler is
+/// `engine::on-functions-changed` with it, before [`seed`]: a change while the
+/// seed reads would be heard by nobody. Worker announces refresh the snapshot
+/// as well. The handler is
 /// tagged `internal` so it stays off the public catalog (and out of the very
 /// cache it maintains).
 pub fn observe_function_changes(iii: &Arc<IIIClient>, cell: FunctionsCell, timeout_ms: u64) {
@@ -500,6 +527,146 @@ mod tests {
 
     fn desc(id: &str, parameters: Option<Value>) -> FunctionDescriptor {
         desc_in("default", id, parameters)
+    }
+
+    /// An engine that answers a call of a function as `answer` says: after so
+    /// many milliseconds, with an error for `None`.
+    async fn engine(
+        mut answer: impl FnMut(&str) -> (u64, Option<Value>) + Send + 'static,
+    ) -> Arc<IIIClient> {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let (mut out, mut frames) = socket.split();
+            let (replies, mut to_send) = tokio::sync::mpsc::unbounded_channel::<Value>();
+            tokio::spawn(async move {
+                while let Some(reply) = to_send.recv().await {
+                    let _ = out.send(Message::Text(reply.to_string().into())).await;
+                }
+            });
+            while let Some(Ok(frame)) = frames.next().await {
+                let Ok(call) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
+                    continue;
+                };
+                if call["type"] != "invokefunction" || call["invocation_id"].is_null() {
+                    continue;
+                }
+                let (after_ms, result) = answer(call["function_id"].as_str().unwrap_or_default());
+                let mut reply = json!({ "type": "invocationresult",
+                    "function_id": call["function_id"], "invocation_id": call["invocation_id"] });
+                match result {
+                    Some(result) => reply["result"] = result,
+                    None => reply["error"] = json!({ "code": "down", "message": "not now" }),
+                }
+                let replies = replies.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(after_ms)).await;
+                    let _ = replies.send(reply);
+                });
+            }
+        });
+        Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ))
+    }
+
+    const LIST: &str = "engine::functions::list";
+    const INFO: &str = "engine::functions::info";
+    /// More than a loaded machine needs.
+    const PLENTY_MS: u64 = READ_LIMIT_MS;
+
+    fn list_of(ids: &[&str]) -> Option<Value> {
+        let rows: Vec<Value> = ids.iter().map(|id| json!({ "function_id": id })).collect();
+        Some(json!({ "functions": rows }))
+    }
+
+    async fn ids(cell: &FunctionsCell) -> Vec<String> {
+        let snapshot = cell.read().await.clone();
+        let ids = snapshot.functions.iter().map(|f| f.function_id.clone());
+        ids.collect()
+    }
+
+    // Prevents: a new worker's functions missing until the next change, because
+    // a slower read that began before they were there, the start's too, ended
+    // after the one that saw them.
+    #[tokio::test]
+    async fn a_slow_read_never_replaces_a_newer_list() {
+        for at_start in [false, true] {
+            a_worker_comes_during_a_slow_read(at_start).await;
+        }
+    }
+
+    async fn a_worker_comes_during_a_slow_read(at_start: bool) {
+        let schemas_read = Arc::new(tokio::sync::Notify::new());
+        let reading = schemas_read.clone();
+        let mut came = false;
+        let iii = engine(move |function| match function {
+            LIST if came => (0, list_of(&["shell::run", "new::harness::describe"])),
+            LIST => (0, list_of(&["shell::run"])),
+            // The first read of the schemas is slow, and a worker comes while
+            // it runs.
+            INFO if !came => {
+                came = true;
+                reading.notify_one();
+                (300, list_of(&[]))
+            }
+            INFO => (0, list_of(&[])),
+            _ => (0, None),
+        })
+        .await;
+        let cell = new_cell();
+        let slow = async {
+            if at_start {
+                seed(&iii, &cell, PLENTY_MS).await;
+            } else {
+                refresh(&iii, &cell, PLENTY_MS).await;
+            }
+        };
+        let changed = async {
+            schemas_read.notified().await;
+            reload(&iii, &cell, PLENTY_MS, None).await
+        };
+        let both = async { tokio::join!(slow, changed) };
+        tokio::time::timeout(Duration::from_millis(2 * PLENTY_MS), both)
+            .await
+            .unwrap();
+        let known = ids(&cell).await;
+        let expected = ["shell::run", "new::harness::describe"];
+        assert_eq!(known, expected, "at the start: {at_start}");
+    }
+
+    // Prevents: every function gone because the engine did not answer once, and
+    // new ones missing because their schemas can't be read.
+    #[tokio::test]
+    async fn a_read_that_fails_keeps_what_there_is() {
+        let mut lists = 0;
+        let iii = engine(move |function| match function {
+            LIST => {
+                // Two for each read: the public ones, and the internal too.
+                lists += 1;
+                match (lists + 1) / 2 {
+                    1 => (0, list_of(&["shell::run"])),
+                    2 => (0, None),
+                    _ => (0, list_of(&["shell::run", "new::harness::describe"])),
+                }
+            }
+            INFO if lists > 2 => (10 * PLENTY_MS, None),
+            INFO => (0, list_of(&[])),
+            _ => (0, None),
+        })
+        .await;
+        let cell = new_cell();
+        assert_eq!(refresh(&iii, &cell, PLENTY_MS).await, 1);
+        assert_eq!(refresh(&iii, &cell, PLENTY_MS).await, 1);
+        assert_eq!(ids(&cell).await, ["shell::run"]);
+        assert_eq!(refresh(&iii, &cell, 5_000).await, 2);
+        assert_eq!(ids(&cell).await, ["shell::run", "new::harness::describe"]);
     }
 
     #[tokio::test]

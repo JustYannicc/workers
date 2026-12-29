@@ -223,7 +223,7 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   assert.ok(spec.expectedFields.includes('iii_cli'))
 })
 
-test('acp-client has a select for permission requests that stores true, "edits" or false', async () => {
+test('acp-client has a select for permission requests that stores "chat", true, "edits" or false', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
@@ -234,19 +234,21 @@ test('acp-client has a select for permission requests that stores true, "edits" 
   assert.deepEqual(
     autoAllow.options.map((o) => [o.value, o.label]),
     [
+      ['"chat"', "Follow the chat's permission mode"],
       ['true', 'Allow every request'],
       ['"edits"', "Allow file changes in the chat's folder, ask for the rest"],
       ['false', 'Ask for every request'],
     ],
   )
   assert.equal(autoAllow.json, true)
-  assert.equal(autoAllow.defaultValue, 'true')
+  assert.equal(autoAllow.defaultValue, '"chat"')
   // acp-client reads a value it does not know as "ask": the form offers that one in its place.
   assert.equal(autoAllow.rawFallback, 'false')
   assert.ok(spec.expectedFields.includes('auto_allow'))
 
   const values = await loadConfigurationValues()
-  assert.equal(values.jsonChoice(undefined, 'true'), 'true')
+  assert.equal(values.jsonChoice(undefined, '"chat"'), '"chat"')
+  assert.equal(values.jsonChoice('chat', '"chat"'), '"chat"')
   assert.equal(values.jsonChoice(true, 'true'), 'true')
   assert.equal(values.jsonChoice(false, 'true'), 'false')
   assert.equal(values.jsonChoice('edits', 'true'), '"edits"')
@@ -346,6 +348,8 @@ test('ide declares commit-message controls: a model with its thinking level, and
   assert.equal(model.thinkingKey, 'thinking')
   assert.equal(model.thinkingDefault, 'low')
   assert.equal(model.optional, true)
+  // Unset, the writing worker writes: not the chat's model, as in other forms.
+  assert.equal(model.placeholder, 'Default')
   assert.equal(instructions.kind, 'text')
   assert.equal(instructions.multiline, true)
   assert.equal(instructions.optional, true)
@@ -453,7 +457,7 @@ test('computer picks its judge provider from the judges registered next to the h
   assert.equal(judge.optional, true)
   assert.equal(judge.owner, 'computer::run')
 
-  const { judgeCatalog, statusProblem, judgeOptions, judgeSetup, operationNote } = await loadModule(
+  const { judgeCatalog, listJudgeFunctions, statusProblem, judgeOptions, judgeSetup, operationNote } = await loadModule(
     'src/configuration-forms/judge-providers.ts',
   )
   const row = (function_id, namespace = 'proj') => ({ function_id, namespace, metadata: { internal: true } })
@@ -473,6 +477,17 @@ test('computer picks its judge provider from the judges registered next to the h
       null,
     ],
   }
+  // Asked in parts, never for every function: the same catalog.
+  const engine = {
+    call: async (_id, { prefix }) => {
+      assert.ok(prefix)
+      return { functions: listed.functions.filter((entry) => String(entry?.function_id).startsWith(prefix)) }
+    },
+  }
+  assert.deepEqual(
+    judgeCatalog(await listJudgeFunctions(engine, 'computer::run'), 'computer::run'),
+    judgeCatalog(listed, 'computer::run'),
+  )
   assert.deepEqual(judgeCatalog(listed, 'computer::run'), {
     namespace: 'proj',
     hub: true,
@@ -1035,6 +1050,13 @@ test('legacy computer and tailscale envelopes migrate without losing unrelated v
   }
 })
 
+test('the tailscale form takes 0 for a worker without a default port', async () => {
+  const manifest = await loadManifest()
+  const { sections } = manifest.workerConfigurationSpecs.get('tailscale')
+  const port = sections.flatMap((section) => section.fields).find((field) => field.path[0] === 'default_https_port')
+  assert.deepEqual([port.min, port.max], [0, 65535])
+})
+
 test('computer and tailscale declarative specs opt into their legacy envelopes', async () => {
   const manifest = await loadManifest()
   assert.equal(manifest.workerConfigurationSpecs.get('computer').legacyWrapper, 'computer')
@@ -1254,8 +1276,23 @@ test('github normalization shows effective notification defaults without overrid
   assert.equal(shown.webhooks.notifications.suppress_bot_noise, true)
   assert.deepEqual(shown.webhooks.notifications.ignored_actors, [])
   assert.equal(stored.webhooks.notifications.max_wait_ms, undefined, 'input is not mutated')
-  const legacy = normalization.normalizeWorkerConfiguration('github', { token: '' })
-  assert.equal(legacy.webhooks.notifications.profile, 'all')
+  // Without a policy the worker sends only what needs somebody. Showing "all"
+  // would store it with the next change of any other field.
+  for (const value of [{ token: '' }, { webhooks: { enabled: true } }]) {
+    const { notifications } = normalization.normalizeWorkerConfiguration('github', value).webhooks
+    assert.equal(notifications.profile, 'agent_actionable')
+    assert.equal(notifications.ignore_self, true)
+    assert.equal(notifications.notify_bot_edits, true)
+    assert.equal(notifications.notify_all_passed, false)
+    assert.equal(notifications.quiet_ms, 15000)
+  }
+  // A policy that is there starts from `all`, as in the worker.
+  const partial = { webhooks: { notifications: { notify_all_passed: true } } }
+  const { notifications } = normalization.normalizeWorkerConfiguration('github', partial).webhooks
+  assert.equal(notifications.profile, 'all')
+  assert.equal(notifications.ignore_self, false)
+  assert.equal(notifications.notify_bot_edits, false)
+  assert.equal(notifications.notify_all_passed, true)
   assert.equal(normalization.normalizeWorkerConfiguration('github', shown), shown, 'complete values are stable')
 })
 

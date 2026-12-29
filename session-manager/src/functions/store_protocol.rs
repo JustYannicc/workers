@@ -27,6 +27,7 @@ use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::{Emitter, EventEnvelope};
 use crate::functions::get_attachment::MAX_WHOLE_BYTES;
+use crate::reader::Reader;
 use crate::runtime::AdapterMode;
 use crate::store::{
     AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
@@ -68,10 +69,14 @@ pub const LIST_UPLOADS: &str = "session::store::list-uploads";
 pub const APPEND_UPLOAD: &str = "session::store::append-upload";
 pub const FINISH_UPLOAD: &str = "session::store::finish-upload";
 pub const DELETE_UPLOAD: &str = "session::store::delete-upload";
+/// Added after `list-attachments`: a bridge falls back to that one when the
+/// main does not serve this.
+pub const ATTACHMENT_OWNERS: &str = "session::store::attachment-owners";
 pub const STORED_SIZES: &str = "session::store::stored-sizes";
 /// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
 /// bridge asks for a larger set page by page.
 pub const STORED_SIZES_MAX_IDS: usize = 500;
+pub const CHANGES: &str = "session::store::changes";
 pub const PUBLISH_EVENTS: &str = "session::store::publish-events";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -449,6 +454,17 @@ pub(crate) async fn delete_upload(
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AttachmentOwnersRequest {
+    pub attachment_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AttachmentOwnersResponse {
+    /// Every session holding the attachment; empty when none does.
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct StoredSizesRequest {
     /// At most 500 ids (`session/invalid_request` otherwise).
     pub session_ids: Vec<String>,
@@ -458,6 +474,13 @@ pub struct StoredSizesRequest {
 pub struct StoredSizesResponse {
     /// Every asked id; one the store holds nothing for answers zeros.
     pub sizes: std::collections::BTreeMap<String, StoredSize>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct StoredChangesRequest {
+    #[serde(default)]
+    pub since: Option<String>,
+    pub limit: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -491,10 +514,22 @@ pub(crate) fn decode_base64(data: &str) -> Result<Vec<u8>, Error> {
 const BRIDGE_MODE_REJECT: &str = "session::store::* is served only by an authoritative (fs-mode) instance; \
      this instance is currently in bridge mode";
 
-/// The live store, or a rejection when the instance is not fs-main. Snapshotted
-/// per call so a bridge->fs hot-reload re-enables the protocol (and fs->bridge
-/// disables it) without re-registering these functions.
+/// The protocol moves whole records, drafts included, between instances.
+fn refuse_agents() -> Result<(), Error> {
+    if Reader::calling() == Reader::Agent {
+        return Err(Error::from(crate::error::SessionError::InvalidRequest(
+            "session::store::* is for session-manager instances, not for agents".into(),
+        )));
+    }
+    Ok(())
+}
+
+/// The live store, or a rejection when the instance is not fs-main or an agent
+/// asks. Snapshotted per call so a bridge->fs hot-reload re-enables the
+/// protocol (and fs->bridge disables it) without re-registering these
+/// functions.
 async fn fs_store(state: &AppState) -> Result<Arc<dyn SessionStore>, Error> {
+    refuse_agents()?;
     let rt = state.runtime.read().await;
     if rt.mode != AdapterMode::FsMain {
         return Err(Error::Handler(BRIDGE_MODE_REJECT.to_string()));
@@ -504,6 +539,7 @@ async fn fs_store(state: &AppState) -> Result<Arc<dyn SessionStore>, Error> {
 
 /// The live local emitter, gated to fs-main like [`fs_store`].
 async fn fs_emitter(state: &AppState) -> Result<Arc<Emitter>, Error> {
+    refuse_agents()?;
     let rt = state.runtime.read().await;
     if rt.mode != AdapterMode::FsMain {
         return Err(Error::Handler(BRIDGE_MODE_REJECT.to_string()));
@@ -566,6 +602,10 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
             async move {
                 let store = fs_store(&st).await?;
                 store.put_meta(&req.meta).await.map_err(storage_err)?;
+                // Its event may get lost on the way here. It is stored either way.
+                if let Ok(emitter) = fs_emitter(&st).await {
+                    emitter.next_wake.hear(req.meta.metadata.as_ref());
+                }
                 Ok::<_, Error>(OkResponse { ok: true })
             }
         })
@@ -927,6 +967,24 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
 
     let st = state.clone();
     iii.register_function(
+        ATTACHMENT_OWNERS,
+        RegisterFunction::new_async(move |req: AttachmentOwnersRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                let session_ids = store
+                    .attachment_owners(&req.attachment_id)
+                    .await
+                    .map_err(storage_err)?;
+                Ok::<_, Error>(AttachmentOwnersResponse { session_ids })
+            }
+        })
+        .description("Internal store protocol: the sessions holding an attachment.")
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
         STORED_SIZES,
         RegisterFunction::new_async(move |req: StoredSizesRequest| {
             let st = st.clone();
@@ -951,6 +1009,25 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         })
         .description(
             "Internal store protocol: the disk space each session takes (log length and attachment files, from a stat; never a replay).",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
+        CHANGES,
+        RegisterFunction::new_async(move |req: StoredChangesRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                store
+                    .changes(req.since.as_deref(), req.limit)
+                    .await
+                    .map_err(storage_err)
+            }
+        })
+        .description(
+            "Internal store protocol: the sessions that changed since a cursor (session::changes).",
         )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );

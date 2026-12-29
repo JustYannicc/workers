@@ -4,10 +4,13 @@
 //! Every request goes through [`Api::send`], which takes a short-lived access
 //! token from [`credentials`] and pins the request to the configured origin.
 //! Every function passes what it returns through [`secrets::withhold`] or
-//! picks typed fields that hold no credential.
+//! picks typed fields that hold no credential. `policy::get` alone answers the
+//! file as stored: what it left out, the next save would lose.
 
 pub mod credentials;
+pub mod hujson;
 pub mod secrets;
+pub mod this_node;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,6 +27,15 @@ use crate::config::{ApiConfig, SharedConfig};
 /// The worker's own name: the consumer named on secrets it stores, and the
 /// prefix of the `state` scope it claims.
 pub const WORKER_NAME: &str = "tailscale";
+
+/// The namespace this worker is in, and with it every call it makes without naming one: iii-sdk
+/// reads `III_NAMESPACE`, which Compose sets, and `main` names none itself. A blank one is unset.
+pub fn own_namespace() -> String {
+    std::env::var("III_NAMESPACE")
+        .ok()
+        .filter(|namespace| !namespace.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
 
 /// Calls another function on the engine. A seam so tests can stand in for
 /// `auth::get_token`, `secrets::*` and `state::*`.
@@ -48,14 +60,20 @@ pub fn engine(iii: IIIClient) -> EngineCall {
         let iii = iii.clone();
         let timeout_ms = engine_timeout_ms(&function_id);
         Box::pin(async move {
-            iii.call(CallRequest {
+            // Settings live in the default namespace, whichever this worker runs in.
+            let settings = function_id.starts_with("configuration::");
+            let request = CallRequest {
                 function_id,
                 payload,
                 action: None,
                 timeout_ms: Some(timeout_ms),
-            })
-            .await
-            .map_err(|error| error.to_string())
+            };
+            let answer = if settings {
+                iii.call(request.namespace("default")).await
+            } else {
+                iii.call(request).await
+            };
+            answer.map_err(|error| error.to_string())
         })
     })
 }
@@ -154,14 +172,17 @@ pub struct Api {
     config: SharedConfig,
     engine: EngineCall,
     http: reqwest::Client,
-    tokens: credentials::Tokens,
+    tokens: Arc<credentials::Tokens>,
+    /// The one token of a [`Api::held`] client.
+    held: Option<String>,
 }
 
 impl Api {
     pub fn new(config: SharedConfig, engine: EngineCall) -> Self {
         Self {
             config,
-            tokens: credentials::Tokens::new(engine.clone()),
+            tokens: Arc::new(credentials::Tokens::new(engine.clone())),
+            held: None,
             engine,
             http: reqwest::Client::builder()
                 // A credential must never follow a redirect to another origin.
@@ -171,8 +192,28 @@ impl Api {
         }
     }
 
+    /// This client with the settings as they are now and one new token, for as long as it lives.
+    /// Several requests that must reach the same tailnet go through one of these: neither a
+    /// change of the settings nor a renewed token moves it to another.
+    pub async fn held(&self) -> Result<Self, String> {
+        let config = self.config.load_full();
+        let (token, _) = self.tokens.fetch(&config.api).await?;
+        Ok(Self {
+            config: Arc::new(arc_swap::ArcSwap::new(config)),
+            engine: self.engine.clone(),
+            http: self.http.clone(),
+            tokens: self.tokens.clone(),
+            held: Some(token),
+        })
+    }
+
     pub fn settings(&self) -> ApiConfig {
         self.config.load().api.clone()
+    }
+
+    /// The worker's settings as they are now.
+    pub fn worker(&self) -> Arc<crate::config::WorkerConfig> {
+        self.config.load_full()
     }
 
     pub fn engine(&self) -> &EngineCall {
@@ -184,14 +225,22 @@ impl Api {
         format!("/tailnet/{}{rest}", self.settings().tailnet)
     }
 
-    /// Send a request, renewing the token once if the API refuses it.
+    /// Whether there is a credential to call the API with; nothing but its token is asked for.
+    pub async fn credential(&self) -> Result<(), String> {
+        self.tokens.token(&self.settings()).await.map(drop)
+    }
+
+    /// Send a request, renewing the token once if the API refuses it (never a [`Api::held`] one).
     pub async fn send(&self, request: Request) -> Result<Response, String> {
         let settings = self.settings();
         let mut renewed = false;
         loop {
-            let token = self.tokens.token(&settings).await?;
+            let token = match &self.held {
+                Some(token) => token.clone(),
+                None => self.tokens.token(&settings).await?,
+            };
             let response = self.send_once(&settings, &request, &token).await?;
-            if response.status == 401 && !renewed {
+            if response.status == 401 && !renewed && self.held.is_none() {
                 self.tokens.forget();
                 renewed = true;
                 continue;

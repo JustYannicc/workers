@@ -1,11 +1,16 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { chatSkills } from '@/lib/chat-skills'
+import { skillBodyWithBaseDir } from './backend/directory-prompts'
 import {
   expandSlashInvocations,
   fetchHarnessCommands,
+  fetchSkillEntries,
   fuzzyFilterSlash,
   loadedSkillIds,
   mergeSlashEntries,
   parseCompactCommand,
+  parseForkCommand,
   parseSlashBlockHeader,
   parseSlashInvocations,
   SLASH_COMMANDS,
@@ -43,6 +48,22 @@ describe('fetchHarnessCommands', () => {
     })
   })
 
+  // Prevents: two rows of the menu that are one to it, where the arrow keys
+  // stay on the first.
+  it('a command the agent reports twice is one entry', async () => {
+    call.mockResolvedValueOnce({
+      commands: [
+        { name: 'review', description: 'Review the changes' },
+        { name: 'init' },
+        { name: 'review', description: 'The same again' },
+      ],
+    })
+    expect(await fetchHarnessCommands('acp-codex')).toEqual([
+      { command: '/review', description: 'Review the changes', text: true },
+      { command: '/init', description: '', text: true },
+    ])
+  })
+
   it('an answer without a list is no commands', async () => {
     call.mockResolvedValueOnce({})
     expect(await fetchHarnessCommands('acp-codex')).toEqual([])
@@ -64,6 +85,13 @@ describe('parseCompactCommand', () => {
       parseCompactCommand('/compact\n  keep the migration plan  '),
     ).toEqual({
       instructions: 'keep the migration plan',
+    })
+  })
+
+  it('takes the capitals a phone writes', () => {
+    expect(parseCompactCommand('/Compact')).toEqual({})
+    expect(parseCompactCommand('/COMPACT keep it')).toEqual({
+      instructions: 'keep it',
     })
   })
 
@@ -133,6 +161,17 @@ describe('slashCommandLabel', () => {
   })
 })
 
+describe('parseForkCommand', () => {
+  it('takes the words behind it, and nothing that only looks like it', () => {
+    expect(parseForkCommand(' /fork ')).toEqual({ words: '' })
+    expect(parseForkCommand('/fork try it\nwith Postgres')).toEqual({
+      words: 'try it\nwith Postgres',
+    })
+    expect(parseForkCommand('/forklift')).toBeNull()
+    expect(parseForkCommand('please /fork')).toBeNull()
+  })
+})
+
 describe('mergeSlashEntries', () => {
   it('built-ins first; dynamic names shadowed by a built-in are dropped', () => {
     const merged = mergeSlashEntries([
@@ -153,7 +192,40 @@ describe('mergeSlashEntries', () => {
   })
 })
 
+/* A skill's block, which acp-client recognizes by its bytes. */
+const contract: {
+  blocks: {
+    name: string
+    id: string
+    body: string
+    path?: string
+    block: string
+  }[]
+} = JSON.parse(
+  readFileSync(
+    new URL(
+      '../../../../acp-client/tests/fixtures/skill-blocks.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+)
+
 describe('slashAttachmentBlock', () => {
+  it.each(contract.blocks)('keeps to the contract: $name', (c) => {
+    const body = skillBodyWithBaseDir({
+      id: c.id,
+      title: '',
+      body: c.body,
+      path: c.path,
+      disable_model_invocation: false,
+      modified_at: '',
+    })
+    expect(slashAttachmentBlock({ kind: 'skill', id: c.id }, body)).toBe(
+      c.block,
+    )
+  })
+
   it('wraps skill bodies', () => {
     expect(
       slashAttachmentBlock({ kind: 'skill', id: 'coder/index' }, 'Skill.'),
@@ -194,11 +266,54 @@ describe('slashChip', () => {
 })
 
 describe('expandSlashInvocations gate', () => {
-  /* Only the palette-known gate is unit-testable (it returns before any
-     client is touched); the resolution path needs a live bus. */
-  it('never expands before the palette has fetched entries', async () => {
+  // Prevents: a skill in a draft from before a reload sent as bare words.
+  it('reads the skills once when no menu has yet', async () => {
     setDynamicSlashEntries(null)
-    expect(await expandSlashInvocations('/skill:review-pr x')).toEqual([])
+    call.mockResolvedValueOnce({
+      skills: [{ id: 'review-pr', title: 'Review', description: '' }],
+    })
+    const loaded = new Set(['review-pr'])
+    const [first] = await expandSlashInvocations('/skill:review-pr x', loaded)
+    expect(first?.status).toBe('attached')
+    await expandSlashInvocations('/skill:review-pr y', loaded)
+    expect(
+      call.mock.calls.filter(([fn]) => fn === 'directory::skills::list'),
+    ).toHaveLength(1)
+    setDynamicSlashEntries(null)
+  })
+
+  // Prevents: a skill picked in the menu goes out as bare words, because an
+  // older list landed after the menu's.
+  it('goes by the list that was asked for last', async () => {
+    setDynamicSlashEntries(null)
+    let old = (_: object) => {}
+    call.mockReturnValueOnce(new Promise((resolve) => (old = resolve)))
+    call.mockResolvedValueOnce({
+      skills: [{ id: 'new', title: 'New', description: '' }],
+    })
+    const first = fetchSkillEntries()
+    await fetchSkillEntries()
+    old({ skills: [{ id: 'gone', title: 'Gone', description: '' }] })
+    expect((await first).map(({ command }) => command)).toEqual(['/skill:new'])
+    const [found] = await expandSlashInvocations('/skill:new', new Set(['new']))
+    expect(found?.status).toBe('attached')
+    setDynamicSlashEntries(null)
+  })
+
+  it('says which skills did not come when they cannot be read', async () => {
+    setDynamicSlashEntries(null)
+    call.mockRejectedValueOnce(new Error('no directory'))
+    expect(await expandSlashInvocations('/skill:a and /skill:b')).toEqual([
+      { status: 'failed', command: '/skill:a' },
+      { status: 'failed', command: '/skill:b' },
+    ])
+  })
+
+  it('asks for nothing when the text names no skill', async () => {
+    setDynamicSlashEntries(null)
+    call.mockClear()
+    expect(await expandSlashInvocations('/etc is full, and/or not')).toEqual([])
+    expect(call).not.toHaveBeenCalled()
   })
 
   it('never expands slugs the palette did not offer', async () => {
@@ -209,6 +324,46 @@ describe('expandSlashInvocations gate', () => {
     expect(await expandSlashInvocations('/etc is full')).toEqual([])
     expect(await expandSlashInvocations('/compact now')).toEqual([])
     expect(await expandSlashInvocations('/skill:coder/index go')).toEqual([])
+    setDynamicSlashEntries(null)
+  })
+
+  // Prevents: a pasted `/skill:` that brings a skill along that is off, and one
+  // picked "for this message" that goes as a pointer to a copy the agent was
+  // told not to follow.
+  it('sends a skill that is off only when it was picked, and in full', async () => {
+    call.mockClear()
+    setDynamicSlashEntries([
+      { command: '/skill:kits/review', description: '', skill: 'review' },
+      { command: '/skill:release', description: '', skill: 'release' },
+    ])
+    call.mockResolvedValue({ id: 'kits/review', title: '', body: 'Review so.' })
+    const skills = chatSkills({
+      chatId: 'send',
+      project: { skills: { review: false }, servers: {} },
+      general: { skills: {}, servers: {} },
+      write: () => {},
+    })
+    const send = () =>
+      expandSlashInvocations(
+        '/skill:kits/review then /skill:release',
+        new Set(['kits/review', 'release']),
+        [],
+        skills,
+      )
+    const [review, release] = await send()
+    expect(call).not.toHaveBeenCalled()
+    expect(review).toEqual({
+      status: 'off',
+      command: '/skill:kits/review',
+      name: 'review',
+      where: 'off in this project',
+    })
+    expect(release).toMatchObject({ status: 'attached' })
+    skills.useOnce('kits/review')
+    expect((await send())[0]).toMatchObject({
+      status: 'attached',
+      block: expect.stringContaining('Review so.'),
+    })
     setDynamicSlashEntries(null)
   })
 
@@ -230,6 +385,24 @@ describe('expandSlashInvocations gate', () => {
       kind: 'skill',
       id: 'coder/index',
     })
+    setDynamicSlashEntries(null)
+  })
+
+  it('takes a skill along that was asked for in words, once', async () => {
+    // No menu was open: the words were lit without one.
+    setDynamicSlashEntries(null)
+    const loaded = new Set(['babysit-pr', 'coder/index'])
+    const ids = async (text: string, said: string[]) =>
+      (await expandSlashInvocations(text, loaded, said)).map((expansion) =>
+        expansion.status === 'attached' ? expansion.inv.id : 'failed',
+      )
+    expect(await ids('babysit this PR', ['babysit-pr'])).toEqual(['babysit-pr'])
+    setDynamicSlashEntries([
+      { command: '/skill:coder/index', description: 'coder' },
+    ])
+    expect(
+      await ids('/skill:coder/index babysit', ['coder/index', 'babysit-pr']),
+    ).toEqual(['coder/index', 'babysit-pr'])
     setDynamicSlashEntries(null)
   })
 

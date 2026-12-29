@@ -19,6 +19,7 @@ import {
 } from '@/hooks/use-approval-gate-status'
 import {
   type ConversationsApi,
+  parentSessionIdOf,
   startingModel,
   useConversationOpener,
   useConversations,
@@ -28,8 +29,14 @@ import {
   isHarnessAvailable,
   useHarnessStatus,
 } from '@/hooks/use-harness-status'
+import { replaceHash } from '@/hooks/use-hash-route'
 import { isMemoryAvailable, useMemoryStatus } from '@/hooks/use-memory-status'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import {
+  type SavedChatList,
+  useSavedChatList,
+} from '@/hooks/use-saved-chat-list'
+import { useSavedChats } from '@/hooks/use-saved-chats'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
 import {
   isSessionManagerAvailable,
@@ -43,14 +50,24 @@ import {
 } from '@/hooks/use-worktree-status'
 import type { ChatBackend } from '@/lib/backend'
 import { getDefaultBackend } from '@/lib/backend'
+import { carriedChatId } from '@/lib/carry-draft'
 import { hasWorkingConversation } from '@/lib/chat-activity'
 import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatShown } from '@/lib/chat-requests'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { saveDraftsWith } from '@/lib/chat-window-leaving'
+import type { ChatWindowTarget } from '@/lib/chat-window-target'
+import type { ChatWindows } from '@/lib/chat-windows'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { composerModelFor } from '@/lib/composer-model'
 import { startDecisionSideChatLifetime } from '@/lib/decision-side-chat-lifetime'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import {
+  chatMentionViews,
+  publishLiveMentionViews,
+} from '@/lib/mentions/live-views'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import {
   type ProviderListEntry,
@@ -58,7 +75,10 @@ import {
   refreshProviderModels,
   retryXaiModels,
 } from '@/lib/models-catalog'
+import { publishSessionParents } from '@/lib/session-parents'
+import type { SavedCopy } from '@/lib/saved-copy/store'
 import { loadLastModel } from '@/lib/storage'
+import { getChatMessageFocus } from '@/lib/trace-links'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
@@ -87,6 +107,8 @@ interface ConversationsContextValue extends ConversationsApi {
   refreshingModels: boolean
   /** The model a new chat on iii starts on right now (the last one used, else the list's best). */
   newChatModel: () => string | null
+  /** The unsent chat this page came here with from another engine. */
+  arrivedId?: string | null
   /**
    * Presence of the `harness` worker plus the in-app install lifecycle.
    * Powers the chat empty state (install / configure / ready). Only live on
@@ -100,6 +122,10 @@ interface ConversationsContextValue extends ConversationsApi {
    * than calling a function nobody hosts. Only meaningful on the real backend.
    */
   approvalGateAvailable: boolean
+  /** The engine answered, and no `approval-gate` is connected: nothing asks. */
+  approvalGateMissing: boolean
+  /** `false`: this engine keeps no sessions, so nobody can look a chat up. */
+  sessionsAvailable: boolean
   /**
    * Whether the optional `shell` worker is connected. Gates the chat
    * working-directory picker + status banner: the picker browses via the
@@ -136,11 +162,15 @@ interface ConversationsContextValue extends ConversationsApi {
   kanbanAvailable: boolean
   /** Open a chat pinned to this session without replacing the current chat. */
   openConversationInPanel: (sessionId: string) => void
+  /** The last visit's list, until the engine has answered: to look at only. */
+  savedChatList?: SavedChatList | null
+  /** Where the end of a chat from the last visit can be read, or `null`. */
+  savedChats?: SavedCopy | null
 }
 
-const ConversationsContext = createContext<ConversationsContextValue | null>(
-  null,
-)
+/** Exported for stories, which have no engine to read chats from. */
+export const ConversationsContext =
+  createContext<ConversationsContextValue | null>(null)
 
 export interface InjectableUiRuntime {
   client: IiiClient
@@ -155,6 +185,10 @@ interface ConversationsProviderProps {
   onConversationRequested?: (sessionId: string) => void
   /** Called when chat UI requests a dedicated, session-pinned panel. */
   onConversationPanelRequested?: (sessionId: string) => void
+  /** The chats in windows of their own (`lib/chat-windows.ts`). */
+  chatWindows?: ChatWindows
+  /** Another window sent something other than a chat to show here. */
+  onShowTarget?: (target: Exclude<ChatWindowTarget, { kind: 'chat' }>) => void
 }
 
 /**
@@ -168,13 +202,18 @@ export function ConversationsProvider({
   injectableUiRuntime,
   onConversationRequested,
   onConversationPanelRequested,
+  chatWindows,
+  onShowTarget,
 }: ConversationsProviderProps) {
   const harnessStatus = useHarnessStatus(backend.id === 'real')
   const harnessAvailable = isHarnessAvailable(harnessStatus)
   const chatCapabilities = useChatCapabilities(backend.id === 'real')
-  const approvalGateAvailable = isApprovalGateAvailable(
-    useApprovalGateStatus(backend.id === 'real'),
-  )
+  const approvalGateStatus = useApprovalGateStatus(backend.id === 'real')
+  const approvalGateAvailable = isApprovalGateAvailable(approvalGateStatus)
+  const approvalGateMissing =
+    harnessAvailable &&
+    approvalGateStatus.answered &&
+    !approvalGateStatus.present
   const shellStatus = useShellStatus(backend.id === 'real')
   const shellAvailable = isShellAvailable(shellStatus)
   const worktreeAvailable = isWorktreeAvailable(
@@ -227,6 +266,21 @@ export function ConversationsProvider({
     backend.id === 'real' && sessionManagerAvailable,
     preferredModel,
   )
+  const [shownCopy, setShownCopy] = useState<SavedCopy | null>(null)
+  const { saved: savedChatList, answered } = useSavedChatList({
+    onCopy: setShownCopy,
+    enabled: backend.id === 'real' && sessionManagerAvailable,
+    connectionState: api.connectionState,
+    loading: api.conversationsLoading,
+    failed: Boolean(api.conversationsError),
+    conversations: api.conversations,
+  })
+  const savedChats = useSavedChats({
+    copy: shownCopy,
+    listed: answered,
+    connectionState: api.connectionState,
+    conversations: api.conversations,
+  })
 
   // Hoisted above workspace routes: switching panels must not release a
   // running chat/subagent, but stale offline statuses must not hold a lock.
@@ -316,17 +370,21 @@ export function ConversationsProvider({
   activeIdRef.current = api.activeId
   /** The model a new chat starts on right now, read at call time. */
   const startingModelRef = useRef<() => string | null>(() => null)
-  startingModelRef.current = () =>
-    startingModel(
-      loadLastModel(),
-      catalogKeys.length > 0 ? new Set(catalogKeys) : null,
+  startingModelRef.current = () => {
+    const offered = catalogKeys.length > 0 ? new Set(catalogKeys) : null
+    return startingModel(
+      loadLastModel(offered),
+      offered,
       preferredModel,
       catalogKeys[0] ?? null,
     )
+  }
   const conversationRequestedRef = useRef(onConversationRequested)
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
   conversationPanelRequestedRef.current = onConversationPanelRequested
+  /** Chats started in this page: no other window has them before a message. */
+  const startedHereRef = useRef(new Set<string>())
   const openConversationInPanel = useCallback((sessionId: string) => {
     const id = sessionId.trim()
     if (!id) return
@@ -346,6 +404,19 @@ export function ConversationsProvider({
       selectConversation(sessionId) {
         const id = sessionId.trim()
         if (!id) return
+        // A chat's own window shows that chat, and one started from it beside
+        // it. Any other opens elsewhere.
+        const own = chatWindowSession()
+        if (own !== null) {
+          if (id === own || startedHereRef.current.has(id))
+            openConversationInPanel(id)
+          else {
+            const focus = getChatMessageFocus()
+            const entryId = focus?.sessionId === id ? focus.entryId : undefined
+            void chatWindows?.goTo({ kind: 'chat', id, entryId })
+          }
+          return
+        }
         selectConversationRef.current(id)
         // Selecting is only half of it: a page that started a turn wants the
         // operator to see it, and the chat pane may not be on screen at all.
@@ -355,7 +426,10 @@ export function ConversationsProvider({
       openConversation: openConversationInPanel,
       openDraft(draft, options) {
         const previous = activeIdRef.current
-        const id = createNewRef.current(draft)
+        const id = createNewRef.current(
+          options?.show === false ? { ...draft, placed: true } : draft,
+        )
+        startedHereRef.current.add(id)
         // `show: false`: the caller places the draft itself (a side chat beside its page), so the main chat
         // keeps the conversation it was showing.
         if (options?.show === false) {
@@ -363,8 +437,11 @@ export function ConversationsProvider({
             selectConversationRef.current(previous)
           return id
         }
-        requestChatShown(id)
-        conversationRequestedRef.current?.(id)
+        if (chatWindowSession() !== null) openConversationInPanel(id)
+        else {
+          requestChatShown(id)
+          conversationRequestedRef.current?.(id)
+        }
         window.requestAnimationFrame(requestComposerFocus)
         return id
       },
@@ -395,7 +472,11 @@ export function ConversationsProvider({
   // prompts use it; a ref, so the adapter above (made once) sees the latest.
   const promptChatApiRef = useRef<PromptChatApi | null>(null)
   promptChatApiRef.current = {
-    createNew: api.createNew,
+    createNew: (draft) => {
+      const id = api.createNew(draft)
+      startedHereRef.current.add(id)
+      return id
+    },
     prefillWorkingDir: api.prefillWorkingDir,
     setAgentProfile: api.setAgentProfile,
     setModel: api.setModel,
@@ -430,11 +511,55 @@ export function ConversationsProvider({
       conversationAdapterRef.current?.selectConversation(sessionId),
     openInPanel: openConversationInPanel,
   })
+  // A chat's own window becomes another one by a reload: not before these are
+  // saved.
+  useEffect(() => saveDraftsWith(api.saveDrafts), [api.saveDrafts])
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
+  // The workspace, above this provider, draws a chat's sub-agents' and side
+  // chats' panels beside it.
+  const records = api.conversationRecords ?? api.conversations
+  useEffect(
+    () =>
+      publishSessionParents(
+        records.map(({ id, parentId, sessionMetadata, createdAt }) => ({
+          id,
+          parent: parentSessionIdOf(sessionMetadata) ?? parentId,
+          since: createdAt,
+        })),
+      ),
+    [records],
+  )
+  // A chat that came along from another engine opens as soon as it is listed.
+  // Until it is sent, it gets here what a new chat starts with (`arrivedId`).
+  const [arrivedId, setArrivedId] = useState<string | null>(null)
+  const [carried, setCarried] = useState(() =>
+    carriedChatId(window.location.hash),
+  )
+  const carriedListed =
+    carried !== null && api.conversations.some((c) => c.id === carried)
+  useEffect(() => {
+    if (!carried || !carriedListed) return
+    setCarried(null)
+    setArrivedId(carried)
+    if (carriedChatId(window.location.hash) === carried) replaceHash('')
+    openConversation(carried)
+  }, [carried, carriedListed, openConversation])
+  // Those pills show the chat's title as it is now, so a rename reaches them.
+  useEffect(
+    () =>
+      publishLiveMentionViews(
+        'session',
+        chatMentionViews(api.conversationRecords),
+      ),
+    [api.conversationRecords],
+  )
+  useEffect(() => () => publishLiveMentionViews('session', new Map()), [])
 
   const value: ConversationsContextValue = {
     ...api,
+    savedChatList,
+    savedChats,
     backend,
     openConversation,
     modelOptions,
@@ -443,8 +568,11 @@ export function ConversationsProvider({
     refreshModels,
     refreshingModels,
     newChatModel: () => startingModelRef.current(),
+    arrivedId,
     harnessStatus,
     approvalGateAvailable,
+    approvalGateMissing,
+    sessionsAvailable: sessionManagerAvailable,
     shellAvailable,
     shellLoading: shellStatus.loading,
     worktreeAvailable,
@@ -456,7 +584,17 @@ export function ConversationsProvider({
 
   return (
     <ConversationsContext.Provider value={value}>
-      {children}
+      {chatWindows ? (
+        <ChatWindowsProvider
+          windows={chatWindows}
+          store={value}
+          onShow={onShowTarget}
+        >
+          {children}
+        </ChatWindowsProvider>
+      ) : (
+        children
+      )}
     </ConversationsContext.Provider>
   )
 }

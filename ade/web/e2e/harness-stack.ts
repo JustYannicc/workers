@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, watch } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Page } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
 import { test as base, expect } from '@playwright/test'
 import { type ISdk, registerWorker } from 'iii-browser-sdk'
 
@@ -77,6 +77,8 @@ export interface HarnessStack {
 interface FixtureValues {
   scenario: string
   stack: HarnessStack
+  /** Another engine with workers of its own, started when a test asks for it. */
+  secondStack: HarnessStack
 }
 
 function required(name: string): string {
@@ -94,6 +96,11 @@ function workerArgs(): string[] {
     ['cron', 'CRON_BIN'],
     ['state', 'STATE_BIN'],
     ['database', 'DATABASE_BIN'],
+    // Only the scenarios that name them start these.
+    ...[
+      ['ide', 'IDE_BIN'],
+      ['approval-gate', 'APPROVAL_GATE_BIN'],
+    ].filter(([, env]) => process.env[env]),
   ].flatMap(([name, env]) => ['--worker-bin', `${name}=${required(env)}`])
 }
 
@@ -191,124 +198,135 @@ function armCompletion(
   })
 }
 
-export const test = base.extend<FixtureValues>({
-  scenario: ['', { option: true }],
-  stack: async ({ scenario }, use, testInfo) => {
-    if (!scenario) throw new Error('test.use({ scenario }) is required')
-    const artifactsRoot = path.resolve(
-      process.env.CONSOLE_E2E_ARTIFACTS_DIR ??
-        path.join(testInfo.project.outputDir, '..'),
-    )
-    await mkdir(artifactsRoot, { recursive: true })
-    const controlDir = await mkdtemp(path.join(artifactsRoot, 'runner-'))
-    const readyFile = path.join(controlDir, 'ready.json')
-    const args = [
-      'playground',
-      '--scenario',
-      scenario,
-      '--engine-bin',
-      required('III_BIN'),
-      '--harness-bin',
-      required('HARNESS_BIN'),
-      '--console-bin',
-      required('CONSOLE_BIN'),
-      '--artifacts-dir',
-      artifactsRoot,
-      '--ready-file',
-      readyFile,
-      ...workerArgs(),
-    ]
-    const child = spawn(required('HARNESS_INTEGRATION_BIN'), args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+async function startStack(
+  { scenario }: Pick<FixtureValues, 'scenario'>,
+  use: (stack: HarnessStack) => Promise<void>,
+  testInfo: TestInfo,
+): Promise<void> {
+  if (!scenario) throw new Error('test.use({ scenario }) is required')
+  const artifactsRoot = path.resolve(
+    process.env.CONSOLE_E2E_ARTIFACTS_DIR ??
+      path.join(testInfo.project.outputDir, '..'),
+  )
+  await mkdir(artifactsRoot, { recursive: true })
+  const controlDir = await mkdtemp(path.join(artifactsRoot, 'runner-'))
+  const readyFile = path.join(controlDir, 'ready.json')
+  const args = [
+    'playground',
+    '--scenario',
+    scenario,
+    '--engine-bin',
+    required('III_BIN'),
+    '--harness-bin',
+    required('HARNESS_BIN'),
+    '--console-bin',
+    required('CONSOLE_BIN'),
+    '--artifacts-dir',
+    artifactsRoot,
+    '--ready-file',
+    readyFile,
+    ...workerArgs(),
+  ]
+  const child = spawn(required('HARNESS_INTEGRATION_BIN'), args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const exit = childExit(child)
+  const stdout: Buffer[] = []
+  const stderr: Buffer[] = []
+  child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
+  child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
+
+  let sdk: ISdk | undefined
+  let ready: ReadyManifest | undefined
+  let finalized: Promise<PlaygroundResult> | undefined
+  const attachLogs = async () => {
+    await testInfo.attach('harness-integration.stdout', {
+      body: Buffer.concat(stdout),
+      contentType: 'text/plain',
     })
-    const exit = childExit(child)
-    const stdout: Buffer[] = []
-    const stderr: Buffer[] = []
-    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
-
-    let sdk: ISdk | undefined
-    let ready: ReadyManifest | undefined
-    let finalized: Promise<PlaygroundResult> | undefined
-    const attachLogs = async () => {
-      await testInfo.attach('harness-integration.stdout', {
-        body: Buffer.concat(stdout),
-        contentType: 'text/plain',
-      })
-      await testInfo.attach('harness-integration.stderr', {
-        body: Buffer.concat(stderr),
-        contentType: 'text/plain',
-      })
-    }
-    const finish = (): Promise<PlaygroundResult> => {
-      if (finalized) return finalized
-      finalized = (async () => {
-        if (!ready)
-          throw new Error('playground did not publish a ready manifest')
-        if (sdk) await sdk.shutdown().catch(() => undefined)
-        if (child.exitCode === null && child.signalCode === null) {
-          child.kill('SIGTERM')
-        }
-        // Let the runner finish its 30s evidence collection and 15s teardown.
-        const exited = await Promise.race([
-          exit,
-          delay(60_000).then(() => null),
-        ])
-        if (!exited) {
-          child.kill('SIGKILL')
-          await exit
-        }
-        await attachLogs()
-        if (!exited)
-          throw new Error(
-            'harness-integration did not finish shutdown within 60s',
-          )
-        const result = JSON.parse(
-          await readFile(ready.result_path, 'utf8'),
-        ) as PlaygroundResult
-        await testInfo.attach('playground-result', {
-          body: JSON.stringify(result, null, 2),
-          contentType: 'application/json',
-        })
-        return result
-      })()
-      return finalized
-    }
-
-    try {
-      ready = await waitForReady(readyFile, exit)
-      const manifest = ready
-      const connectedSdk = registerWorker(manifest.engine_url)
-      sdk = connectedSdk
-      const stack: HarnessStack = {
-        ready: manifest,
-        consoleUrl: manifest.console_url,
-        send: () =>
-          connectedSdk.call({
-            function_id: 'harness::send',
-            payload: manifest.send,
-          }),
-        invoke: (functionId, payload) =>
-          connectedSdk.call({ function_id: functionId, payload }),
-        waitForTurnCompleted: () => armCompletion(connectedSdk, manifest),
-        finish,
-      }
-      await use(stack)
-    } catch (error) {
+    await testInfo.attach('harness-integration.stderr', {
+      body: Buffer.concat(stderr),
+      contentType: 'text/plain',
+    })
+  }
+  const finish = (): Promise<PlaygroundResult> => {
+    if (finalized) return finalized
+    finalized = (async () => {
+      if (!ready) throw new Error('playground did not publish a ready manifest')
+      if (sdk) await sdk.shutdown().catch(() => undefined)
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGTERM')
       }
-      await exit.catch(() => undefined)
+      // Let the runner finish its 30s evidence collection and 15s teardown.
+      const exited = await Promise.race([exit, delay(60_000).then(() => null)])
+      if (!exited) {
+        child.kill('SIGKILL')
+        await exit
+      }
       await attachLogs()
-      throw error
-    } finally {
-      if (!finalized && ready) await finish().catch(() => undefined)
-      await rm(controlDir, { recursive: true, force: true })
+      if (!exited)
+        throw new Error(
+          'harness-integration did not finish shutdown within 60s',
+        )
+      const result = JSON.parse(
+        await readFile(ready.result_path, 'utf8'),
+      ) as PlaygroundResult
+      await testInfo.attach('playground-result', {
+        body: JSON.stringify(result, null, 2),
+        contentType: 'application/json',
+      })
+      return result
+    })()
+    return finalized
+  }
+
+  try {
+    ready = await waitForReady(readyFile, exit)
+    const manifest = ready
+    const connectedSdk = registerWorker(manifest.engine_url)
+    sdk = connectedSdk
+    const stack: HarnessStack = {
+      ready: manifest,
+      consoleUrl: manifest.console_url,
+      send: () =>
+        connectedSdk.call({
+          function_id: 'harness::send',
+          payload: manifest.send,
+        }),
+      invoke: (functionId, payload) =>
+        connectedSdk.call({ function_id: functionId, payload }),
+      waitForTurnCompleted: () => armCompletion(connectedSdk, manifest),
+      finish,
     }
-  },
+    await use(stack)
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM')
+    }
+    await exit.catch(() => undefined)
+    await attachLogs()
+    throw error
+  } finally {
+    if (!finalized && ready) await finish().catch(() => undefined)
+    await rm(controlDir, { recursive: true, force: true })
+  }
+}
+
+export const test = base.extend<FixtureValues>({
+  scenario: ['', { option: true }],
+  stack: startStack,
+  secondStack: startStack,
 })
 
 export { expect }
+
+/**
+ * A browser that says the same of itself on every machine, for a scenario whose
+ * model is told where a message sent through the page was written
+ * (`Message::user_in_console` in harness-integration).
+ */
+export const CHROME_ON_LINUX =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36'
 
 /** Open and hydrate a session by its label, avoiding nested row action buttons. */
 export async function openSession(
@@ -337,4 +355,13 @@ export async function openSession(
 
 export function expectPassingResult(result: PlaygroundResult): void {
   expect(result.classification).toBe('pass')
+}
+
+/** Start a side chat the way a person does: New, in the context pane. */
+export async function newSideChat(page: Page): Promise<void> {
+  const pane = page.locator('[data-context-pane-button]')
+  if ((await pane.getAttribute('aria-label')) !== 'Hide context pane') {
+    await pane.click()
+  }
+  await page.locator('[data-side-chat-new]').click()
 }

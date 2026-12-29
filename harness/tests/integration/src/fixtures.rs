@@ -10,8 +10,9 @@ mod loading;
 
 pub use discovery::scenario_fixtures;
 pub use loading::{
-    ANSWER_RACE_ACTION, CALL_WHEN_PARKED_ACTION, GATE_ACTION, OBSERVE_ACTION, ProbeAction,
-    SIDE_CHAT_ACTION, ScenarioFixture, ScenarioIntervention, SetupCall, StandInFunction,
+    ACP_SIDE_CHAT_ACTION, ANSWER_RACE_ACTION, CALL_WHEN_PARKED_ACTION, FORK_ACTION, GATE_ACTION, MERGE_FORK_ACTION,
+    OBSERVE_ACTION, OtherHarnessStep, ProbeAction, RESTART_HARNESS_ACTION, SEND_FILE_ACTION, SIDE_CHAT_ACTION,
+    ScenarioFixture, ScenarioIntervention, SetupCall, StandInFunction, WAITING_LIST_ACTION,
 };
 
 #[cfg(test)]

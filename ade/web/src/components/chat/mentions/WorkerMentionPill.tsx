@@ -1,16 +1,18 @@
-import type { RefObject } from 'react'
+import type { MouseEvent, ReactElement, RefObject } from 'react'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
+import { useWebLink } from '@/hooks/use-web-link'
+import { openLinkedChat } from '@/lib/chat-link'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
 import { MentionGlyph, mentionColor, mentionIcon } from './appearance'
 import { MentionPreviewCard } from './MentionPreviewCard'
-import { useOpenMention } from './open-mention'
+import { mentionUrl, useOpenMention } from './open-mention'
 
 interface WorkerMentionPillProps {
   /** Provider token name (`kanban`). */
@@ -25,8 +27,15 @@ interface WorkerMentionPillProps {
    * leaves this off: there a click selects the pill.
    */
   openOnClick?: boolean
+  /** Runs right before a click opens the target: where to land in it. */
+  onOpen?: () => void
+  /** What the click does, in front of the name for a screen reader. */
+  opens?: string
+  /** A message of the mentioned chat: the pill says so and opens there. */
+  entryId?: string
   /** Hovering shows the preview card (default). Off inside another control. */
   hoverCard?: boolean
+  className?: string
 }
 
 function shortId(id: string): string {
@@ -45,7 +54,11 @@ export function WorkerMentionPill({
   selected,
   pillRef,
   openOnClick,
+  onOpen,
+  opens,
+  entryId,
   hoverCard = true,
+  className,
 }: WorkerMentionPillProps) {
   const state = useMentionView(name, id)
   const provider = useMentionProviders().byName.get(name)
@@ -55,7 +68,10 @@ export function WorkerMentionPill({
   const color = mentionColor(view?.color, provider?.color)
   const missing =
     state.status === 'missing' || state.status === 'unknown-provider'
+  const lastLabel = state.status === 'missing' ? state.label : undefined
   const clickable = Boolean(openOnClick && view?.open)
+  const url = mentionUrl(view?.open)
+  const link = useWebLink(url ?? '')
 
   const title =
     state.status === 'unknown-provider'
@@ -71,6 +87,7 @@ export function WorkerMentionPill({
     selected ? 'bg-surface-selected' : 'bg-surface',
     (pillRef || clickable) && 'cursor-pointer',
     clickable && 'hover:bg-surface-active',
+    className,
   )
   const pillData = {
     'data-worker-mention': name,
@@ -87,18 +104,28 @@ export function WorkerMentionPill({
               {view.hint}
             </span>
           ) : null}
-          <span className="min-w-0 truncate font-sans font-medium leading-none">
+          <span
+            dir="auto"
+            className="min-w-0 truncate font-sans font-medium leading-none"
+          >
             {view.label}
           </span>
+          {entryId ? (
+            <span className="shrink-0 font-sans text-xs leading-none text-ink-faint">
+              message
+            </span>
+          ) : null}
         </>
       ) : (
         <span
+          dir="ltr"
           className={cn(
-            'min-w-0 truncate font-mono text-xs leading-none text-ink-faint',
+            'min-w-0 truncate leading-none text-ink-faint',
+            lastLabel ? 'font-sans font-medium' : 'font-mono text-xs',
             missing && 'line-through',
           )}
         >
-          {name} · {shortId(id)}
+          {lastLabel || `${name} · ${shortId(id)}`}
         </span>
       )}
     </>
@@ -111,10 +138,17 @@ export function WorkerMentionPill({
     <Pressable
       {...pillData}
       title={title}
-      onClick={(event) => {
-        event.preventDefault()
-        open(view?.open)
-      }}
+      aria-label={opens && view ? `${opens} ${view.label}` : undefined}
+      {...(entryId || url === null
+        ? {
+            onClick: (event: MouseEvent) => {
+              event.preventDefault()
+              onOpen?.()
+              if (entryId) openLinkedChat({ sessionId: id, entryId })
+              else open(view?.open)
+            },
+          }
+        : link.handlers)}
       className={pillClass}
     >
       {content}
@@ -131,16 +165,44 @@ export function WorkerMentionPill({
     </span>
   )
 
-  if (!view || !hoverCard) return pill
+  return (
+    <>
+      {view && hoverCard ? (
+        <MentionHoverCard name={name} id={id} entryId={entryId}>
+          {pill}
+        </MentionHoverCard>
+      ) : (
+        pill
+      )}
+      {link.menu}
+    </>
+  )
+}
+
+/** Hovering `children` (one element) shows the mention's preview card. */
+export function MentionHoverCard({
+  name,
+  id,
+  entryId,
+  children,
+}: {
+  name: string
+  id: string
+  /** A message of the mentioned chat, for the card to say so. */
+  entryId?: string
+  children: ReactElement
+}) {
   return (
     <Tooltip>
-      <TooltipTrigger delay={450} render={pill} />
+      <TooltipTrigger delay={450} render={children} />
       {/* A card, not a label: no pill colour, padding or arrow. */}
       <TooltipContent
         side="top"
+        // React hands a click in the card to what is around `children` too.
+        onClick={(event) => event.stopPropagation()}
         className="w-[22rem] max-w-[calc(100vw-1rem)] bg-transparent p-0 shadow-none *:data-[slot=tooltip-arrow]:hidden"
       >
-        <MentionPreviewCard name={name} id={id} />
+        <MentionPreviewCard name={name} id={id} entryId={entryId} />
       </TooltipContent>
     </Tooltip>
   )

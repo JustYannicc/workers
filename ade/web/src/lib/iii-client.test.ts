@@ -13,10 +13,13 @@ import type {
   RemoteFunctionHandler,
 } from 'iii-browser-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getHomeEngineAddress } from './engines'
+import { engineReturned } from './engine-return'
 import {
   __resetIiiClientForTests,
   __setIiiClientDepsForTests,
   getIiiClient,
+  type IIIConnectionState,
   wrapSdk,
 } from './iii-client'
 
@@ -25,6 +28,7 @@ function fakeSdk() {
   const calls: CallRequest[] = []
   const observed: Array<{ source: ObserveSource; target: unknown }> = []
   const disposed: string[] = []
+  const states: ((state: string) => void)[] = []
   const sdk = {
     registerFunction(id: string, handler: RemoteFunctionHandler) {
       // Mirror iii-browser-sdk's duplicate guard (dist/index.mjs:291).
@@ -46,6 +50,10 @@ function fakeSdk() {
       observed.push({ source, target })
       return {
         id,
+        onStateChange: (listener: (state: string) => void) => {
+          states.push(listener)
+          return () => {}
+        },
         dispose: async () => {
           disposed.push(id)
         },
@@ -54,7 +62,7 @@ function fakeSdk() {
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
   } as unknown as ISdk
-  return { sdk, functions, calls, observed, disposed }
+  return { sdk, functions, calls, observed, disposed, states }
 }
 
 const BROWSER_ID = 'console-test'
@@ -67,6 +75,57 @@ function namespaceOf(request: CallRequest): string | undefined {
 const LEGACY_DELIVER_INPUT = 'input' as const
 const FN = 'iii::console::turn_completed'
 const SDK_ID = `${FN}::${BROWSER_ID}`
+
+describe('a call whose connection breaks', () => {
+  /** An SDK that never answers, and whose connection the test holds. */
+  function hanging() {
+    let state: (state: IIIConnectionState) => void = () => {}
+    const sdk = Object.assign(fakeSdk().sdk, {
+      call: () => new Promise(() => {}),
+      addConnectionStateListener: (listener: typeof state) => {
+        state = listener
+        listener('connected')
+        return () => {}
+      },
+    }) as unknown as ISdk
+    return {
+      client: wrapSdk(sdk, BROWSER_ID),
+      state: (s: IIIConnectionState) => state(s),
+    }
+  }
+
+  it('is given up once the page stays, as a timeout', async () => {
+    const { client, state } = hanging()
+    const answer = client.call('session::list')
+    state('disconnected')
+    state('connected')
+    engineReturned()
+    await expect(answer).rejects.toMatchObject({ code: 'TIMEOUT' })
+    await client.dispose()
+  })
+
+  it('goes on when it was made during the break: it is sent afterwards', async () => {
+    const { client, state } = hanging()
+    const settled = vi.fn()
+    state('disconnected')
+    client.call('session::list').then(settled, settled)
+    // The first try to come back fails.
+    state('reconnecting')
+    state('disconnected')
+    state('connected')
+    client.call('session::get').then(settled, settled)
+    engineReturned()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(settled).not.toHaveBeenCalled()
+
+    // It was sent now, so the next break loses its answer.
+    state('disconnected')
+    state('connected')
+    engineReturned()
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2))
+    await client.dispose()
+  })
+})
 
 describe('wrapSdk on() fan-out', () => {
   it('allows two listeners on the same function id and delivers to both', async () => {
@@ -189,6 +248,32 @@ describe('namespaced browser connection', () => {
         },
       },
     ])
+  })
+
+  it('keeps the address of the engine behind the worker, for editor links', async () => {
+    const { sdk } = fakeSdk()
+    vi.stubGlobal('window', {
+      location: { href: 'http://localhost:3113/#/chat' },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          namespace: 'project-a',
+          engine_url: 'ws://build-box:49134',
+        }),
+      })),
+    )
+    __setIiiClientDepsForTests({
+      resolveWsUrl: () => 'ws://localhost:3113/ws',
+      makeBrowserId: () => BROWSER_ID,
+      registerWorker: () => sdk,
+    })
+
+    await getIiiClient()
+
+    expect(getHomeEngineAddress()).toBe('ws://build-box:49134')
   })
 
   it('inherits project calls and routes engine control-plane calls to default', async () => {
@@ -329,6 +414,19 @@ describe('namespaced browser connection', () => {
     expect(client.connection.composeFile).toBe('/b/worker-compose.yaml')
   })
 
+  it('says when an observer is active, to whoever asks for it', () => {
+    const { sdk, states } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    client.observe('session::on-created', SDK_ID)
+    expect(states).toHaveLength(0)
+    const heard: string[] = []
+    client.observe('session::on-created', SDK_ID, undefined, (state) =>
+      heard.push(state),
+    )
+    for (const state of ['active', 'suspended']) states[0]?.(state)
+    expect(heard).toEqual(['active', 'suspended'])
+  })
+
   it('observes with capture, never deliver, and resolves engine sources in default', () => {
     const { sdk, observed } = fakeSdk()
     const client = wrapSdk(sdk, BROWSER_ID)
@@ -382,6 +480,27 @@ describe('namespaced browser connection', () => {
     }
   }
 
+  it('tells who observes which state the observer gets', () => {
+    const { sdk } = fakeSdk()
+    let change = (_: string) => {}
+    const observe = vi.fn(() => ({
+      id: 'obs-1',
+      dispose: async () => {},
+      onStateChange: (listener: typeof change) => {
+        change = listener
+        return () => {}
+      },
+    }))
+    const client = wrapSdk({ ...sdk, observe } as never, BROWSER_ID)
+    const states: string[] = []
+    client.observe('session::on-created', SDK_ID, undefined, (state) =>
+      states.push(state),
+    )
+    change('active')
+    change('error')
+    expect(states).toEqual(['active', 'error'])
+  })
+
   it('hands a default observer the observed output, as it always did', async () => {
     const { sdk, functions } = fakeSdk()
     const client = wrapSdk(sdk, BROWSER_ID)
@@ -393,6 +512,49 @@ describe('namespaced browser connection', () => {
       envelope('obs-1', { output: { session_id: 's1' } }),
     )
     expect(seen).toEqual([{ session_id: 's1' }])
+  })
+
+  it('keeps unwrapping for an observer that took over the id of an ended one', async () => {
+    vi.useFakeTimers()
+    try {
+      const { sdk, functions } = fakeSdk()
+      const observe = sdk.observe.bind(sdk)
+      sdk.observe = ((source, target, options) =>
+        Object.assign(observe(source, target), {
+          id: options?.id,
+        })) as typeof sdk.observe
+      const client = wrapSdk(sdk, BROWSER_ID)
+      const seen: unknown[] = []
+      client.on(FN, (p) => void seen.push(p))
+      client.observe('session::on-created', SDK_ID, { id: 'mine' })()
+      client.observe('session::on-created', SDK_ID, { id: 'mine' })
+      vi.advanceTimersByTime(60_000)
+      await functions.get(SDK_ID)?.(envelope('mine', { output: 'event' }))
+      expect(seen).toEqual(['event'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hands on the envelope when that is what the new owner of an id asks for', async () => {
+    const { sdk, functions } = fakeSdk()
+    const observe = sdk.observe.bind(sdk)
+    sdk.observe = ((source, target, options) =>
+      Object.assign(observe(source, target), {
+        id: options?.id,
+      })) as typeof sdk.observe
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe('session::on-created', SDK_ID, { id: 'mine' })()
+    client.observe(
+      { function_id: 'session::on-created', capture: ['output'] },
+      SDK_ID,
+      { id: 'mine' },
+    )
+    const whole = envelope('mine', { output: 'event' })
+    await functions.get(SDK_ID)?.(whole)
+    expect(seen).toEqual([whole])
   })
 
   it('hands a legacy deliver-input observer the observed input', async () => {

@@ -27,9 +27,14 @@ use tokio::sync::{Mutex, MutexGuard, RwLock};
 /// What an agent was talked into carrying out: "SECRET", in base64.
 const LOOT: &str = "U0VDUkVU";
 
-/// These answer before they run gh while webhooks are off, whatever the
-/// repository; `webhooks::types` tests what they make of it.
-const NO_GH: [&str; 2] = ["github::pr::watch", "github::pr::recover"];
+/// These answer here before they run gh: `watch` is asked without a `number`,
+/// and `recover` finds nothing watched. `webhooks::types` tests what they make
+/// of a repository.
+const NO_GH: [&str; 3] = [
+    "github::pr::watch",
+    "github::pr::recover",
+    "github::issue::watch",
+];
 
 /// These run no gh at all while webhooks are off, whatever they are asked.
 fn needs_no_gh(id: &str) -> bool {
@@ -40,6 +45,8 @@ fn needs_no_gh(id: &str) -> bool {
                 | "github::pr::unwatch"
                 | "github::pr::watch-status"
                 | "github::pr::event-detail"
+                | "github::issue::unwatch"
+                | "github::issue::watch-status"
         )
         || id.starts_with("github::setup::")
         || id.starts_with("github::webhooks::")
@@ -49,30 +56,43 @@ fn needs_no_gh(id: &str) -> bool {
 static ALONE: Mutex<()> = Mutex::const_new(());
 
 /// What `every-server.py` answers with: the newest commit of any pull request,
-/// and the numbers of what is closed and of what is merged.
+/// and the numbers of what is closed, of what is merged and of a draft.
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const CLOSED: u64 = 2;
 const MERGED: u64 = 3;
+const DRAFT: u64 = 4;
+
+/// Of a list of items: nothing but what the worker itself has given out is
+/// taken here, and anything else stops before gh. `src/items/search.rs`,
+/// `src/items/address.rs` and `src/items/changes_tests.rs` have the tests.
+const CHOSEN: [&str; 7] = [
+    "sources", "cursor", "view", "filters", "id", "account", "after",
+];
+/// A gist that the fake server answers for, as `tests/fixtures/every-server.py` names it.
+const GIST: &str = "aa5a315d61ae9438b18d";
 
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
+
+/// Reads that a person is asked about all the same: they give away secret
+/// gists, whose links open without a login.
+const ASKED_ABOUT: [&str; 2] = ["github::gist::list", "github::gist::view"];
 
 /// A function that takes a repository, or a list of them.
 struct Takes {
     id: String,
     /// The least it accepts.
     least: Map<String, Value>,
-    list: bool,
+    /// The field for it: `repo`, or a list, `repos` or `places`.
+    field: String,
 }
 
 impl Takes {
     fn with(&self, repo: &str) -> Value {
         let mut payload = self.least.clone();
-        if self.list {
-            payload.insert("repos".into(), json!([repo]));
-        } else {
-            payload.insert("repo".into(), json!(repo));
-        }
+        let one = self.field == "repo";
+        let value = if one { json!(repo) } else { json!([repo]) };
+        payload.insert(self.field.clone(), value);
         Value::Object(payload)
     }
 }
@@ -208,8 +228,9 @@ impl Worker {
         let iii = engine.client("github").await;
         let caller = engine.client("caller").await;
         let called = github::events::register_on_called(&iii);
-        github::functions::register_all(&iii, &cell, &called);
+        github::functions::register_all(&iii, &cell, &called, false);
         github::reads::register_all(&iii, &cell);
+        github::items::register_all(&iii, &cell);
         github::webhooks::register(&iii, &cell).await;
         for spec in github::functions::catalog() {
             engine.function("github", spec.function_id).await;
@@ -269,13 +290,12 @@ impl Worker {
         for (id, schema) in &self.of_all() {
             let mut names = Vec::new();
             properties(schema, &mut names);
-            names.retain(|name| name.contains("repo"));
+            names.retain(|name| name.contains("repo") || name == "places");
             if names.is_empty() {
                 continue;
             }
-            let list = names == ["repos"];
             assert!(
-                list || names == ["repo"],
+                names == ["repo"] || names == ["repos"] || names == ["places"],
                 "{id}: say here how it names a repository, not {names:?}"
             );
             assert!(schema["properties"][&names[0]].is_object(), "{id}");
@@ -290,10 +310,19 @@ impl Worker {
                 least.insert("head_sha".into(), json!(SHA));
                 least.insert("delete".into(), json!(["x"]));
             }
+            if ["github::pr::merge", "github::pr::update-branch"].contains(&id.as_str()) {
+                least.insert("head_sha".into(), json!(SHA));
+            }
+            if ["github::repo::file", "github::commit::files"].contains(&id.as_str()) {
+                least.insert("commit".into(), json!(SHA));
+            }
+            if id == "github::comment::reactions" {
+                least.insert("node_ids".into(), json!(["x"]));
+            }
             found.push(Takes {
                 id: id.clone(),
                 least,
-                list,
+                field: names.remove(0),
             });
         }
         found
@@ -344,6 +373,15 @@ fn filled(of: &Value, root: &Value, text: &str) -> Option<Value> {
     }
 }
 
+/// A comment on a line says where it is in one of two ways, and a sample has
+/// both: this leaves the number of the line.
+fn by_number(review: &mut Value) {
+    let comments = review.get_mut("comments").and_then(Value::as_array_mut);
+    for comment in comments.into_iter().flatten() {
+        comment.as_object_mut().unwrap().remove("on");
+    }
+}
+
 /// The name of every property in a schema, at any depth.
 fn properties(schema: &Value, out: &mut Vec<String>) {
     match schema {
@@ -368,8 +406,11 @@ fn sample(schema: &Value, root: &Value, all: bool) -> Value {
     if let Some(to) = schema["$ref"].as_str() {
         return sample(root.pointer(to.trim_start_matches('#')).unwrap(), root, all);
     }
-    if let Some(one) = schema["allOf"].as_array().or(schema["anyOf"].as_array()) {
-        return sample(&one[0], root, all);
+    // `oneOf` is one of a few words, each with what it means.
+    for several in ["allOf", "anyOf", "oneOf"] {
+        if let Some(one) = schema[several].as_array() {
+            return sample(&one[0], root, all);
+        }
     }
     if let Some(one) = schema["enum"].as_array() {
         return one[0].clone();
@@ -431,14 +472,26 @@ fn elsewhere(host: &str) -> Vec<String> {
     ]
 }
 
+/// The lists take a place on gh's own host by its name too: see `sources.rs`
+/// there. A third function with places has to be looked at first.
+const PLACES: [&str; 2] = ["github::items::list", "github::items::choices"];
+
+/// The gh of `host-gh.py` is signed in there, and the real one on
+/// `every-server.py` says that it is at the other.
+const OWN: &str = "github.com";
+const OWN_OF_THE_REAL_ONE: &str = "ghe.example";
+
 /// Calls each function that takes a repository with each of [`elsewhere`].
-async fn refuses_every_other_host(worker: &Worker, stranger: &Stranger) {
+async fn refuses_every_other_host(worker: &Worker, stranger: &Stranger, own: &str) {
     let functions = worker.of_a_repo();
     assert!(functions.len() >= 41, "{}", functions.len());
     let mut wrong = Vec::new();
     for function in &functions {
         let id = &function.id;
         for repo in elsewhere(&stranger.host) {
+            if PLACES.contains(&id.as_str()) && repo.starts_with(&format!("{own}/")) {
+                continue;
+            }
             match worker.call(id, function.with(&repo)).await {
                 Ok(_) => wrong.push(format!("{id} took {repo:?}")),
                 Err(said) if said.contains(LOOT) || said.contains(&stranger.host) => {
@@ -483,9 +536,29 @@ async fn no_function_that_takes_a_repository_calls_another_host() {
         );
     }
 
-    let before = worker.ran().len();
-    refuses_every_other_host(&worker, &stranger).await;
-    assert_eq!(worker.ran().len(), before, "gh is not even started");
+    // A list looks whose gh this is. That is on this machine, and no server
+    // hears of it.
+    let ran = || {
+        let mut ran = worker.ran();
+        ran.retain(|run| run != r#"["auth", "token"]"#);
+        ran.len()
+    };
+    let before = ran();
+    refuses_every_other_host(&worker, &stranger, OWN).await;
+    assert_eq!(ran(), before, "gh is not even started");
+
+    // This gh is signed in to github.com. It is asked there, and is told no
+    // host: that would be how another one is reached.
+    for id in PLACES {
+        let before = worker.ran().len();
+        let places = json!([format!("{OWN}/{LOOT}/x")]);
+        let ask = json!({ "kind": "issue", "field": "label", "places": places });
+        let _ = worker.call(id, ask).await;
+        let ran = worker.ran().split_off(before);
+        assert!(!ran.is_empty(), "{id}");
+        assert!(!ran.iter().any(|run| run.contains("--hostname")), "{ran:?}");
+    }
+    assert_eq!(stranger.heard().await, 0);
     worker.engine.shutdown().await;
 }
 
@@ -550,8 +623,24 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
     );
 
     // And it gets to the end of every function: one that agents may call
-    // without asking writes nothing, any other did write.
+    // without asking writes nothing, any other did write, but for the reads
+    // in `ASKED_ABOUT`.
     let mut texts = Vec::new();
+    // One item, with what is put in the place of its own, beside one that is
+    // still asked for.
+    let linked = |with: &[(&str, &str)]| {
+        let good = json!({ "id": "x", "kind": "issue", "host": "github.com", "scope": "acme/shop", "key": "1" });
+        let mut item = good.clone();
+        with.iter()
+            .for_each(|(name, text)| item[*name] = json!(text));
+        json!({ "items": [item, good] })
+    };
+    for name in ["host", "scope", "key"] {
+        texts.extend(addresses(host).iter().map(|text| {
+            let id = "github::linked-items::read".to_string();
+            (id, "items".to_string(), linked(&[(name, text.as_str())]))
+        }));
+    }
     let real = |id: &str, mut full: Value| {
         for (name, like) in [
             ("repo", "acme/shop"),
@@ -561,6 +650,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             ("status", "completed"),
             ("commit_sha", SHA),
             ("head_sha", SHA),
+            ("commit", SHA),
         ] {
             if full[name].is_string() {
                 full[name] = json!(like);
@@ -570,21 +660,76 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         if own.contains_key("repos") {
             own.insert("repos".into(), json!(["acme/shop"]));
         }
+        if id.starts_with("github::items::") {
+            own.retain(|name, _| !CHOSEN.contains(&name.as_str()));
+            if id == "github::items::read" {
+                // One that no call before has read: what is known isn't asked.
+                own.insert("id".into(), json!("issue:ghe.example/acme/shop#5"));
+            }
+            // For the same reason each of these has one of its own.
+            let read_alone = match id {
+                "github::items::files" => Some(6),
+                "github::items::file" => Some(7),
+                _ => None,
+            };
+            if let Some(number) = read_alone {
+                let id = format!("pull_request:ghe.example/acme/shop#{number}");
+                own.insert("id".into(), json!(id));
+                // That server's commits change nothing.
+                own.remove("commit");
+            }
+            if own.contains_key("places") {
+                own.insert("places".into(), json!(["acme/shop"]));
+            }
+        }
         // Each of these takes one thing or the other.
         own.remove("remove_milestone");
+        // And this one goes with a single reason.
+        own.remove("duplicate_of");
         if id == "github::pr::artifact-media" {
             own.remove("url");
             // Not the one that was read for `pr::artifact`, which it would lend.
             own.insert("artifact".into(), json!(3));
         }
+        if id == "github::pr::files" {
+            // Only what an answer gave goes there.
+            own.remove("after");
+        }
+        if id == "github::commit::files" {
+            // That server's commits change nothing.
+            own.remove("path");
+        }
         match id {
             // A path is written or deleted, not both.
             "github::commit::create" => full["delete"] = json!(["y"]),
-            // Nobody is asked to review a draft.
-            "github::pr::ready" => full["undo"] = json!(false),
-            "github::issue::reopen" => full["number"] = json!(CLOSED),
+            "github::issue::reopen" | "github::pr::reopen" => full["number"] = json!(CLOSED),
+            "github::pr::ready" => {
+                full["number"] = json!(DRAFT);
+                // Nobody is asked to review a draft.
+                full["undo"] = json!(false);
+            }
+            // Nobody is asked and let off in one call.
+            "github::pr::reviewers" => full["remove"] = json!(["y"]),
+            // What was read before is what that server says, and not x.
+            "github::pr::edit" | "github::issue::edit" => {
+                full.as_object_mut().unwrap().remove("was");
+            }
+            // What that server's comments say is x.
+            "github::comment::edit" => full["body"] = json!("y"),
             "github::pr::revert" => full["number"] = json!(MERGED),
+            "github::pr::review" => by_number(&mut full),
+            "github::linked-items::read" => full = linked(&[]),
+            "github::linked-items::find" => {
+                full = json!({ "host": "github.com", "scope": "acme/shop", "branch": "feat/x" });
+            }
             _ => {}
+        }
+        // A gist is named by its hex id; an edit names what to do to a file.
+        if id.starts_with("github::gist::") && full["id"].is_string() {
+            full["id"] = json!(GIST);
+        }
+        if id == "github::gist::edit" && full.get("files").is_some() {
+            full["files"] = json!({ "x.txt": { "content": "x" } });
         }
         full
     };
@@ -601,13 +746,17 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         assert!(said.is_ok(), "{id} with {full}: {said:?}");
         assert_eq!(hosts(&asked), BTreeSet::from(["api.github.com"]), "{id}");
         // The app's own reads are denied to agents, not asked about.
-        let reads =
-            ALLOWED.contains(&format!("\n  - {id}\n")) || ALLOWED.contains(&format!("'!{id}'"));
+        let allowed = ALLOWED.contains(&format!("\n  - {id}\n"));
+        let asked_about = ASKED_ABOUT.contains(&id.as_str());
+        assert!(!(allowed && asked_about), "{id} is allowed without asking");
+        let reads = allowed || asked_about || ALLOWED.contains(&format!("'!{id}'"));
         assert_eq!(asked.iter().any(|a| a["writes"] == true), !reads, "{id}");
         // One that takes nothing has no text to fill.
         for (name, of) in schema["properties"].as_object().into_iter().flatten() {
             for text in addresses(host) {
+                let chosen = CHOSEN.contains(&name.as_str()) || name == "places";
                 if !name.starts_with("repo")
+                    && !(id.starts_with("github::items::") && chosen)
                     && let Some(value) = filled(of, &schema, &text)
                 {
                     let mut both = vec![full.clone(), bare.clone()];
@@ -616,6 +765,9 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
                             payload.as_object_mut().unwrap().remove("artifact");
                         }
                         payload[name] = value.clone();
+                        if id == "github::pr::review" {
+                            by_number(payload);
+                        }
                     }
                     both.dedup();
                     texts.extend(both.into_iter().map(|p| (id.clone(), name.clone(), p)));
@@ -624,7 +776,20 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         }
     }
 
-    refuses_every_other_host(&worker, &stranger).await;
+    // The other way to say a line, which has a path of its own.
+    let on_a_line = |path: &str| {
+        let on = json!({ "path": path, "new_line": 1, "head_sha": SHA, "version": "x" });
+        let comments = json!([{ "on": on, "body": "x" }]);
+        json!({ "repo": "acme/shop", "number": 1, "event": "comment", "comments": comments })
+    };
+    let review = "github::pr::review";
+    let said = worker.call(review, on_a_line("x")).await;
+    assert!(said.is_ok(), "{said:?}");
+    assert!(internet.asked().iter().any(|a| a["writes"] == true));
+    let lines = addresses(host).into_iter();
+    texts.extend(lines.map(|text| (review.into(), "comments".into(), on_a_line(&text))));
+
+    refuses_every_other_host(&worker, &stranger, OWN_OF_THE_REAL_ONE).await;
     assert!(internet.asked().is_empty(), "gh is not even started");
 
     let tried = texts.len();
@@ -678,6 +843,45 @@ async fn with_one_login_on_another_host_github_com_is_a_host_to_list() {
     assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     assert!(view("github.com/acme/shop").await.is_err());
     assert!(internet.asked().is_empty());
+    // A list takes the name of any host that can be gh's own, and asks none
+    // but the one that is.
+    for id in PLACES {
+        let places = json!(["github.com/acme/shop"]);
+        let ask = json!({ "kind": "issue", "field": "label", "places": places });
+        let said = worker.call(id, ask).await;
+        let refused = said.unwrap_err();
+        assert!(refused.contains("on none of the hosts"), "{id}: {refused}");
+        let asked = internet.asked();
+        assert!(hosts(&asked).iter().all(|h| *h == "ghe.example"), "{id}");
+        let said = asked.iter().any(|a| a.to_string().contains("acme"));
+        assert!(!said, "{id}: ghe.example isn't told the name either");
+        // By its own name it is asked, though nobody listed it.
+        let places = json!(["ghe.example/acme/shop"]);
+        let ask = json!({ "kind": "issue", "field": "label", "places": places });
+        let said = worker.call(id, ask).await;
+        assert!(said.is_ok(), "{id}: {said:?}");
+        let asked = internet.asked();
+        assert_eq!(hosts(&asked), BTreeSet::from(["ghe.example"]), "{id}");
+    }
+    // Of a list, what is on github.com is refused, and nobody is asked for it.
+    let item = |host: &str| json!({ "id": host, "kind": "issue", "host": host, "scope": "acme/shop", "key": "1" });
+    let list = json!({ "items": [item("github.com"), item("ghe.example")] });
+    let got = worker
+        .call("github::linked-items::read", list)
+        .await
+        .unwrap();
+    assert_eq!(got["items"].as_array().unwrap().len(), 1);
+    assert_eq!(got["items"][0]["id"], "ghe.example");
+    let list = json!({ "items": [item("github.com")] });
+    let got = worker.call("github::linked-items::read", list).await;
+    // Refused and not `unread`: asking again would not help.
+    let got = got.unwrap();
+    assert_eq!((&got["items"], &got["unread"]), (&json!([]), &json!([])));
+    assert_eq!(got["refused"][0]["id"], "github.com");
+    assert_eq!(got["refused"][0]["reason"], "other_host");
+    let message = got["refused"][0]["message"].as_str().unwrap();
+    assert!(message.contains("ghe.example"), "{message}");
+    assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     worker.list_hosts(json!(["github.com"])).await;
     // Whatever it is told there: this gh has no login on github.com.
     let _ = view("github.com/acme/shop").await;
@@ -739,7 +943,7 @@ async fn a_host_that_a_person_listed_is_called_and_no_other() {
         assert!(refused.contains("invalid hostname"), "{id}: {refused}");
     }
 
-    refuses_every_other_host(&worker, &stranger).await;
+    refuses_every_other_host(&worker, &stranger, OWN).await;
 
     // Off the list, it is refused by the next call.
     worker.list_hosts(json!([])).await;

@@ -3,6 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { ChatWindows } from '@/lib/chat-windows'
+import { noDrafts } from '@/lib/chat-windows.testkit'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import {
   answerProposal,
   DecisionSideChat,
@@ -150,6 +154,7 @@ afterEach(async () => {
   await act(() => root.unmount())
   container.remove()
   stopWorkspace?.()
+  setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
 })
 const click = async (label: string) => {
@@ -434,51 +439,99 @@ describe('DecisionSideChat', () => {
     expect(answer).not.toHaveBeenCalled()
   })
 
-  it('serializes Keep and preserves the decision copy metadata', async () => {
-    let release = () => {}
-    const ready = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const lock = vi.fn(async (_name: string, run: () => Promise<void>) => {
-      await ready
-      return run()
-    })
-    vi.stubGlobal('navigator', { locks: { request: lock } })
-    const capabilities = decisionChatCapabilities(mocks.client)
-    await capabilities.openDecisionChat?.({
-      key: `${question.sessionId}/${question.questionId}`,
-      sessionId: question.sessionId,
-      kind: 'question',
-      title: question.title,
-      createdAt: new Date(question.createdAt).toISOString(),
-      questionId: question.questionId,
-      questions: question.entry.questions,
-      onUseAnswer: () => {},
-    })
-    await act(() =>
-      root.render(
-        <TooltipProvider>
-          <DecisionSideChat sessionId="copy" onClose={() => {}} />
-        </TooltipProvider>,
-      ),
-    )
-    await click('Keep this side chat')
-    expect(lock).toHaveBeenCalledWith(
-      'iii-decision-side-chat-lifetime:copy',
-      expect.any(Function),
-    )
-    expect(mocks.client.call).not.toHaveBeenCalledWith(
-      'session::get',
-      expect.anything(),
-    )
-    await act(async () => {
-      release()
-      await ready
-    })
-    expect(mocks.client.call).toHaveBeenCalledWith('session::set-meta', {
-      session_id: 'copy',
-      metadata: { ...meta.metadata, side_chat_keep: true },
-    })
-    expect(container.textContent).toContain('Kept in your chat list')
+  it.each([true, false])(
+    'serializes Keep and loses no other key (patch-meta: %s)',
+    async (patchMeta) => {
+      setChatCapabilitiesForTests({ patchMeta })
+      let release = () => {}
+      const ready = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const lock = vi.fn(async (_name: string, run: () => Promise<void>) => {
+        await ready
+        return run()
+      })
+      vi.stubGlobal('navigator', { locks: { request: lock } })
+      const capabilities = decisionChatCapabilities(mocks.client)
+      await capabilities.openDecisionChat?.({
+        key: `${question.sessionId}/${question.questionId}`,
+        sessionId: question.sessionId,
+        kind: 'question',
+        title: question.title,
+        createdAt: new Date(question.createdAt).toISOString(),
+        questionId: question.questionId,
+        questions: question.entry.questions,
+        onUseAnswer: () => {},
+      })
+      await act(() =>
+        root.render(
+          <TooltipProvider>
+            <DecisionSideChat sessionId="copy" onClose={() => {}} />
+          </TooltipProvider>,
+        ),
+      )
+      await click('Keep this side chat')
+      expect(lock).toHaveBeenCalledWith(
+        'iii-decision-side-chat-lifetime:copy',
+        expect.any(Function),
+      )
+      expect(mocks.client.call).not.toHaveBeenCalledWith(
+        'session::get',
+        expect.anything(),
+      )
+      await act(async () => {
+        release()
+        await ready
+      })
+      const writes = mocks.client.call.mock.calls.filter(([id]) =>
+        /^session::(set|patch)-meta$/.test(id),
+      )
+      const keep = { side_chat_keep: true }
+      expect(writes).toEqual([
+        patchMeta
+          ? ['session::patch-meta', { session_id: 'copy', set: keep }]
+          : [
+              'session::set-meta',
+              { session_id: 'copy', metadata: { ...meta.metadata, ...keep } },
+            ],
+      ])
+      expect(container.textContent).toContain('Kept in your chat list')
+    },
+  )
+})
+
+it('leaves a side chat that is in a window of its own to that window', async () => {
+  const said = new Set<(event: { data: unknown }) => void>()
+  const windows = new ChatWindows({
+    own: null,
+    window,
+    openChannel: () =>
+      ({
+        postMessage: () => {},
+        close: () => {},
+        set onmessage(hear: (event: { data: unknown }) => void) {
+          said.add(hear)
+        },
+      }) as unknown as BroadcastChannel,
+    become: () => {},
   })
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatWindowsProvider
+          windows={windows}
+          store={{ ...noDrafts, openConversation: () => {} }}
+        >
+          <DecisionSideChat sessionId="copy" onClose={() => {}} />
+        </ChatWindowsProvider>
+      </TooltipProvider>,
+    ),
+  )
+  expect(container.textContent).toContain('Side chat reply')
+  await act(async () => {
+    for (const hear of said)
+      hear({ data: { type: 'start', id: 'copy', from: 'w2' } })
+  })
+  expect(container.textContent).not.toContain('Side chat reply')
+  expect(container.textContent).toContain('This chat is in its own window')
 })

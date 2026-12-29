@@ -26,6 +26,11 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason:
       'phone chrome: the workspace strip snaps one panel at a time on phones, dialog sized against the viewport',
   },
+  'components/AgentLookNotice.tsx': {
+    max: 2,
+    reason:
+      'the menu bar spans the window: the note is in it where it has room, and floats below the header everywhere else',
+  },
   'components/CommandPalette.tsx': {
     max: 15,
     reason:
@@ -44,27 +49,58 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: 'phone chrome: the toolbar folds into the one-line phone composer',
   },
   'components/chat/CopyMessageButton.tsx': { max: 1, reason: TOUCH },
-  'components/chat/QueuedStrip.tsx': {
-    max: 2,
-    reason:
-      'phone chrome: 16px rows on phones, the keyboard hint only where a keyboard is',
+  'components/chat/HarnessNotice.tsx': {
+    max: 1,
+    reason: 'phone chrome: the picker is a sheet whose list needs the room',
   },
   'components/chat/DirectoryPicker.tsx': {
     max: 94,
     reason: `${SHEET} (the sheet switches at 768px, see mobileSheet)`,
   },
   'components/chat/EmptyState.tsx': { max: 11, reason: TOUCH },
+  'components/chat/fork/ForkReplyButton.tsx': {
+    max: 2,
+    reason:
+      'phone chrome: in the menu on phones, as "Side chat" beside it (Message.tsx)',
+  },
+  'components/chat/fork/ForkRows.tsx': { max: 2, reason: TOUCH },
   'components/chat/Message.tsx': {
     max: 27,
     reason: 'phone chrome: hover-revealed actions need a pointer; 16px copy',
   },
-  'components/chat/ModelPicker.tsx': { max: 22, reason: SHEET },
+  'components/chat/ModelPicker.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/ComposerControl.tsx': { max: 5, reason: TOUCH },
+  'components/chat/model-picker/ComposerEffortColumn.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerList.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerSidebar.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/DockedModelPicker.tsx': {
+    max: 12,
+    reason: 'phone chrome: the effort goes under the models on a phone',
+  },
+  'components/chat/model-picker/ModelListRow.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/ModelPickerContent.tsx': {
+    max: 8,
+    reason: 'phone chrome: the list takes the width of the phone',
+  },
+  'components/chat/model-picker/ProviderModelPicker.tsx': {
+    max: 1,
+    reason: 'phone chrome: the popup takes the width of the phone',
+  },
+  'components/chat/model-picker/ui/combobox.tsx': { max: 1, reason: TOUCH },
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
   'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
   'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/SystemNotice.tsx': { max: 29, reason: TOUCH },
-  'components/chat/SystemPromptPicker.tsx': { max: 3, reason: TOUCH },
   'components/chat/engine/ObserveView.tsx': { max: 10, reason: TOUCH },
   'components/chat/harness/SpawnView.tsx': { max: 7, reason: TOUCH },
   'components/chat/sandbox/ErrorCard.tsx': { max: 18, reason: TOUCH },
@@ -73,6 +109,14 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: 'phone chrome: stacked 48px buttons in the phone dialog',
   },
   'components/sidebar/ConversationSidebar.tsx': { max: 4, reason: TOUCH },
+  'components/sidebar/row-layout/RowHeightChoice.tsx': {
+    max: 1,
+    reason: 'phone chrome: the choices stack in the phone dialog',
+  },
+  'components/sidebar/row-layout/SidebarRowLayoutRow.tsx': {
+    max: 1,
+    reason: 'phone chrome: dialog sized against the viewport',
+  },
   'components/observer-activity/ObserverActivityCard.tsx': {
     max: 18,
     reason: TOUCH,
@@ -113,6 +157,11 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   },
   'components/ui/Selector.tsx': { max: 2, reason: TOUCH },
   'components/ui/SettingsDeck.tsx': { max: 4, reason: TOUCH },
+  'components/ui/Toast.tsx': {
+    max: 1,
+    reason:
+      'phone chrome: messages lie below the two bars, which are 56px each on phones, 48px and 44px on desktop',
+  },
   'components/workspace/TabStrip.tsx': { max: 7, reason: TOUCH },
   'components/workspace/WorkspaceHeader.tsx': {
     max: 2,
@@ -127,18 +176,14 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
 /** CSS files that may keep width media queries, with today's count. */
 const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
   'index.css': {
-    max: 4,
+    max: 5,
     reason:
-      'phone chrome: the one-line phone composer, 16px editor text, side-by-side panel motion, where the shell chrome ends for overlays',
+      'phone chrome: the one-line phone composer, 16px editor text, side-by-side panel motion, where the shell chrome ends for overlays, overlays out of sight over an open list',
   },
   'styles/ui-recipes.css': {
     max: 4,
     reason:
       'phone chrome: touch heights, 48px switch hit area and 16px settings text',
-  },
-  'components/chat/ReasoningEffortSlider.css': {
-    max: 1,
-    reason: 'phone chrome: one row in the popover, stacked in the phone sheet',
   },
   'pages/Workers/workers.css': {
     max: 1,

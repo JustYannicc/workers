@@ -771,7 +771,7 @@ impl Worker {
                         "harness": NS,
                         "session_id": id,
                         "message": words,
-                        "idempotency_key": format!("cc_deny_{question}"),
+                        "idempotency_key": crate::cli::mirror::typed_key(&format!("deny_{question}")),
                     }),
                     30_000,
                 )
@@ -1046,7 +1046,10 @@ impl Worker {
             let w = self.world();
             w.sessions
                 .values()
-                .filter(|s| s.parent.is_none() && s.started)
+                // One Claude Code let go of has no terminal, but may still owe
+                // the harness something.
+                .filter(|s| s.parent.is_none())
+                .filter(|s| s.started || !s.due.is_empty() || !s.failed_relays.is_empty())
                 .map(|s| s.session_id.clone())
                 .collect()
         };
@@ -2103,6 +2106,7 @@ esac
                 crate::cli::sess::Pending {
                     request: json!({}),
                     tx: None,
+                    by_sub_agent: false,
                 },
             ))
         });
@@ -2187,6 +2191,7 @@ esac
                         crate::cli::sess::Pending {
                             request: json!({}),
                             tx: None,
+                            by_sub_agent: false,
                         },
                     ))
                 });
@@ -2282,6 +2287,43 @@ esac
                 .collect();
             let old = vec![json!("cc_p_old")];
             assert_eq!(gone, if card { old } else { vec![] }, "{waits}: {shown}");
+            w.stop();
+        }
+    }
+
+    // Prevents: a second card for the same question, about a file in a linked
+    // folder: Claude Code (2.1.358) writes where it really is under its path.
+    #[tokio::test]
+    async fn a_file_in_a_linked_folder_gets_no_second_card() {
+        let rule = "\u{254C}".repeat(40);
+        for (path, second) in [("/w/src/billing.ts", false), ("/w/src/retry.ts", true)] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            let shown = format!(
+                "Edit file\r\n src/billing.ts\r\n Symlink target: /srv/shared/billing.ts\r\n{rule}\r\n 1 +const A = 5;\r\n{rule}"
+            );
+            std::fs::write(root.join("held"), shown).unwrap();
+            attached(&w).await;
+            let call = json!({ "file_path": path });
+            w.note_asked("c1", "cc_p_1", "Edit", &call, "Edit the file");
+            w.with("c1", |s| {
+                s.hooks_in_flight += 1;
+                s.asks.push((
+                    "cc_p_1".into(),
+                    crate::cli::sess::Pending {
+                        request: json!({}),
+                        tx: None,
+                        by_sub_agent: false,
+                    },
+                ))
+            });
+            for _ in 0..8 {
+                w.terminal_tick().await;
+                tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS / 4)).await;
+            }
+            let opened = w.with("c1", |s| s.term_card.is_some());
+            assert_eq!(opened, Some(second), "{path}");
             w.stop();
         }
     }
@@ -2468,6 +2510,7 @@ esac
                 crate::cli::sess::Pending {
                     request: json!({}),
                     tx: None,
+                    by_sub_agent: false,
                 },
             ))
         });
@@ -2702,6 +2745,7 @@ esac
                 crate::cli::sess::Pending {
                     request: serde_json::json!({}),
                     tx: Some(tx),
+                    by_sub_agent: false,
                 },
             ))
         });

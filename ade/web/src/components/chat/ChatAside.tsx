@@ -78,7 +78,8 @@ import {
   sideChatsMadeHere,
   withSideChatQuote,
 } from '@/lib/chat-aside'
-import { copyTextToClipboard } from '@/lib/clipboard'
+import { claimEscape } from '@/lib/claim-escape'
+import { copyHtmlToClipboard, copyTextToClipboard } from '@/lib/clipboard'
 import { composerForSession, insertIntoComposer } from '@/lib/composer-insert'
 import {
   allGroupsFolded,
@@ -91,6 +92,9 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { markedMarkdown } from '@/lib/markdown-selection'
+import { usePaneVisible } from '@/lib/pane-visibility'
+import { WhenItemOpens } from '@/lib/open-item'
 import {
   deleteSession,
   setSessionDraft,
@@ -99,10 +103,16 @@ import {
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
 import { PortalScope } from '@/lib/ui-scope'
+import { useExtSelectionActions } from '@/lib/ui-slots'
 import type { Conversation, SystemMessage } from '@/types/chat'
-import { ChatContextPanel } from './ChatContextPanel'
+import type { SelectionActionProps } from '@/types/injectable-ui'
+import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
+import { ChatUnlessInItsWindow } from './ChatInItsWindow'
 import { ChatView } from './ChatView'
-import { ContextSectionsMenu } from './ContextSectionsMenu'
+import {
+  type ChoosingSections,
+  ContextSectionsMenu,
+} from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
 import {
   ConfirmSideChatDelete,
@@ -125,11 +135,13 @@ export interface AsideRequest {
   quote?: SideChatQuote
   /** A Context section to unfold and scroll to (`observers`). */
   section?: string
-  /** Engine side chats: open a new one forked at this entry ("Side chat"). */
-  fork?: { entryId?: string }
+  /** Of the Project section: go to its branch. */
+  branch?: boolean
   /** Engine side chats: open this one (its mark in the transcript). */
   openId?: string
 }
+
+const NO_SECTIONS: ReadonlySet<string> = new Set()
 
 /** A side chat open in the pane widens it to this, when there is room (§0.5). */
 const SIDE_CHAT_PANE_WIDTH = 460
@@ -142,7 +154,7 @@ export const ASIDE_STORAGE_KEY = 'console:chat:aside'
 /** Show / Hide context pane (§1.3.6): ⌘⌥0 on a Mac, Ctrl+Alt+0 elsewhere. */
 export const CONTEXT_PANE_SHORTCUT = 'Mod+Alt+0'
 /** How long a phone drawer's close may take before a pending "Show in
- * conversation" lands anyway (the slide is --motion-duration-panel). */
+ * conversation" lands anyway (the slide is --panel-duration, at most 400 ms). */
 const DRAWER_CLOSE_FALLBACK_MS = 600
 /** Where "Show in conversation" lands: an entry, or a loaded message. */
 type ShowTarget = { entryId?: string; messageId?: string }
@@ -213,7 +225,13 @@ interface ChatAsideProps {
   /** Land the main chat on a message (a quote card's way back). */
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
-  onAskAgent?: (text: string, send: boolean) => void
+  onAskAgent?: (text: string, send: boolean, autoFix?: boolean) => void
+  /** The chat's folder choice (see ChatContextPanel). */
+  folder?: ChatFolderChoice
+  /** Open a new chat in this chat's folder (see ChatContextPanel). */
+  onNewChatHere?: () => void
+  /** Open one with a text and a worktree of its own (see ChatContextPanel). */
+  onNewChatWith?: (text: string) => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -226,7 +244,7 @@ interface ChatAsideProps {
     messageId?: string
   }) => void
   /** The pane or drawer came into sight or left it (the header's button). */
-  onVisibleChange?: (visible: boolean) => void
+  onVisibleChange?: (visible: boolean, sideChat: boolean) => void
   /**
    * The engine has side chats (`harness::side-chat::open`): several per
    * conversation, listed in the Context pane, opened in a side-chat view
@@ -260,6 +278,9 @@ export function ChatAside({
   onPendingQuoteChange,
   onJumpToMessage,
   onAskAgent,
+  folder,
+  onNewChatHere,
+  onNewChatWith,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -268,6 +289,7 @@ export function ChatAside({
   engineSideChats = false,
   onSideChatsChanged,
 }: ChatAsideProps) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const ctx = useConversationsCtx()
   const [tab, setTabState] = useState<AsideTab>(readStoredTab)
@@ -295,6 +317,7 @@ export function ChatAside({
     return () => observer.disconnect()
   }, [phone])
   const visible = phone ? sheetOpen : expanded
+  const paneVisible = usePaneVisible()
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
 
@@ -322,9 +345,6 @@ export function ChatAside({
     },
     [],
   )
-  useEffect(() => {
-    onVisibleChangeRef.current?.(visible)
-  }, [visible])
 
   // ── the side chat ──
   const [forkId, setForkId] = useState<string | null>(null)
@@ -347,6 +367,12 @@ export function ChatAside({
       conversation.id,
     )[0] ??
     null
+  // Deleted, perhaps while this chat was out of sight: the next one may open.
+  const listedForkId = useRef<string | null>(null)
+  useEffect(() => {
+    if (listed) listedForkId.current = listed.id
+    else if (listedForkId.current === forkId) setForkId(null)
+  }, [listed, forkId])
   // Forked, but its session::on-created has not reached the list yet.
   const forkPending = forkId !== null && !listed && !discarding.has(forkId)
   const forkRef = useRef(fork)
@@ -497,7 +523,7 @@ export function ChatAside({
   }, [])
 
   const openNewSideChat = useCallback(
-    async (target: { entryId?: string; quote?: SideChatQuote }) => {
+    async (target: { quote?: SideChatQuote }) => {
       if (openingRef.current) return
       openingRef.current = true
       setOpening(true)
@@ -696,7 +722,7 @@ export function ChatAside({
       if (JSON.stringify(next) !== JSON.stringify(state)) {
         setSessionMetadata(current.id, { [AUTO_FIX_KEY]: next })
       }
-      if (message) askRef.current?.(message, true)
+      if (message) askRef.current?.(message, true, true)
     }
     const round = async () => {
       const locks =
@@ -743,8 +769,10 @@ export function ChatAside({
     [setTab, phone, onSheetOpenChange, listLoading, ensureFork, engine],
   )
 
-  // An outside request (a message's "Ask in side chat", the palette).
+  // An outside request (a side chat's mark, the palette).
   const handledRequest = useRef(0)
+  // What the Project section is asked to open; it takes it once in sight.
+  const [branchAsked, setBranchAsked] = useState(false)
   useEffect(() => {
     if (!request || request.seq === handledRequest.current) return
     handledRequest.current = request.seq
@@ -754,9 +782,7 @@ export function ChatAside({
       if (phone) onSheetOpenChange(false)
       else setExpandSeq((seq) => seq + 1)
       if (request.openId) openExistingSideChat(request.openId)
-      else if (request.fork) {
-        void openNewSideChat({ entryId: request.fork.entryId })
-      } else if (request.quote) {
+      else if (request.quote) {
         // Into the side chat on screen, else a new one that opens about it.
         if (openIdRef.current) setComposerKey((key) => key + 1)
         else void openNewSideChat({ quote: request.quote })
@@ -765,6 +791,7 @@ export function ChatAside({
     }
     if (engine && openIdRef.current) leaveRef.current()
     show(request.tab)
+    if (request.branch) setBranchAsked(true)
     const section = request.section
     if (section) {
       revealGroup(section)
@@ -938,6 +965,16 @@ export function ChatAside({
 
   // The engine side chat on screen (or opening): the pane's side-chat view.
   const sideOpen = engine && (openId !== null || opening)
+  const showsSideChat = engine ? sideOpen : tab === 'side-chat'
+  useEffect(() => {
+    onVisibleChangeRef.current?.(visible, visible && showsSideChat)
+  }, [visible, showsSideChat])
+  // On a phone both lie above the page that opens; words typed there stay.
+  const makeWay = () => {
+    onSheetOpenChange(false)
+    if (openId && ctx.getDraftText(openId)?.trim()) setOpenId(null)
+    else if (sideOpen) leaveSideChat()
+  }
   const sectionIds = useContextSections().map((section) => section.id)
   const allFolded = allGroupsFolded(useFoldedGroups(), sectionIds)
   const foldAll = (engine ? !sideOpen : tab === 'context') ? (
@@ -955,8 +992,26 @@ export function ChatAside({
     </IconButton>
   ) : null
 
+  // The Context pane itself, not a side chat in its place.
+  const contextShown =
+    visible && (engine ? phone || !sideOpen : tab === 'context')
+  const [choosing, setChoosing] = useState<ChoosingSections | null>(null)
+  const [emptySections, setEmptySections] =
+    useState<ReadonlySet<string>>(NO_SECTIONS)
+  const sectionsMenu = (
+    <ContextSectionsMenu
+      phone={phone}
+      open={choosing !== null}
+      at={choosing?.at}
+      empty={emptySections}
+      onOpenChange={(open) => setChoosing(open ? {} : null)}
+    />
+  )
+
   const contextPanel = (
     <ChatContextPanel
+      onChooseSections={(at) => setChoosing({ at })}
+      onEmptySections={setEmptySections}
       sideChats={
         engine
           ? {
@@ -982,24 +1037,40 @@ export function ChatAside({
       observerEvents={observerEvents}
       observersListed={observersListed}
       onDisposeObserver={onDisposeObserver}
-      onOpenConversation={ctx.openConversationInPanel}
+      onOpenConversation={(id) => {
+        // The drawer would cover the chat it opens.
+        if (phone) onSheetOpenChange(false)
+        ctx.openConversationInPanel(id)
+      }}
       shellAvailable={ctx.shellAvailable}
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
+      folder={folder}
+      branchAsked={branchAsked}
+      onBranchAsked={setBranchAsked}
+      onNewChatHere={onNewChatHere}
+      onNewChatWith={onNewChatWith}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {
           [AUTO_FIX_KEY]: seen ? { ...rest, [key]: seen } : rest,
         })
       }}
+      onRestorePullRequest={(key) =>
+        ctx.setSessionMetadata(conversation.id, {
+          [DISMISSED_PRS_KEY]: dismissedPullRequests(conversation).filter(
+            (other) => other !== key,
+          ),
+        })
+      }
       onDismissPullRequest={(key) =>
         ctx.setSessionMetadata(conversation.id, {
           [DISMISSED_PRS_KEY]: [...dismissedPullRequests(conversation), key],
         })
       }
       landBlocked={landBlocked}
-      active={visible}
+      active={contextShown && paneVisible}
       items={contextItems}
       finishedChecklists={finishedChecklists}
       phone={phone}
@@ -1024,10 +1095,8 @@ export function ChatAside({
       }
     />
   )
-  const content =
-    tab === 'context' ? (
-      contextPanel
-    ) : (
+  const ownSideChat =
+    tab === 'context' ? null : (
       <div className="flex min-h-0 flex-1 flex-col">
         {actionError ? (
           <StatusPanel
@@ -1070,38 +1139,40 @@ export function ChatAside({
                 }
               />
             )}
-            <ChatView
-              key={`${fork.id}:${composerKey}`}
-              conversation={fork}
-              side={{
-                since,
-                fromEntry: from,
-                empty: <SideChatIntro since={since} />,
-                autoFocus: focusSide,
-                quote: pendingQuote,
-                onRemoveQuote: () => onPendingQuoteChange(null),
-                onQuoteSent: (quote) => {
-                  ctx.setSessionMetadata(fork.id, {
-                    [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(sent, quote),
-                  })
-                  onPendingQuoteChange(null)
-                },
-                quotes: sent,
-                onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
-                compact: phone,
-              }}
-              backend={ctx.backend}
-              modelOptions={ctx.modelOptions}
-              catalogLoading={ctx.catalogLoading}
-              density="dock"
-              onUpdateModel={ctx.setModel}
-              onUpdateThinkingLevel={ctx.setThinkingLevel}
-              onUpdateSpeed={ctx.setSpeed}
-              onUpdateWorkingDir={ctx.setWorkingDir}
-              onAppendMessage={ctx.appendMessage}
-              onPatchMessage={ctx.updateMessage}
-              onCompactConversation={ctx.compactConversation}
-            />
+            <ChatUnlessInItsWindow conversation={fork} header={false}>
+              <ChatView
+                key={`${fork.id}:${composerKey}`}
+                conversation={fork}
+                side={{
+                  since,
+                  fromEntry: from,
+                  empty: <SideChatIntro since={since} />,
+                  autoFocus: focusSide,
+                  quote: pendingQuote,
+                  onRemoveQuote: () => onPendingQuoteChange(null),
+                  onQuoteSent: (quote) => {
+                    ctx.setSessionMetadata(fork.id, {
+                      [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(sent, quote),
+                    })
+                    onPendingQuoteChange(null)
+                  },
+                  quotes: sent,
+                  onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
+                  compact: phone,
+                }}
+                backend={ctx.backend}
+                modelOptions={ctx.modelOptions}
+                catalogLoading={ctx.catalogLoading}
+                density="dock"
+                onUpdateModel={ctx.setModel}
+                onUpdateThinkingLevel={ctx.setThinkingLevel}
+                onUpdateSpeed={ctx.setSpeed}
+                onUpdateWorkingDir={ctx.setWorkingDir}
+                onAppendMessage={ctx.appendMessage}
+                onPatchMessage={ctx.updateMessage}
+                onCompactConversation={ctx.compactConversation}
+              />
+            </ChatUnlessInItsWindow>
           </>
         ) : forking || forkPending ? (
           <div className="flex flex-col gap-2 px-4 py-3" aria-busy="true">
@@ -1146,6 +1217,12 @@ export function ChatAside({
         />
       </div>
     )
+  const content = (
+    <>
+      <KeptPanel shown={ownSideChat === null}>{contextPanel}</KeptPanel>
+      {ownSideChat}
+    </>
+  )
 
   // ── the engine side chats' views (chat-projects §2.3.2) ──
   // The pane widens to 460 while a side chat is open, when the chat keeps
@@ -1221,58 +1298,61 @@ export function ChatAside({
             text={forkStripText({
               at: forkEntry?.createdAt ?? openSince,
               fromUser: forkEntry?.role === 'user',
+              sender: forkEntry?.role === 'user' ? forkEntry.sender : undefined,
               parentTitle: conversation.title,
               compact: phone,
             })}
           />
-          <ChatView
-            key={`${openChat.id}:${composerKey}`}
-            conversation={openChat}
-            side={{
-              since: openSince,
-              fromEntry: openFrom,
-              empty: null,
-              autoFocus: focusSide,
-              quote: pendingQuote,
-              onRemoveQuote: () => onPendingQuoteChange(null),
-              onQuoteSent: (quote) => {
-                ctx.setSessionMetadata(openChat.id, {
-                  [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(
-                    sideChatQuotes(openChat),
-                    quote,
-                  ),
-                })
-                onPendingQuoteChange(null)
-              },
-              quotes: sideChatQuotes(openChat),
-              onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
-              // A page of its own on a phone: the full composer row, where
-              // the locked model label sits (§2.3.2).
-              compact: false,
-              locked: {
-                label: phone ? lock.short : lock.label,
-                ...(lock.model ? { model: lock.model } : {}),
-              },
-              placeholder: 'Ask aside…',
-              metaLine: phone ? null : lock.meta,
-              summaries: sideChatSummaries(openChat),
-              onBringBack: bringBack,
-              bringBackLabel: phone
-                ? `Bring back to ${conversation.title}`
-                : 'Bring back',
-            }}
-            backend={ctx.backend}
-            modelOptions={ctx.modelOptions}
-            catalogLoading={ctx.catalogLoading}
-            density="dock"
-            onUpdateModel={ctx.setModel}
-            onUpdateThinkingLevel={ctx.setThinkingLevel}
-            onUpdateSpeed={ctx.setSpeed}
-            onUpdateWorkingDir={ctx.setWorkingDir}
-            onAppendMessage={ctx.appendMessage}
-            onPatchMessage={ctx.updateMessage}
-            onCompactConversation={ctx.compactConversation}
-          />
+          <ChatUnlessInItsWindow conversation={openChat} header={false}>
+            <ChatView
+              key={`${openChat.id}:${composerKey}`}
+              conversation={openChat}
+              side={{
+                since: openSince,
+                fromEntry: openFrom,
+                empty: null,
+                autoFocus: focusSide,
+                quote: pendingQuote,
+                onRemoveQuote: () => onPendingQuoteChange(null),
+                onQuoteSent: (quote) => {
+                  ctx.setSessionMetadata(openChat.id, {
+                    [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(
+                      sideChatQuotes(openChat),
+                      quote,
+                    ),
+                  })
+                  onPendingQuoteChange(null)
+                },
+                quotes: sideChatQuotes(openChat),
+                onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
+                // A page of its own on a phone: the full composer row, where
+                // the locked model label sits (§2.3.2).
+                compact: false,
+                locked: {
+                  label: phone ? lock.short : lock.label,
+                  ...(lock.model ? { model: lock.model } : {}),
+                },
+                placeholder: 'Ask aside…',
+                metaLine: phone ? null : lock.meta,
+                summaries: sideChatSummaries(openChat),
+                onBringBack: bringBack,
+                bringBackLabel: phone
+                  ? `Bring back to ${conversation.title}`
+                  : 'Bring back',
+              }}
+              backend={ctx.backend}
+              modelOptions={ctx.modelOptions}
+              catalogLoading={ctx.catalogLoading}
+              density="dock"
+              onUpdateModel={ctx.setModel}
+              onUpdateThinkingLevel={ctx.setThinkingLevel}
+              onUpdateSpeed={ctx.setSpeed}
+              onUpdateWorkingDir={ctx.setWorkingDir}
+              onAppendMessage={ctx.appendMessage}
+              onPatchMessage={ctx.updateMessage}
+              onCompactConversation={ctx.compactConversation}
+            />
+          </ChatUnlessInItsWindow>
         </>
       ) : (
         <div className="flex flex-col gap-2 px-4 py-3" aria-busy="true">
@@ -1346,16 +1426,17 @@ export function ChatAside({
 
   if (phone) {
     return (
-      <>
+      <WhenItemOpens value={makeWay}>
         <PhonePanel
           open={sheetOpen}
+          keeps={Boolean(folder?.controls)}
           onOpenChange={onSheetOpenChange}
           onClosed={landPendingShow}
           title={conversation.title}
           tabs={engine ? contextHeading : tabs}
           options={
             engine ? (
-              <ContextSectionsMenu phone />
+              sectionsMenu
             ) : tab === 'side-chat' && fork ? (
               <SideChatOptions
                 since={since}
@@ -1368,7 +1449,7 @@ export function ChatAside({
                 }
               />
             ) : tab === 'context' ? (
-              <ContextSectionsMenu phone />
+              sectionsMenu
             ) : null
           }
         >
@@ -1386,7 +1467,7 @@ export function ChatAside({
           </SideChatPage>
         ) : null}
         {sideExtras}
-      </>
+      </WhenItemOpens>
     )
   }
 
@@ -1427,14 +1508,14 @@ export function ChatAside({
             ) : (
               <>
                 {contextHeading}
-                <ContextSectionsMenu phone={false} />
+                {sectionsMenu}
                 {foldAll}
               </>
             )
           ) : (
             <>
               {tabs}
-              {tab === 'context' ? <ContextSectionsMenu phone={false} /> : null}
+              {tab === 'context' ? sectionsMenu : null}
               {foldAll}
             </>
           )
@@ -1470,7 +1551,14 @@ export function ChatAside({
         }
       >
         <div ref={contentRef} className="flex min-h-0 flex-1 flex-col">
-          {engine ? (sideView ?? listView) : content}
+          {engine ? (
+            <>
+              <KeptPanel shown={sideView === null}>{listView}</KeptPanel>
+              {sideView}
+            </>
+          ) : (
+            content
+          )}
         </div>
       </PageSidebar>
       {sideExtras}
@@ -1493,6 +1581,7 @@ function SideChatBar({
   onKeep: () => void
   onDiscard: () => void
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   return (
     <div
@@ -1571,6 +1660,7 @@ function SideChatIntro({
   since?: number
   action?: { label: string; onClick: () => void }
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const facts: { icon: typeof History; label: string; value: string }[] = [
     {
@@ -1719,19 +1809,24 @@ export function QuoteChip({
 
 /** Half the toolbar's width, to keep it on screen near the edges. */
 const TOOLBAR_HALF = 112
-/** What a selection toolbar points at: the quote, where it is, and the
- *  transcript box it must stay inside. */
+/** Half of what a worker's entry adds to it: a 28px square and the gap. */
+const TOOLBAR_ENTRY_HALF = 15
+/** What a selection toolbar points at: the quote, where it is, the
+ *  transcript box it must stay inside, and the reply workers' entries get. */
 export interface SelectedQuote {
   quote: SideChatQuote
   rect: DOMRect
   bounds: DOMRect
+  reply?: SelectionActionProps
 }
 
 /**
- * Floats Copy and "Ask in side chat" over text selected in the transcript.
+ * Floats Copy and "Ask in side chat" over text selected in the transcript,
+ * and what workers add (`registerSelectionAction`) over text of one reply.
  * `read` says what is selected (see `selectionQuote`); the toolbar shows
  * once the pointer lets go, follows the selection while it scrolls, and
- * hides on Escape, a press elsewhere, or the selection leaving the box.
+ * hides on Escape, a press elsewhere, or the selection leaving the box. That
+ * Escape does nothing else: the next one stops the agent.
  */
 export function SelectionToolbar({
   read,
@@ -1745,6 +1840,21 @@ export function SelectionToolbar({
   const readRef = useRef(read)
   readRef.current = read
   const toolbarRef = useRef<HTMLDivElement>(null)
+  // What Escape hid the bar over. The text stays selected, and a reply that
+  // streams scrolls all the time: without this the bar would be back at once
+  // and take the next Escape, too.
+  const dismissedRef = useRef<SideChatQuote | null>(null)
+  useEffect(() => {
+    if (!shown) return
+    const key = (event: KeyboardEvent) => {
+      if (!claimEscape(event)) return
+      dismissedRef.current = shown.quote
+      setShown(null)
+    }
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+  }, [shown])
+  const actions = useExtSelectionActions()
   useEffect(() => {
     let pressed = false
     let pressedInTranscript = false
@@ -1754,8 +1864,15 @@ export function SelectionToolbar({
       frame = requestAnimationFrame(() => {
         if (pressed) return
         const picked = readRef.current()
+        const dismissed = dismissedRef.current
+        const again =
+          picked !== null &&
+          picked.quote.messageId === dismissed?.messageId &&
+          picked.quote.text === dismissed.text
+        if (!again) dismissedRef.current = null
         const visible =
           picked &&
+          !again &&
           picked.rect.bottom > picked.bounds.top &&
           picked.rect.top < picked.bounds.bottom
         setShown((current) => {
@@ -1779,17 +1896,15 @@ export function SelectionToolbar({
     const up = () => {
       if (!pressed) return
       pressed = false
-      if (pressedInTranscript) update()
-    }
-    const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setShown(null)
+      if (!pressedInTranscript) return
+      dismissedRef.current = null
+      update()
     }
     document.addEventListener('selectionchange', update)
     document.addEventListener('pointerdown', down, true)
     document.addEventListener('pointerup', up, true)
     document.addEventListener('pointercancel', up, true)
     document.addEventListener('dragend', up, true)
-    document.addEventListener('keydown', key)
     window.addEventListener('scroll', update, true)
     window.addEventListener('resize', update)
     return () => {
@@ -1799,21 +1914,25 @@ export function SelectionToolbar({
       document.removeEventListener('pointerup', up, true)
       document.removeEventListener('pointercancel', up, true)
       document.removeEventListener('dragend', up, true)
-      document.removeEventListener('keydown', key)
       window.removeEventListener('scroll', update, true)
       window.removeEventListener('resize', update)
     }
   }, [])
   if (!shown) return null
-  const { quote, rect, bounds } = shown
+  const { quote, rect, bounds, reply } = shown
   // Above the selection, or below it at the top of the transcript and on
   // touch screens, where the system's own selection menu sits above.
   const below =
     rect.top - 48 < bounds.top ||
     window.matchMedia?.('(pointer: coarse)').matches
+  // At most the screen's width: what doesn't fit wraps.
+  const half = Math.min(
+    TOOLBAR_HALF + (reply ? actions.length * TOOLBAR_ENTRY_HALF : 0),
+    window.innerWidth / 2 - 8,
+  )
   const center = Math.min(
-    Math.max(rect.left + rect.width / 2, TOOLBAR_HALF + 8),
-    window.innerWidth - TOOLBAR_HALF - 8,
+    Math.max(rect.left + rect.width / 2, half + 8),
+    window.innerWidth - half - 8,
   )
   return createPortal(
     <div
@@ -1821,10 +1940,13 @@ export function SelectionToolbar({
       role="toolbar"
       aria-label="Selection"
       data-selection-toolbar=""
-      className="fixed z-50 flex items-center gap-0.5 rounded-md bg-panel-raised p-0.5 shadow-floating"
+      className="fixed z-50 flex w-max max-w-[calc(100vw-1rem)] flex-wrap items-center gap-0.5 rounded-md bg-panel-raised p-0.5 shadow-floating"
       style={{
         left: center,
-        top: below ? rect.bottom + 8 : rect.top - 8,
+        // A selection longer than the window ends below it.
+        top: below
+          ? Math.min(rect.bottom + 8, window.innerHeight - 48)
+          : rect.top - 8,
         translate: below ? '-50% 0' : '-50% -100%',
       }}
       // Keep the selection: a press on a button would collapse it.
@@ -1834,7 +1956,12 @@ export function SelectionToolbar({
         variant="quiet"
         size="sm"
         onClick={() => {
-          void copyTextToClipboard(quote.text).then((ok) => {
+          const marked = markedMarkdown(window.getSelection())
+          void (
+            marked
+              ? copyHtmlToClipboard(marked.html, marked.text)
+              : copyTextToClipboard(quote.text)
+          ).then((ok) => {
             if (ok) setCopied(true)
           })
         }}
@@ -1854,6 +1981,30 @@ export function SelectionToolbar({
         <MessageSquareQuote aria-hidden />
         Ask in side chat
       </Button>
+      {reply
+        ? actions.map((action) => (
+            <IconButton
+              key={`${action.path} ${action.id}`}
+              label={action.label}
+              size="sm"
+              tooltipSide={below ? 'bottom' : 'top'}
+              // The 44px a thumb gets elsewhere would cover the neighbours.
+              className="pointer-coarse:after:w-full"
+              onClick={() => {
+                setShown(null)
+                window.getSelection()?.removeAllRanges()
+                void action.run(reply)
+              }}
+            >
+              <span
+                aria-hidden
+                className="flex size-4 items-center justify-center overflow-hidden"
+              >
+                {action.icon}
+              </span>
+            </IconButton>
+          ))
+        : null}
     </div>,
     document.body,
   )
@@ -1862,14 +2013,15 @@ export function SelectionToolbar({
 /**
  * The side panel on a phone (max-width 639px): a drawer from the right
  * (chat-projects §0.5), min(screen width − 48, 380) wide on the popover
- * surface over the sheet scrim. It slides in over 220 ms (none with reduced
- * motion) and closes on a tap on the scrim, a swipe to the right, Escape or
- * its close button. It names the conversation above the tabs, and the
+ * surface over the sheet scrim. It slides in at the panels' speed (not at all
+ * with reduced motion) and closes on a tap on the scrim, a swipe to the right,
+ * Escape or its close button. It names the conversation above the tabs, and the
  * Context tab carries the item count. It follows the visual viewport, so a
  * raised keyboard shrinks it instead of covering the side chat's composer.
  */
 function PhonePanel({
   open,
+  keeps,
   onOpenChange,
   onClosed,
   title,
@@ -1878,6 +2030,9 @@ function PhonePanel({
   children,
 }: {
   open: boolean
+  /** Holds a worker's control: once it was open it stays mounted, so one that
+   *  is making a worktree still moves the chat there after this closes. */
+  keeps: boolean
   onOpenChange: (open: boolean) => void
   /** The close has finished: its slide out is over, the drawer is gone. */
   onClosed?: () => void
@@ -1886,6 +2041,8 @@ function PhonePanel({
   options: ReactNode
   children: ReactNode
 }) {
+  const wasOpen = useRef(false)
+  if (open) wasOpen.current = true
   return (
     <Sheet
       open={open}
@@ -1894,7 +2051,7 @@ function PhonePanel({
         if (!next) onClosed?.()
       }}
     >
-      <SheetPortal>
+      <SheetPortal keepMounted={keeps && wasOpen.current}>
         <PortalScope>
           <SheetScrim />
           <PhonePanelContent
@@ -1908,6 +2065,24 @@ function PhonePanel({
         </PortalScope>
       </SheetPortal>
     </Sheet>
+  )
+}
+
+/**
+ * The Context panel under a side chat: out of sight, but mounted, because a
+ * worker's control in it that is making a worktree still moves the chat there.
+ */
+function KeptPanel({
+  shown,
+  children,
+}: {
+  shown: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className={shown ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+      {children}
+    </div>
   )
 }
 
@@ -1927,7 +2102,7 @@ function PhonePanelContent({
   onClose: () => void
   children: ReactNode
 }) {
-  // Mounted only while open, so the fit starts with the panel on screen.
+  // Not mounted before it was open, so the fit starts with the panel on screen.
   const ref = useRef<HTMLDivElement>(null)
   useVisualViewportFit(ref)
   const swipe = useRef<{ x: number; y: number; id: number } | null>(null)
@@ -1967,7 +2142,7 @@ function PhonePanelContent({
       onPointerCancel={() => {
         swipe.current = null
       }}
-      className="fixed top-0 right-0 z-50 flex h-dvh w-[min(calc(100vw-48px),380px)] flex-col bg-popover font-sans text-ink shadow-floating transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
+      className="fixed top-0 right-0 z-50 flex h-dvh w-[min(calc(100vw-48px),380px)] flex-col bg-popover font-sans text-ink shadow-floating transition-transform duration-(--panel-duration) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
     >
       <div className="flex h-12 shrink-0 items-center gap-1 pr-1 pl-4">
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
@@ -2009,6 +2184,7 @@ function SideChatOptions({
   onKeep: () => void
   onDiscard: () => void
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const [open, setOpen] = useState(false)
   const row =

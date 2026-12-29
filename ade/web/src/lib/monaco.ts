@@ -20,12 +20,29 @@ import cssWorker from 'monaco-editor/language/css/css.worker.js?worker'
 import htmlWorker from 'monaco-editor/language/html/html.worker.js?worker'
 import jsonWorker from 'monaco-editor/language/json/json.worker.js?worker'
 import tsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker'
+import { themedEditor } from './theme/code'
+import { paintedTheme } from './theme/paint'
 
 export const CONSOLE_THEME = 'iii-console'
 
 /** Mirrors `--font-code` in index.css — used only if the token is unreadable. */
 const FALLBACK_CODE =
   'Monaco, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace'
+
+/**
+ * Monaco colours text, and sets up parts of the editor, in the browser's idle
+ * moments and waits for them without end. A busy page may have none for many
+ * seconds, and the code stays plain until then. So whoever asks for an idle
+ * moment without a limit gets this one, in milliseconds.
+ */
+const IDLE_WAIT_MS = 500
+
+// Safari has none, and Monaco doesn't wait there.
+if (typeof window.requestIdleCallback === 'function') {
+  const whenIdle = window.requestIdleCallback.bind(window)
+  window.requestIdleCallback = (callback, options) =>
+    whenIdle(callback, { timeout: IDLE_WAIT_MS, ...options })
+}
 
 self.MonacoEnvironment = {
   getWorker(_workerId: string, label: string) {
@@ -178,11 +195,14 @@ const MIN_LIGHT: EditorPalette = {
 
 /**
  * (Re)define + apply the editor theme for the CURRENT `data-theme`:
- * Vesper in dark, min-light in light.
+ * Vesper in dark, min-light in light, on a chosen theme's page and ink.
  */
 function syncTheme(): void {
-  const p =
-    document.documentElement.dataset.theme === 'dark' ? VESPER : MIN_LIGHT
+  const mode =
+    document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+  const own = mode === 'dark' ? VESPER : MIN_LIGHT
+  const theme = paintedTheme()
+  const p = theme ? themedEditor(own, mode, theme.colors, theme.code) : own
   const t = (hex: string) => hex.slice(1)
   monaco.editor.defineTheme(CONSOLE_THEME, {
     base: p.base,

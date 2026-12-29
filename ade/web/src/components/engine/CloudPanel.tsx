@@ -11,6 +11,7 @@ import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { DotMatrix } from '@/components/ui/DotMatrix'
+import { PrivateText } from '@/components/ui/PrivateText'
 import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
 import {
@@ -29,13 +30,14 @@ import {
 } from '@/lib/cloud'
 import { switchEngine } from '@/lib/engine-switch'
 import {
-  displayAddress,
-  type EngineChoice,
+  engineChoice,
   loadSavedEngines,
+  NOT_SAVED,
   newEngineId,
   type SavedEngine,
   upsertSavedEngine,
 } from '@/lib/engines'
+import { isWebUrl, openWebPage } from '@/lib/open-web-page'
 
 /** How often the panel reads the sign-in, and a computer that is settling. */
 const POLL_MS = 2_000
@@ -48,24 +50,17 @@ export function engineForComputer(
   const known = loadSavedEngines().find(
     (e) => e.cloud?.team === teamId && e.cloud.computer === computer.id,
   )
-  if (known) return known
+  // Opening one that was switched off switches it on.
+  if (known) {
+    const { off: _off, ...on } = known
+    return on
+  }
   return {
     id: newEngineId(),
     name: computer.name,
     url: computer.engine_url,
     cloud: { team: teamId, computer: computer.id },
     addedAt: Date.now(),
-  }
-}
-
-function choiceOf(saved: SavedEngine): EngineChoice {
-  return {
-    id: saved.id,
-    name: saved.name,
-    address: displayAddress(saved.url),
-    kind: 'cloud',
-    home: false,
-    saved,
   }
 }
 
@@ -150,13 +145,12 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
             {Math.max(1, Math.round(pending.expires_in / 60))} min
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              onClick={() => window.open(open, '_blank', 'noopener')}
-            >
-              <ExternalLink aria-hidden className="size-4" />
-              Open iii Cloud
-            </Button>
+            {isWebUrl(open) ? (
+              <Button type="button" onClick={() => openWebPage(open)}>
+                <ExternalLink aria-hidden className="size-4" />
+                Open iii Cloud
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
@@ -170,6 +164,11 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
             <DotMatrix activity="thinking" />
             Waiting for you to approve
           </div>
+          {isWebUrl(open) ? null : (
+            <PanelAlert
+              message={`iii Cloud gave “${open}” to sign in at, which isn’t a web address. Cancel and start again.`}
+            />
+          )}
           {error ? <PanelAlert message={error} /> : null}
         </div>
       )
@@ -210,12 +209,12 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
 }
 
 /** A team in the Account picker: your own account first, then shared teams. */
-function accountOption(team: CloudTeam, session: CloudSession) {
+function accountOption(team: CloudTeam) {
   if (team.personal) {
     return {
       value: team.id,
       label: 'Personal account',
-      description: session.user?.email,
+      description: undefined,
     }
   }
   const role = team.role
@@ -283,6 +282,9 @@ function SignedIn({
   const teamId = session.team_id ?? teams[0]?.id ?? null
   const [computers, setComputers] = useState<CloudComputer[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** The browser refused to keep the engine that was to be opened. Not an
+   *  error of the list, whose next answer would clear it. */
+  const [unsaved, setUnsaved] = useState(false)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [size, setSize] = useState<ComputerSize>('small')
@@ -304,22 +306,31 @@ function SignedIn({
     [],
   )
 
+  /** Questions for the list, and the newest one answered: an answer that is
+   *  older than what shows changes nothing. */
+  const asked = useRef(0)
+  const answered = useRef(0)
   const list = useCallback(async () => {
     if (!teamId) return
-    const asked = teamId
+    const mine = ++asked.current
+    const counts = () => {
+      if (!current(teamId) || mine < answered.current) return false
+      answered.current = mine
+      return true
+    }
     try {
-      const found = await cloud.computers(asked)
-      if (!current(asked)) return
+      const found = await cloud.computers(teamId)
+      if (!counts()) return
       setComputers(found)
       setError(null)
     } catch (e) {
-      if (!current(asked)) return
-      setError(errorText(e))
+      if (counts()) setError(errorText(e))
     }
   }, [teamId, current])
 
   useEffect(() => {
     setComputers(null)
+    setUnsaved(false)
     void list()
   }, [list])
 
@@ -352,12 +363,18 @@ function SignedIn({
     return () => window.clearInterval(timer)
   }, [settling, list])
 
-  const open = (c: CloudComputer, team = teamId) => {
-    if (!team) return
+  /** Whether the tab is on its way there. */
+  const open = (c: CloudComputer, team = teamId): boolean => {
+    if (!team) return false
     const saved = engineForComputer(team, c)
-    upsertSavedEngine(saved)
+    if (!upsertSavedEngine(saved)) {
+      setUnsaved(true)
+      return false
+    }
+    setUnsaved(false)
     onDone()
-    void switchEngine(choiceOf(saved), { start: c.state !== 'running' })
+    void switchEngine(engineChoice(saved), { start: c.state !== 'running' })
+    return true
   }
 
   const create = async () => {
@@ -367,16 +384,28 @@ function SignedIn({
       setError('Use small letters, digits and single dashes, like my-dev.')
       return
     }
-    const asked = teamId
+    const team = teamId
     setSubmitting(true)
     setError(null)
+    setUnsaved(false)
     try {
-      const made = await cloud.create(asked, wanted, size)
+      const made = await cloud.create(team, wanted, size)
       // Panel gone or team changed: the computer is made, but opening it
       // now would switch engines behind the person's back.
-      if (current(asked)) open(made, asked)
+      if (current(team) && !open(made, team)) {
+        // It is made: show it in the list, so nobody makes a second one.
+        setComputers((was) => [
+          ...(was ?? []).filter((c) => c.id !== made.id),
+          made,
+        ])
+        setCreating(false)
+        setName('')
+        // What was asked before it was made would drop it again.
+        answered.current = asked.current + 1
+        void list()
+      }
     } catch (e) {
-      if (current(asked)) setError(errorText(e))
+      if (current(team)) setError(errorText(e))
     } finally {
       if (mounted.current) setSubmitting(false)
     }
@@ -388,7 +417,18 @@ function SignedIn({
     <div data-cloud-computers className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-3 text-sm">
         <span className="min-w-0 truncate text-ink-faint">
-          Signed in{who ? ` as ${who}` : ''}
+          Signed in
+          {who ? (
+            <>
+              {' '}
+              as{' '}
+              <PrivateText
+                value={who}
+                what="account name"
+                className="align-bottom"
+              />
+            </>
+          ) : null}
         </span>
         <Button
           type="button"
@@ -424,7 +464,7 @@ function SignedIn({
             }}
             options={[...teams]
               .sort((a, b) => Number(!!b.personal) - Number(!!a.personal))
-              .map((t) => accountOption(t, session))}
+              .map((t) => accountOption(t))}
             className="w-full"
           />
         </div>
@@ -476,7 +516,12 @@ function SignedIn({
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-sm text-ink">{c.name}</span>
                   <span className="truncate text-xs text-ink-faint">
-                    {computerStateLabel(c)} · {computerHost(c)}
+                    {computerStateLabel(c)} ·{' '}
+                    <PrivateText
+                      value={computerHost(c)}
+                      what="engine address"
+                      className="align-bottom"
+                    />
                   </span>
                 </span>
                 <Button
@@ -616,6 +661,7 @@ function SignedIn({
           </div>
         </fieldset>
       ) : null}
+      {unsaved ? <PanelAlert message={NOT_SAVED} /> : null}
       {error ? (
         <PanelAlert message={error} onRetry={() => void list()} />
       ) : null}

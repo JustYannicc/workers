@@ -9,6 +9,10 @@ readonly STACK_BINARIES=(
   cron
   state
   database
+  acp-client
+  ide
+  system
+  approval-gate
   harness
   harness-integration
   ade

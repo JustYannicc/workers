@@ -23,9 +23,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::calling_agent::CallingAgent;
 use crate::clients::session::{SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::linked_items::created;
 
 pub const CONTEXT_ITEMS_ID: &str = "harness::context-items";
 pub const CONTEXT_ITEMS_DESC: &str = "Internal control-plane: what a conversation gathered, newest first — its subagents, \
@@ -108,10 +110,24 @@ pub struct PullRequestItem {
     /// `passing`, `failing` or `pending`; absent without checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,
+    /// How many of its checks run, passed and failed; absent without checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_counts: Option<CheckCounts>,
     /// The newest entry naming it.
     pub entry_id: String,
-    /// `created` (a `github::pr::create` result) or `mentioned`.
+    /// `created` (a call of this conversation opened it) or `mentioned`.
     pub source: String,
+}
+
+/// `total` is `passed` + `failed` + `running`. A check that is skipped,
+/// neutral or out of date (`STALE`) is in none of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckCounts {
+    pub total: u32,
+    pub passed: u32,
+    /// Cancelled and timed out ones too.
+    pub failed: u32,
+    pub running: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -162,7 +178,8 @@ pub struct AttachmentItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     /// `sent` (in a user message) or `received` (in a function result or an
-    /// assistant message, or a file the agent wrote).
+    /// assistant message, in a message another chat sent, or a file the agent
+    /// wrote).
     pub direction: String,
     pub entry_id: String,
     /// For a file the agent wrote: its absolute path on the engine's computer.
@@ -225,6 +242,10 @@ pub struct ContextItemsResponse {
     pub message_count: u64,
     pub generated_at_ms: i64,
     pub subagents: Vec<SubagentItem>,
+    /// The last turn of each subagent, at any depth, of the 200 most
+    /// recently active. One that never ran a turn, or whose record can't be
+    /// read in time, is left out.
+    pub subagent_turns: Vec<turns::SubagentTurn>,
     pub pull_requests: Vec<PullRequestItem>,
     pub links: Vec<LinkItem>,
     pub attachments: Vec<AttachmentItem>,
@@ -378,7 +399,7 @@ fn first_heading(markdown: &str) -> Option<String> {
             return None;
         }
         let text = rest.trim().trim_end_matches('#').trim();
-        (!text.is_empty()).then(|| crate::description::one_line(text, 200))
+        (!text.is_empty()).then(|| crate::text::one_line(text, 200))
     })
 }
 
@@ -408,6 +429,8 @@ struct PendingCall {
     /// A `web::fetch` or an `agent::fetch`: its request URL and whether it
     /// asked for Markdown.
     fetch: Option<(String, bool)>,
+    /// A shell command that can have opened a pull request.
+    command: Option<String>,
 }
 
 /// What one transcript entry contributes.
@@ -448,11 +471,9 @@ fn is_write_call(function_id: &str) -> bool {
     matches!(function_id, "shell::fs::write" | "fs::write")
 }
 
-const PR_CREATE: &str = "github::pr::create";
-
 /// The real target and arguments of a call block (an `agent_call` wrapper
 /// names its target in `function` and its arguments in `payload`).
-fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
+pub(crate) fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
     if crate::policy::is_agent_call_name(function_id)
         && let Some(target) = arguments.get("function").and_then(Value::as_str)
     {
@@ -550,7 +571,9 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
         .get("content")
         .and_then(Value::as_array)
         .unwrap_or(&empty);
-    let direction = if role == "user" { "sent" } else { "received" };
+    // A user message with a `sender` came from another chat, not the person.
+    let from_person = role == "user" && item.get("sender").is_none_or(Value::is_null);
+    let direction = if from_person { "sent" } else { "received" };
 
     // Text: links and PRs in what was said (user and assistant only).
     if role == "user" || role == "assistant" {
@@ -653,10 +676,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                     AGENT_FETCH => agent_fetch_url(&payload).map(|url| (url, false)),
                     _ => None,
                 };
+                let command = created::command_of(&target, &payload);
                 let held_by = function_id
                     .starts_with(AGENT_CALLS)
                     .then(|| entry_id.clone());
-                if !written.is_empty() || function.is_some() || fetch.is_some() || held_by.is_some()
+                if !written.is_empty()
+                    || function.is_some()
+                    || fetch.is_some()
+                    || command.is_some()
+                    || held_by.is_some()
                 {
                     pending.insert(
                         id.to_string(),
@@ -666,6 +694,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                             function,
                             touches,
                             fetch,
+                            command,
                         },
                     );
                 }
@@ -677,7 +706,18 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
-            // PRs in any result: created by `github::pr::create`, else mentioned.
+            let call_id = message
+                .get("function_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let call = pending.remove(call_id);
+            // PRs in any result: those the call opened, else mentioned.
+            let command = call.as_ref().and_then(|call| call.command.as_deref());
+            let created: HashSet<String> = created::created_in(message, command)
+                .iter()
+                .filter_map(|item| parse_pull_request_url(item.url.as_deref()?))
+                .map(|pr| pr.key())
+                .collect();
             let mut text = content
                 .iter()
                 .filter_map(block_text)
@@ -687,20 +727,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 text.push('\n');
                 text.push_str(&details.to_string());
             }
-            let created = function_id == PR_CREATE && !is_error;
             let mut seen = HashSet::new();
             for url in urls_in(&text) {
                 if let Some(pr) = parse_pull_request_url(&url)
                     && seen.insert(pr.key())
                 {
+                    let created = created.contains(&pr.key());
                     out.prs.push(PrHit { pr, created });
                 }
             }
-            let call_id = message
-                .get("function_call_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let call = pending.remove(call_id);
             if let Some(call) = &call
                 && let Some(function) = call.function
             {
@@ -888,6 +923,7 @@ impl SessionIndex {
 #[derive(Clone, Default)]
 pub struct ContextIndex {
     inner: Arc<Mutex<IndexCache>>,
+    resting: turns::RestingTurns,
 }
 
 #[derive(Default)]
@@ -1011,6 +1047,7 @@ impl ContextIndex {
 
     /// Drop a deleted session's index.
     pub fn forget(&self, session_id: &str) {
+        self.resting.forget(session_id);
         let mut cache = self.lock();
         cache.remove(session_id);
         cache.inputs.remove(session_id);
@@ -1227,6 +1264,7 @@ fn aggregate(
                         title: None,
                         state: None,
                         checks: None,
+                        check_counts: None,
                         entry_id: entry.entry_id.clone(),
                         source: if hit.created { "created" } else { "mentioned" }.into(),
                     });
@@ -1743,6 +1781,7 @@ struct PrReading {
     title: Option<String>,
     state: Option<String>,
     checks: Option<String>,
+    check_counts: Option<CheckCounts>,
 }
 
 /// When a PR was read, and what was read (`None`: the read failed).
@@ -1765,36 +1804,87 @@ fn pr_state(state: &str, draft: bool) -> &'static str {
     }
 }
 
-/// One word for a PR's checks from `statusCheckRollup` (check runs carry
-/// `status`/`conclusion`, commit statuses `state`): the worst wins.
-pub fn summarize_checks(rollup: &[Value]) -> Option<&'static str> {
+fn check_field<'a>(check: &'a Value, key: &str) -> &'a str {
+    check.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// What a check says: (failed, running, passed), none of them for a skipped
+/// one. Check runs carry `status`/`conclusion`, commit statuses `state`.
+fn check_outcome(check: &Value) -> (bool, bool, bool) {
+    let upper = |key: &str| check_field(check, key).to_ascii_uppercase();
+    let (conclusion, status, state) = (upper("conclusion"), upper("status"), upper("state"));
+    let failed = matches!(
+        conclusion.as_str(),
+        "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+    ) || matches!(state.as_str(), "FAILURE" | "ERROR");
+    let running = !failed
+        && ((!status.is_empty() && status != "COMPLETED")
+            || matches!(state.as_str(), "PENDING" | "EXPECTED"));
+    let passed = !failed && !running && (conclusion == "SUCCESS" || state == "SUCCESS");
+    (failed, running, passed)
+}
+
+/// Whether `newer` is a later run of the same check as `older`. GitHub gives a
+/// run that has not started no time, or the year 1. One that ended without ever
+/// starting (skipped, or cancelled while it waited) can have that too: it is
+/// taken as the older one, since it says nothing about the code.
+fn supersedes(newer: &Value, older: &Value) -> bool {
+    let name = check_field(older, "name");
+    let started = |check: &Value| {
+        let at = check_field(check, "startedAt");
+        (!at.is_empty() && !at.starts_with("0001-")).then(|| at.to_string())
+    };
+    if name.is_empty()
+        || name != check_field(newer, "name")
+        || check_field(older, "workflowName") != check_field(newer, "workflowName")
+    {
+        return false;
+    }
+    let ended = |check: &Value| check_field(check, "status").eq_ignore_ascii_case("COMPLETED");
+    match (started(newer), started(older)) {
+        (Some(newer), Some(older)) => newer > older,
+        (None, Some(_)) => !ended(newer),
+        (Some(_), None) => ended(older),
+        (None, None) => false,
+    }
+}
+
+/// A PR's checks from `statusCheckRollup`; `None` without any. It lists every
+/// run of a check. An earlier one that passed or was cancelled gives way to
+/// the later one. One that failed counts: the rollup does not say which event
+/// each ran for, so it may still stand.
+///
+/// The same doubt holds for a cancelled one, and there it is left aside on
+/// purpose: with a workflow that runs on `push` and `pull_request`, a cancelled
+/// push run gives way to a later pull request run that passed. Being cancelled
+/// says nothing about the code, and nearly always a newer run is the reason.
+/// Without a later run it still counts as failed.
+pub fn count_checks(rollup: &[Value]) -> Option<CheckCounts> {
     if rollup.is_empty() {
         return None;
     }
-    let upper = |v: &Value, key: &str| {
-        v.get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_uppercase()
-    };
-    let mut pending = false;
+    let mut counts = CheckCounts::default();
     for check in rollup {
-        let conclusion = upper(check, "conclusion");
-        let status = upper(check, "status");
-        let state = upper(check, "state");
-        if matches!(
-            conclusion.as_str(),
-            "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
-        ) || matches!(state.as_str(), "FAILURE" | "ERROR")
-        {
-            return Some("failing");
+        let (failed, running, passed) = check_outcome(check);
+        let cancelled = check_field(check, "conclusion").eq_ignore_ascii_case("CANCELLED");
+        if (passed || cancelled) && rollup.iter().any(|other| supersedes(other, check)) {
+            continue;
         }
-        let check_run_open = !status.is_empty() && status != "COMPLETED";
-        if check_run_open || matches!(state.as_str(), "PENDING" | "EXPECTED") {
-            pending = true;
-        }
+        counts.failed += u32::from(failed);
+        counts.running += u32::from(running);
+        counts.passed += u32::from(passed);
     }
-    Some(if pending { "pending" } else { "passing" })
+    counts.total = counts.passed + counts.failed + counts.running;
+    Some(counts)
+}
+
+/// One word for them: the worst wins.
+fn checks_word(counts: CheckCounts) -> &'static str {
+    match counts {
+        CheckCounts { failed: 1.., .. } => "failing",
+        CheckCounts { running: 1.., .. } => "pending",
+        _ => "passing",
+    }
 }
 
 fn parse_pr_view(stdout: &str) -> Option<PrReading> {
@@ -1809,23 +1899,53 @@ fn parse_pr_view(stdout: &str) -> Option<PrReading> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let check_counts = count_checks(&rollup);
     Some(PrReading {
         title: view
             .get("title")
             .and_then(Value::as_str)
             .map(str::to_string),
         state: Some(pr_state(state, draft).to_string()),
-        checks: summarize_checks(&rollup).map(str::to_string),
+        checks: check_counts.map(|counts| checks_word(counts).to_string()),
+        check_counts,
     })
+}
+
+/// What reads a PR's state, and how it is asked.
+const PR_READER: &str = "github::exec";
+
+fn pr_view(url: &str) -> Value {
+    json!({
+        "args": ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"],
+        "timeout_ms": 20_000,
+    })
+}
+
+/// The PRs whose state the caller may be told: all of them, but of an agent
+/// those it could read itself without a person. None when nobody can read them.
+pub(crate) async fn readable_prs<'a>(
+    deps: &Deps,
+    prs: &'a mut [PullRequestItem],
+) -> Vec<&'a mut PullRequestItem> {
+    if prs.is_empty() || deps.function_known_absent(PR_READER).await {
+        return Vec::new();
+    }
+    let Some(agent) = CallingAgent::now(deps).await else {
+        return prs.iter_mut().collect();
+    };
+    let agent = &agent;
+    let asked = prs.iter_mut().take(PR_READS).map(|pr| async move {
+        let could = agent.could_call(deps, PR_READER, &pr_view(&pr.url)).await;
+        could.then_some(pr)
+    });
+    let asked = futures_util::future::join_all(asked).await;
+    asked.into_iter().flatten().collect()
 }
 
 async fn read_pr(iii: Arc<iii_sdk::IIIClient>, url: String) {
     let request = iii_sdk::protocol::CallRequest {
-        function_id: "github::exec".into(),
-        payload: json!({
-            "args": ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"],
-            "timeout_ms": 20_000,
-        }),
+        function_id: PR_READER.into(),
+        payload: pr_view(&url),
         action: None,
         timeout_ms: Some(25_000),
     };
@@ -1871,8 +1991,8 @@ fn remember_pr(
 /// Fill each PR's state from the cache, reading the stale ones through
 /// `github::exec` within [`PR_BUDGET`]; a reading that comes in later fills
 /// the cache for the next call.
-async fn read_pr_states(deps: &Deps, prs: &mut [PullRequestItem]) {
-    if prs.is_empty() || deps.function_known_absent("github::exec").await {
+async fn read_pr_states(deps: &Deps, prs: Vec<&mut PullRequestItem>) {
+    if prs.is_empty() {
         return;
     }
     let stale: Vec<String> = {
@@ -1893,11 +2013,12 @@ async fn read_pr_states(deps: &Deps, prs: &mut [PullRequestItem]) {
         .collect();
     let _ = tokio::time::timeout(PR_BUDGET, futures_util::future::join_all(tasks)).await;
     let cache = PR_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    for pr in prs.iter_mut() {
+    for pr in prs {
         if let Some((_, Some(reading))) = cache.get(&pr.url) {
             pr.title = reading.title.clone();
             pr.state = reading.state.clone();
             pr.checks = reading.checks.clone();
+            pr.check_counts = reading.check_counts;
         }
     }
 }
@@ -1914,6 +2035,9 @@ pub async fn handle(
         .summary(id)
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session {id} does not exist")))?;
+    // Nothing of it is in this answer: the chat's metadata carries it.
+    crate::linked_items::refresh::if_old(deps, id);
+    crate::linked_items::branch::if_old(deps, id);
     let index = refresh(&session, &summary, &deps.context_items).await?;
     let (mut pull_requests, mut links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());
@@ -1921,8 +2045,11 @@ pub async fn handle(
         tracing::warn!(session_id = id, %error, "could not list the subagents");
         (Vec::new(), Vec::new())
     });
-    let (files, files_left, child_links) =
-        files_of(deps, &session, &summary, &index, descendants).await;
+    let agents = turns::recent(descendants.iter().map(|d| &d.summary));
+    let ((files, files_left, child_links), subagent_turns) = tokio::join!(
+        files_of(deps, &session, &summary, &index, descendants),
+        turns::read(deps, &deps.context_items.resting, agents),
+    );
     truncated.files = files_left;
     if !child_links.is_empty() {
         (links, truncated.links) = links_with(&index, &child_links);
@@ -1932,12 +2059,14 @@ pub async fn handle(
         tracing::warn!(session_id = id, %error, "could not list the side chats");
         Vec::new()
     });
-    read_pr_states(deps, &mut pull_requests).await;
+    let readable = readable_prs(deps, &mut pull_requests).await;
+    read_pr_states(deps, readable).await;
     Ok(ContextItemsResponse {
         session_id: summary.session_id.clone(),
         message_count: summary.message_count,
         generated_at_ms: crate::types::message::AgentMessage::now_ms(),
         subagents,
+        subagent_turns,
         pull_requests,
         links,
         attachments,
@@ -1949,6 +2078,7 @@ pub async fn handle(
 }
 
 pub mod files;
+pub mod turns;
 
 #[cfg(test)]
 mod bench;

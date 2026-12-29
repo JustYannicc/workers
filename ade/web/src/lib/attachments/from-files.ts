@@ -8,6 +8,7 @@
 
 import { uid } from '@/hooks/use-conversations'
 import type { Attachment } from '@/types/chat'
+import { imageMimeOf, isImageAttachment } from './images'
 
 /** Largest file read for a chip preview. Beyond this the chip shows an icon. */
 const MAX_PREVIEW_BYTES = 1_000_000
@@ -46,11 +47,20 @@ export async function attachmentsFromFiles(
       id: uid(),
       name: nameOf(file),
       size: file.size,
-      type: file.type || 'application/octet-stream',
+      type: typeOf(file),
       dataUrl: await readPreview(file),
       file,
     })),
   )
+}
+
+/** A picture dragged out of an archive has no type; its name still says it. */
+function typeOf({ name, type }: File): string {
+  if (type) return type
+  const nameless = { id: '', name, size: 0, type }
+  return isImageAttachment(nameless)
+    ? imageMimeOf(nameless)
+    : 'application/octet-stream'
 }
 
 /**
@@ -120,4 +130,12 @@ export function splitOversized<
       MAX_ATTACHMENT_BYTES,
     )} and pictures up to ${formatMegabytes(MAX_ATTACHMENT_IMAGE_BYTES)}.`,
   }
+}
+
+/** A sentence about folders somebody tried to attach; `null` for none. */
+export function foldersNotice(names: readonly string[]): string | null {
+  if (names.length === 0) return null
+  return names.length === 1
+    ? `${names[0]} is a folder, so it was not attached. Attach the files in it, or write its path in your message.`
+    : `${names.length} folders were not attached: ${names.join(', ')}. Attach the files in them, or write their paths in your message.`
 }

@@ -85,7 +85,7 @@ function useJudgeProviders(host: Host) {
     host.iii
       .call<{ functions?: { function_id: string }[] }>(
         'engine::functions::list',
-        { include_internal: true },
+        { prefix: 'judge-', include_internal: true },
         { timeoutMs: 10_000 },
       )
       .then((reply) => {
@@ -380,6 +380,7 @@ export function SentinelConfigForm({
                   description="Recorded errors stay."
                   control={
                     <Button
+                      risky={false}
                       size="sm"
                       variant="ghost"
                       onClick={() => {

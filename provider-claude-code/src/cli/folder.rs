@@ -95,6 +95,9 @@ pub struct RestartLook {
     /// What it waits on is a permission prompt, as its row says
     /// ([`bg::AgentRow::waits_on_permission`]).
     pub on_permission: bool,
+    /// Only a command or a monitor runs in it ([`bg::AgentRow::runs_shell`]):
+    /// that holds no restart, but ends with the session.
+    pub shell: bool,
     /// The daemon answered (a row or none), in time.
     pub answered: bool,
 }
@@ -650,6 +653,7 @@ impl Worker {
                 busy: row.busy(),
                 only_waits: row.only_waits(),
                 on_permission: row.waits_on_permission(),
+                shell: row.runs_shell(),
                 cwd: row.cwd,
                 listed: true,
                 answered: true,
@@ -938,7 +942,7 @@ const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
 const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // Prevents: a daemon answer read after the budget (its output decoded
@@ -1167,6 +1171,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
@@ -1186,7 +1191,7 @@ mod tests {
 
     /// The daemon of `folder` lists `ab12cd34`, of the conversation in
     /// `cwd`, as ended (`agents --all`), with its job record there.
-    fn ended_in(folder: &Path, cwd: &str) {
+    pub(crate) fn ended_in(folder: &Path, cwd: &str) {
         write(
             &folder.join("listed-all"),
             &format!(
@@ -1199,7 +1204,7 @@ mod tests {
         );
     }
 
-    fn calls(root: &Path) -> Vec<String> {
+    pub(crate) fn calls(root: &Path) -> Vec<String> {
         std::fs::read_to_string(root.join("calls"))
             .unwrap_or_default()
             .lines()
@@ -1362,6 +1367,7 @@ mod tests {
                 cwd: None,
                 listed: true,
                 on_permission: false,
+                shell: false,
                 answered: true,
             }
         );
@@ -1376,7 +1382,7 @@ mod tests {
 
     /// A conversation in the slot with background session `ab12cd34` and
     /// a transcript, for a move.
-    fn moving(root: &Path, listing: &str) -> Arc<Worker> {
+    pub(crate) fn moving(root: &Path, listing: &str) -> Arc<Worker> {
         let w = fake_worker(root, listing);
         let cwd = "/home/dev/app";
         let mut s = crate::cli::sess::Sess::new("c1", cwd);
@@ -1439,6 +1445,70 @@ mod tests {
         assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
     }
 
+    fn on_haiku() -> crate::cli::sess::Launch {
+        crate::cli::sess::Launch {
+            version: crate::cli::sess::LAUNCH_VERSION,
+            hooks: false,
+            stream: false,
+            model: Some("claude-haiku-5-5".into()),
+            effort: None,
+            config_dir: None,
+            skip_permissions: None,
+            skip_seen: None,
+            mode_reset: false,
+            waits_ms: None,
+            own_settings: true,
+            options: Default::default(),
+            limited: false,
+        }
+    }
+
+    // Prevents: Claude Code stopped, and its background commands with it, to
+    // start on the model it already went on with by itself, or on the one
+    // from before, which a queued message still names.
+    #[tokio::test]
+    async fn a_turn_on_the_model_claude_code_moved_to_restarts_nothing() {
+        for (wants, picker, restarts) in [
+            ("claude-opus-5-5", "claude-opus-5-5", false),
+            ("claude-haiku-5-5", "claude-opus-5-5", false),
+            // The person picked the first one again.
+            ("claude-haiku-5-5", "claude-haiku-5-5", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = moving(
+                root,
+                r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]"#,
+            );
+            crate::cli::worker::tests_support::reply(
+                &w,
+                "session::get",
+                move |_| serde_json::json!({ "meta": { "metadata": { "model": format!("claude-code::{picker}") } } }),
+            );
+            crate::cli::worker::tests_support::record_calls(&w);
+            w.with("c1", |s| {
+                s.launch = Some(on_haiku());
+                s.went = Some(crate::cli::moved_model::Went {
+                    from: "claude-haiku-5-5".into(),
+                    to: "claude-opus-5-5".into(),
+                });
+            });
+            let want = crate::cli::sess::Want {
+                model: Some(wants.into()),
+                effort: None,
+                skip_permissions: None,
+                options: None,
+            };
+            let limit = std::time::Duration::from_secs(20);
+            let started = tokio::time::timeout(limit, w.ensure_claude("c1", &want)).await;
+            let calls = calls(root);
+            let stopped = calls.iter().any(|c| c.contains("stop"));
+            assert_eq!(stopped, restarts, "{wants}, {picker}: {calls:?}");
+            assert!(restarts || matches!(started, Ok(Ok(false))));
+            w.stop();
+        }
+    }
+
     #[tokio::test]
     async fn a_turn_never_restarts_a_session_claude_code_is_busy_in() {
         let root = tempfile::tempdir().unwrap();
@@ -1448,26 +1518,14 @@ mod tests {
             r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"working"}]"#,
         );
         w.with("c1", |s| {
-            s.launch = Some(crate::cli::sess::Launch {
-                version: crate::cli::sess::LAUNCH_VERSION,
-                hooks: false,
-                stream: false,
-                model: Some("claude-haiku-5-5".into()),
-                effort: None,
-                config_dir: None,
-                skip_permissions: None,
-                skip_seen: None,
-                mode_reset: false,
-                waits_ms: None,
-                own_settings: true,
-                limited: false,
-            })
+            s.launch = Some(on_haiku());
         });
         // Another model, while Claude Code works: typed into as it is.
         let want = crate::cli::sess::Want {
             model: Some("claude-opus-5-5".into()),
             effort: None,
             skip_permissions: None,
+            options: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

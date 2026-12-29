@@ -4,7 +4,7 @@ Durable, reactive store for conversations. A session is an append-only
 log of typed message entries (user, assistant, function_result, custom
 — with optional fork branches) plus a small metadata record (title,
 description, coarse status, app-defined metadata). Any worker or client
-appends and reads over the bus; every mutation calls one of six event
+appends and reads over the bus; every mutation calls one of seven event
 functions that consumers observe, so a chat UI, bot, or dashboard renders
 live with no polling and no separate publish call. It runs no agent logic —
 it is the conversation database the [harness](https://github.com/iii-hq/workers/tree/main/harness) family drives, and
@@ -95,27 +95,57 @@ iii.observe(
 Streaming an assistant reply uses the same primitives: append an
 (initially empty) assistant message, then call `session::update-message`
 as tokens arrive — each update calls `session::on-message-updated` with an
-incremented `revision`.
+incremented `revision`. A client that renders them live observes
+`session::on-message-streamed` for the new text alone (see
+[A reply while it streams](#a-reply-while-it-streams)).
 
-The full function surface (37 `session::*` functions: lifecycle,
-messages, branching/fork, attachments, archive) is documented in the spec and on each
+The full function surface (56 `session::*` functions: lifecycle,
+messages, branching/fork, export/import, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
 Two functions write a session's title, description and metadata.
 `session::set-meta` replaces the whole metadata map with the one it is given.
-`session::patch-meta { session_id, title?, description?, set?, unset?, touch? }`
+`session::patch-meta { session_id, title?, description?, set?, set_new?, unset?, touch?, expected_title? }`
 merges on the server, under the session's write lock: each key in `set`
 replaces that top-level key whole, each key in `unset` is removed, and every
 key the patch does not name stays as stored, so two writers that each change
-their own keys never lose one another's. A key named in both `set` and
-`unset` is refused (`session/invalid_request`), an unknown session is
+their own keys never lose one another's. A key in `set_new` is written only
+where the session has none, for a value that must not replace somebody's
+choice; `meta` in the answer says which one holds. A key named in two of the
+three is refused (`session/invalid_request`), an unknown session is
 `session/not_found`, and a patch that changes nothing writes nothing. It
 calls `session::on-meta-updated` once, with the merged metadata, and answers
 `{ meta }`. Like `set-meta`, a write bumps `updated_at`, which orders
 `session::list`; `touch: false` keeps it, for writes that are not activity
 (the harness moving a conversation into a project) and must not re-order
-lists; the write and its event happen all the same. Write metadata with
+lists; the write and its event happen all the same. With `expected_title` the
+patch is written only while the session still has that title; otherwise nothing
+is written and `meta` is the session as it is, so a title made from an earlier
+one never undoes a rename. Write metadata with
 `patch-meta` unless you mean to replace it all.
+
+`session::export { session_id, cursor? }` reads a whole session, part by
+part, as `lines` of JSON: the chat, every entry of every branch, the attachments
+its messages point at, and an `end` that counts them. Pass `next_cursor`
+back until it is absent; the lines are a file, one record each. They are text
+so that no client on the way rounds a large number. A
+write to the session in between is `session/changed`: begin again.
+`session::import { import_id, part, lines }` makes a new session of them, on
+the same engine or another, with every entry id, time and branch as it was.
+Nobody sees the session before the last part is in. `import_id` is the
+caller's: the same one never makes a second session, so a part whose answer
+got lost is simply sent again, and `cancel: true` gives up and removes what was
+written. A file as large as a session takes one (`max_upload_bytes`, or
+`max_attachment_bytes` where that is more) travels in pieces, and one over 8 MiB is staged on disk like an upload in parts, so nobody holds it whole; it
+gets the time of the import. `session/import_not_started` (the worker restarted, or the part
+before was refused) means: begin again with part 0, which removes what the
+first try wrote. After a restart only that or `cancel` does: an import
+nobody comes back to leaves its unfinished files in the data folder. `last: true`
+on the last part refuses a file whose end is missing. `title`, `harness` and
+`metadata` in part 0 say what is different in the new place. What a session
+says about its old one stays behind: its project and folder, the chat above
+it, the draft, that it was archived or forked. A chat file is not signed:
+whoever can edit it can put words into the chat.
 
 `session::list` accepts `roots: true` to keep only sessions whose metadata
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
@@ -130,7 +160,8 @@ A conversation is archived when its root session has `metadata.archived_at`
 `session::unarchive { session_id }` removes it (`at`, epoch ms and at most
 now, records an earlier date for an import or a demo seed), both under the session's
 write lock without bumping `updated_at` (so an unarchived conversation
-returns to its old place), both answering `{ meta, changed }` and calling
+returns to its old place; a message from the harness about its observers moves
+it up), both answering `{ meta, changed }` and calling
 `session::on-meta-updated` only when something changed; archiving again
 keeps the first date. The event's `timestamp` is read under that lock, so
 a later commit never carries an earlier time; two in the same millisecond
@@ -146,7 +177,105 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::create`, `session::ensure` (when it creates) and
 `session::set-harness` (`unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
-whatever map it is given, and `session::fork` drops it.
+whatever map it is given, and `session::fork` drops it. A fork also drops
+`metadata.started_by`, the harness's record of the worker, schedule or chat that
+started a conversation: nothing of that started the copy. The harness pauses the
+observers that notify an archived conversation 60 seconds after the archive, and
+unarchiving brings them back, however late (harness/README.md, Agent observers).
+
+`session::archived { session_ids }` (at most 500) is the answer for a worker
+that acts on this: `{ sessions: { [id]: null | { session_id, archived_at } } }`,
+where `session_id` is the archived root the id counts with. It follows the
+parents of the asked ids only. An unknown id is `null`; one that cannot be
+read, or whose parent cannot, is left out, so nobody takes it for active.
+
+A conversation is pinned while its root session has `metadata.pinned: { at,
+position }`; the lowest `position` is on top, so every client shows the pins in
+the same order. `session::pin { session_id, above?, below? }` sets it and
+`session::unpin { session_id }` removes it, both as the archive does: under the
+session's write lock, without bumping `updated_at`, and with
+`session::on-meta-updated` only when something changed. A new pin goes on top;
+`above` or `below` puts it right beside another pinned conversation, also one
+that is pinned already. When the one named is not pinned any more, it is as if
+it had not been named. Only a root can be pinned, archiving leaves the pin, and
+`session::fork` drops it. The two functions are the only writers of the key, as
+with `archived_at`. `session::list { pinned: true }` keeps only pinned
+sessions, however old they are.
+
+A conversation is settled while its root session has `metadata.settled: { at,
+by? }` (`at` in epoch ms): it is done, and still there. `session::settle {
+session_id, by? }` sets the mark, with who did it as the caller says (`person`,
+`agent`: the conversation's own, `other_agent`, `rule`), and `session::reopen { session_id }` takes it off, both as the archive
+does: a root only, under the session's write lock, without bumping
+`updated_at`. It touches no transcript and no file. What goes on outranks the
+mark, so nobody has to check anything first:
+
+- While the conversation, a sub-agent or a side chat has the status `working`
+  it counts as open. An agent can settle its own conversation in the middle of
+  its turn; it is settled once the turn is through.
+- The mark goes by itself when somebody writes in it (a user message without an
+  `origin`, also into a turn that runs), when a turn begins (the status goes to
+  `working`) and when one fails (`error`).
+- Settling ends a snooze, and a snooze opens it: done and later are two things.
+  An archived conversation can't be settled, one that comes back from the
+  archive is open, and `session::fork` drops the key.
+
+Settling knows no conditions. Whoever has one ("once these pull requests are
+merged") calls the function when it holds. `session::on-settled-changed` follows
+what `session::list` counts, not the mark: `settled: true` comes once nothing in
+the conversation works, and `false` when something in it begins again.
+
+A conversation is asleep while its root session has `metadata.snoozed: { at,
+until?, woke_at? }` (epoch ms) and `until` lies ahead; without `until` it sleeps
+until somebody wakes it. `session::snooze { session_id, until? }` sets it
+(again: the new time counts) and `session::unsnooze { session_id, since? }`
+removes it, both as the archive does: a root only, under the session's write
+lock, without bumping `updated_at`. An archived conversation can't be snoozed; a
+snoozed one can be archived and sleeps on when it comes back. `session::list`
+compares the time with now, so nothing has to run for a conversation to be
+awake. When the time has come and somebody observes `session::on-meta-updated`,
+that is called once more, with `snoozed.woke_at` (when it was told) set and
+`until` kept; a time that passed while the worker was down is told of when it is
+back. `since` (epoch ms) is for a caller that wakes a conversation because of
+something that happened: a snooze that began later stays. No status ends a
+snooze by itself; the harness wakes a conversation that needs the person.
+Sub-agents and side chats sleep with their root, and `session::fork` drops the
+key.
+
+A chat group is a label the person puts on root conversations, whatever their
+project. Every member carries it whole, `metadata.chat_group: { id, name,
+icon?, color?, position, revision }`, so there is nothing else to load, and a
+group ends with its last member. `session::groups::save` makes or changes one
+for all members in one call (`revision` guards against a change made
+meanwhile, `session/conflict`; a name another group has is refused),
+`session::groups::assign { session_ids, group_id? }` moves conversations in or
+out, and `session::groups::delete` takes the group off all of them and answers
+with what `save` needs to bring it back (leave out the old `revision`, and send
+at most 500 ids in one call). A call that fails halfway has announced each
+conversation it changed; `delete` called again answers only with the rest, so an
+undo takes the ids from before the first call. `session::groups::list` names each
+group with its members. A conversation is in one group at most, and
+`session::fork` keeps it in its source's; a sub-agent or a side chat is in none,
+and one that becomes a side chat leaves its group. Only these functions write the two
+keys, as with `archived_at`.
+
+What of a conversation the person has seen is `metadata.read_at` (epoch ms) on
+its root session. It is unread when its last turn came to its end after that:
+`status` `done`, `status_reason` not `stopped`, `status_since` later than
+`read_at`. `session::mark-read { session_id, at? }` moves the date forward,
+never back; a client sends the `status_since` it had on screen as `at`, so a
+turn that ended meanwhile stays unread. `session::mark-unread { session_id }`
+puts it right before the last result, and is refused
+(`session/invalid_request`) without one. Both take only a root, don't bump
+`updated_at`, and call `session::on-meta-updated` only when something changed.
+The first turn that comes to its end writes the key, so a conversation without
+it counts as read. Only these write it, as with `archived_at`, and
+`session::fork` drops it.
+
+`session::list` also takes `settled` and `snoozed`, each `"exclude" | "only" |
+"any"` (default `any`), `grouped: true` (only sessions in a group), `order:
+"settled_desc"` (the last settled first) and `order: "snoozed_asc"` (the first to
+wake first, then those without a time).
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still
@@ -164,6 +293,33 @@ answers the count alone. A cursor carries the keys of its order as they were
 `archived_desc`, pages can skip or repeat a session whose size or archive
 date changed between calls, so dedupe by id.
 
+`session::changes { since?, limit? }` is for a client that keeps a list of
+sessions and may have missed events, because it was disconnected or asleep.
+It answers `{ cursor, reset, sessions, deleted }`: every session created or
+changed in any way since `since` (the `cursor` of an earlier answer), as it is
+now and archived ones too, and the ids of the deleted ones. `reset: true` means
+that it can't tell: no `since`, one from before a restart, more than `limit`
+changed (default and cap as `session::list`), or so long ago that more than
+1,000 other sessions changed. It never sends a part. `session::list` hands the
+first cursor along with `include_changes_cursor: true`, taken before it reads,
+so nothing falls in between:
+
+```text
+session::list { include_changes_cursor: true, … }
+                                       -> { sessions: […], changes_cursor: "….812" }
+  (disconnected, connected again)
+session::changes { since: "….812" }    -> { cursor: "….815", reset: false, sessions: [2 rows], deleted: ["s_9"] }
+```
+
+A row can arrive that the client already has, never the other way round. The
+worker keeps in memory which sessions changed, nothing more; a bridged instance
+asks its main (`session::store::changes`), and answers `reset` without a cursor
+when that one is older or can't say.
+
+It covers all sessions, also after a `session::list` that was filtered: a client
+that lists only some of them checks the rows itself and ignores ids in `deleted`
+that it doesn't know.
+
 `session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
 id: the session's tree (itself, its sub-agents and side chats, found by
@@ -174,6 +330,34 @@ frees; files a fork shares with its source on disk count in full for each. Sizes
 a log replay; a bridged instance asks its main
 (`session::store::stored-sizes`).
 
+`session::tool-output::report` (internal, no arguments) reports what cutting
+old tool output would free, and changes no file. No function deletes that
+output, because agents may call every function by default; a nightly job does,
+if you [switch it on](#deleting-old-tool-output). The report reads
+every chat's whole file, one after the other and apart from the index cache,
+so it can take minutes, or hours on a large store: call it with a long
+timeout. One runs at a time, and a bridged instance refuses it: call its
+main.
+
+Only a function on a short list of functions that read or run a command
+(`src/cleanup/readers.rs`) can lose output. One that can send a POST, or
+whose result a model wrote, is not on it. It would go when its chat was
+compacted past it more than 2 days ago, or when the chat has been idle for
+more than 30 days (a sub-agent's: 2). These always stay: messages and
+answers, failed steps, results with a picture, a file or other bytes (as
+base64 too), results that name more than 20 accounts, outputs under 4 KB,
+what another branch also holds, and the last two turns of the person's in an
+idle chat (not in a sub-agent's or an automation's). Chats that work or wait
+for an answer, and the chats below them, are left out. The report has the
+chats checked and skipped (by reason), the results and bytes that would go
+(by rule and by function), the same for what stays only because its function
+is not listed (the ten largest functions), the ten largest chats, the picture
+data in results, and the superseded lines still in the files. It also says
+whether the nightly job is on (`deletion_on`) and how its last pass went
+(`last_deletion`: chats, results and bytes cut, and in `stopped` why it did
+nothing or ended early). A chat whose file has a line that is no JSON is counted
+by what could be read of it, though the job leaves it alone.
+
 A session records the harness that runs it: the agent loop, its tools and
 its sign-in. `session::create` and `session::ensure` take `harness` (a worker
 name: lowercase letters, digits and `-`, starting with a letter, at most 64
@@ -181,6 +365,10 @@ characters; anything else is `session/invalid_request`) and store it only
 when they create the session; afterwards only `session::set-harness` changes
 it (harness::switch calls it between turns), `fork` copies the current value,
 and `session::on-created` carries it. `iii` is the harness worker's own loop.
+In a fork, the entry that a `harness_switch` line names (`details.earlier.before_entry_id`)
+is the copy's own, or absent when it was not copied, and a line that still says
+`handing_over` or `failed` only says that the chat moved: nobody finishes that move
+in the copy.
 A session created without one (every session written before the field, and
 those an older caller creates) runs in the harness its `metadata.agent`
 names (`claude-code`, `pi` and `devin` write it), else in `iii`.
@@ -196,9 +384,64 @@ removes the `unset` metadata keys as `patch-meta` does (a switch removes
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
 
+The same write records the harness it replaces in `earlier_harnesses`, so a
+chat list can show a handoff without reading the transcript: `[{ harness,
+message_count }]`, each harness once, in the order they last ran the session
+(oldest first), at most 8 (the oldest is dropped). `message_count` is the
+session's when it left that harness, which is how the next move knows
+whether the current one ran: with no message added since, it is not
+recorded, so neither picking another harness for an empty chat nor passing
+through one is a handoff. A session without a recorded harness records what
+it read as (`metadata.agent`, then `iii`). A session that came back to a
+harness has the current one in the list too; leave it out when you show the
+earlier ones. `session::list`, `session::get`, `session::on-created` and
+`session::on-meta-updated` carry the field, and archiving keeps it. It is
+absent when nothing was recorded, which includes every move made before the
+field existed.
+
+`fork` keeps the harnesses that ran within the messages it copies, as far as
+these counts tell. They can name a harness that never ran in the fork, or miss
+one that did, in two cases: a harness ran more than once, because only its last
+run is stored, or the session has branches, because the counts cover all of
+them and a fork copies one path.
+`session::set-status { session_id, status: "error", reason?, failure? }` says
+why a turn failed twice: `reason` in words, and `failure` as `{ code,
+resets_at_ms? }` for a client that acts on it. The session keeps them as
+`status_reason` and `status_failure`, so a chat list tells a used-up plan
+(`llm.usage_limit`, with the time its limit resets when the provider says
+it) from any other failure without reading the transcript. The harness
+writes the code `harness::status` answers. `failure` is kept on `error` only:
+the next status clears it. A write that only adds or changes the `failure` of
+the same status and reason is announced and keeps `updated_at`, so an old
+failed session stays where it is in a list. One without a code of 1 to 128 characters is left
+out, a reset that is no whole number is dropped from it, and the status is
+written all the same: `failure_problem` in the answer, and a warning in the
+log, say what was dropped and what it has to be.
+
+`status_since` (epoch ms, on `session::get`, `session::list` and
+`session::on-status-changed`) says since when a session has its status. A new
+reason, a failure's code, a rename or a message leaves it where it is. It is
+absent until the status first changes, on a fork, and on older records.
+
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
+
+They also carry `sender` when the writer knew that the message did not come from
+a person at this chat: `{ "kind": "session", "session_id", "title" }` for one
+another chat's agent sent, `{ "kind": "worker" | "schedule" | "workflow",
+"worker", "name"?, "id"? }` for one a worker sent by itself. `title` is that chat's
+title at the time, for a chat that is gone; show the live one. Ignore a `kind`
+you do not know. A message
+without a `sender` is not proof that a person wrote it. `session::append` takes
+it, `session::on-message-added`, `messages-tail` and `messages-range` carry it,
+and a fork copies it; `content: "usage"` leaves it out. It is a field of its own
+because an `origin` marks a message as nobody's own words.
+
+In the same places, `from` is the device and app a person wrote the message on,
+as their client said: `{ device?: { name?, form? }, system?, app? }`. A claim, not a
+proof, and text somebody typed: show it as text, and allow nothing because of it.
+Search does not look in it.
 
 `session::messages { start_at }` opens the first page somewhere on the
 path other than its root: `{ "latest_custom_type": "compaction" }` (the
@@ -216,17 +459,52 @@ root.
 
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
-(function calls, their results and thinking are not indexed), as a whole
-word, a word's start, or a typo away (one edit from four letters, two from
-eight, first letter fixed). Hits rank title matches first, then a message
+(function calls, their results and thinking are not indexed, but for the pull
+request a `github::pr::create` made, see below, and a Markdown
+link counts by its words, not by the address behind them, a picture by its
+description and file name, and a line that only names an address, `[1]: https://…`,
+not at all), as a whole word, a word's start, or a typo away
+(one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
 holding the words as a phrase, then a message holding them all, then looser
 matches, newest first within each; each carries the title's matched ranges
 and, for a message match, a snippet of the best message with its matched
 words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
-leaves sub-agents out. A number never matches with a typo. A query is at most 256 characters and 16 words;
-longer is `session/invalid_request`. The per-session text is cached and
+leaves sub-agents out. A word of digits only never matches with a typo. Accents don't
+count (`cafe` finds `café` and the other way round), an umlaut may be spelled
+out (`ueber` finds `über`; all of a word's umlauts the same way), and a word in Chinese, Japanese or Thai is found
+anywhere in a run of text, and only its places are marked. A typo doesn't count
+together with another spelling. A
+query is at most 256 characters and 16 words; longer is
+`session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
-instance writes to its transcript.
+instance writes to its transcript. Searches at the same time share
+what one of them builds. A search box that asks on every letter names itself with
+`searcher`: its newer search then ends the older one, which answers no results
+and `superseded: true`.
+
+A query that is only a pull request, as `#12`, `owner/repo#12` or its GitHub
+link, finds first the chats that created it with `github::pr::create`, then
+the ones whose messages link it. Such a hit has `matched_in: "pull_request"`,
+the `pull_request` it matched (`{ repo, number, url, source }`, `source` being
+`created` or `mentioned`) and, when a message links it, a snippet of the
+newest one that does. A fork or a side chat did not create what its source did:
+it mentions it. Chats that write the pull request another way follow as
+ordinary hits: `owner/repo#12`, the address without `https://` or a link in the
+title, and for the query `#12` also `#12`, `PR 12` and `pull request 12` of any
+repository. So does a chat whose pull request the person dismissed from the
+context pane, when its text names it. A bare `12` is a word like any other.
+With `origin`, only the words of the messages in scope count.
+
+A chat is also found by the branch its folder was on at its last turn, in any
+case, by the whole name or from the start of any word in it (`feat/login`,
+`login-fix`): a query of one word (`main`, `fix`) finds chats by branch only
+below every title and message hit; one of several words joined as in `login-fix`
+puts the whole name first, and a start or part of a name below the messages that
+hold the query as it stands. Such a hit has `matched_in: "branch"` and the
+`branch`. The harness keeps the branch in the session's metadata as
+`git: { folder, branch, … }`; it counts only while `folder` is the session's
+`fs_scope.root`, is read at each search, and is left out under an `origin`
+filter. A query that reads as a pull request is never looked for as a branch.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
@@ -236,9 +514,24 @@ those parents up to eight levels, a deleted parent or a cycle ending the walk
 where it is, else the hit itself), and `relation`: `subagent` when the
 metadata has `spawned_by` (the mark `roots: true` reads), else `side_chat`
 when it has `side_chat_of`, else absent. A message match adds `match_count`,
-how many of the session's messages hold every query word as a whole word or
-a word's start (typo matches are not counted), and the snippet's
+how many of the session's messages hold every query word as a whole word, a
+word's start or inside such a run (typo matches are not counted), and the snippet's
 `created_at` (ms).
+
+`session::find` looks inside one chat, for a reader that has loaded only its
+end: `{ session_id, query, before_entry_id?, limit? }` answers `{ messages:
+TailItem[], has_more, oldest_entry_id? }`, the user and assistant messages
+of the active path that can hold the query, oldest first. A page is the
+newest 200 of them (`limit`, at most 1000) or 512 KiB of text;
+`oldest_entry_id` as the next `before_entry_id` gives the page before. A
+message passes when its text holds every word of the query, upper and lower
+case alike and with Markdown marks left out. It is a candidate, not a hit:
+only the reader knows what it draws of an entry, so it counts and marks the
+places itself. The entries have the shape of `session::messages-tail` with
+only their text (`elided`, no image data). A name that is drawn from an id
+(`@session(id="…")`) is not in the text and is not found. While a chat is
+being written every call reads it again, so wait for a pause in the typing
+before you ask.
 
 `origin` (for example `{"memory_bank": "notes"}`) narrows the search to
 the messages a stamp covers, before ranking and `limit`: an assistant
@@ -260,6 +553,21 @@ sessions by title words or id (top-level chats before sub-agents, e2e
 sessions and the asking session left out) and `session::mention::get`
 returns the pill, preview card and agent summary — never the parked
 draft — and declares the provider, whose details call is `session::get`.
+
+**A draft stays a draft until it is sent.** What a person has typed or attached
+in the composer is parked with `session::set-draft`. A call made for an agent,
+one with the harness's `__harness_session` in its metadata or one through `fp`,
+`code-runner`, `sandbox-code-runner`, `mcp-server` or `queue`, reads a session
+without `draft` and `draft_attachments`, and a file that is parked and in no
+message is not there for it: `session::list-attachments` and the `@attachment`
+search leave it out, and reading it by its id answers `null`. Apps, the CLI and
+other workers read all of it, the harness itself included. Once a message holds
+the file, an agent reads it like any other. An agent's own `session::set-draft`
+is refused, and its `session::delete-attachment` leaves a parked file alone.
+This is no wall against an agent with a shell. A file that was uploaded and
+never parked is not known to be a draft and is listed. A call through `bridge`,
+`http` or `mesh`, or from a connection whose name the engine doesn't know yet,
+counts as an app's.
 
 A file attached to a chat is mentioned as `@attachment(id="a_…")`, its
 stored attachment id. `session::attachments::mention::search` lists only the
@@ -330,13 +638,101 @@ deletion.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
-| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
+| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork / import) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
+| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, from?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
-| `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason or failure changes | `{ session_id, status, previous_status, status_reason?, status_failure?, status_since?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
+| `session::on-settled-changed` | none; filter on `input.session_id`, `input.settled`, `input.session_metadata.<key>` | A conversation counts as settled (marked, and nothing in it works), or as open again | `{ session_id, settled, by?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
+| `session::on-message-streamed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A streaming assistant message is written, except by the write that ends it | `{ session_id, entry_id, revision, after?, blocks, changes, timestamp }`; no `session_metadata` |
+| `session::on-result-brief` | none; filter on `input.session_id`, `input.message.function_id`, `input.session_metadata.<key>` | A function result is appended or its content changes | `{ session_id, entry_id, parent_id?, message, elided?, brief?, revision, origin?, timestamp }`; no `session_metadata` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
+
+### A reply while it streams
+
+`session::on-message-updated` carries the whole message on every write, so
+what a client is sent for one reply grows with the square of its length.
+`session::on-message-streamed` carries the difference:
+
+```json
+{ "session_id": "s_1", "entry_id": "e_7", "revision": 12, "after": 11, "blocks": 2,
+  "changes": [{ "index": 1, "at": 240, "append": " and the tests pass" }], "timestamp": 1717800000000 }
+```
+
+- `changes` name content blocks by `index`: `append` goes on the block's
+  `text` at `at` (its length before, in UTF-16 units), `block` replaces the
+  block or adds one. The message has `blocks` blocks afterwards.
+- They apply to revision `after`. A client that holds another one, because an
+  event was lost or it came in the middle, reads the message once with
+  `session::get-message`, which answers its `revision`, and drops events up to
+  that one. Without `after`, `changes` holds every block.
+- They carry the content alone. `usage` and whatever else a write changed come
+  with the end, or with `session::get-message`.
+- The write that ends the reply calls `session::on-message-updated` alone, with
+  the whole message. It is what counts, whatever the pieces said.
+
+The two are separate observers, so each client chooses. One that takes the
+pieces leaves the whole copies out while a message streams:
+
+```rust
+iii.observe(
+    Source::function("session::on-message-updated")
+        .filters(json!({
+            "input.session_id": { "$eq": session_id },
+            "input.message.streaming": { "$ne": true },
+        }))
+        .capture([Capture::Output]),
+    "my-ui::on-message-updated",
+);
+```
+
+Writes that don't pass `streaming: true` are no streaming writes: they arrive
+as `session::on-message-updated`, with that filter too.
+
+### Long results in brief
+
+A window that shows a result as one closed row doesn't need 200 kB of output
+for it. `session::on-result-brief` is sent for every function result, appended
+or changed. One over 2 kB that did not fail, and is at most half as long that
+way, has empty `content`, null `details` and `elided: true`, and a `brief` with
+both cut down (texts to their first and last line, lists to their first items,
+no pictures) and the full size in `bytes`. It is the item
+`session::messages-tail` and `session::messages-range` return for
+`brief_results`. Whoever opens the row reads the whole result with
+`session::messages-range { entry_ids }`.
+
+The observer names the functions whose brief is enough for it, and leaves them
+out of the whole copies. Observe the briefs first, and leave the functions out
+once that observer is active: before that, a result would reach neither. With an
+older session-manager it never becomes active.
+
+```rust
+let brief = json!(["shell::exec"]);
+iii.observe(
+    Source::function("session::on-result-brief")
+        .filters(json!({
+            "input.session_id": { "$eq": session_id },
+            "input.message.function_id": { "$in": brief },
+        }))
+        .capture([Capture::Output]),
+    "my-ui::on-result-brief",
+);
+for event in ["session::on-message-added", "session::on-message-updated"] {
+    iii.observe(
+        Source::function(event)
+            .filters(json!({
+                "input.session_id": { "$eq": session_id },
+                "input.message.function_id": { "$nin": brief },
+            }))
+            .capture([Capture::Output]),
+        "my-ui::on-message",
+    );
+}
+```
+
+`$nin` also matches what has no `function_id`: user and assistant messages and
+custom entries still arrive.
 
 A custom entry (`kind: "custom"`) carries `custom` and no `message`, so a
 filter on `input.message.role` never matches it; a custom *message* has
@@ -383,7 +779,10 @@ order; recover with a read-back (`session::messages`, `session::get`).
 - `configuration::on-updated`, filtered to the `configuration:updated`
   events of its own entry (`input.id`, `input.event_type`), with
   `session::on-config-change` as the target, which re-reads the entry and
-  applies it.
+  applies it. A second observer does the same for the entry of the
+  [clean-up](#deleting-old-tool-output).
+- `cron::on-tick`, each night at 03:00 UTC, only while that clean-up is
+  switched on, with `session::tool-output::on-night` as the target.
 - On a bridged instance, the main instance's `session::store::on-events`,
   with a relay function it registers on the main's engine
   (`session::bridge::recv::<uuid>`) as the target.
@@ -432,8 +831,8 @@ trip through the main — the same fire-and-forget, unordered delivery as on
 any instance.)
 
 The `session::store::*` functions are deployment plumbing served only
-by fs-mode instances — deny them to agents like every other mutating
-surface.
+by fs-mode instances. A call made for an agent is refused; deny them to
+agents in the permissions too, like every other mutating surface.
 
 ## Configuration
 
@@ -506,11 +905,12 @@ the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
-`session::search` keeps for per-session text; past it the least recently
-searched sessions are dropped and rebuilt from their transcripts on the next
-search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. A
-lowered cap applies on the next search. On a
+`session::search` and `session::find` keep for per-session text; past it the
+least recently searched sessions are dropped and rebuilt from their
+transcripts on the next search. A search visits every session, so a cap
+below the text of all searchable sessions makes each search rebuild the ones
+that did not fit. A lowered cap applies on the next search.
+On a
 925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
 64 MB and 1.3-1.6 s at 16 MB.
 
@@ -519,6 +919,55 @@ registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.
 Optionally pass `--config <path>` to seed from a YAML file instead (one-time,
 never overwrites an existing stored value). `${VAR:default}` placeholders in
 stored values are expanded by the configuration worker on every read.
+
+### Deleting old tool output
+
+`delete_old_tool_output` is off by default. Switched on, it deletes the output
+of old tool results each night at 03:00 UTC. **This cannot be undone.** Call
+`session::tool-output::report` first to see what would go. A night the `cron`
+worker was not running is not made up for. If the computer was asleep, the job
+can run later, in the day.
+
+```yaml
+# configuration entry `session-manager-cleanup`
+delete_old_tool_output: true
+```
+
+- **What goes:** the output that the report counts, by the rules described with
+  `session::tool-output::report` above. A one-line note stays in its place, with the
+  original size. The call and its arguments, all messages and answers, and the
+  chat's date stay. No message event is called, so an open view shows the note
+  after its next read.
+- **What can go although you may want it:** the output of a command that
+  changed something (a push, a new issue), of one that asked a model, and of
+  one that failed without saying so, as in a pipe. The rules see functions, not
+  what a command does.
+- **When the job does not start:** the chats take less than 1 GiB in all; a
+  report or another pass runs; the instance is bridged (switch it on in the
+  main); or it is not known which chats wait for you.
+- **Chats that wait for you** are left alone, as are those below them. The
+  worker asks `harness::ask::list` and `approval::list-pending` for everything
+  when the job starts, and for one chat and those above it before that chat is
+  written. For a question in a chat's own transcript that the list does not have
+  as closed, it also asks `harness::ask::settlements`. If an answer fails, or the
+  harness does not say that it read all of its questions, the job ends there:
+  what was cut before stays cut, and nothing more is deleted.
+- **What the approval gate cannot tell:** it leaves out a held call it cannot
+  read, and does not say so. The chat is then usually still `working`, which
+  keeps it.
+- **What it needs:** the `cron`, `harness` and `approval-gate` workers. They are
+  not dependencies of this worker, which runs without them.
+- **What is not cut:** a fork with a copy of a question card, until somebody
+  answers or dismisses the copy there, since the harness knows the card only as
+  the source's; and a chat whose file has a line that cannot be read.
+- **The setting has an entry of its own**, named after the worker's
+  (`<entry>-cleanup`). Whoever may call `configuration::set` can switch it on. A
+  value that cannot be read, or a missing entry, is off, and never keeps the
+  worker from starting. It is read again before each chat: switched off, the job
+  stops there.
+
+Each pass writes one line to the log with the chats, results and bytes cut, and
+why it did nothing or stopped early.
 
 ## Local development & testing
 

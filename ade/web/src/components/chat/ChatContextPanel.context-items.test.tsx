@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { parseContextItems } from '@/lib/backend/context-items'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { resetKnownChecksForTests } from '@/lib/known-checks'
 import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
 import type { Conversation, Message } from '@/types/chat'
 ;(
@@ -98,6 +99,14 @@ async function render(
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
+  await update(conversation, extra)
+  return container
+}
+
+async function update(
+  conversation: Conversation,
+  extra: Partial<Parameters<typeof ChatContextPanel>[0]> = {},
+) {
   await act(async () => {
     root?.render(
       <TooltipProvider delay={0}>
@@ -118,8 +127,14 @@ async function render(
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  return container
 }
+
+const showPrevious = (view: HTMLElement) =>
+  act(() =>
+    [...view.querySelectorAll('button')]
+      .find((el) => el.textContent?.startsWith('Previous agents'))
+      ?.click(),
+  )
 
 const sectionLabels = (view: HTMLElement) =>
   [...view.querySelectorAll('section[data-reorder-item]')]
@@ -138,6 +153,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetKnownChecksForTests()
   act(() => root?.unmount())
   container?.remove()
 })
@@ -147,7 +163,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     // Nothing loaded mentions these: they come from the engine's lists.
     const view = await render(chat(), { items })
     expect(sectionLabels(view)).toEqual([
-      'Pull requests',
+      'Pull requests and issues',
       'Links',
       'Attachments',
       'Images',
@@ -181,6 +197,34 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(text).toContain('example.com')
     expect(text).not.toContain('Webhook retry guidance')
     expect(sectionLabels(view)).toContain('Links')
+  })
+
+  it('says how many checks run where the engine counted them', async () => {
+    const pr = (number: number, check_counts?: unknown) => ({
+      repo: 'acme/web',
+      number,
+      url: `https://github.com/acme/web/pull/${number}`,
+      state: 'open',
+      checks: 'pending',
+      check_counts,
+      entry_id: 'e-1',
+      source: 'created',
+    })
+    const view = await render(chat(), {
+      items: parseContextItems({
+        session_id: 'main',
+        message_count: 1,
+        generated_at_ms: 1,
+        pull_requests: [
+          pr(1, { total: 22, passed: 13, failed: 0, running: 9 }),
+          pr(2),
+        ],
+      }),
+    })
+    const text = view.textContent ?? ''
+    expect(text).toContain('9 of 22 running')
+    // An older harness only says the word.
+    expect(text).toContain('checks running')
   })
 
   it('draws a pull request the engine could not read (no github worker) without a state', async () => {
@@ -223,6 +267,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
         ],
       }),
     })
+    showPrevious(view)
     const text = view.textContent ?? ''
     expect(text.split('Count files')).toHaveLength(2)
     expect(text).toContain('ExploreRead the retry code')
@@ -250,6 +295,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
         }),
       ],
     })
+    showPrevious(view)
     const text = view.textContent ?? ''
     expect(text.split('Count files')).toHaveLength(2)
     expect(text.split('Retry code')).toHaveLength(2)
@@ -267,8 +313,56 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     })
     expect(view.textContent).toContain('#482')
     expect(
-      view.querySelector('section[aria-label="Pull requests"]'),
+      view.querySelector('section[aria-label="Pull requests and issues"]'),
     ).not.toBeNull()
+  })
+
+  it('shows one as open again that was reopened since the engine saw it closed', async () => {
+    let github = 'OPEN'
+    mocks.call.mockImplementation(async (fn: string, payload) => {
+      if (fn === 'ade::context::list') return { items: [] }
+      const verb = payload?.args?.[1]
+      // The list gets no answer; the read when the menu opens does.
+      if (fn !== 'github::exec' || verb !== 'view' || !github)
+        throw new Error(fn)
+      return {
+        value: {
+          exit_code: 0,
+          stdout: JSON.stringify({ state: github }),
+          stderr: '',
+        },
+      }
+    })
+    const engine = (state: string) => ({
+      items: parseContextItems({
+        ...items,
+        pull_requests: [{ ...items.pull_requests[0], state }],
+      }),
+      githubAvailable: true,
+    })
+    github = ''
+    const view = await render(chat(), engine('closed'))
+    const state = () =>
+      view.querySelector('[data-pr-state]')?.getAttribute('data-pr-state')
+    const menu = async () => {
+      const trigger = view.querySelector<HTMLButtonElement>(
+        'button[aria-label="Actions for acme/web#482"]',
+      )
+      await act(async () => trigger?.click())
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    expect(state()).toBe('closed')
+    github = 'OPEN'
+    await menu()
+    expect(state()).toBe('open')
+    // The engine's word is the old one still, until it has seen it open.
+    await update(chat(), engine('closed'))
+    expect(state()).toBe('open')
+    await update(chat(), engine('open'))
+    await update(chat(), engine('closed'))
+    expect(state()).toBe('closed')
   })
 
   it('says when nothing was gathered yet', async () => {

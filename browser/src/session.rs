@@ -35,6 +35,7 @@ use futures::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::appearance::Appearance;
 use crate::config::{
     BrowserEngine, LiveView, SharedConfig, WorkerConfig, origin_label,
     origin_policy_config_key_for, origin_policy_for,
@@ -47,6 +48,7 @@ use crate::functions::frame::ViewerLease;
 use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
+use crate::local_server::{self, AwaitedServers, DocumentRequest};
 use crate::pdf_render::{RenderGuard, RenderSlots};
 
 /// Truncation caps for values that end up in ring buffers and event
@@ -186,6 +188,7 @@ pub struct NetworkEntry {
     pub seq: u64,
     pub timestamp: i64,
     pub method: String,
+    /// The request's address. The values of known sign-in names in it read REDACTED.
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<i64>,
@@ -212,6 +215,10 @@ const NAV_CAP: usize = 100;
 /// How many downloads a tab keeps; the oldest record and its file are
 /// dropped past this, like the other per-session buffers.
 const DOWNLOADS_CAP: usize = 100;
+
+/// How many downloads a tab remembers that ended before it heard of them.
+/// Regular tabs hear of each other's downloads, so most are another tab's.
+const EARLY_ENDS_CAP: usize = 16;
 
 /// How many upload staging directories a session retains while the page may
 /// still read their files.
@@ -502,6 +509,9 @@ pub struct Tab {
     /// is written under `data_dir`, and inactivity closes it for good.
     pub incognito: bool,
     pub read_only: bool,
+    /// The chat it was opened from (`conversation::of_call`). It says where
+    /// the tab is SHOWN, never what is allowed: gate nothing on it.
+    pub conversation_id: Option<String>,
     /// Bound into an external browser (`sessions::attach`); never persisted
     /// and never put to sleep — inactivity closes it.
     pub attached: bool,
@@ -510,6 +520,11 @@ pub struct Tab {
     /// `created_ms`. None = lives until closed.
     pub ttl_ms: Option<u64>,
     last_used_ms: AtomicU64,
+    /// When the page on show was loaded, 0 before the first. A move within
+    /// the page (a `#fragment`, pushState) is no load.
+    loaded_ms: AtomicU64,
+    /// The page on show is Chromium's error page, for an address that failed.
+    unreachable: AtomicBool,
     /// Notified whenever the tab's inactivity deadline may have moved: it
     /// was used, a viewer left, or `inactive_after_ms` changed. The live
     /// page's idle timer (see `spawn_idle_timer`) re-arms on it.
@@ -546,6 +561,9 @@ pub struct Tab {
     /// Downloads Chromium started in this tab, by CDP guid. Empty for
     /// attached tabs, where the worker does not own the download policy.
     pub downloads: Mutex<Vec<DownloadRecord>>,
+    /// Downloads whose end came before their beginning: Chromium's two events
+    /// arrive on streams of their own, in no order between them.
+    early_ends: Mutex<VecDeque<EarlyEnd>>,
     /// Where `allowAndName` writes this tab's files (named by guid): the
     /// shared `data_dir/downloads` for regular tabs, a private temp dir for
     /// incognito ones, None for attached tabs.
@@ -554,6 +572,18 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+    /// Light, dark or the browser's own; see `appearance`.
+    pub(crate) appearance: Mutex<Appearance>,
+    /// Held while `appearance` is changed and the page told of it.
+    pub(crate) appearance_changes: tokio::sync::Mutex<()>,
+}
+
+/// How a download ended that this tab has not heard the beginning of.
+struct EarlyEnd {
+    guid: String,
+    received_bytes: u64,
+    total_bytes: u64,
+    state: String,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -579,6 +609,8 @@ struct TabRecord {
     favicon: String,
     #[serde(default)]
     read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<String>,
     created_ms: i64,
     #[serde(default)]
     ttl_ms: Option<u64>,
@@ -586,6 +618,8 @@ struct TabRecord {
     history: Vec<HistoryVisit>,
     #[serde(default)]
     nav: NavStack,
+    #[serde(default)]
+    appearance: Appearance,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -608,6 +642,15 @@ impl Tab {
 
     pub fn last_used_ms(&self) -> i64 {
         self.last_used_ms.load(Ordering::Relaxed) as i64
+    }
+
+    /// The address on show failed to load.
+    pub fn unreachable(&self) -> bool {
+        self.unreachable.load(Ordering::Relaxed)
+    }
+
+    pub fn loaded_ms(&self) -> i64 {
+        self.loaded_ms.load(Ordering::Relaxed) as i64
     }
 
     pub fn url(&self) -> String {
@@ -691,6 +734,18 @@ impl Tab {
             .commit(url);
     }
 
+    /// Whether `localhost` in this tab is this worker's. Not in a browser it
+    /// attached to, which may run anywhere, nor behind a proxy that takes
+    /// loopback addresses too.
+    pub fn shares_localhost(&self) -> bool {
+        let proxied = self
+            .proxy
+            .as_ref()
+            .and_then(|proxy| proxy.bypass.as_deref())
+            .is_some_and(|bypass| bypass.contains("<-loopback>"));
+        !self.attached && !proxied
+    }
+
     /// Whether this tab is written to `tabs.json`.
     pub fn persists(&self) -> bool {
         !self.incognito && !self.attached
@@ -723,19 +778,29 @@ impl Tab {
         }
     }
 
-    /// Note a download beginning; later progress updates it by guid.
+    /// Note a download beginning; later progress updates it by guid. One that
+    /// already ended is noted as that.
     pub fn download_begin(&self, guid: &str, file_name: &str, url: &str) {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if downloads.iter().any(|d| d.guid == guid) {
             return;
         }
+        let ended = {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            let at = early.iter().position(|end| end.guid == guid);
+            at.and_then(|at| early.remove(at))
+        };
+        let (state, received_bytes, total_bytes) = match ended {
+            Some(end) => (end.state, end.received_bytes, end.total_bytes),
+            None => ("in_progress".to_string(), 0, 0),
+        };
         downloads.push(DownloadRecord {
             guid: guid.to_string(),
             file_name: file_name.to_string(),
             url: url.to_string(),
-            state: "in_progress".to_string(),
-            received_bytes: 0,
-            total_bytes: 0,
+            state,
+            received_bytes,
+            total_bytes,
             started_ms: now_ms(),
         });
         if downloads.len() > DOWNLOADS_CAP {
@@ -749,18 +814,32 @@ impl Tab {
         }
     }
 
-    /// Update a download's progress and state by guid. False when the guid
-    /// is not this tab's (another tab in the same browser context).
+    /// Update a download's progress and state by guid. False when this tab has
+    /// not recorded the guid: it is another tab's in the same browser context,
+    /// or its beginning is still to come, so an end is kept for that.
     pub fn download_progress(&self, guid: &str, received: u64, total: u64, state: &str) -> bool {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(record) = downloads.iter_mut().find(|d| d.guid == guid) {
             record.received_bytes = received;
             record.total_bytes = total.max(received);
             record.state = state.to_string();
-            true
-        } else {
-            false
+            return true;
         }
+        // Still under the lock of `downloads`, so a beginning noted at the same
+        // time finds the end, or is found above.
+        if state != "in_progress" {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            if early.len() == EARLY_ENDS_CAP {
+                early.pop_front();
+            }
+            early.push_back(EarlyEnd {
+                guid: guid.to_string(),
+                received_bytes: received,
+                total_bytes: total.max(received),
+                state: state.to_string(),
+            });
+        }
+        false
     }
 
     pub fn remove_download_file(&self, guid: &str) {
@@ -799,6 +878,7 @@ impl Tab {
             title: self.title(),
             favicon: self.favicon(),
             read_only: self.read_only,
+            conversation_id: self.conversation_id.clone(),
             created_ms: self.created_ms,
             ttl_ms: self.ttl_ms,
             history: self
@@ -807,6 +887,7 @@ impl Tab {
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
             nav: self.nav.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            appearance: self.appearance(),
         }
     }
 }
@@ -818,6 +899,9 @@ pub struct SharedBrowser {
     renders: Mutex<RenderActivity>,
     browser: tokio::sync::Mutex<Browser>,
     pub engine: BrowserEngine,
+    /// The settings this process was launched with. Its resolver rules stay
+    /// as they are until it ends, whatever `blocked_hosts` says by then.
+    launched: Arc<WorkerConfig>,
     pub headless: bool,
     /// The `frame_density` this process was launched with
     /// (`--force-device-scale-factor`): the most device pixels per CSS
@@ -843,10 +927,20 @@ pub struct SharedBrowser {
     live_host: tokio::sync::Mutex<Option<Arc<crate::live::LiveHost>>>,
 }
 
+/// How long Chromium gets to write its profile and exit once told to close.
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The same while the worker stops: a supervisor gives all of it about ten
+/// seconds. Before it the open pages get theirs, all together, and around it
+/// is what waiting for a launch or a call in flight may add.
+const STOP_PAGES_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+const STOP_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const STOP_BROWSER_GRACE: std::time::Duration = std::time::Duration::from_secs(6);
+
 impl SharedBrowser {
     fn new(
         browser: Browser,
-        engine: BrowserEngine,
+        launched: Arc<WorkerConfig>,
         headless: bool,
         frame_density: f64,
         child: Option<tokio::process::Child>,
@@ -854,7 +948,8 @@ impl SharedBrowser {
         Arc::new(Self {
             renders: Mutex::new(RenderActivity::default()),
             browser: tokio::sync::Mutex::new(browser),
-            engine,
+            engine: launched.engine,
+            launched,
             headless,
             frame_density,
             user_agent: Mutex::new(String::new()),
@@ -942,7 +1037,7 @@ impl SharedBrowser {
         open_page(self, params).await.map_err(|e| e.to_string())
     }
 
-    async fn close(&self) {
+    async fn close(&self, grace: std::time::Duration) {
         let mut browser = self.browser.lock().await;
         if let Some(mut child) = self.child.lock().await.take() {
             // A spawned `serve` child is ours to end: SIGTERM is its
@@ -951,9 +1046,14 @@ impl SharedBrowser {
             // caller for chromiumoxide's whole request timeout.
             terminate_child(&mut child).await;
         } else {
-            if browser.close().await.is_err()
-                && let Some(Err(e)) = browser.kill().await
-            {
+            // Bounded: in a process group of its own, a Chromium that hangs on
+            // its way out is ended by nobody else.
+            let closed = tokio::time::timeout(grace, async {
+                browser.close().await.is_ok() && browser.wait().await.is_ok()
+            })
+            .await
+            .unwrap_or(false);
+            if !closed && let Some(Err(e)) = browser.kill().await {
                 tracing::warn!(error = %e, "browser kill failed");
             }
             self.wait_for_exit(&mut browser).await;
@@ -973,6 +1073,11 @@ impl SharedBrowser {
 /// tab is open: long enough for a caller rendering a document page by page
 /// to reuse one launch.
 pub const RENDER_LINGER: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long closing or sleeping a tab waits for a launch in progress before it
+/// answers and leaves the idle browser to be closed after it. A launch takes
+/// up to minutes when a `chromium_provider`'s build has to be downloaded.
+const LAUNCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Each idle period has a unique token. A new render invalidates the old
 /// deadline, and a replacement browser never inherits its predecessor's token.
@@ -1304,6 +1409,22 @@ impl Session {
     pub fn set_viewport(&self, width: u32, height: u32) {
         self.viewport_width.store(width, Ordering::Relaxed);
         self.viewport_height.store(height, Ordering::Relaxed);
+    }
+
+    /// Where the page is: on Chromium's own error page the address that
+    /// failed, as the page's events have it too. `None` when nobody can tell.
+    pub async fn address(&self) -> Option<String> {
+        let url = self.page.url().await.ok().flatten()?;
+        if !url.starts_with("chrome-error:") {
+            return Some(url);
+        }
+        let tree = self
+            .page
+            .execute(cdp_page::GetFrameTreeParams::default())
+            .await
+            .ok()?;
+        let frame = &tree.result.frame_tree.frame;
+        frame.unreachable_url.clone().filter(|url| !url.is_empty())
     }
 
     /// `Page.navigate` the way a browser does it: Chromium commits its own
@@ -1955,6 +2076,10 @@ impl Session {
         {
             task.abort();
         }
+        self.remove_upload_dirs();
+    }
+
+    fn remove_upload_dirs(&self) {
         for dir in self
             .upload_dirs
             .lock()
@@ -1972,6 +2097,7 @@ impl Session {
     /// never closed. Idempotent at the caller level: `Sessions` removes the
     /// session from the live map first, so a second stop never reaches here.
     pub async fn shutdown(&self) {
+        crate::appearance::on_release(self).await;
         self.detach().await;
         match (&self.backing, self.kind) {
             (Backing::Shared(shared), SessionKind::Launched) => {
@@ -2027,6 +2153,12 @@ pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a browser launched with these settings can give a tab a proxy.
+fn check_tab_proxy(launched: &WorkerConfig) -> Result<(), String> {
+    proxy_engine_check(launched.engine)?;
+    crate::blocked_hosts::check_tab_proxy(launched)
+}
+
 /// What `Sessions::open` takes to make a tab.
 #[derive(Debug, Default, Clone)]
 pub struct OpenRequest {
@@ -2037,6 +2169,8 @@ pub struct OpenRequest {
     pub read_only: bool,
     pub incognito: bool,
     pub ttl_ms: Option<u64>,
+    /// See `Tab::conversation_id`.
+    pub conversation_id: Option<String>,
     /// Incognito tabs only; checked by `sessions::check_proxy`.
     pub proxy: Option<TabProxy>,
 }
@@ -2063,6 +2197,13 @@ pub struct Sessions {
     /// fires the sender; the parked `browser::handoff` handler then returns.
     pending_handoffs: Mutex<HashMap<String, PendingHandoff>>,
     handoff_counter: AtomicU64,
+    /// Held while `tabs.json` is written.
+    saving: Mutex<()>,
+    /// The worker is on its way out: no browser is launched any more. One
+    /// would find the profile still held by the Chromium that is closing.
+    stopping: AtomicBool,
+    /// Dev servers that weren't up when their tab was told to open them.
+    pub awaited: AwaitedServers,
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
@@ -2089,11 +2230,44 @@ impl Sessions {
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
             handoff_counter: AtomicU64::new(0),
+            saving: Mutex::new(()),
+            stopping: AtomicBool::new(false),
+            awaited: AwaitedServers::default(),
             data_dir,
             config,
             emitter,
             iii,
         });
+        // Before anything reads or adds to it: whoever can read this folder is
+        // signed in wherever its tabs are.
+        let exposed = crate::profile::make_private(
+            &sessions.data_dir,
+            &sessions.login_dirs(),
+            &sessions.other_files(),
+        );
+        if let Some(reason) = &exposed.kept_open {
+            tracing::warn!(
+                data_dir = %sessions.data_dir.display(),
+                reason,
+                "the browser's data_dir is not a folder of its own; only what the worker keeps in \
+                 it was made private"
+            );
+        }
+        if let Some((path, error)) = &exposed.first {
+            tracing::warn!(
+                data_dir = %sessions.data_dir.display(),
+                paths = exposed.count,
+                first = %path.display(),
+                error,
+                "other users of this machine may read the browser's logins: access could not be \
+                 taken away"
+            );
+        }
+        // One a killed worker left behind holds memory and open pages until
+        // the next launch would trip over it.
+        if reap_orphan_chromium(&sessions.profile_dir(), true) {
+            tracing::warn!("ended a Chromium that an earlier worker left running");
+        }
         sessions.restore();
         for tab in sessions.list_tabs() {
             sessions.arm_expiry(&tab);
@@ -2147,6 +2321,20 @@ impl Sessions {
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
+    }
+
+    /// What in `data_dir` holds logins, one folder per engine.
+    pub fn login_dirs(&self) -> [PathBuf; 3] {
+        [
+            self.profile_dir(),
+            self.lightpanda_dir(),
+            self.obscura_dir(),
+        ]
+    }
+
+    /// The rest of what the worker keeps in `data_dir`.
+    pub fn other_files(&self) -> [PathBuf; 2] {
+        [self.downloads_dir(), self.store_path()]
     }
 
     pub fn profile_dir(&self) -> PathBuf {
@@ -2203,10 +2391,13 @@ impl Sessions {
                 id: record.id,
                 incognito: false,
                 read_only: record.read_only,
+                conversation_id: record.conversation_id,
                 attached: false,
                 created_ms: record.created_ms,
                 ttl_ms: record.ttl_ms,
                 last_used_ms: AtomicU64::new(now_ms() as u64),
+                loaded_ms: AtomicU64::new(0),
+                unreachable: AtomicBool::new(false),
                 activity: tokio::sync::Notify::new(),
                 expiry: Mutex::new(None),
                 frame_seq: AtomicU64::new(0),
@@ -2222,8 +2413,11 @@ impl Sessions {
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
+                early_ends: Mutex::new(VecDeque::new()),
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
+                appearance: Mutex::new(record.appearance),
+                appearance_changes: tokio::sync::Mutex::default(),
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2232,6 +2426,8 @@ impl Sessions {
 
     /// Write the regular tabs to `tabs.json` (atomically: temp file + rename).
     pub fn persist(&self) {
+        // One at a time, the list included: the last save is the newest list.
+        let _saving = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         let store = TabStore {
             next_slot: self.counter.load(Ordering::Relaxed),
             tabs: self
@@ -2243,9 +2439,12 @@ impl Sessions {
         };
         let path = self.store_path();
         let tmp = path.with_extension("json.tmp");
-        let result = std::fs::create_dir_all(&self.data_dir)
+        let result = crate::profile::create_private_dir(&self.data_dir)
             .and_then(|_| {
-                std::fs::write(&tmp, serde_json::to_vec_pretty(&store).unwrap_or_default())
+                crate::profile::write_private(
+                    &tmp,
+                    &serde_json::to_vec_pretty(&store).unwrap_or_default(),
+                )
             })
             .and_then(|_| std::fs::rename(&tmp, &path));
         if let Err(e) = result {
@@ -2319,7 +2518,7 @@ impl Sessions {
             None
         } else {
             let dir = self.downloads_dir();
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::profile::create_private_dir(&dir);
             Some(dir)
         };
         let id = self.next_id();
@@ -2331,10 +2530,13 @@ impl Sessions {
             id: id.clone(),
             incognito: request.incognito,
             read_only: request.read_only,
+            conversation_id: request.conversation_id,
             attached: false,
             created_ms: now_ms(),
             ttl_ms: request.ttl_ms,
             last_used_ms: AtomicU64::new(now_ms() as u64),
+            loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
@@ -2348,8 +2550,11 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir,
             proxy: request.proxy,
+            appearance: Mutex::default(),
+            appearance_changes: tokio::sync::Mutex::default(),
         });
         self.tabs
             .lock()
@@ -2371,6 +2576,7 @@ impl Sessions {
             session.clear_navigation_error();
             // Before the navigation: the page that opens reports its own address.
             tab.set_location(url, None);
+            self.awaited.asked(&tab, url);
             let cfg = self.config.load_full();
             let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
             let budget = std::time::Duration::from_millis(cfg.default_timeout_ms);
@@ -2415,6 +2621,7 @@ impl Sessions {
         let session = self.wake(&tab, None).await?;
         if url != "about:blank" && !url.is_empty() {
             session.clear_navigation_error();
+            self.awaited.asked(&tab, &url);
             let navigation = session.navigate(&url).await;
             let _ = session.take_navigation_error();
             // The caller is about to act on the page: give the load the
@@ -2440,18 +2647,23 @@ impl Sessions {
             return Ok(session);
         }
         // Refuse a proxy the engine cannot honour before making room puts
-        // another tab to sleep (or closes an idle incognito one): the engine
+        // another tab to sleep (or closes an idle incognito one): the browser
         // that runs, or the configured one that would launch.
         if tab.proxy.is_some() {
-            let running = self.browser.lock().await.as_ref().map(|b| b.engine);
-            proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
+            let running = self
+                .browser
+                .lock()
+                .await
+                .as_ref()
+                .map(|browser| browser.launched.clone());
+            check_tab_proxy(&running.unwrap_or_else(|| self.config.load_full()))?;
         }
         self.make_room(&tab.id).await?;
-        let shared = self.ensure_browser(headful).await?;
+        let shared = self.ensure_browser(headful, None).await?;
         // Again for the browser that actually launched (the config may have
         // changed in between).
         if tab.proxy.is_some() {
-            proxy_engine_check(shared.engine)?;
+            check_tab_proxy(&shared.launched)?;
         }
         let cfg = self.config.load_full();
         let origin_gate_enabled = origin_gate_configured(&cfg);
@@ -2464,7 +2676,8 @@ impl Sessions {
                 .build();
             if let Some(proxy) = &tab.proxy {
                 params.proxy_server = Some(proxy.server.clone());
-                params.proxy_bypass_list = proxy.bypass.clone();
+                params.proxy_bypass_list =
+                    crate::blocked_hosts::proxy_bypass(&shared.launched, proxy.bypass.as_deref());
             }
             Some(
                 shared
@@ -2575,6 +2788,15 @@ impl Sessions {
         // page was live, found no page of its own to sleep, and ended: the
         // tab then never slept again.
         tab.touch();
+        // Before anybody hears of this page: the tab still has the address and the
+        // title it slept with when the wake fails here.
+        let told = match crate::appearance::on_wake(&session).await {
+            Ok(told) => told,
+            Err(error) => {
+                session.shutdown().await;
+                return Err(error);
+            }
+        };
         let pumps =
             match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled).await {
                 Ok(pumps) => pumps,
@@ -2593,6 +2815,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
+        crate::appearance::after_wake(self, &session, told).await;
         self.emit_updated(tab, true).await;
         Ok(session)
     }
@@ -2627,14 +2850,27 @@ impl Sessions {
         }
     }
 
+    /// The engine a sleeping tab wakes on: that of the browser that runs, else the
+    /// configured one. While one launches, that is the configured one too.
+    pub fn next_engine(&self) -> BrowserEngine {
+        let running = self.browser.try_lock().ok();
+        let running = running.and_then(|slot| slot.as_ref().map(|shared| shared.engine));
+        running.unwrap_or_else(|| self.config.load().engine)
+    }
+
     /// The shared browser, launched on first use. `headful` overrides the
     /// configured mode for a Chromium launch; a running browser keeps its
-    /// mode, and Lightpanda and Obscura have no window to show.
+    /// mode, and Lightpanda and Obscura have no window to show. A launch waits
+    /// for a `chromium_provider` until about `provider_until`.
     async fn ensure_browser(
         self: &Arc<Self>,
         headful: Option<bool>,
+        provider_until: Option<tokio::time::Instant>,
     ) -> Result<Arc<SharedBrowser>, String> {
         // A running browser is reused whatever the config says now.
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("the browser worker is stopping".to_string());
+        }
         if let Some(shared) = self.browser.lock().await.as_ref() {
             return Ok(shared.clone());
         }
@@ -2658,7 +2894,13 @@ impl Sessions {
         let provided = match (&cfg.chromium_provider, cfg.engine) {
             (Some(provider), BrowserEngine::Chromium) => {
                 let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
-                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
+                crate::chromium::provider::prepare(
+                    &caller,
+                    provider,
+                    asked_headless,
+                    provider_until,
+                )
+                .await
             }
             _ => {
                 crate::chromium::provider::clear();
@@ -2666,6 +2908,10 @@ impl Sessions {
             }
         };
         let mut slot = self.browser.lock().await;
+        // Again: the wait for the slot may have been for the last close.
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("the browser worker is stopping".to_string());
+        }
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());
         }
@@ -2724,7 +2970,7 @@ impl Sessions {
                 (browser, handler, Some(child), true, None)
             }
         };
-        let shared = SharedBrowser::new(browser, cfg.engine, headless, frame_density, child);
+        let shared = SharedBrowser::new(browser, cfg.clone(), headless, frame_density, child);
         // The handler pump ends when the CDP connection drops: a clean
         // close (the slot was already emptied) or Chromium dying underneath
         // us, in which case every live tab goes to sleep so the next call
@@ -2803,6 +3049,8 @@ impl Sessions {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&session.id);
+            // Before the list is told of below: nobody tries any more.
+            self.awaited.stop(&session.id);
             session.detach().await;
             if session.tab.persists() {
                 self.emit_updated(&session.tab, false).await;
@@ -2818,13 +3066,16 @@ impl Sessions {
     /// runs; once the last guard drops with no tab live, the browser closes
     /// after [`RENDER_LINGER`], so pages rendered one after another share
     /// one launch. Chromium only: the other engines have no PDF viewer.
+    /// Its own launch waits for a provider until `provider_until`; one that a
+    /// tab began has the tab's time.
     pub(crate) async fn render_browser(
         self: &Arc<Self>,
+        provider_until: tokio::time::Instant,
     ) -> Result<(Arc<SharedBrowser>, ActiveRender), String> {
         let _activation = self.activate_lock.lock().await;
         let running = self.browser.lock().await.as_ref().map(|b| b.engine);
         render_engine_check(running.unwrap_or(self.config.load().engine))?;
-        let shared = self.ensure_browser(None).await?;
+        let shared = self.ensure_browser(None, Some(provider_until)).await?;
         render_engine_check(shared.engine)?;
         shared
             .renders
@@ -2838,18 +3089,41 @@ impl Sessions {
         Ok((shared, guard))
     }
 
+    /// [`Self::shutdown_browser_if_idle`] for a caller that waits for the
+    /// answer: behind somebody else's launch it is done later.
+    async fn shutdown_browser_soon(self: &Arc<Self>) {
+        match tokio::time::timeout(LAUNCH_PATIENCE, self.lock_if_idle()).await {
+            Ok(Some(activation)) => self.shutdown_idle_browser(activation, None).await,
+            Ok(None) => {}
+            Err(_) => {
+                let sessions = self.clone();
+                tokio::spawn(async move { sessions.shutdown_browser_if_idle(None).await });
+            }
+        }
+    }
+
     /// Close the shared browser once no launched tab has a page open, which
     /// also flushes the profile (cookies, storage) to disk.
     async fn shutdown_browser_if_idle(&self, deadline: Option<&Arc<()>>) {
-        let Some(_activation) = lock_if_no_tabs(&self.activate_lock, || {
+        if let Some(activation) = self.lock_if_idle().await {
+            self.shutdown_idle_browser(activation, deadline).await;
+        }
+    }
+
+    async fn lock_if_idle(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        lock_if_no_tabs(&self.activate_lock, || {
             self.live_sessions()
                 .iter()
                 .any(|s| s.kind == SessionKind::Launched)
         })
         .await
-        else {
-            return;
-        };
+    }
+
+    async fn shutdown_idle_browser(
+        &self,
+        _activation: tokio::sync::MutexGuard<'_, ()>,
+        deadline: Option<&Arc<()>>,
+    ) {
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.take_if(|shared| {
             shared
@@ -2858,12 +3132,12 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner())
                 .can_close(deadline)
         }) {
-            shared.close().await;
+            shared.close(CLOSE_GRACE).await;
             tracing::info!("browser closed (no live tabs)");
         }
     }
 
-    async fn emit_updated(&self, tab: &Tab, active: bool) {
+    pub(crate) async fn emit_updated(&self, tab: &Tab, active: bool) {
         self.emitter
             .emit(
                 EventKind::SessionUpdated,
@@ -2873,6 +3147,7 @@ impl Sessions {
                     active,
                     url: tab.url(),
                     title: tab.title(),
+                    appearance: tab.appearance(),
                     timestamp: now_ms(),
                 },
             )
@@ -2897,6 +3172,7 @@ impl Sessions {
         let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
         let index = tabs.iter().position(|t| t.id == id)?;
         let tab = tabs.remove(index);
+        self.awaited.forget(id);
         if let Some(expiry) = tab.expiry.lock().unwrap_or_else(|p| p.into_inner()).take() {
             expiry.abort();
         }
@@ -2921,10 +3197,11 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
+        self.awaited.stop(id);
         session.shutdown().await;
         self.emit_updated(&session.tab, false).await;
         if close_browser {
-            self.shutdown_browser_if_idle(None).await;
+            self.shutdown_browser_soon().await;
         }
     }
 
@@ -2939,6 +3216,7 @@ impl Sessions {
         url: Option<String>,
         adopt_url_substring: Option<String>,
         read_only: bool,
+        conversation_id: Option<String>,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
         if self.live_count() as u64 >= cfg.max_sessions {
@@ -2996,10 +3274,13 @@ impl Sessions {
             id: id.clone(),
             incognito: false,
             read_only,
+            conversation_id,
             attached: true,
             created_ms: now,
             ttl_ms: None,
             last_used_ms: AtomicU64::new(now as u64),
+            loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
@@ -3013,8 +3294,11 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
+            appearance: Mutex::default(),
+            appearance_changes: tokio::sync::Mutex::default(),
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -3234,7 +3518,7 @@ impl Sessions {
         }
         self.emit_stopped(id, reason).await;
         if close_browser {
-            self.shutdown_browser_if_idle(None).await;
+            self.shutdown_browser_soon().await;
         }
         true
     }
@@ -4302,7 +4586,7 @@ impl Sessions {
         }
         let taken = self.browser.lock().await.take();
         if let Some(shared) = taken {
-            shared.close().await;
+            shared.close(CLOSE_GRACE).await;
         }
         for dir in [
             self.profile_dir(),
@@ -4328,13 +4612,45 @@ impl Sessions {
     /// Worker shutdown: close every page and the browser. Regular tabs stay
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
-        self.html_renderer.close().await;
-        for session in self.live_sessions() {
-            self.sleep_inner(&session.id, "stopped", false).await;
+        self.stopping.store(true, Ordering::SeqCst);
+        // Side by side: the pages drawn for `render-html` must not use up the
+        // time Chromium needs to write its profile.
+        tokio::join!(self.html_renderer.close(), self.stop_tabs());
+    }
+
+    async fn stop_tabs(self: &Arc<Self>) {
+        // Bounded: a page that does not answer must not use up the time
+        // Chromium needs to write its profile. Listed before: a tab that is
+        // stuck while closing has already left the lists.
+        let (tabs, live) = (self.list_tabs(), self.live_sessions());
+        // Side by side: a slow page must not keep the worker from closing its
+        // tab in somebody else's browser, which outlives the worker.
+        let pages = futures::future::join_all(
+            live.iter()
+                .map(|session| self.sleep_inner(&session.id, "stopped", false)),
+        );
+        if tokio::time::timeout(STOP_PAGES_GRACE, pages).await.is_err() {
+            tracing::warn!("a page did not close in time; closing the browser with it open");
+            for tab in tabs.iter().filter(|tab| !tab.persists()) {
+                tab.remove_download_files();
+            }
+            for session in &live {
+                session.remove_upload_dirs();
+            }
         }
-        let taken = self.browser.lock().await.take();
-        if let Some(shared) = taken {
-            shared.close().await;
+        // The slot stays locked until the process is gone, as when the last
+        // tab sleeps.
+        let browser = async {
+            let mut slot = self.browser.lock().await;
+            if let Some(shared) = slot.take() {
+                shared.close(STOP_CLOSE_GRACE).await;
+            }
+        };
+        if tokio::time::timeout(STOP_BROWSER_GRACE, browser)
+            .await
+            .is_err()
+        {
+            tracing::warn!("the browser was still busy when the worker had to stop");
         }
     }
 }
@@ -4371,7 +4687,7 @@ async fn launch_chromium(
     provided: Option<&crate::chromium::provider::Prepared>,
 ) -> Result<(Browser, chromiumoxide::Handler), String> {
     let create_profile = || {
-        std::fs::create_dir_all(profile)
+        crate::profile::create_private_dir(profile)
             .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))
     };
     if let Some(prepared) = provided {
@@ -4433,6 +4749,14 @@ impl LaunchFailure {
             exit_code,
         }
     }
+
+    /// One before any process ran.
+    fn unstarted(message: String) -> Self {
+        Self {
+            message,
+            exit_code: None,
+        }
+    }
 }
 
 /// Launch `resolved` (with a provider's switches and environment when
@@ -4446,10 +4770,6 @@ async fn launch_resolved(
     live_extension: Option<&std::path::Path>,
     provided: Option<&crate::chromium::provider::Launch>,
 ) -> Result<(Browser, chromiumoxide::Handler), LaunchFailure> {
-    let config_failure = |message: String| LaunchFailure {
-        message,
-        exit_code: None,
-    };
     let no_sandbox = crate::chromium::needs_no_sandbox(resolved);
     if no_sandbox {
         tracing::warn!(
@@ -4459,8 +4779,8 @@ async fn launch_resolved(
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
-    let config = |no_sandbox: bool| {
-        build_browser_config(
+    let start = |no_sandbox| {
+        start_chromium(
             cfg,
             &resolved.path,
             no_sandbox,
@@ -4469,45 +4789,69 @@ async fn launch_resolved(
             live_extension,
             provided,
         )
-        .map_err(config_failure)
     };
-    match Browser::launch(config(no_sandbox)?).await {
+    match start(no_sandbox).await {
         Ok(launched) => Ok(launched),
-        Err(first) if reap_orphan_chromium(profile) => {
+        Err(first) if reap_orphan_chromium(profile, false) => {
             // A provided build's error is not logged whole: its stderr may
             // echo what its provider passed it.
             if provided.is_some() {
                 tracing::warn!(
-                    exit_code = LaunchFailure::of(&first).exit_code,
+                    exit_code = first.exit_code,
                     "launch failed against an orphaned Chromium; reaped it, retrying"
                 );
             } else {
-                tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
+                tracing::warn!(error = %first.message, "launch failed against an orphaned Chromium; reaped it, retrying");
             }
             let retry_no_sandbox = no_sandbox
-                || sandbox_abort_on_cache_copy(resolved, &first.to_string(), provided.is_none());
-            Browser::launch(config(retry_no_sandbox)?)
-                .await
-                .map_err(|e| LaunchFailure::of(&e))
+                || sandbox_abort_on_cache_copy(resolved, &first.message, provided.is_none());
+            start(retry_no_sandbox).await
         }
         Err(e)
             if !no_sandbox
-                && sandbox_abort_on_cache_copy(resolved, &e.to_string(), provided.is_none()) =>
+                && sandbox_abort_on_cache_copy(resolved, &e.message, provided.is_none()) =>
         {
             // The probe and sysctls said the sandbox would work, yet Chromium
             // aborted: remember it (browser::chromium::status then reports
             // `sandboxed: false`) and relaunch once without the sandbox.
             tracing::warn!(
                 path = %resolved.path.display(),
-                error = %if provided.is_some() { String::from("<provided build>") } else { e.to_string() },
+                error = %if provided.is_some() { "<provided build>" } else { e.message.as_str() },
                 "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
             );
-            Browser::launch(config(true)?)
-                .await
-                .map_err(|e| LaunchFailure::of(&e))
+            start(true).await
         }
-        Err(e) => Err(LaunchFailure::of(&e)),
+        Err(e) => Err(e),
     }
+}
+
+/// One start of Chromium on `profile`. Each start forgets the pages the last
+/// one had open: an orphan reaped in between leaves its own list behind.
+async fn start_chromium(
+    cfg: &WorkerConfig,
+    executable: &std::path::Path,
+    no_sandbox: bool,
+    headless: bool,
+    profile: &std::path::Path,
+    live_extension: Option<&std::path::Path>,
+    provided: Option<&crate::chromium::provider::Launch>,
+) -> Result<(Browser, chromiumoxide::Handler), LaunchFailure> {
+    let keep_logins = crate::profile::forget_open_pages(profile);
+    let config = build_browser_config(
+        cfg,
+        executable,
+        no_sandbox,
+        headless,
+        profile,
+        keep_logins,
+        live_extension,
+        provided,
+    )
+    .map_err(LaunchFailure::unstarted)?;
+    crate::own_group::on_lasting_thread(Browser::launch(config))
+        .await
+        .map_err(LaunchFailure::unstarted)?
+        .map_err(|e| LaunchFailure::of(&e))
 }
 
 /// Chromium aborted for want of a sandbox and it is a copy the worker may
@@ -4578,7 +4922,7 @@ async fn launch_server(
         let issue = doctor::missing_executable_issue(cfg);
         format!("{}; {}", issue.what, issue.enable_how)
     })?;
-    std::fs::create_dir_all(profile_dir)
+    crate::profile::create_private_dir(profile_dir)
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
@@ -4699,12 +5043,14 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
+#[allow(clippy::too_many_arguments)]
 fn build_browser_config(
     cfg: &WorkerConfig,
     executable: &std::path::Path,
     no_sandbox: bool,
     headless: bool,
     profile_dir: &std::path::Path,
+    keep_logins: bool,
     live_extension: Option<&std::path::Path>,
     provided: Option<&crate::chromium::provider::Launch>,
 ) -> Result<BrowserConfig, String> {
@@ -4736,6 +5082,13 @@ fn build_browser_config(
             ..Default::default()
         })
         .user_data_dir(profile_dir);
+    if let Some(rules) = crate::blocked_hosts::resolver_rules(cfg) {
+        // A proxy from the environment or the system would be handed blocked
+        // names, which the rules then never see. A tab's own proxy stays.
+        builder = builder
+            .arg(("host-resolver-rules", rules.as_str()))
+            .arg("no-proxy-server");
+    }
     let frame_density = cfg.frame_density();
     if frame_density > 1.0 {
         // The one way to get screencast frames denser than the viewport's
@@ -4768,6 +5121,15 @@ fn build_browser_config(
     if no_sandbox {
         builder = builder.no_sandbox();
     }
+    if keep_logins {
+        // Without it Chromium starts by deleting every cookie that has no
+        // expiry, which is how many sites keep a login, and it starts often:
+        // it quits whenever the last tab sleeps.
+        // With a visible window Chromium offers to restore the old pages: the
+        // last exit is noted as a crash (`profile::forget_open_pages`). The
+        // switch that hides the offer also undoes that note.
+        builder = builder.arg("restore-last-session");
+    }
     if let Some(launch) = provided {
         // A switch the browser passes too gets the provider's values after
         // its own (`--disable-features=TranslateUI,<theirs>`).
@@ -4785,6 +5147,11 @@ fn build_browser_config(
                 .map(|(name, value)| (name.clone(), value.expose().to_string())),
         );
     }
+    // After the provider's environment, which must not replace it.
+    let (executable, env) = crate::own_group::command(executable);
+    if let Some((name, value)) = env {
+        builder = builder.env(name, value);
+    }
     builder.chrome_executable(executable).build()
 }
 
@@ -4792,13 +5159,16 @@ fn build_browser_config(
 /// profile's singleton lock; the next launch hands off to that orphan and
 /// times out. When the lock names a process that is running on THIS profile,
 /// kill it so the caller can launch again. Nothing else is ever touched.
+///
+/// `parentless` is for a caller that has not tried to launch: it also leaves
+/// one alone whose own worker still runs and may be closing it.
 #[cfg(not(unix))]
-fn reap_orphan_chromium(_profile: &std::path::Path) -> bool {
+fn reap_orphan_chromium(_profile: &std::path::Path, _parentless: bool) -> bool {
     false
 }
 
 #[cfg(unix)]
-fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
+fn reap_orphan_chromium(profile: &std::path::Path, parentless: bool) -> bool {
     let Ok(lock) = std::fs::read_link(profile.join("SingletonLock")) else {
         return false;
     };
@@ -4812,13 +5182,19 @@ fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
         return false;
     };
     let Ok(ps) = std::process::Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
+        .args(["-ww", "-o", "ppid=,command=", "-p", &pid.to_string()])
         .output()
     else {
         return false;
     };
     let command = String::from_utf8_lossy(&ps.stdout);
-    if !command.contains(&*profile.to_string_lossy()) {
+    // The lock can be old and its pid somebody else's by now: only a browser
+    // started on this profile counts, not one that merely mentions it.
+    if !command.contains(&format!("--user-data-dir={}", profile.display())) {
+        return false;
+    }
+    let parent = command.split_whitespace().next().unwrap_or_default();
+    if parentless && belongs_to_a_worker(parent) {
         return false;
     }
     // SAFETY: plain libc call on a pid we just verified runs Chromium on our
@@ -4826,9 +5202,50 @@ fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
     let killed = unsafe { libc::kill(pid, libc::SIGKILL) } == 0;
     if killed {
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let _ = std::fs::remove_file(profile.join("SingletonLock"));
+        // Still its lock, not one a new owner took meanwhile.
+        if std::fs::read_link(profile.join("SingletonLock")).is_ok_and(|now| now == lock) {
+            let _ = std::fs::remove_file(profile.join("SingletonLock"));
+        }
     }
     killed
+}
+
+/// Whether another worker is among the parents, `pid` first: a wrapper script
+/// may stand between it and its Chromium. Whatever took over a dead worker's
+/// child (init, systemd, a container's first process) is none. Yes when `ps`
+/// cannot say.
+#[cfg(unix)]
+fn belongs_to_a_worker(pid: &str) -> bool {
+    // Parent and program name. The name alone: macOS says the path it was
+    // started by.
+    let look = |pid: &str| {
+        let ps = std::process::Command::new("ps")
+            .args(["-ww", "-o", "ppid=,comm=", "-p", pid])
+            .output()
+            .ok()?;
+        let line = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        let (parent, started) = line.split_once(char::is_whitespace)?;
+        let name = std::path::Path::new(started.trim()).file_name()?.to_owned();
+        Some((parent.to_string(), name))
+    };
+    let own = std::process::id().to_string();
+    let Some((_, worker)) = look(&own) else {
+        return true;
+    };
+    let mut pid = pid.to_string();
+    // Deeper than any real chain; ends a loop of reused pids.
+    for _ in 0..32 {
+        // As a container's first process this one adopts orphans itself.
+        if pid == own {
+            return false;
+        }
+        match look(&pid) {
+            Some((_, name)) if name == worker => return true,
+            Some((parent, _)) if parent != "0" => pid = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The `http://` twin of an `https://` url on a local host whose TLS
@@ -5457,21 +5874,61 @@ async fn spawn_event_pumps(
     let (noted, mut to_note) = tokio::sync::mpsc::channel::<String>(256);
 
     // committed navigations: drop stale element refs
-    if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
+    // The request for the page comes along: why it failed isn't in the error
+    // page's own event. One task takes all three, requests first (`biased`),
+    // as Chromium sends them.
+    if let (Ok(mut started), Ok(mut failed), Ok(mut navigated)) = (
+        page.event_listener::<cdp_network::EventRequestWillBeSent>()
+            .await,
+        page.event_listener::<cdp_network::EventLoadingFailed>()
+            .await,
+        page.event_listener::<cdp_page::EventFrameNavigated>().await,
+    ) {
         let s = session.clone();
+        let sx = sessions.clone();
         let noted = noted.clone();
+        let top = main_frame.clone();
         // One waiting restart is enough, it serves every navigation before it.
         let (recast, mut to_recast) = tokio::sync::mpsc::channel::<()>(1);
         tasks.push(tokio::spawn(async move {
-            while let Some(event) = events.next().await {
+            let mut request = DocumentRequest::default();
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    Some(event) = started.next() => {
+                        if event.r#type == Some(cdp_network::ResourceType::Document)
+                            && event.frame_id == top
+                        {
+                            request.started(event.request_id.inner(), &event.request.method);
+                        }
+                        continue;
+                    }
+                    Some(event) = failed.next() => {
+                        request.failed(event.request_id.inner(), &event.error_text);
+                        continue;
+                    }
+                    Some(event) = navigated.next() => event,
+                    else => break,
+                };
                 if event.frame.parent_id.is_some() {
                     continue; // subframes don't invalidate top-document refs
                 }
                 s.clear_refs();
+                s.tab.loaded_ms.store(now_ms() as u64, Ordering::Relaxed);
+                // On Chromium's error page the tab is at the address that
+                // failed, not at the error page's own.
+                let unreachable = event.frame.unreachable_url.as_deref();
+                let failed = unreachable.filter(|url| !url.is_empty());
+                s.tab.unreachable.store(failed.is_some(), Ordering::Relaxed);
                 // Chromium reports the `#fragment` apart from the url.
                 let fragment = event.frame.url_fragment.as_deref().unwrap_or_default();
-                let url = format!("{}{fragment}", event.frame.url);
+                let url =
+                    failed.map_or_else(|| format!("{}{fragment}", event.frame.url), str::to_string);
                 s.tab.arrive(&url);
+                let refusal = failed.and_then(|_| request.refusal(event.frame.loader_id.inner()));
+                if let Some(turn) = sx.awaited.arrived(&s.id, &url, refusal) {
+                    tokio::spawn(local_server::wait_for(sx.clone(), s.clone(), turn));
+                }
                 let _ = recast.try_send(());
                 let _ = noted.try_send(url);
             }
@@ -5707,8 +6164,9 @@ async fn spawn_event_pumps(
                         cdp_browser::DownloadProgressState::Completed => "completed",
                         cdp_browser::DownloadProgressState::Canceled => "canceled",
                     };
-                    // Progress events carry no frame; a guid this tab never
-                    // recorded belongs to another tab (or was refused).
+                    // Progress events carry no frame; a guid this tab has not
+                    // recorded belongs to another tab, was refused, or begins
+                    // only after this.
                     let recorded = s.tab.download_progress(
                         &event.guid,
                         event.received_bytes as u64,
@@ -5813,8 +6271,9 @@ async fn push_and_emit(sessions: &Arc<Sessions>, session: &Arc<Session>, entry: 
 async fn push_network_and_emit(
     sessions: &Arc<Sessions>,
     session: &Arc<Session>,
-    entry: NetworkEntry,
+    mut entry: NetworkEntry,
 ) {
+    entry.url = crate::request_address::without_sign_in(&entry.url);
     session
         .network
         .lock()
@@ -6100,6 +6559,48 @@ mod tests {
         }
     }
 
+    // Prevents: an idle browser that nobody closes, because the stop that would
+    // have closed it answered while a launch was going on.
+    #[tokio::test]
+    async fn an_idle_browser_is_closed_after_the_launch_a_stop_did_not_wait_for() {
+        if crate::chromium::resolve_executable(&WorkerConfig::default()).is_none() {
+            assert!(std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_none_or(|v| v.is_empty()));
+            return;
+        }
+        let profile = create_private_temp_dir("iii-browser-test", "idle", temp_nonce()).unwrap();
+        let cfg = WorkerConfig {
+            data_dir: profile.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        // It never connects: nothing here needs the engine.
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        let sessions = Sessions::new(cfg.clone().into_shared(), emitter, iii);
+        // Not through `ensure_browser`, which resets the provider's status for
+        // the whole process, and other tests read it.
+        let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
+            .await
+            .unwrap();
+        let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+        let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+        *sessions.browser.lock().await = Some(shared);
+
+        let launching = sessions.activate_lock.lock().await;
+        let patience = std::time::Duration::from_secs(15);
+        let answered = tokio::time::timeout(patience, sessions.shutdown_browser_soon()).await;
+        assert!(answered.is_ok(), "it waits for the launch");
+        assert!(sessions.browser_running().await, "a launch has the browser");
+        drop(launching);
+        let closed = tokio::time::timeout(patience, async {
+            while sessions.browser_running().await {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        assert!(closed.await.is_ok(), "nobody closed the idle browser");
+        pump.abort();
+        remove_profile(profile).await;
+    }
+
     #[tokio::test]
     async fn render_reservations_release_on_exit_even_with_a_stale_browser_reference() {
         let cfg = WorkerConfig::default();
@@ -6113,7 +6614,7 @@ mod tests {
             let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
                 .await
                 .unwrap();
-            let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+            let shared = SharedBrowser::new(browser, Arc::new(cfg.clone()), true, 1.0, None);
             let stale = shared.clone();
             let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
             let slots = RenderSlots::new(1);
@@ -6132,7 +6633,7 @@ mod tests {
             if lost {
                 shared.kill_after_loss().await;
             } else {
-                shared.close().await;
+                shared.close(CLOSE_GRACE).await;
             }
             pump.abort();
             assert!(futures::poll!(&mut waiting).is_ready(), "lost={lost}");
@@ -6338,10 +6839,13 @@ mod tests {
             id: "b1".to_string(),
             incognito: false,
             read_only: false,
+            conversation_id: None,
             attached: false,
             created_ms: 1,
             ttl_ms: None,
             last_used_ms: AtomicU64::new(1),
+            loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
@@ -6355,9 +6859,73 @@ mod tests {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
+            appearance: Mutex::default(),
+            appearance_changes: tokio::sync::Mutex::default(),
         }
+    }
+
+    #[test]
+    fn a_download_that_ended_before_it_began_is_not_in_progress() {
+        let tab = tab("https://a.test/", "A");
+        assert!(!tab.download_progress("g-1", 12, 12, "completed"));
+        assert!(!tab.download_progress("g-2", 3, 0, "canceled"));
+        assert!(!tab.download_progress("g-3", 1, 9, "in_progress"));
+        assert!(tab.downloads.lock().unwrap().is_empty());
+
+        for guid in ["g-1", "g-2", "g-3"] {
+            tab.download_begin(guid, "a.txt", "https://a.test/a.txt");
+        }
+        let seen: Vec<_> = tab
+            .downloads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|d| (d.state.clone(), d.received_bytes, d.total_bytes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("completed".to_string(), 12, 12),
+                ("canceled".to_string(), 3, 3),
+                ("in_progress".to_string(), 0, 0),
+            ]
+        );
+        assert!(tab.early_ends.lock().unwrap().is_empty());
+        // The usual order still works.
+        assert!(tab.download_progress("g-3", 9, 9, "completed"));
+        assert_eq!(tab.downloads.lock().unwrap()[2].state, "completed");
+    }
+
+    #[test]
+    fn only_the_last_downloads_of_other_tabs_are_remembered() {
+        let tab = tab("https://a.test/", "A");
+        for n in 0..=EARLY_ENDS_CAP {
+            assert!(!tab.download_progress(&format!("g-{n}"), 1, 1, "completed"));
+        }
+        assert_eq!(tab.early_ends.lock().unwrap().len(), EARLY_ENDS_CAP);
+        tab.download_begin("g-0", "a.txt", "https://a.test/a.txt");
+        assert_eq!(tab.downloads.lock().unwrap()[0].state, "in_progress");
+    }
+
+    #[test]
+    fn a_tab_that_may_see_another_localhost_says_so() {
+        let at = |attached: bool, bypass: Option<&str>| Tab {
+            attached,
+            proxy: Some(TabProxy {
+                server: "http://proxy.test:3128".to_string(),
+                bypass: bypass.map(str::to_string),
+            }),
+            ..tab("http://localhost:5173/", "")
+        };
+        assert!(tab("http://localhost:5173/", "").shares_localhost());
+        // Chromium sends loopback addresses past a proxy unless told not to.
+        assert!(at(false, None).shares_localhost());
+        assert!(at(false, Some("*.internal.test")).shares_localhost());
+        assert!(!at(false, Some("*.internal.test;<-loopback>")).shares_localhost());
+        assert!(!at(true, None).shares_localhost());
     }
 
     #[test]
@@ -6426,6 +6994,7 @@ mod tests {
             title: "A".to_string(),
             favicon: "data:image/png;base64,AAAA".to_string(),
             read_only: false,
+            conversation_id: Some("chat-a".to_string()),
             created_ms: 1,
             ttl_ms: Some(5_000),
             history: vec![HistoryVisit {
@@ -6438,6 +7007,7 @@ mod tests {
                 index: 0,
                 pending: None,
             },
+            appearance: Appearance::Dark,
         };
         let json = serde_json::to_string(&TabStore {
             next_slot: 7,
@@ -6450,6 +7020,37 @@ mod tests {
         assert_eq!(back.tabs[0].ttl_ms, Some(5_000));
         assert_eq!(back.tabs[0].nav.urls, ["https://a.test/"]);
         assert_eq!(back.tabs[0].favicon, "data:image/png;base64,AAAA");
+        assert_eq!(back.tabs[0].appearance, Appearance::Dark);
+        assert_eq!(back.tabs[0].conversation_id.as_deref(), Some("chat-a"));
+    }
+
+    #[test]
+    fn a_tab_store_from_before_appearance_still_loads() {
+        let old = r#"{ "next_slot": 1, "tabs": [
+            { "id": "b1", "url": "https://a.test/", "title": "A", "created_ms": 1 }
+        ] }"#;
+        let store: TabStore = serde_json::from_str(old).unwrap();
+        assert_eq!(store.tabs[0].appearance, Appearance::System);
+    }
+
+    #[test]
+    fn a_tab_is_saved_with_the_chat_it_was_opened_from() {
+        let mut tab = tab("https://a.test/", "A");
+        tab.conversation_id = Some("chat-a".to_string());
+        assert_eq!(tab.record().conversation_id.as_deref(), Some("chat-a"));
+        // A tab of no chat writes no field, as before it existed.
+        tab.conversation_id = None;
+        let json = serde_json::to_value(tab.record()).unwrap();
+        assert!(json.get("conversation_id").is_none());
+    }
+
+    #[test]
+    fn tabs_saved_before_chats_were_recorded_still_load() {
+        let old = r#"{"next_slot":3,"tabs":[
+            {"id":"b3","url":"https://a.test/","title":"A","created_ms":1}]}"#;
+        let store: TabStore = serde_json::from_str(old).unwrap();
+        assert_eq!(store.tabs[0].id, "b3");
+        assert_eq!(store.tabs[0].conversation_id, None);
     }
 }
 
@@ -6511,6 +7112,7 @@ mod provider_launch_tests {
             false,
             true,
             &profile,
+            false,
             None,
             provided,
         )

@@ -23,20 +23,26 @@ import {
   type IIIConnectionState,
   type InitOptions,
   type ISdk,
+  type ObserverState,
   type RegisterFunctionOptions,
   type RemoteFunctionHandler,
   registerWorker,
   type ObserveSource as SdkObserveSource,
 } from 'iii-browser-sdk'
 import { cloudConsoleBase } from '@/lib/cloud'
+import { connectionLostError, onEngineReturned } from '@/lib/engine-return'
 import {
   activeSavedEngine,
   engineSocketUrl,
+  noteConnectedEngine,
+  engineWsOverride,
   redactEngineUrl,
   type SavedEngine,
+  setHomeEngineAddress,
 } from '@/lib/engines'
+import { LATE_DELIVERY_MS } from '@/lib/late-delivery'
 
-export type { IIIConnectionState }
+export type { IIIConnectionState, ObserverState }
 
 /** The function a tab observes, with its args and filters. */
 export interface ObserveSource {
@@ -60,7 +66,7 @@ export interface ObserveSource {
    * Unset, the target receives the observed function's output itself (the
    * host captures `output` and hands the handler `envelope.output`).
    */
-  capture?: Capture[]
+  capture?: readonly Capture[]
   /**
    * @deprecated iii removed `deliver`; use `capture`. Still accepted from
    * injected UI built against older consoles: `'output'` / `'input'` hand the
@@ -78,6 +84,9 @@ export interface ObserverOptions {
   expires_in_ms?: number
   max_in_flight?: number
 }
+
+/** Calls reach the target only while it is `active`. */
+export type ObserverState = ReturnType<ISdk['observe']>['state']
 
 export interface CallOptions {
   timeoutMs?: number
@@ -156,12 +165,15 @@ export interface IiiClient {
    *     `foo::${client.browserId}`,
    *   )
    * The observer stays pending until its function registers, so observing a
-   * source whose worker is absent never fails here.
+   * source whose worker is absent never fails here. `onState` hears each
+   * state it gets: `active` once it delivers (calls made before do not reach
+   * the target), `error` when it was refused.
    */
   observe(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void
   addConnectionStateListener(
     handler: (state: IIIConnectionState) => void,
@@ -278,6 +290,7 @@ async function bootstrap(deps: Deps): Promise<IiiClient> {
  */
 function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
   const browserId = deps.makeBrowserId()
+  noteConnectedEngine(saved)
   const socketUrl = engineSocketUrl(saved)
   const sdk = deps.registerWorker(socketUrl, {
     ...(saved.namespace ? { namespace: saved.namespace } : {}),
@@ -286,7 +299,7 @@ function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
   return wrapSdk(sdk, browserId, {
     wsUrl: redactEngineUrl(socketUrl),
     ...(saved.namespace ? { namespace: saved.namespace } : {}),
-    engineUrl: saved.url,
+    engineUrl: redactEngineUrl(saved.url),
     saved: { id: saved.id, name: saved.name },
     ...(saved.cloud
       ? { assetBase: cloudConsoleBase(saved.cloud.team, saved.cloud.computer) }
@@ -307,13 +320,13 @@ export function wrapSdk(
   const observerDisposers = new Set<() => void>()
   // Observers whose target is handed one field of the envelope (no
   // `capture` asked, or a legacy `deliver`), by observer id.
-  const projections = new Map<string, 'input' | 'output'>()
+  const projections = new Map<string, { field: 'input' | 'output' }>()
 
   function project(data: unknown): unknown {
     if (typeof data !== 'object' || data === null) return data
     const observerId = (data as { observer_id?: unknown }).observer_id
     if (typeof observerId !== 'string') return data
-    const field = projections.get(observerId)
+    const field = projections.get(observerId)?.field
     if (!field) return data
     // As the raw delivery did: a call without the field gives null.
     return (data as Record<string, unknown>)[field] ?? null
@@ -330,17 +343,45 @@ export function wrapSdk(
     return controlPlaneNamespace(functionId)
   }
 
+  // The engine answers on the connection a call came in on. When that one is
+  // gone the answer is too, and the SDK waits for it until the timeout, five
+  // minutes by default. Calls made while it is away are sent afterwards.
+  type Waiting = { sent: boolean; giveUp: (error: Error) => void }
+  const waiting = new Set<Waiting>()
+  const unanswerable = new Set<Waiting>()
+  let connected = false
+  sdk.addConnectionStateListener?.((state) => {
+    connected = state === 'connected'
+    if (connected) for (const call of waiting) call.sent = true
+    else for (const call of waiting) if (call.sent) unanswerable.add(call)
+  })
+  const offReturned = onEngineReturned(() => {
+    const lost = [...unanswerable]
+    unanswerable.clear()
+    for (const { giveUp } of lost) giveUp(connectionLostError())
+  })
+
   function sdkCall<T>(
     functionId: string,
     payload: Record<string, unknown>,
     timeoutMs: number,
     namespace: string | undefined,
   ): Promise<T> {
-    return sdk.call<unknown, T>({
-      function_id: functionId,
-      payload,
-      timeoutMs,
-      ...(namespace === undefined ? {} : { namespace }),
+    return new Promise<T>((resolve, reject) => {
+      const call: Waiting = { sent: connected, giveUp: reject }
+      waiting.add(call)
+      sdk
+        .call<unknown, T>({
+          function_id: functionId,
+          payload,
+          timeoutMs,
+          ...(namespace === undefined ? {} : { namespace }),
+        })
+        .then(resolve, reject)
+        .finally(() => {
+          waiting.delete(call)
+          unanswerable.delete(call)
+        })
     })
   }
 
@@ -451,6 +492,7 @@ export function wrapSdk(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void {
     const spec: ObserveSource =
       typeof source === 'string' ? { function_id: source } : source
@@ -475,13 +517,21 @@ export function wrapSdk(
       target,
       options,
     )
-    if (field) projections.set(handle.id, field)
+    const projection = field && { field }
+    if (projection) projections.set(handle.id, projection)
+    else projections.delete(handle.id)
+    if (onState) handle.onStateChange((state) => onState(state))
     let active = true
     const disposeObserver = () => {
       if (!active) return
       active = false
       observerDisposers.delete(disposeObserver)
-      projections.delete(handle.id)
+      // A handler that stays for what is still on its way gets it as before.
+      // Another observer may have taken over the id meanwhile.
+      setTimeout(() => {
+        if (projections.get(handle.id) === projection)
+          projections.delete(handle.id)
+      }, LATE_DELIVERY_MS)
       handle.dispose().catch(() => {
         // SDK already disposed; the engine drops the observer with the tab.
       })
@@ -497,6 +547,7 @@ export function wrapSdk(
   }
 
   async function dispose(): Promise<void> {
+    offReturned()
     for (const unregister of [...handlerUnregisters]) {
       unregister()
     }
@@ -527,13 +578,6 @@ export function wrapSdk(
  *      to the engine.
  * Outside a browser (tests), default to `ws://127.0.0.1:49134`.
  */
-function engineWsOverride(): string | undefined {
-  const override = import.meta.env?.VITE_ENGINE_WS_URL as string | undefined
-  return typeof override === 'string' && override.length > 0
-    ? override
-    : undefined
-}
-
 function resolveWsUrl(): string {
   const override = engineWsOverride()
   if (override) return override
@@ -582,6 +626,7 @@ async function resolveNamespace(): Promise<string | undefined> {
     typeof value.engine_url === 'string' && value.engine_url.length > 0
       ? value.engine_url
       : undefined
+  setHomeEngineAddress(_runtimeEngineUrl)
   // Older ADE workers do not report it; `compose::*` then follows the
   // engine's "registered in namespace(s)" answer.
   _runtimeComposeNamespace =

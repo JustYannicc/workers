@@ -6,7 +6,7 @@
 //! playground's usual one (the ready manifest's `send`, through the SDK or
 //! the Console) and answers `REPLY`. The CONSOLE then opens a side chat at
 //! that reply (`harness::side-chat::open`, from "Side chat" on the reply or
-//! "+ New" in the Sidechats section) and sends `SIDE_MESSAGE` in it through
+//! "+ New" in the Related chats section) and sends `SIDE_MESSAGE` in it through
 //! `harness::send`, naming no model, provider or effort: the harness runs it
 //! on the conversation's lock. The fixture never sends in the side chat
 //! itself; it waits until the router served that second generation
@@ -18,9 +18,9 @@
 //! conversation, and exactly two generations ran.
 
 use super::ScenarioDriver;
-use super::dsl::{Model, Scenario, Send};
+use super::dsl::{Model, Scenario, Send, TODO};
 use super::side_chat_same_prefix::{
-    MESSAGE, SET_DESCRIPTION, conversation_generation, side_chat_generation, verify_side_chat,
+    MESSAGE, conversation_generation, side_chat_generation, verify_side_chat,
 };
 use crate::fixtures::ScenarioFixture;
 
@@ -40,7 +40,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .send(
         Send::message(MESSAGE)
             .idempotency_key("{{run_id}}:ui-007")
-            .allow_id(SET_DESCRIPTION),
+            .allow_id(TODO),
     )
     .generation(conversation_generation())
     .generation(side_chat_generation())

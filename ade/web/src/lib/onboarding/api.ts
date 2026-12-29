@@ -11,6 +11,8 @@
 
 import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { fetchConsoleConfigValue } from '@/lib/console-config'
+import { askTwice, isConnectionLost } from '@/lib/engine-return'
+import { forgetEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { isMissingFunction, storeKey } from '@/lib/secrets'
@@ -100,9 +102,10 @@ function stepFunctions(step: PlanStep): string[] {
     case 'remove-workers':
       return ['compose::remove', 'compose::operation']
     case 'store-secret':
+      // `get` too: a key is stored only once its list of readers is read.
       return step.input.mode === 'import'
-        ? ['secrets::import', 'secrets::access']
-        : ['secrets::set', 'secrets::access']
+        ? ['secrets::import', 'secrets::access', 'secrets::get']
+        : ['secrets::set', 'secrets::access', 'secrets::get']
     case 'set-config':
       return ['configuration::list', 'configuration::get', 'configuration::set']
     case 'wait-models':
@@ -167,10 +170,22 @@ export async function scanMachine(): Promise<ToolScan[]> {
   return Array.isArray(result?.tools) ? result.tools : []
 }
 
-export async function installedWorkerNames(): Promise<Set<string>> {
-  const list = await fetchEngineWorkersList()
+/**
+ * The workers connected in this console's namespace. One engine can serve
+ * several projects, and another one's worker is not installed in this one.
+ */
+export async function installedWorkerNames(options?: {
+  timeoutMs?: number
+}): Promise<Set<string>> {
+  const [client, list] = await Promise.all([
+    getIiiClient(),
+    fetchEngineWorkersList(options),
+  ])
+  // Unset: the console joined the default one.
+  const own = client.connection?.namespace ?? 'default'
   return new Set(
     list.workers
+      .filter((worker) => !worker.namespace || worker.namespace === own)
       .map((worker) => worker.name)
       .filter((name): name is string => typeof name === 'string'),
   )
@@ -498,15 +513,21 @@ async function composeAdd(
     start: async (observe) => {
       report({ note: 'Adding to worker-compose.yaml' })
       const file = await composeProjectFile([ROUTER_WORKER])
-      const accepted = await client.call<{ operation_id?: string }>(
-        'compose::add',
-        {
-          ...(file ? { file } : {}),
-          workers: sources,
-          operation_id: requested,
-        },
-        { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
-      )
+      const accepted = await client
+        .call<{ operation_id?: string }>(
+          'compose::add',
+          {
+            ...(file ? { file } : {}),
+            workers: sources,
+            operation_id: requested,
+          },
+          { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
+        )
+        .catch((error: unknown) => {
+          // Only its answer is lost: the check below asks for the operation.
+          if (isConnectionLost(error)) return { operation_id: requested }
+          throw error
+        })
       const id = accepted?.operation_id ?? null
       if (id && id !== requested) {
         // An older compose ignored ours: follow the id it chose.
@@ -529,10 +550,12 @@ async function composeAdd(
       if (!operationId) return { value: undefined }
       let snapshot: OperationSnapshot
       try {
-        snapshot = await client.call<OperationSnapshot>(
-          'compose::operation',
-          { operation_id: operationId },
-          { timeoutMs: 10_000 },
+        snapshot = await askTwice(() =>
+          client.call<OperationSnapshot>(
+            'compose::operation',
+            { operation_id: operationId },
+            { timeoutMs: 10_000 },
+          ),
         )
       } catch (error) {
         if (terminal) return terminalDetailOutcome(terminal.detail)
@@ -572,18 +595,25 @@ async function composeAdd(
  * once now and once per `engine::on-workers-changed` event (a worker
  * connected, updated or left).
  */
-async function waitForWorkers(
+export async function waitForWorkers(
   names: readonly string[],
   { report, signal }: Pick<RunContext, 'report' | 'signal'>,
+  /** Looks for a reason to give up, at first and when `source` is called; a
+      throw ends the wait. */
+  giveUp?: { source: ObservedSource; check: () => Promise<void> },
 ): Promise<void> {
   let waiting = [...names]
   await waitForEvents<undefined>({
     handler: 'iii::console::onboarding::workers',
-    sources: [{ function_id: WORKERS_CHANGED_FN }],
+    sources: [
+      { function_id: WORKERS_CHANGED_FN },
+      ...(giveUp ? [giveUp.source] : []),
+    ],
     check: async () => {
       const connected = await installedWorkerNames()
       waiting = names.filter((worker) => !connected.has(worker))
       if (waiting.length === 0) return { value: undefined }
+      await giveUp?.check()
       report({ note: `Waiting for ${waiting.join(', ')} to connect` })
       return null
     },
@@ -725,10 +755,16 @@ async function addWorkers(
 ): Promise<StepResult> {
   const before = await installedWorkerNames()
   const missing = workers.filter((worker) => !before.has(worker))
-  if (missing.length === 0) return { note: 'already running' }
+  if (missing.length === 0) {
+    forgetEngineFunctions()
+    return { note: 'already running' }
+  }
   const sources = missing.map((worker) => workerSource(worker, consoleConfig))
   await composeAdd(sources, { report, signal })
   await waitForWorkers(missing, { report, signal })
+  // What comes next asks whether their functions are there: a list from
+  // before the install would say no.
+  forgetEngineFunctions()
   return { note: `${missing.join(', ')} running` }
 }
 

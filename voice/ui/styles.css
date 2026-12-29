@@ -676,6 +676,54 @@
   max-width: 28rem;
 }
 
+/* ── voices ──────────────────────────────────────────────────────────── */
+
+/* A preset's voices, one row each: model, voice, where it renders, then
+   the order and remove controls; one column in a narrow pane. */
+[data-iii-ui='voice'] .voice-chain-editor {
+  container: voice-chain / inline-size;
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+[data-iii-ui='voice'] .voice-chain {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-iii-ui='voice'] .voice-chain-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 12rem) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+[data-iii-ui='voice'] .voice-chain-entry .voice-select {
+  min-width: 0;
+  width: 100%;
+}
+
+[data-iii-ui='voice'] .voice-chain-note {
+  grid-column: 1 / -1;
+}
+
+@container voice-chain (max-width: 40rem) {
+  [data-iii-ui='voice'] .voice-chain-entry {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--voice-line);
+  }
+}
+
+[data-iii-ui='voice'] .voice-tag-input {
+  max-width: 10rem;
+}
+
 /* ── dictate ─────────────────────────────────────────────────────────── */
 
 [data-iii-ui='voice'] .voice-hero {
@@ -968,6 +1016,122 @@
   display: none;
 }
 
+[data-iii-ui='voice'] .voice-range {
+  width: 10rem;
+  max-width: 100%;
+  accent-color: var(--color-accent);
+}
+
+/* the player (src/read/player) */
+[data-iii-ui='voice'] .voice-player-in-chat {
+  /* The whole line of a slot that is as wide as what it holds: a container holds nothing. */
+  width: 100vw;
+  max-width: 100%;
+  padding: 0.25rem 0.75rem;
+  container-type: inline-size;
+}
+
+[data-iii-ui='voice'] .voice-player {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  color: var(--color-ink);
+  font-size: var(--text-body);
+}
+
+[data-iii-ui='voice'] .voice-player-state {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-iii-ui='voice'] .voice-player-volume {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='voice'] .voice-player-volume input {
+  width: 5rem;
+  accent-color: var(--color-accent);
+}
+
+/* a phone has its own keys for it */
+@media (pointer: coarse) {
+  [data-iii-ui='voice'] .voice-player-volume {
+    display: none;
+  }
+}
+
+[data-iii-ui='voice'] .voice-player .voice-select {
+  flex: none;
+  width: 5rem;
+  min-width: 0;
+}
+
+[data-iii-ui='voice'] .voice-player-away {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* In a narrow chat every control stays, and the words give way. */
+@container (max-width: 420px) {
+  [data-iii-ui='voice'] .voice-player-away > span {
+    display: none;
+  }
+
+  [data-iii-ui='voice'] .voice-player:has(.voice-player-away) .voice-player-state {
+    visibility: hidden;
+  }
+
+  [data-iii-ui='voice'] .voice-player-volume input {
+    width: 3.5rem;
+  }
+}
+
+/* the button under a reply: the size of the console's own beside it */
+[data-iii-ui='voice'] .voice-reply-action {
+  width: 1.25rem;
+  height: 1.25rem;
+  min-width: 0;
+  padding: 0;
+  color: var(--color-ink-ghost);
+}
+
+[data-iii-ui='voice'] .voice-reply-action:hover {
+  color: var(--color-ink);
+}
+
+@media (pointer: coarse) {
+  [data-iii-ui='voice'] .voice-reply-action {
+    width: 3rem;
+    height: 3rem;
+  }
+}
+
+/* The words that are read aloud, in the messages of the chat (src/read). They
+   keep their own colour, so they stay legible on either theme. */
+::highlight(voice-read-block) {
+  background-color: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+::highlight(voice-read-word) {
+  background-color: color-mix(in srgb, var(--color-accent) 34%, transparent);
+}
+
+/* The word a click reads on from. */
+::highlight(voice-read-hover) {
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+
 [data-iii-ui='voice'] .voice-key-field {
   display: grid;
   gap: 0.5rem;
@@ -1003,6 +1167,23 @@
 /* Above the message box: the mic to try again with is in it. */
 [data-iii-ui='voice'] .voice-notice-bar {
   bottom: 9rem;
+}
+
+/* Above the message box of the chat somebody went to, and above what a dictation came to. */
+[data-iii-ui='voice'] .voice-player-elsewhere {
+  bottom: 9rem;
+  /* A container holds nothing, so it says how wide it is; it folds as in the chat. */
+  container-type: inline-size;
+  width: min(30rem, calc(100vw - 2rem));
+  padding: 0.25rem 0.75rem;
+}
+
+[data-iii-ui='voice'] .voice-notice-bar ~ .voice-player-elsewhere {
+  bottom: 12.5rem;
+}
+
+[data-iii-ui='voice'] .voice-player-elsewhere > .voice-player {
+  flex: 1;
 }
 
 [data-iii-ui='voice'] .voice-said-notice {
@@ -1223,6 +1404,16 @@
   height: 100%;
 }
 
+[data-iii-ui='voice'] .voice-recording-silence {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-warn);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 [data-iii-ui='voice'] .voice-recording-time {
   flex: none;
   min-width: 2.25rem;
@@ -1264,6 +1455,16 @@
 [data-iii-ui='voice'] .voice-recording-done:hover {
   color: var(--color-accent-fg);
   background: var(--color-accent-hover);
+}
+
+/* beside Send, Done steps back: one action wears the blue */
+[data-iii-ui='voice'] .voice-recording-done.is-quiet {
+  color: var(--color-ink);
+  background: color-mix(in oklab, var(--color-ink) 6%, transparent);
+}
+
+[data-iii-ui='voice'] .voice-recording-done.is-quiet:hover {
+  background: var(--color-surface-hover);
 }
 
 /* finishing: a thin arc runs round the check while the text is cleaned up */
@@ -1444,6 +1645,47 @@
    IDE, a settings page): a small pill at the bottom of the window, as a
    dictation app shows it, listening and then writing. */
 
+/* ── the mic in a text box (src/field-mic) ───────────────────────────── */
+
+[data-iii-ui='voice'].voice-field-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+
+[data-iii-ui='voice'] .voice-field-mic {
+  position: fixed;
+  display: flex;
+  flex-direction: row-reverse;
+  width: 28px;
+  gap: 2px;
+  border-radius: 9999px;
+  color: var(--color-ink-faint);
+  pointer-events: auto;
+  transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
+}
+
+[data-iii-ui='voice'] .voice-field-mic[data-typing] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-iii-ui='voice'] .voice-field-mic .voice-field-btn,
+[data-iii-ui='voice'] .voice-field-mic .voice-field-cancel {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 9999px;
+}
+
+[data-iii-ui='voice'] .voice-field-mic .voice-field-btn:not(.is-starting, .is-listening),
+[data-iii-ui='voice'] .voice-field-mic .voice-field-cancel {
+  background: var(--color-panel-raised);
+}
+
 [data-iii-ui='voice'].voice-pill-host {
   position: fixed;
   inset-inline: 0;
@@ -1467,6 +1709,12 @@
   color: var(--color-ink);
   font: 500 13px / 1 var(--font-sans);
   animation: voice-bar-in var(--motion-duration-control) var(--motion-ease-enter);
+}
+
+[data-iii-ui='voice'] .voice-pill-ends {
+  display: inline-flex;
+  margin-inline-end: -0.75rem;
+  pointer-events: auto;
 }
 
 [data-iii-ui='voice'] .voice-pill-wave {

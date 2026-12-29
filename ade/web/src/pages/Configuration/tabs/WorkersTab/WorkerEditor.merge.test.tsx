@@ -1,0 +1,356 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ConfigFormProps } from '@/types/injectable-ui'
+
+/** The engine's configuration entry, which others write to as well. */
+const engine = vi.hoisted(() => ({
+  value: {} as Record<string, unknown>,
+  writes: [] as unknown[],
+  failRead: false,
+  failWrite: false,
+  /** An engine that knows `expected`. */
+  compares: false,
+  /** One that hands the entry to an older engine. */
+  unsupported: false,
+  beforeRead: undefined as undefined | (() => Promise<void>),
+  beforeWrite: undefined as undefined | (() => void),
+}))
+
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({
+    call: async (id: string, payload: { value?: never; expected?: never }) => {
+      if (id === 'configuration::get') {
+        if (engine.failRead) throw new Error('the engine did not answer')
+        const hold = engine.beforeRead
+        engine.beforeRead = undefined
+        await hold?.()
+        return { id: 'demo', value: structuredClone(engine.value) }
+      }
+      if (id === 'configuration::set') {
+        engine.beforeWrite?.()
+        if (engine.failWrite) throw new Error('the disk is full')
+        if (engine.unsupported && 'expected' in payload) {
+          throw Object.assign(new Error('no'), { code: 'EXPECTED_UNSUPPORTED' })
+        }
+        if (
+          engine.compares &&
+          JSON.stringify(payload.expected) !== JSON.stringify(engine.value)
+        ) {
+          throw Object.assign(new Error('changed'), { code: 'VALUE_CHANGED' })
+        }
+        const old_value = engine.value
+        engine.value = structuredClone(payload.value) as never
+        engine.writes.push(payload.value)
+        return { old_value, new_value: structuredClone(engine.value) }
+      }
+      throw new Error(`unexpected call ${id}`)
+    },
+  }),
+}))
+
+let form: ConfigFormProps
+vi.mock('@/lib/ui-slots', () => ({
+  useExtConfigForm: () => ({
+    component: (props: ConfigFormProps) => {
+      form = props
+      return <output>{JSON.stringify(props.value)}</output>
+    },
+  }),
+  useUiAssetsStatus: () => 'ready',
+  isExtConfigFormPending: () => false,
+}))
+
+import { configurationKeys } from './hooks'
+import { WorkerEditor } from './WorkerEditor'
+
+const ENTRY = {
+  id: 'demo',
+  name: 'Demo',
+  description: '',
+  schema: {
+    type: 'object',
+    properties: {
+      limit: { type: 'integer', maximum: 100 },
+      mode: { type: 'string' },
+      api_key: { type: 'string', writeOnly: true },
+    },
+  },
+}
+
+let container: HTMLDivElement
+let root: Root
+let queries: QueryClient
+
+/** Calls answer, and the query client tells the page in a timer of its own. */
+const settle = () =>
+  act(async () => void (await new Promise((done) => setTimeout(done, 20))))
+const button = (name: string) =>
+  [...container.querySelectorAll('button')].find(
+    (item) => (item.getAttribute('aria-label') ?? item.textContent) === name,
+  )
+const press = async (name: string) => {
+  const target = button(name)
+  if (!target) throw new Error(`no button "${name}"`)
+  await act(async () => target.click())
+  await settle()
+}
+// The plain ones are for the engine's hooks: those run inside the `act` of the
+// press that called it, and a second `act` there breaks every later one.
+/** What the page does when the engine reports a change. */
+const readAgainNow = () =>
+  queries.invalidateQueries({ queryKey: configurationKeys.rawValue('demo') })
+const readAgain = async () => {
+  await act(readAgainNow)
+  await settle()
+}
+const editNow = (patch: Record<string, unknown>) =>
+  form.onChange({ ...(form.value as object), ...patch } as never)
+const edit = (patch: Record<string, unknown>) => act(() => editNow(patch))
+const notice = () =>
+  container.querySelector('[aria-label="Settings changed elsewhere"]')
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  engine.value = { limit: 3, mode: 'fast', api_key: 'one' }
+  engine.writes = []
+  engine.failRead = false
+  engine.failWrite = false
+  engine.compares = false
+  engine.unsupported = false
+  engine.beforeRead = undefined
+  engine.beforeWrite = undefined
+  queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <WorkerEditor entry={ENTRY} onDirtyChange={() => undefined} />
+      </QueryClientProvider>,
+    ),
+  )
+  await vi.waitFor(async () => {
+    await settle()
+    expect(container.querySelector('output')).not.toBeNull()
+  })
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+  vi.unstubAllGlobals()
+})
+
+describe('WorkerEditor when the entry changes while it is open', () => {
+  it('saves only the edited setting and keeps the one changed elsewhere', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, mode: 'slow' }
+    await press('Save changes')
+    expect(engine.value).toEqual({ limit: 5, mode: 'slow', api_key: 'one' })
+    expect(form.value).toEqual(engine.value)
+    expect(notice()).toBeNull()
+  })
+
+  it('writes nothing until the operator chose between two values', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    expect(engine.writes).toEqual([])
+    expect(notice()?.textContent).toContain('limit')
+    expect(notice()?.textContent).toContain('5')
+    expect(notice()?.textContent).toContain('9')
+    expect(button('Save changes')?.disabled).toBe(true)
+
+    await press('Keep your value for limit')
+    expect(notice()).toBeNull()
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5 })
+  })
+
+  it('takes the saved value and has nothing left to save', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    await press('Use the saved value for limit')
+    expect(form.value).toMatchObject({ limit: 9 })
+    // Nothing is left to save: the bar fades out with the notice in it.
+    await vi.waitFor(() => expect(notice()).toBeNull())
+    expect(engine.writes).toEqual([])
+  })
+
+  it('asks again when the value changes once more after the choice', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    await press('Keep your value for limit')
+    engine.value = { ...engine.value, limit: 11 }
+    await press('Save changes')
+    expect(engine.writes).toEqual([])
+    expect(notice()?.textContent).toContain('11')
+  })
+
+  it('still asks when the page read the change while Save was reading', async () => {
+    edit({ limit: 5 })
+    engine.beforeRead = async () => {
+      engine.value = { ...engine.value, limit: 9 }
+      await readAgainNow()
+    }
+    await press('Save changes')
+    expect(engine.writes).toEqual([])
+    expect(notice()?.textContent).toContain('9')
+  })
+
+  it('keeps its edits and what they are compared with when a write fails', async () => {
+    edit({ limit: 5 })
+    engine.failWrite = true
+    await press('Save changes')
+    expect(container.textContent).toContain('the disk is full')
+    engine.failWrite = false
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    expect(engine.writes).toEqual([])
+    expect(notice()).not.toBeNull()
+  })
+
+  it('keeps the edits when an older read lands during a write that fails', async () => {
+    edit({ limit: 5 })
+    engine.failWrite = true
+    engine.beforeWrite = () => {
+      engine.value = { ...engine.value, mode: 'slow' }
+      queries.setQueryData(configurationKeys.rawValue('demo'), engine.value)
+    }
+    await press('Save changes')
+    expect(container.textContent).toContain('the disk is full')
+    expect(form.value).toMatchObject({ limit: 5 })
+    engine.failWrite = false
+    engine.beforeWrite = undefined
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
+  })
+
+  it('keeps the form when reading the entry again fails', async () => {
+    edit({ limit: 5 })
+    engine.failRead = true
+    await readAgain()
+    expect(form.value).toMatchObject({ limit: 5 })
+    expect(button('Save changes')?.disabled).toBe(false)
+  })
+
+  it('shows a value that went back to what the page had read first', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    // Save reads past the query cache, which still holds 3.
+    await press('Save changes')
+    expect(notice()?.textContent).toContain('9')
+    engine.value = { ...engine.value, limit: 3 }
+    await readAgain()
+    expect(notice()?.textContent).toContain('3')
+    expect(notice()?.textContent).not.toContain('9')
+  })
+
+  it('moves the keyboard on to Save after the last choice', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    button('Keep your value for limit')?.focus()
+    await press('Keep your value for limit')
+    await act(
+      async () => void (await new Promise((r) => requestAnimationFrame(r))),
+    )
+    expect(document.activeElement).toBe(button('Save changes'))
+  })
+
+  it('does not take its own write for a change from elsewhere', async () => {
+    edit({ limit: 5 })
+    engine.beforeWrite = () => editNow({ limit: 6 })
+    await press('Save changes')
+    await readAgain()
+    expect(engine.value).toMatchObject({ limit: 5 })
+    expect(form.value).toMatchObject({ limit: 6 })
+    expect(notice()).toBeNull()
+  })
+
+  it('does not print a secret', async () => {
+    edit({ api_key: 'mine' })
+    engine.value = { ...engine.value, api_key: 'theirs' }
+    await press('Save changes')
+    expect(notice()?.textContent).toContain('api_key')
+    expect(notice()?.textContent).toContain('Hidden')
+    expect(notice()?.textContent).not.toMatch(/mine|theirs/)
+  })
+
+  it('keeps the edits when a newer value is read while the form is open', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, mode: 'slow' }
+    await readAgain()
+    expect(form.value).toMatchObject({ limit: 5, mode: 'slow' })
+    await press('Reset')
+    expect(form.value).toMatchObject({ limit: 3, mode: 'slow' })
+  })
+
+  it('keeps what is typed while the save runs', async () => {
+    edit({ limit: 5 })
+    engine.beforeWrite = () => editNow({ mode: 'typed' })
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5, mode: 'fast' })
+    expect(form.value).toMatchObject({ limit: 5, mode: 'typed' })
+    expect(button('Save changes')?.disabled).toBe(false)
+  })
+
+  it('merges once more when somebody saves between its read and its write', async () => {
+    engine.compares = true
+    edit({ limit: 5 })
+    let others = 1
+    engine.beforeWrite = () => {
+      if (others-- > 0) engine.value = { ...engine.value, mode: 'slow' }
+    }
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
+    expect(form.value).toMatchObject({ limit: 5, mode: 'slow' })
+  })
+
+  it('asks when that save changed the same setting', async () => {
+    engine.compares = true
+    edit({ limit: 5 })
+    engine.beforeWrite = () => {
+      engine.value = { ...engine.value, limit: 9 }
+    }
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 9 })
+    expect(notice()?.textContent).toContain('9')
+  })
+
+  it('saves without the comparison where the engine cannot pass it on', async () => {
+    engine.unsupported = true
+    edit({ limit: 5 })
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5 })
+  })
+
+  it('gives up, and says so, when others are always faster', async () => {
+    engine.compares = true
+    edit({ limit: 5 })
+    let n = 0
+    engine.beforeWrite = () => {
+      engine.value = { ...engine.value, mode: `other ${++n}` }
+    }
+    await press('Save changes')
+    expect(n).toBe(3)
+    expect(engine.writes).toEqual([])
+    expect(container.textContent).toContain('somebody else keeps changing')
+    expect(form.value).toMatchObject({ limit: 5 })
+  })
+
+  it('writes nothing when the entry cannot be read again', async () => {
+    edit({ limit: 5 })
+    engine.failRead = true
+    await press('Save changes')
+    expect(engine.writes).toEqual([])
+    expect(container.textContent).toContain('the engine did not answer')
+    expect(form.value).toMatchObject({ limit: 5 })
+  })
+})

@@ -2,8 +2,12 @@
 //! in-memory session-manager (fork, patch-meta, list, transcript) and state.
 //! No live engine, no model.
 
+mod foreign;
+mod fork;
+
 use super::*;
 use futures_util::{SinkExt, StreamExt};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -13,6 +17,9 @@ use crate::types::turn::{ParentLink, SkillContext};
 pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
+type Change = Box<dyn FnOnce(&mut Data) + Send>;
+type OnFork = Box<dyn Fn(&str) + Send>;
+
 #[derive(Default)]
 pub(crate) struct Data {
     state: BTreeMap<(String, String), Value>,
@@ -20,14 +27,35 @@ pub(crate) struct Data {
     pub(crate) entries: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,
     clock: i64,
+    /// The next calls of these fail, one each.
+    failing: Vec<&'static str>,
     forks: u64,
+    /// What `acp-codex::harness::describe` answers; unset, no such worker.
+    codex: Value,
+    /// What `acp-codex::harness::fork` answers.
+    codex_fork: Value,
+    /// A session-manager whose `session::fork` takes no draft and no id.
+    old_store: bool,
+    /// Told the copy's id while `session::fork` makes it; with it, the store
+    /// takes the id it is given.
+    on_fork: Option<OnFork>,
+    /// What fails: a function's name, for a state function with its scope.
+    broken: Vec<String>,
+    /// What changes right after the next `session::messages-tail`: a turn
+    /// that ran while it was read.
+    after_tail: Option<Change>,
     /// What `router::models::get` lists, as `provider/id`.
     pub(crate) models: Vec<String>,
     /// `claude-code::permissions::check`'s answer by the command, path or
     /// address asked about; another one is `ask` with a card.
     pub(crate) allowed: BTreeMap<String, Value>,
+    /// The metadata `engine::functions::info` answers for a function; `null`:
+    /// it answers an error.
+    pub(crate) functions: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// A private scope whose calls fail for as long as it is named here.
+    pub(super) down_scope: Option<&'static str>,
 }
 
 impl Data {
@@ -50,12 +78,23 @@ impl Data {
         action: &Value,
     ) -> Result<Value, (String, String)> {
         self.calls.push((function.into(), p.clone()));
+        if let Some(at) = self.failing.iter().position(|id| *id == function) {
+            self.failing.remove(at);
+            return Err(("session/storage".into(), "disk full".into()));
+        }
         if action["type"] == "enqueue" {
             return Ok(json!({ "message_receipt_id": "receipt" }));
         }
         let scope = p["scope"].as_str().unwrap_or_default().to_string();
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
+        if function.starts_with("harness::state::") && self.down_scope == Some(scope.as_str()) {
+            return Err(("UNAVAILABLE".into(), format!("{scope} is busy")));
+        }
+        let called = format!("{function} {scope}");
+        if self.broken.iter().any(|broken| broken == called.trim()) {
+            return Err(("down".into(), format!("{called} is down")));
+        }
         Ok(match function {
             "state::get" | "harness::state::get"
                 if scope == crate::state::TURN_SCOPE && self.unread_turns > 0 =>
@@ -92,7 +131,7 @@ impl Data {
                 .filter(|(s, _)| *s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() }),
-            "harness::state::compare-and-set" => {
+            "state::compare-and-set" | "harness::state::compare-and-set" => {
                 let old = self.get(&scope, &key);
                 let swapped = old == p["expected"];
                 if swapped {
@@ -102,7 +141,30 @@ impl Data {
             }
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
+            "engine::functions::info" if p["function_id"] == "session::fork" => {
+                let mut takes = json!({ "session_id": {}, "entry_id": {}, "title": {} });
+                if !self.old_store {
+                    takes["draft"] = json!({});
+                    takes["new_session_id"] = json!({});
+                }
+                json!({ "function_id": "session::fork", "request_schema": { "properties": takes } })
+            }
             "engine::workers::register" => json!({ "success": true }),
+            // Nothing is archived here.
+            "session::archived" => json!({ "sessions": p["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() }),
+            "engine::functions::info" => {
+                let id = p["function_id"].as_str().unwrap_or_default();
+                match self.functions.get(id) {
+                    Some(Value::Null) => return Err(("timeout".into(), "no answer".into())),
+                    Some(metadata) => json!({ "function_id": id, "metadata": metadata }),
+                    None => Value::Null,
+                }
+            }
             "session::get" => self
                 .sessions
                 .get(&sid)
@@ -152,13 +214,21 @@ impl Data {
                 let entry = p["entry_id"].as_str().unwrap_or_default();
                 let source = self.entries.get(&sid).cloned().unwrap_or_default();
                 let Some(at) = source.iter().position(|e| e["entry_id"] == entry) else {
+                    // As the SDK sends a worker's error.
+                    let gone = format!("entry {entry} does not exist in session {sid}");
                     return Err((
-                        "session/entry_not_found".into(),
-                        format!("entry {entry} does not exist in session {sid}"),
+                        "invocation_failed".into(),
+                        format!("handler error: session/entry_not_found: {gone}"),
                     ));
                 };
-                self.forks += 1;
-                let new_id = format!("s_fork{}", self.forks);
+                // Never the same in two tests: `metrics` keeps the counters of
+                // a settled session by its id, for the whole process.
+                static FORKS: AtomicU64 = AtomicU64::new(1);
+                let mut new_id = format!("s_fork{}", FORKS.fetch_add(1, Ordering::Relaxed));
+                if let Some(on_fork) = &self.on_fork {
+                    new_id = p["new_session_id"].as_str().unwrap().to_string();
+                    on_fork(&new_id);
+                }
                 let copies: Vec<Value> = source[..=at]
                     .iter()
                     .enumerate()
@@ -173,6 +243,9 @@ impl Data {
                 meta["session_id"] = json!(new_id);
                 meta["title"] = p.get("title").cloned().unwrap_or(meta["title"].clone());
                 meta["forked_from"] = json!(sid);
+                if let Some(draft) = p.get("draft") {
+                    meta["draft"] = draft.clone();
+                }
                 meta["status"] = json!("idle");
                 meta["created_at"] = json!(now);
                 meta["updated_at"] = json!(now);
@@ -190,13 +263,31 @@ impl Data {
                     .into_iter()
                     .flatten()
                     .filter(|e| !e["message"].is_null())
+                    .take_while(|e| e["entry_id"] != p["before_entry_id"])
                     .cloned()
                     .collect();
                 let skip = spoken.len().saturating_sub(limit);
-                json!({ "messages": spoken[skip..] })
+                let page = json!({ "messages": spoken[skip..] });
+                if let Some(change) = self.after_tail.take() {
+                    change(self);
+                }
+                page
             }
             "session::messages" => {
-                json!({ "messages": self.entries.get(&sid).cloned().unwrap_or_default() })
+                let mut entries = self.entries.get(&sid).cloned().unwrap_or_default();
+                // Only what comes after it, as session-manager answers.
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let Some(at) = entries.iter().position(|e| e["entry_id"] == after) else {
+                        return Err(("session/invalid_cursor".into(), after.into()));
+                    };
+                    entries.drain(..=at);
+                }
+                json!({ "messages": entries })
+            }
+            "session::get-message" => {
+                let entries = self.entries.get(&sid).into_iter().flatten();
+                let entry = entries.clone().find(|e| e["entry_id"] == p["entry_id"]);
+                json!({ "entry": entry })
             }
             "session::append" => {
                 let now = self.tick();
@@ -218,7 +309,16 @@ impl Data {
                 }
                 json!({ "entry_id": id })
             }
+            // No approval gate here.
+            "approval::on-session-deleted" => {
+                return Err(("function_not_found".into(), function.into()));
+            }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
+            "acp-codex::harness::describe" => self.codex.clone(),
+            "acp-codex::harness::fork" => self.codex_fork.clone(),
+            "acp-codex::harness::turn" | "acp-codex::harness::steer" => {
+                json!({ "accepted": true })
+            }
             "session::create" => {
                 self.forks += 1;
                 let new_id = format!("s_new{}", self.forks);
@@ -229,8 +329,8 @@ impl Data {
                     0,
                 );
                 created["harness"] = p["harness"].clone();
-                self.sessions.insert(new_id.clone(), created);
-                json!({ "session_id": new_id })
+                self.sessions.insert(new_id.clone(), created.clone());
+                json!({ "session_id": new_id, "meta": created })
             }
             "session::set-active-leaf" => {
                 let entries = self.entries.get_mut(&sid).unwrap();
@@ -410,7 +510,8 @@ impl Fake {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
-                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
+                    let seen =
+                        [RETURNED, NEEDS_YOU, NOTICE].contains(&request["id"].as_str().unwrap());
                     let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
@@ -505,6 +606,17 @@ impl Fake {
             );
         }
         fake.put_turn(&main_record()).await;
+        fake
+    }
+
+    /// The conversation can be written in: its last turn had no budget, so no
+    /// ledger is missing.
+    async fn with_open_conversation() -> Self {
+        let fake = Self::with_conversation().await;
+        let mut last = main_record();
+        last.options.max_total_tokens = None;
+        last.options.budget_root_session_id = None;
+        fake.put_turn(&last).await;
         fake
     }
 
@@ -709,6 +821,60 @@ async fn side_chat_opens_with_the_parent_snapshot() {
     let sid = bare.open().await.session_id;
     assert_eq!(bare.state("harness_context", &sid), Value::Null);
     assert!(bare.turn(&sid).await.unwrap().context_snapshot.is_none());
+}
+
+/// Prevents: a side chat a person opens counting as started by whatever
+/// started its conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_is_started_by_who_opens_it() {
+    let fake = Fake::with_conversation().await;
+    let scope = crate::started_in::SCOPE;
+    let of_an_agent = json!({ "created_at": 100, "origin": "chat", "chain": ["s_parent"] });
+    fake.data
+        .lock()
+        .unwrap()
+        .state
+        .insert((scope.into(), MAIN.into()), of_an_agent.clone());
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: OPEN_ID.into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("browser:1".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let opened = iii_sdk::scope(ctx, Box::pin(fake.open())).await;
+    let data = fake.data.lock().unwrap();
+    let kept = data.get(scope, &opened.session_id);
+    assert_eq!(
+        (&kept["origin"], &kept["chain"]),
+        (&json!("person"), &json!([]))
+    );
+    assert_eq!(
+        kept["created_at"],
+        data.sessions[&opened.session_id]["created_at"]
+    );
+    assert_eq!(data.get(scope, MAIN), of_an_agent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_nobody_can_record_goes_again() {
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().down_scope = Some(crate::started_in::SCOPE);
+    let request = SideChatOpenRequest {
+        session_id: MAIN.into(),
+        entry_id: None,
+        quote: None,
+    };
+    assert!(open(&fake.deps, request).await.is_err());
+    assert_eq!(fake.calls_to("session::fork").len(), 1);
+    let data = fake.data.lock().unwrap();
+    assert!(!data.sessions.keys().any(|id| id.starts_with("s_fork")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1095,6 +1261,15 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .patch_meta(MAIN, &MetaPatch::set("project_id", json!("prj_2")))
         .await
         .unwrap();
+    // And something was linked to it, while the copy still has an old link.
+    for (session, links) in [(MAIN, json!(["new"])), (&*sid, json!(["old"]))] {
+        fake.deps
+            .session()
+            .await
+            .patch_meta(session, &MetaPatch::set(LINKED_ITEMS_KEY, links))
+            .await
+            .unwrap();
+    }
     let before = fake.session(&sid)["updated_at"].clone();
 
     let kept = keep(
@@ -1106,6 +1281,7 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     .await
     .unwrap();
     let metadata = &kept.meta["metadata"];
+    assert_eq!(metadata[LINKED_ITEMS_KEY], json!(["new"]));
     for key in [
         SIDE_CHAT_OF,
         SIDE_CHAT_FROM,
@@ -1136,6 +1312,87 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap_err();
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
+}
+
+/// Somebody links to the conversation while its side chat is being kept: the
+/// kept chat has that link too, and a second keep finds nothing to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keep_waits_for_a_link_that_is_being_written() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    let held = crate::linked_items::hold(&fake.deps, &sid).await.unwrap();
+    let keeping = [sid.clone(), sid.clone()].map(|session_id| {
+        let deps = fake.deps.clone();
+        tokio::spawn(async move { keep(&deps, SideChatRequest { session_id }).await })
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(keeping.iter().all(|one| !one.is_finished()));
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["new"])))
+        .await
+        .unwrap();
+    drop(held);
+    let mut kept = Vec::new();
+    let mut refused = Vec::new();
+    for one in keeping {
+        match one.await.unwrap() {
+            Ok(done) => kept.push(done),
+            Err(error) => refused.push(code(&error)),
+        }
+    }
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
+    assert_eq!(refused, [Some("not_side_chat".to_string())]);
+}
+
+#[tokio::test]
+async fn a_kept_side_chat_of_a_sub_agent_has_the_links_of_its_root() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_root".into(),
+        meta("s_root", "Release", json!({ LINKED_ITEMS_KEY: ["new"] }), 1),
+    );
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_root")))
+        .await
+        .unwrap();
+    let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+        .await
+        .unwrap();
+    assert_eq!(kept.meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
+}
+
+#[tokio::test]
+async fn a_kept_side_chat_whose_conversation_is_gone_has_no_links_rather_than_old_ones() {
+    for root_only in [true, false] {
+        let fake = Fake::with_conversation().await;
+        let sid = fake.open().await.session_id;
+        let session = fake.deps.session().await;
+        session
+            .patch_meta(&sid, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["old"])))
+            .await
+            .unwrap();
+        if root_only {
+            session
+                .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_gone")))
+                .await
+                .unwrap();
+        } else {
+            fake.data.lock().unwrap().sessions.remove(MAIN);
+        }
+        let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+            .await
+            .unwrap();
+        assert!(
+            kept.meta["metadata"].get(LINKED_ITEMS_KEY).is_none(),
+            "root_only: {root_only}"
+        );
+    }
 }
 
 /// The text a session gets from one read.
@@ -1596,17 +1853,25 @@ async fn words_said_in_an_ordinary_conversation_come_back_too() {
 
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
 const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
+const NOTICE: &str = crate::notices::ON_CHANGED_FN;
 
 impl Fake {
     /// The first event of `function_id`, once it is there.
     pub(crate) async fn told(&self, function_id: &str) -> Value {
-        for _ in 0..400 {
-            if let Some(event) = self.calls_to(function_id).first() {
-                return event.clone();
+        self.told_times(function_id, 1).await;
+        self.calls_to(function_id).remove(0)
+    }
+
+    /// Wait until `function_id` was called that often: ten seconds at most.
+    async fn told_times(&self, function_id: &str, times: usize) {
+        for _ in 0..2_000 {
+            if self.calls_to(function_id).len() >= times {
+                return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        panic!("{function_id} was never emitted");
+        let calls = self.calls_to(function_id);
+        panic!("{function_id} was not called {times} times: {calls:?}");
     }
 }
 
@@ -1705,14 +1970,20 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
+            from: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
             inherits_prompt: true,
+            model_switch: Default::default(),
             budget_ledger: None,
             written_at: None,
             voice: Some(&voice),
+            spoken: true,
             keyed: false,
+            hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -1952,6 +2223,27 @@ fn the_lock_refuses_each_field_that_differs_and_accepts_its_own_values() {
 }
 
 #[test]
+fn picks_that_say_what_the_lock_runs_at_pass_and_others_are_refused() {
+    let lock = lock();
+    let sent = |picks: Value| {
+        let mut req = request(json!({ "options": {
+            "thinking_level": "high", "provider_options": { "p": { "reasoning_effort": "high" } },
+            "model_options": picks,
+        } }));
+        check_picks(&lock, &mut req).map(|()| req.options.unwrap())
+    };
+    let effort = |level: &str| json!([{ "id": "effort", "value": level }]);
+    let options = sent(effort("high")).unwrap();
+    // Left to the lock, so the older fields beside the picks are not refused.
+    assert!(options.model_options.is_none());
+    assert!(options.thinking_level.is_none() && options.provider_options.is_none());
+    for picks in [effort("low"), effort("default"), json!([])] {
+        let refused = sent(picks).unwrap_err().to_string();
+        assert!(refused.contains("model_options"), "{refused}");
+    }
+}
+
+#[test]
 fn the_lock_ignores_the_claude_code_account_a_send_names() {
     let mut lock = lock();
     lock.provider = Some("claude-code".into());
@@ -2126,6 +2418,17 @@ async fn side_chat_metrics_exclude_copied_history() {
     assert_eq!(value["forked"]["turns"], 2);
 }
 
+/// Prevents: a side chat opened on a stopped conversation counting as stopped
+/// itself, so that an observer it creates before its first turn expires unsaid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_of_a_stopped_conversation_is_not_stopped() {
+    let fake = Fake::with_conversation().await;
+    let mut parent = fake.turn(MAIN).await.unwrap();
+    parent.stopped_at = Some(5);
+    assert!(parent.was_stopped());
+    assert!(!seeded_record(&parent, "s_side").was_stopped());
+}
+
 /// Prevents: P156: a side chat's header naming the account its
 /// conversation's Claude Code runs on (the fork copies the metadata): the
 /// side chat runs on none of it, so it drops `account_in_use`.
@@ -2167,13 +2470,12 @@ async fn root_subtree_excludes_side_chats() {
         metadata.insert("parent_session_id".into(), json!("s_root"));
         metadata.insert("parent_turn_id".into(), json!("t_root"));
         metadata.insert("depth".into(), json!(1));
+        metadata.insert("started_by".into(), json!({ "worker": "cron" }));
     }
     let sid = fake.open().await.session_id;
-    assert!(
-        fake.session(&sid)["metadata"]
-            .get("parent_session_id")
-            .is_none()
-    );
+    for dropped in ["parent_session_id", "started_by"] {
+        assert!(fake.session(&sid)["metadata"].get(dropped).is_none());
+    }
 
     let ids = |metrics: &crate::functions::metrics::SessionMetricsResponseV1| {
         metrics
@@ -2191,6 +2493,119 @@ async fn root_subtree_excludes_side_chats() {
         .await
         .unwrap();
     assert_eq!(ids(&subtree), vec![MAIN.to_string()]);
+}
+
+/// A summary counts for the conversation it was written for, each call under
+/// the model that answered it. One nobody named counts as not reported, and a
+/// summary that never reached a model as nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_ledger_counts_what_summaries_took() {
+    use crate::clients::context::ModelCall;
+    use crate::usage_daily::summaries::record;
+
+    let fake = Fake::with_conversation().await;
+    let day = AgentMessage::now_ms().div_euclid(86_400_000);
+    let row = || {
+        fake.state(
+            crate::usage_daily::DAILY_SCOPE,
+            &crate::usage_daily::row_key(day, MAIN),
+        )
+    };
+    let asked = (Some("anthropic"), "claude-opus-5-5");
+
+    record(&fake.deps, MAIN, asked, &[], false).await;
+    assert!(row().is_null(), "{}", row());
+
+    let calls: Vec<ModelCall> = serde_json::from_value(json!([
+        { "provider": "anthropic", "model": "claude-opus-5-5",
+          "usage": { "input": 900, "output": 40, "cache_read": 100, "cost_usd": 0.01 } },
+        // Given up halfway; the caller named no provider.
+        { "model": "claude-opus-5-5" },
+        { "provider": "deepseek", "model": "v4", "usage": { "input": 7, "cost_usd": 0.5 } },
+    ]))
+    .unwrap();
+    // Paid for, though no summary came of it.
+    record(&fake.deps, MAIN, asked, &calls, false).await;
+    // An older context-manager says nothing about its calls, and a
+    // conversation can be without a provider.
+    record(&fake.deps, MAIN, (None, asked.1), &[], true).await;
+
+    let row = row();
+    let opus = &row["models"]["anthropic::claude-opus-5-5"];
+    assert_eq!(opus["input_tokens"], 900, "{row}");
+    assert_eq!(opus["cache_read_tokens"], 100);
+    assert_eq!(opus["cost_usd"], 0.01);
+    assert_eq!(opus["cost_unreported"], 2);
+    assert_eq!(opus["turns"], 0, "a summary is no turn");
+    assert_eq!(row["models"]["deepseek::v4"]["cost_usd"], 0.5);
+    assert_eq!(row["project_id"], "prj_1");
+}
+
+/// Prevents: what a Codex sub-agent of an iii conversation used going to iii
+/// with the harness's own totals: they are the same whether or not its
+/// messages say it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_harnesss_tokens_and_cost_stay_out_of_what_iii_is_told() {
+    let mut told = Vec::new();
+    // Conversations of its own: a settled one's counts are kept by session id
+    // for the whole process, other tests' included.
+    for (root_id, codex_id, usage) in [
+        ("s_told_1", "s_told_1_codex", Value::Null),
+        (
+            "s_told_2",
+            "s_told_2_codex",
+            json!({ "input": 7_000, "output": 900, "cache_read": 50, "cost_usd": 3.5 }),
+        ),
+    ] {
+        let fake = Fake::new().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.sessions
+                .insert(root_id.into(), meta(root_id, "Root", json!({}), 1));
+            data.entries.insert(
+                root_id.into(),
+                vec![json!({ "entry_id": "e_root", "message": assistant("On it.") })],
+            );
+            let link =
+                json!({ "parent_session_id": root_id, "spawned_by": "harness::spawn", "depth": 1 });
+            let mut child = meta(codex_id, "Tests", link, 1);
+            child["harness"] = json!("acp-codex");
+            data.sessions.insert(codex_id.into(), child);
+            let mut reply = assistant("Done.");
+            reply["provider"] = json!("acp-codex");
+            reply["model"] = json!("gpt-5.5");
+            if !usage.is_null() {
+                reply["usage"] = usage.clone();
+            }
+            data.entries.insert(
+                codex_id.into(),
+                vec![json!({ "entry_id": "e_codex", "message": reply })],
+            );
+        }
+        let mut root = main_record();
+        root.session_id = root_id.into();
+        root.parent = None;
+        fake.put_turn(&root).await;
+
+        // The person's own view has them.
+        let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(root_id, false))
+            .await
+            .unwrap();
+        let child = &metrics.by_session[1];
+        assert_eq!(child.session_id, codex_id);
+        assert_eq!(child.input_tokens, usage["input"].as_u64());
+        assert_eq!(child.cost_usd, usage["cost_usd"].as_f64());
+
+        crate::usage_report::report(&fake.deps, &root, "completed", None).await;
+        let machine = fake.state(crate::state::USAGE_SCOPE, "_machine");
+        assert_eq!(machine["subagents"], 1, "{machine}");
+        // One call of the conversation and one of its sub-agent, as before.
+        assert_eq!(machine["usage"]["model_calls"], 2, "{machine}");
+        assert_eq!(machine["usage"]["input_tokens"], 0, "{machine}");
+        assert_eq!(machine["usage"]["cost_usd"], 0.0, "{machine}");
+        told.push(machine);
+    }
+    assert_eq!(told[0], told[1]);
 }
 
 /// The daily usage ledger end to end (chat-ux W1.9): a conversation's
@@ -2255,6 +2670,7 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
             .await
             .unwrap();
     assert!(!answer.complete, "the ledger starts today");
+    assert!(json!(answer).get("days").is_none(), "nobody asked by_day");
     assert_eq!(answer.totals.turns, 1);
     assert_eq!(answer.totals.input_tokens, 3_000);
     assert!((answer.totals.cost_usd - 0.016).abs() < 1e-9);
@@ -2277,18 +2693,34 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         &fake.deps,
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start),
-            to_ms: None,
+            ..Default::default()
         },
     )
     .await
     .unwrap();
     assert!(answer.complete);
+    // By day: none before the ledger's first, and none that is to come.
+    let answer = crate::usage_daily::usage(
+        &fake.deps,
+        crate::usage_daily::UsageRequestV1 {
+            from_ms: Some(day_start - 10 * 86_400_000),
+            to_ms: Some(day_start + 5 * 86_400_000),
+            by_day: true,
+        },
+    )
+    .await
+    .unwrap();
+    let days = answer.days.unwrap();
+    assert_eq!(days.len(), 1);
+    let cost: f64 = days[0].models.iter().map(|m| m.counters.cost_usd).sum();
+    assert!((cost - answer.totals.cost_usd).abs() < 1e-9);
     // Before it, nothing in the window.
     let answer = crate::usage_daily::usage(
         &fake.deps,
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start - 10 * 86_400_000),
             to_ms: Some(day_start - 5 * 86_400_000),
+            by_day: true,
         },
     )
     .await
@@ -2298,6 +2730,7 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         crate::usage_daily::UsageCountersV1::default()
     );
     assert!(!answer.complete);
+    assert_eq!(answer.days, Some(Vec::new()));
 }
 
 /// While a conversation and its subagents are idle and unchanged, a second
@@ -2345,4 +2778,258 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         (3, 3),
         "working: read once, then served for a moment"
     );
+}
+
+const WAKE: &str = "session::unsnooze";
+
+/// A snoozed conversation (`crate::snooze`): an approval in its side chat
+/// wakes the main one, whenever the snooze began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_on_the_person_wakes_the_main_conversation() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &sid).await;
+    let woken = fake.told(WAKE).await;
+    // And opens it, when it was settled.
+    let opened = fake.told("session::reopen").await;
+    assert_eq!(opened, json!({ "session_id": MAIN }));
+    let item = fake
+        .deps
+        .needs_you
+        .list(&Default::default())
+        .items
+        .remove(0);
+    assert_eq!(item.session_id, sid);
+    assert_eq!(woken, json!({ "session_id": MAIN }));
+}
+
+/// A session-manager that restarts is asked again, and only so often. A later
+/// try ends no snooze the person made since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_that_failed_is_tried_again_and_given_up() {
+    for (failures, tries) in [(2, 3), (9, 4)] {
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().failing = vec![WAKE; failures];
+        gate(&fake, crate::needs_you::approvals::CREATED_FN, MAIN).await;
+        fake.told_times(WAKE, tries).await;
+        // Longer than any pause between two tries: none follows.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let calls = fake.calls_to(WAKE);
+        assert_eq!(calls.len(), tries, "{calls:?}");
+        assert_eq!(calls[0], json!({ "session_id": MAIN }));
+        assert!(calls[1..].iter().all(|call| call["since"].is_i64()));
+    }
+}
+
+/// The person writing in it wakes it, and nobody else does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_message_wakes_a_snoozed_conversation() {
+    let fake = Fake::with_open_conversation().await;
+    let say = |key: Option<&str>| {
+        let mut req = json!({ "session_id": MAIN, "message": "One more thing." });
+        if let Some(key) = key {
+            req["idempotency_key"] = json!(key);
+        }
+        send::handle_call(&fake.deps, serde_json::from_value(req).unwrap())
+    };
+    // Awake: nothing to end, and nothing asked.
+    say(Some("app-1")).await.unwrap();
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["metadata"]["snoozed"] =
+        json!({ "at": 1 });
+    // No key, so no person's client.
+    say(None).await.unwrap();
+    assert_eq!(fake.calls_to(WAKE), Vec::<Value>::new());
+    say(Some("app-2")).await.unwrap();
+    let woken = fake.told(WAKE).await;
+    assert_eq!(woken["session_id"], MAIN);
+    assert_eq!(fake.calls_to(WAKE).len(), 1);
+}
+
+/// A failure in its side chat needs the person, as an approval there does. What
+/// they write in the side chat is about the side chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_in_a_side_chat_wakes_the_main_conversation() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["metadata"]["snoozed"] =
+        json!({ "at": 1 });
+    let req = json!({ "session_id": sid, "message": "Refund it.", "idempotency_key": "app-1" });
+    send::handle_call(&fake.deps, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fake.calls_to(WAKE), Vec::<Value>::new());
+    let turn = fake.turn(&sid).await.unwrap().turn_id;
+    crate::turn_loop::fail_turn(&fake.deps, &sid, &turn, "boom")
+        .await
+        .unwrap();
+    assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
+}
+
+/// A sub-agent's failure is its parent's to deal with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_of_a_sub_agent_wakes_nobody() {
+    let fake = Fake::with_open_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["metadata"]["parent_session_id"] =
+        json!("s_root");
+    let turn = fake.turn(MAIN).await.unwrap().turn_id;
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn, "boom")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(fake.calls_to(WAKE), Vec::<Value>::new());
+}
+
+/// A turn that failed with nothing after it wakes it; asking for the status,
+/// which writes the old failure again, does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_wakes_the_conversation_once() {
+    let fake = Fake::with_open_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    let turn = fake.turn(MAIN).await.unwrap().turn_id;
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn, "boom")
+        .await
+        .unwrap();
+    let woken = fake.told(WAKE).await;
+    assert_eq!(woken["session_id"], MAIN);
+    let record = fake.turn(MAIN).await.unwrap();
+    crate::session_status::project(&fake.deps.session().await, &record).await;
+    crate::session_status::repair(&fake.deps, MAIN)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fake.calls_to(WAKE).len(), 1);
+}
+
+/// A sub-agent that reports later, or a timer, may start a turn hours from now:
+/// the failure needs the person all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
+    let fake = Fake::with_open_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    let observer = crate::child_report::tests::report_binding(
+        "cr_1",
+        MAIN,
+        "s_child",
+        crate::child_report::Mode::All,
+    );
+    fake.data.lock().unwrap().state.insert(
+        (crate::state::BINDING_SCOPE.into(), observer.id.clone()),
+        json!(observer),
+    );
+    let turn = fake.turn(MAIN).await.unwrap();
+    assert!(crate::bindings::session_observing(&fake.deps, &turn).await);
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn.turn_id, "boom")
+        .await
+        .unwrap();
+    assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
+}
+
+/// A notice (`crate::notices`), from approval-gate to the consoles: it says that
+/// something waits and never what, and it is written down before anybody is told,
+/// so that a restart does not ring again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_reaches_the_consoles_without_a_word_of_the_conversation() {
+    let fake = Fake::with_conversation().await;
+    // Asked in a side chat, told of the conversation the person knows.
+    let side_chat = fake.open().await.session_id;
+    crate::notices::start(fake.deps.clone()).await;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &side_chat).await;
+    let event = fake.after_the_patience(NOTICE).await;
+    let notice = &event["notice"];
+    // No console said that it is there, so all of them show it.
+    assert_eq!(
+        event,
+        json!({
+            "op": "show", "show_on": "all",
+            "notice": { "id": notice["id"], "revision": notice["revision"],
+                "news": notice["revision"], "at_ms": notice["at_ms"],
+                "kind": "needs-you", "asks": "approval", "session_id": MAIN },
+        })
+    );
+    let written = fake.written_before(NOTICE);
+    assert_eq!(written["open"][0]["notice"]["id"], notice["id"]);
+}
+
+impl Fake {
+    /// The first call of `function_id`, once the notices' two seconds are over.
+    async fn after_the_patience(&self, function_id: &str) -> Value {
+        for _ in 0..1_000 {
+            if let Some(call) = self.calls_to(function_id).first() {
+                return call.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("{function_id} was never called");
+    }
+
+    /// What the notices had written down by the first call of `function_id`:
+    /// no word of the conversation.
+    fn written_before(&self, function_id: &str) -> Value {
+        let calls = self.data.lock().unwrap().calls.clone();
+        let made = calls.iter().position(|(id, _)| id == function_id).unwrap();
+        let written = calls[..made]
+            .iter()
+            .rfind(|(_, p)| p["scope"] == crate::notices::SCOPE && !p["value"].is_null())
+            .map(|(_, p)| p["value"].clone())
+            .expect("the state was written");
+        for word in ["orders::refund", "Webhook retries"] {
+            assert!(!written.to_string().contains(word), "{written}");
+        }
+        written
+    }
+}
+
+/// The same to the phone (`notices.phone_function`): the call is written down as
+/// on its way before it is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_reaches_the_phone_without_a_word_of_the_conversation() {
+    const PHONE: &str = "my-phone::notice";
+    let fake = Fake::with_conversation().await;
+    let side_chat = fake.open().await.session_id;
+    let mut cfg = (*fake.deps.cfg().await).clone();
+    cfg.notices.phone_function = Some(PHONE.into());
+    cfg.notices.phone = crate::notices::PhoneChoice::NeedsYou;
+    *fake.deps.config.write().await = Arc::new(cfg);
+    crate::notices::start(fake.deps.clone()).await;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &side_chat).await;
+    let call = fake.after_the_patience(PHONE).await;
+    let item = fake
+        .deps
+        .needs_you
+        .list(&Default::default())
+        .items
+        .remove(0);
+    assert_eq!(item.session_id, side_chat);
+    assert_eq!(
+        call,
+        json!({
+            "op": "send", "id": call["id"], "revision": call["revision"],
+            "kind": "needs-you", "session_id": MAIN,
+            "items": [{ "id": item.id, "kind": "approval", "raised_at": item.since_ms }],
+        })
+    );
+    let written = fake.written_before(PHONE);
+    let line = &written["phone"][call["id"].as_str().unwrap()];
+    assert!(line["busy"].is_array(), "{written}");
 }

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::media::{blank_images, not_shown, unresolved};
 use crate::permission::single_line;
+use crate::quoted::as_written;
 use crate::wire::{MAX_TERMINAL_BYTES, shown};
 
 /// Tool results are capped like iii's own.
@@ -152,8 +153,13 @@ pub struct Mapper {
     images: HashMap<String, String>,
     /// The attachment ids of the pictures written in a message or a result.
     written: HashSet<String>,
+    /// The agent thought, called a tool or made a plan this turn.
+    worked: bool,
     /// The agent's notices so far, only to keep their entry ids unique.
     notices: u32,
+    /// The last one with its tone, until something else is written: the
+    /// same one right after it is left out.
+    noticed: Option<(&'static str, String)>,
     /// The agent's compactions by id: the error it gave, and whether the
     /// notice of its end is written.
     compactions: HashMap<String, (Option<String>, bool)>,
@@ -172,7 +178,9 @@ impl Mapper {
             last_text: String::new(),
             images: HashMap::new(),
             written: HashSet::new(),
+            worked: false,
             notices: 0,
+            noticed: None,
             compactions: HashMap::new(),
         }
     }
@@ -191,6 +199,12 @@ impl Mapper {
     /// A new run of the same child starts with no text of its own yet.
     pub fn forget_text(&mut self) {
         self.last_text.clear();
+        self.forget_notice();
+    }
+
+    /// Something came between: the same notice again says something new.
+    pub(crate) fn forget_notice(&mut self) {
+        self.noticed = None;
     }
 
     /// The turn id its entry ids carry.
@@ -291,7 +305,20 @@ impl Mapper {
     }
 
     fn apply(&mut self, update: &Value, prepared: bool) -> Vec<Write> {
-        match update.get("sessionUpdate").and_then(Value::as_str) {
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        self.worked |= matches!(
+            kind,
+            Some("agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")
+        );
+        let writes = self.write(kind, update, prepared);
+        if kind != Some("notice") && !writes.is_empty() {
+            self.forget_notice();
+        }
+        writes
+    }
+
+    fn write(&mut self, kind: Option<&str>, update: &Value, prepared: bool) -> Vec<Write> {
+        match kind {
             Some("agent_message_chunk") if !prepared && update["content"]["type"] != "text" => {
                 match unresolved(&update["content"]) {
                     Some(line) => self.chunk(&json!({"content": {"text": line}}), "text"),
@@ -313,6 +340,7 @@ impl Mapper {
 
     /// The question card: a `harness::ask` call and, at once, its result.
     pub fn card(&mut self, question_id: &str, arguments: Value, details: Value) -> Vec<Write> {
+        self.forget_notice();
         let mut out = vec![self.add_call(question_id, ASK.into(), arguments)];
         out.extend(self.result(question_id, vec![text(WAITING)], details, false));
         out
@@ -323,12 +351,45 @@ impl Mapper {
         self.n == 0
     }
 
-    /// How many notice lines the agent's own notices and compactions wrote
+    /// The agent has begun to work on the prompt. Text alone does not say so:
+    /// an agent may write why it cannot take the prompt (Codex at its usage
+    /// limit does) before it answers with the error.
+    pub fn worked(&self) -> bool {
+        self.worked
+    }
+
+    /// How many notices the agent sent and how many compactions wrote a line
     /// so far, the compactions taken over included: only a growth says that
     /// the agent said something.
     pub fn said(&self) -> usize {
-        let compactions = self.compactions.values().filter(|(_, written)| *written);
-        self.notices as usize + compactions.count()
+        self.notices as usize + self.compactions_told()
+    }
+
+    /// How many compactions have their notice.
+    pub(crate) fn compactions_told(&self) -> usize {
+        let told = self.compactions.values().filter(|(_, written)| *written);
+        told.count()
+    }
+
+    /// The compaction the person asked for ended, by the agent's answer:
+    /// `Err` has its reason, empty for none. Its notice, unless one came
+    /// since there were `told`. One the agent began to report is this one,
+    /// so its end writes nothing more.
+    pub(crate) fn compacted(&mut self, told: usize, end: Result<(), String>) -> Vec<Write> {
+        if self.compactions_told() > told {
+            return vec![];
+        }
+        for (_, written) in self.compactions.values_mut() {
+            *written = true;
+        }
+        const ASKED: &str = "asked";
+        let status = if end.is_ok() { "completed" } else { "failed" };
+        let writes = self.compaction(&json!({
+            "compactionId": ASKED, "status": status, "error": end.err(),
+        }));
+        // The next one the person asks for is another.
+        self.compactions.remove(ASKED);
+        writes
     }
 
     /// A compaction is the session's, not the turn's: the mapper that takes
@@ -371,27 +432,36 @@ impl Mapper {
         self.notice(&format!("compaction_{}", sanitize(id)), data)
     }
 
-    /// A `notice` the agent sent: its title and description as one line.
+    /// A `notice` the agent sent: its title and description as one line,
+    /// unless the line before it says the same.
     fn agent_notice(&mut self, update: &Value) -> Vec<Write> {
         let parts: Vec<&str> = ["title", "description"]
             .iter()
             .filter_map(|k| update[k].as_str().filter(|s| !s.is_empty()))
             .collect();
-        let message = single_line(&parts.join(": "), MAX_AGENT_NOTICE_CHARS);
+        let said = parts.join(": ");
+        let message = single_line(&said, MAX_AGENT_NOTICE_CHARS);
         if message.is_empty() {
             return vec![];
         }
-        self.notices += 1;
         let tone = match update["severity"].as_str() {
             Some("info") => "info",
             Some("error") => "error",
             _ => "warn",
         };
+        self.notices += 1;
+        let said = Some((tone, said));
+        if self.noticed == said {
+            return vec![];
+        }
         let data = json!({"reason": "agent_notice", "message": message, "tone": tone});
-        self.notice(&format!("agent_notice_{}", self.notices), data)
+        let writes = self.notice(&format!("agent_notice_{}", self.notices), data);
+        self.noticed = said;
+        writes
     }
 
     pub fn notice(&mut self, suffix: &str, data: Value) -> Vec<Write> {
+        self.forget_notice();
         vec![Write::Notice {
             entry_id: format!("e_{}_{suffix}", self.turn_id),
             data,
@@ -434,6 +504,11 @@ impl Mapper {
         if self.open.as_ref().is_some_and(|m| !m.calls.is_empty()) {
             out.extend(self.close(StopReason::FunctionCall));
         }
+        let last = self.open.as_ref().and_then(|m| m.blocks.last());
+        let before = last.filter(|b| b["type"] == kind);
+        let before = before.and_then(|b| b["text"].as_str()).unwrap_or_default();
+        let chunk = as_written(before, chunk);
+        let chunk = chunk.as_ref();
         if kind == "text" {
             let last = self.open.as_ref().and_then(|m| m.blocks.last());
             if !last.is_some_and(|b| b["type"] == kind) {
@@ -1020,6 +1095,13 @@ fn running(calls: &[Call], id: &str) -> bool {
 /// The notice the worker writes when the person stops a turn.
 pub fn stopped_notice() -> Value {
     json!({"reason": "stopped", "message": "stopped by user."})
+}
+
+/// The notice for a turn the agent ended because a person said no to what it
+/// asked: nobody stopped it, and nothing went wrong.
+pub fn declined_notice() -> Value {
+    let message = "The agent stopped when its request was declined. Tell it what to do instead.";
+    json!({"reason": "declined", "message": message})
 }
 
 /// The notice for a turn the agent ended early, by ACP's `stopReason`:
@@ -1904,6 +1986,36 @@ mod tests {
         assert!(m.settle("other", vec![text("x")], false).is_none());
     }
 
+    /// The console reads them: `harness/contracts/entry-ids.json`. The notices of a stop and
+    /// of an early end, and a sub-agent's reply, are held in `tests/`.
+    #[test]
+    fn the_ids_of_messages_are_those_of_the_contract() {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../harness/contracts/entry-ids.json")).unwrap();
+        let holds = |list: &str, id: &str, turn: Value| {
+            let mut lines = contract[list].as_array().unwrap().iter();
+            assert!(
+                lines.any(|line| line["maker"] == "acp-client"
+                    && line["entry_id"] == id
+                    && line["turn"] == turn),
+                "{id}"
+            );
+        };
+        for turn in ["t_1", "t_1_after"] {
+            let writes = Mapper::new(turn).update(&message("Done."));
+            let [Write::OpenAssistant { entry_id, .. }] = &writes[..] else {
+                panic!("{writes:?}")
+            };
+            holds("replies", entry_id, json!(turn));
+        }
+        let notice = json!({"sessionUpdate": "notice", "severity": "info", "title": "Rerouted"});
+        let writes = Mapper::new("t_1").update(&notice);
+        let [Write::Notice { entry_id, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        holds("neither", entry_id, Value::Null);
+    }
+
     #[test]
     fn a_notice_has_a_turn_scoped_id() {
         let mut m = Mapper::new("t1");
@@ -2273,6 +2385,31 @@ mod tests {
         assert_eq!(content, &vec![text("a screenshot"), image("a_1", "QUJD")]);
     }
 
+    /// Prevents: one warning twice in a row, as Codex gives it for each
+    /// session a review opens; and one that is left out though it is news.
+    #[test]
+    fn a_notice_that_only_repeats_the_line_before_is_left_out() {
+        let mut m = Mapper::new("t1");
+        let notice = |severity: &str| json!({"sessionUpdate": "notice", "severity": severity, "title": "Blocked"});
+        let mut lines = |update: Value| m.update(&update).len();
+        assert_eq!(lines(notice("warning")), 1);
+        // One that writes nothing doesn't stand between them.
+        assert_eq!(lines(json!({"sessionUpdate": "made_up"})), 0);
+        assert_eq!(lines(notice("warning")), 0);
+        assert_eq!(lines(notice("info")), 1);
+        assert_eq!(lines(notice("warning")), 1);
+        let words = json!({"type": "text", "text": "Go on."});
+        assert_eq!(
+            lines(json!({"sessionUpdate": "agent_message_chunk", "content": words})),
+            1
+        );
+        assert_eq!(lines(notice("warning")), 1);
+        // The agent said something each time.
+        assert_eq!(m.said(), 5);
+        m.forget_notice();
+        assert_eq!(m.update(&notice("warning")).len(), 1);
+    }
+
     #[test]
     fn an_agent_notice_is_one_line_with_its_tone() {
         let mut m = Mapper::new("t1");
@@ -2320,6 +2457,9 @@ mod tests {
             m.update(&json!({"sessionUpdate": "notice", "severity": "warning"}))
                 .is_empty()
         );
+        // Another one that only looks the same where it is cut.
+        let other = notice("warning", &format!("{}y", "x".repeat(1000)), None);
+        assert_eq!(m.update(&other).len(), 1);
         assert!(m.wrote_nothing());
     }
 
@@ -2330,6 +2470,36 @@ mod tests {
             update["error"] = json!(error);
         }
         update
+    }
+
+    #[test]
+    fn a_compaction_the_person_asked_for_has_one_notice() {
+        const DONE: &str = "The agent compacted the conversation.";
+        let mut m = Mapper::new("t1");
+        let done = compaction_notice("asked", DONE, "info");
+        // Asked for twice in one conversation, each has its own.
+        for _ in 0..2 {
+            let told = m.compactions_told();
+            assert_eq!(m.compacted(told, Ok(())), done);
+        }
+        let failed = "The agent could not compact the conversation";
+        assert_eq!(
+            m.compacted(0, Err("Nothing to compact.".into())),
+            compaction_notice("asked", &format!("{failed}: Nothing to compact."), "warn")
+        );
+        assert_eq!(
+            m.compacted(0, Err(String::new())),
+            compaction_notice("asked", &format!("{failed}."), "warn")
+        );
+        // The agent told it itself, before the answer.
+        let told = m.compactions_told();
+        m.update(&compaction("a", "completed", None));
+        assert!(m.compacted(told, Ok(())).is_empty());
+        // Or it began to, and tells the end after the answer.
+        let told = m.compactions_told();
+        m.update(&compaction("b", "in_progress", None));
+        assert_eq!(m.compacted(told, Ok(())), done);
+        assert!(m.update(&compaction("b", "completed", None)).is_empty());
     }
 
     fn compaction_notice(id: &str, message: &str, tone: &str) -> Vec<Write> {

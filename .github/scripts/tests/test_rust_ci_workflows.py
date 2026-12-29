@@ -339,6 +339,12 @@ def test_web_reader_handoff_runs_before_recording_a_pass() -> None:
     assert handoff["run"] == "bash tests/run-page-reader-engine.sh"
     assert steps.index(named_step(steps, "Interface boot smoke")) < steps.index(handoff)
     assert steps.index(handoff) < steps.index(named_step(steps, "Record that this content passed"))
+    # The same script runs the tests of page watches, which need State.
+    state = named_step(steps, "Build State (web)")
+    assert state["if"] == handoff["if"]
+    assert steps.index(state) < steps.index(handoff)
+    script = (WORKFLOWS.parents[1] / "web/tests/run-page-reader-engine.sh").read_text()
+    assert "--test page_watch_engine" in script
 
 
 def test_the_ades_cold_start_limits_run_before_it_counts_as_passed() -> None:
@@ -514,13 +520,18 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
                     assert "iii/v0.27.0" in engines, (
                         path.name, job_name, step.get("name"), engines
                     )
-                elif "'harness'" in str(tag):
-                    # The harness's tests need an iii 0.28 engine
-                    # (isolated_engine_028); iii-cloud keeps the release.
-                    assert tag == (
-                        "${{ matrix.worker == 'harness' && 'iii/v0.28.0'"
+                elif "matrix.worker" in str(tag):
+                    # The tests of these need an iii 0.28 engine (the
+                    # harness's isolated_engine_028); the workers that share
+                    # their steps keep the release.
+                    assert tag in {
+                        f"${{{{ {worker} && 'iii/v0.28.0'"
                         " || env.III_RELEASE_TAG }}"
-                    ), (path.name, job_name, step.get("name"), tag)
+                        for worker in (
+                            "(matrix.worker == 'harness' || matrix.worker == 'voice')",
+                            "matrix.worker == 'approval-gate'",
+                        )
+                    }, (path.name, job_name, step.get("name"), tag)
                     assert doc["env"]["III_RELEASE_TAG"] == "iii/v0.27.0"
                 else:
                     assert tag == "iii/v0.27.0", (
@@ -534,11 +545,55 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
     )
     assert source_install["if"] == "inputs.stack_mode == 'source'"
     assert covered == {
+        "auto-fix-eval.yml",
         "ci.yml", "build.yml", "_worker-e2e.yml",
         "database-e2e.yml", "rbac-proxy-e2e.yml", "ide-e2e.yml",
         "storage-e2e.yml", "browser-scrapling-e2e.yml", "judge-e2e.yml",
-        "mesh-e2e.yml",
+        "mesh-e2e.yml", "writing-e2e.yml", "writing-prompts.yml",
+        "mcp-server-e2e.yml", "cron-quiet-prompt.yml",
+        "ade-look-eval.yml", "wrapped-e2e.yml", "acp-client-e2e.yml",
     }
+
+
+def test_workers_with_real_engine_tests_get_an_engine_before_they_run() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    names = [step.get("name") for step in steps]
+    install = next(
+        step for step in steps
+        if str(step.get("name")).startswith("Install pinned iii engine (iii-cloud")
+    )
+    assert re.findall(r"matrix\.worker == '([^']+)'", install["if"]) == [
+        "iii-cloud", "harness", "slack",
+    ]
+    assert "&&" not in install["if"]
+    assert 'echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"' in install["run"]
+    assert names.index(install["name"]) < names.index("Run tests")
+    assert "slack" not in named_step(steps, "Run tests")["if"]
+    # Without the engine the tests fail there; they never skip in silence.
+    support = (REPOSITORY / "slack/tests/support/engine.rs").read_text()
+    assert 'is("CI", "true")' in support
+def test_the_auto_fix_eval_is_red_without_its_key_here_and_only_here(tmp_path) -> None:
+    steps = workflow("auto-fix-eval.yml")["jobs"]["eval"]["steps"]
+    run = named_step(steps, "Look for the key")["run"]
+    for repository, key, code, there in [
+        ("iii-hq/workers", "", 1, ""),
+        ("someone/workers", "", 0, ""),
+        ("iii-hq/workers", "a-key", 0, "there=true\n"),
+    ]:
+        output = tmp_path / "output"
+        output.write_text("")
+        done = subprocess.run(
+            ["bash", "-e", "-c", run],
+            env={
+                "PATH": os.environ["PATH"],
+                "ANTHROPIC_API_KEY": key,
+                "GITHUB_REPOSITORY": repository,
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            },
+            check=False,
+        )
+        assert (done.returncode, output.read_text()) == (code, there), repository
 
 
 def test_the_harness_tests_run_side_by_side_and_leave_none_out() -> None:
@@ -549,6 +604,18 @@ def test_the_harness_tests_run_side_by_side_and_leave_none_out() -> None:
     # `cargo test` alone: the library, the binaries, tests/ and the doc tests.
     assert selections == ["--lib --bins", "--test '*'", "--doc"]
     assert 'exit "$failed"' in run
+
+
+def test_the_harness_tests_get_every_worker_they_start() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    workers = named_step(steps, "Get the real workers for the harness tests")
+    run = named_step(steps, "Run tests (harness)")
+    assert steps.index(workers) < steps.index(run)
+    assert workers["if"] == run["if"] == "matrix.worker == 'harness'"
+    assert run["env"]["III_WORKER_BIN_DIR"].endswith("/" + workers["with"]["bin-dir"])
+    test = (REPOSITORY / "harness/tests/archive_engine.rs").read_text()
+    for binary in workers["with"]["binaries"].split():
+        assert f'"{binary}"' in test, binary
 
 
 def test_mesh_tests_run_once_across_its_parts_and_a_failure_shows() -> None:
@@ -667,6 +734,7 @@ def test_sandbox_libkrun_rust_steps_build_init_first() -> None:
 LIGHT_JOBS = {
     ("ci.yml", "scripts-tests"),
     ("ci.yml", "terminology"),
+    ("ci.yml", "file-size"),
     ("ci.yml", "discover"),
     ("ci.yml", "pr-checks"),
     ("ci.yml", "provider-contract-gate"),

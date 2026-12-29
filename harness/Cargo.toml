@@ -27,6 +27,8 @@ iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
 # Judge routing keys (`iii.judge.provider` baggage, provider-name check).
 judge-contract = { path = "../crates/judge-contract" }
+# The chat mentions `@model` and `@project` (functions/mentions.rs).
+mention-contract = { path = "../crates/mention-contract" }
 # The accounts contract's wire types; the rest of the crate is for owners.
 iii-harness-accounts = { path = "../crates/harness-accounts", default-features = false }
 # Worker-side injectable console UI (content function + `ade::ui::asset`
@@ -63,6 +65,23 @@ shell-words = "1"
 # mentions, quotes and URLs before detection.
 whatlang = "0.18"
 regex = "1"
+# The day in the person's time zone (`today.rs`).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
+# Reads the address of a pull request or an issue (`linked_items`).
+url = "2"
+# The quiet hours of notices are in the person's own time zone.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+# Repository addresses, read as the ide worker reads them.
+url = "2"
+percent-encoding = "2"
+
+# Opens a file without waiting for it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# Counts a project icon's letters as a browser does; idna brings it anyway.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 # A whole owner, for the tests of harness::accounts::*.

@@ -10,6 +10,7 @@
  */
 
 import type { FileHit } from '@/lib/file-search'
+import { fitsFolderPath, isFolderPath } from '@/lib/folder-paths'
 import type { FunctionEntry } from '@/lib/functions'
 
 export type MentionCandidate =
@@ -26,8 +27,10 @@ const Tier = {
   NameContains: 2,
   FullContains: 3,
   DescriptionContains: 4,
-  Subsequence: 5,
-  None: 6,
+  /** A folder outside the project, for a path that is typed. */
+  Elsewhere: 5,
+  Subsequence: 6,
+  None: 7,
 } as const
 
 /** Last path segment (`src/a.ts` → `a.ts`, `src/lib/` → `lib`). */
@@ -49,7 +52,8 @@ export function mentionDetail(candidate: MentionCandidate): string {
   return slash === -1 ? '' : trimmed.slice(0, slash)
 }
 
-function fullText(candidate: MentionCandidate): string {
+/** What a candidate is found by: a function's id, a file's whole path. */
+export function fullText(candidate: MentionCandidate): string {
   return candidate.kind === 'function' ? candidate.id : candidate.path
 }
 
@@ -68,6 +72,13 @@ export function mentionTier(
   query: string,
 ): number {
   if (query === '') return Tier.NameStart
+  if (
+    candidate.kind === 'file' &&
+    candidate.path.startsWith('/') &&
+    isFolderPath(query)
+  ) {
+    return fitsFolderPath(candidate.path, query) ? Tier.Elsewhere : Tier.None
+  }
   /* A folder's name keeps its slash so `shell/` finds the folder first. */
   const name = (
     candidate.kind === 'file' && candidate.isDir

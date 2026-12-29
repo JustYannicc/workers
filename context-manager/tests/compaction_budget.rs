@@ -391,6 +391,57 @@ async fn a_head_that_would_take_everything_is_skipped() {
     assert!(fixture.summarizer.calls().is_empty());
 }
 
+/// The caller decides about a summary first, at the budget and at the model's
+/// limit, where the request it gets back does not fit yet.
+#[tokio::test]
+async fn a_deferred_compaction_leaves_the_decision_to_the_caller() {
+    for (messages, trigger, budget) in [
+        (prose(8), "budget", json!(BUDGET)),
+        (prose(24), "usable", Value::Null),
+    ] {
+        let fixture = Fixture::new();
+        let mut options = json!({ "defer_compaction": true });
+        if !budget.is_null() {
+            options["compaction_budget"] = budget;
+        }
+        let out = fixture
+            .assemble(messages.clone(), options.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            out["compaction"],
+            json!({ "trigger": trigger, "status": "deferred" })
+        );
+        assert_eq!(out["messages"].as_array().unwrap().len(), messages.len());
+        assert!(fixture.summarizer.calls().is_empty());
+        let over = out["token_count"].as_u64() > out["usable"].as_u64();
+        assert_eq!(over, trigger == "usable");
+
+        options["defer_compaction"] = json!(false);
+        let out = fixture.assemble(messages, options).await.unwrap();
+        assert_eq!(
+            out["compaction"],
+            json!({ "trigger": trigger, "status": "compacted" })
+        );
+    }
+}
+
+/// Nothing to decide: the call is answered as without the option.
+#[tokio::test]
+async fn only_a_summary_is_deferred() {
+    let fixture = Fixture::new();
+    let ask = |mut options: Value| {
+        options["defer_compaction"] = json!(true);
+        options["compaction_budget"] = json!(BUDGET);
+        options
+    };
+    let small = fixture.assemble(prose(1), ask(json!({}))).await.unwrap();
+    assert!(small.get("compaction").is_none(), "{small}");
+    let whole = ask(json!({ "tail_turns": 0 }));
+    let whole = fixture.assemble(prose(8), whole).await.unwrap();
+    assert_eq!(whole["compaction"]["status"], "skipped");
+}
+
 /// Prevents: an inline compaction that takes the notices of the running turn
 /// for turns, and summarises the question that turn answers.
 #[tokio::test]
@@ -665,7 +716,8 @@ struct Slow;
 
 #[async_trait]
 impl Summarizer for Slow {
-    async fn summarize(&self, _: SummarizeRequest) -> Result<String, SummarizeError> {
+    async fn summarize(&self, req: SummarizeRequest) -> Result<String, SummarizeError> {
+        req.log.began(req.provider.as_deref(), &req.model);
         tokio::time::sleep(Duration::from_secs(30)).await;
         Ok(SUMMARY.into())
     }
@@ -715,6 +767,10 @@ async fn a_summary_past_its_time_budget_is_a_timeout() {
     let out = compact_with(&fixture.deps_with(Arc::new(Slow)), prose(4), json!({})).await;
     assert_eq!(out["status"], "overflow");
     assert_eq!(out["failure"]["kind"], "timeout", "{out}");
+    // The call it gave up is named, without a usage: paid for, not known.
+    let calls = out["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{out}");
+    assert!(calls[0].get("usage").is_none(), "{out}");
 }
 
 #[tokio::test]

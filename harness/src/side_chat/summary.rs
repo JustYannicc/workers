@@ -45,10 +45,16 @@ pub struct Outcome {
     pub items: Vec<SideChatSummaryItem>,
 }
 
-/// What a person or the agent wrote, without its other blocks.
+/// What the person, iii's notification or the agent said, without its other blocks.
 fn text_of(entry: &LoadedEntry) -> Option<(&'static str, String)> {
     let (who, text) = match entry.message.as_ref()? {
-        AgentMessage::User(message) => ("person", words(&message.content)),
+        AgentMessage::User(message) => (
+            match entry.is_notification() {
+                true => "notification",
+                false => "person",
+            },
+            words(&message.content),
+        ),
         AgentMessage::Assistant(message) => ("you", ContentBlock::join_text(&message.content)),
         _ => return None,
     };
@@ -89,10 +95,16 @@ fn sources_of(record: &TurnRecord) -> Option<Vec<String>> {
     serde_json::from_value(ids.clone()).ok()
 }
 
+/// Whether [`notice`] quotes messages in this step, which may be older than the
+/// last compaction.
+pub fn quotes_sources(record: &TurnRecord, step: u64) -> bool {
+    step == 0 && sources_of(record).is_some()
+}
+
 /// How to answer, and the numbered messages: on the first step of the turn,
 /// once.
 pub fn notice(record: &TurnRecord, step: u64, entries: &[LoadedEntry]) -> Option<String> {
-    if step != 0 {
+    if !quotes_sources(record, step) {
         return None;
     }
     let sources = sources_of(record)?;
@@ -231,6 +243,19 @@ mod tests {
         assert_eq!(
             text_of(&entry),
             Some(("person", "read plan.md first".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_notification_is_not_what_the_person_said() {
+        let entry: LoadedEntry = serde_json::from_value(json!({ "entry_id": "e_1",
+            "origin": { "notification": true, "binding": "sub_1" },
+            "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "The build failed" }] } }))
+        .unwrap();
+        assert_eq!(
+            text_of(&entry),
+            Some(("notification", "The build failed".to_string()))
         );
     }
 

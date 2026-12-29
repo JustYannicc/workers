@@ -5,8 +5,9 @@
 //!
 //! They come in the `env` of a settings file the conversation has for itself
 //! (`Config::conversation_settings_file`): what every session starts with
-//! (`hooks::settings`), its ids, and how long its held messages wait
-//! (`inbox.rs`). Checked on Claude Code 2.1.357:
+//! (`hooks::settings`), its ids, how long its held messages wait
+//! (`inbox.rs`), and the switches picked for its model
+//! (`models/started.rs`). Checked on Claude Code 2.1.357:
 //!
 //! - The daemon's environment reaches each session it hosts, whoever started
 //!   the daemon: one started from another conversation's shell (an agent ran
@@ -29,15 +30,17 @@
 //! (`sess::Deleted`), and each boot asks about them again.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
+use crate::cli::models::started::InFile;
 use crate::cli::sess::{Deleted, Left, Sess};
 use crate::cli::worker::{Worker, World};
 
@@ -70,20 +73,29 @@ impl World {
 
 impl Worker {
     /// Writes the settings file the conversation `id` starts with; `waits_ms`
-    /// goes in `Launch::waits_ms`. Not for one deleted while its start
-    /// waited: nothing would remove the file.
+    /// goes in `Launch::waits_ms`, `picked` in its `options` and `effort`. Not for one deleted while its start
+    /// waited: nothing would remove the file. Answers whether the person
+    /// turned its hooks off ([`hooks::keep_on`]).
     pub(crate) fn write_conversation_settings(
         &self,
         id: &str,
         waits_ms: Option<u64>,
-    ) -> Result<()> {
+        picked: InFile,
+    ) -> Result<bool> {
         let delegated = self
             .with(id, |s| s.delegated)
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms)
+        self.write_settings_of(id, delegated, waits_ms, picked)
     }
 
-    fn write_settings_of(&self, id: &str, delegated: bool, waits_ms: Option<u64>) -> Result<()> {
+    /// Answers whether the person turned the conversation's hooks off.
+    fn write_settings_of(
+        &self,
+        id: &str,
+        delegated: bool,
+        waits_ms: Option<u64>,
+        mut picked: InFile,
+    ) -> Result<bool> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
@@ -91,16 +103,33 @@ impl Worker {
         // conversation's shell has that one's.
         let waits = waits_ms.map(|ms| ms.to_string()).unwrap_or_default();
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
+        let mut off = false;
+        if let Some((folder, cwd)) = self.with(id, |s| (s.config_dir.clone(), s.cwd.clone())) {
+            let config = self.config.on(folder.as_deref());
+            off = hooks::keep_on(&mut settings, &config.config_dir, Path::new(&cwd));
+        } else {
+            // A deleted one, whose folder nothing knows any more: as its file
+            // had it.
+            let file = std::fs::read(self.config.conversation_settings_file(id)).ok();
+            let file: Option<Value> = file.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            if file.is_some_and(|file| file["disableAllHooks"] == false) {
+                settings["disableAllHooks"] = json!(false);
+            }
+        }
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
+            picked.options = picked.options.delegated();
         }
+        picked.write(&mut settings);
         if self.with(id, |s| s.limited) == Some(true) {
             let version = self.version_known();
             let blocks = version.and_then(|v| crate::cli::limited::blocks(&v));
             // Not known at the boot: one that starts is asked for it first.
             crate::cli::limited::restrict(&mut settings, blocks.unwrap_or(true));
+            off = false;
         }
-        hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
+        hooks::write_settings(&self.config.conversation_settings_file(id), &settings)?;
+        Ok(off)
     }
 
     /// Writes again, at the boot, the file of each conversation that starts
@@ -115,7 +144,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>)> = {
+        let own: Vec<(String, bool, Option<u64>, InFile)> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -129,12 +158,15 @@ impl Worker {
             // The deadline its start recorded: the cards say when a message
             // expires by it.
             let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
-            live.map(|s| (s.session_id.clone(), s.delegated, waits(s)))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None)))
+            let picked = |s: &Sess| InFile::of(s.launch.as_ref());
+            live.map(|s| (s.session_id.clone(), s.delegated, waits(s), picked(s)))
+                .chain(
+                    deleted.map(|d| (d.session_id.clone(), d.delegated, None, InFile::default())),
+                )
                 .collect()
         };
-        for (id, delegated, waits_ms) in own {
-            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms) {
+        for (id, delegated, waits_ms, picked) in own {
+            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms, picked) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -284,7 +316,7 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -345,7 +377,7 @@ case "$1" in
 esac
 "#;
 
-    fn worker(root: &Path) -> Arc<Worker> {
+    pub(crate) fn worker(root: &Path) -> Arc<Worker> {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
         for dir in ["jobs", "ended"] {
@@ -370,13 +402,14 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
         tests_support::record_calls(&w);
         w
     }
 
-    fn read(path: PathBuf) -> String {
+    pub(crate) fn read(path: PathBuf) -> String {
         std::fs::read_to_string(path).unwrap_or_default()
     }
 
@@ -528,6 +561,59 @@ esac
         again.forget("s_ana").await;
         assert!(!file.exists());
         again.stop();
+    }
+
+    // Prevents: a conversation without iii's hooks that never says so, and
+    // one that says it with every start.
+    #[tokio::test]
+    async fn hooks_the_person_turned_off_are_said_once() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let socket = root.join("hook.sock");
+        let made = hooks::settings(Path::new("/w"), Some(&socket), None, None);
+        w.settings.set(made).unwrap();
+        let theirs = w.config.config_dir.join("settings.json");
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(&theirs, r#"{ "disableAllHooks": true }"#).unwrap();
+        let said = || {
+            let notices = tests_support::notices(&w);
+            notices.iter().filter(|n| *n == hooks::TURNED_OFF).count()
+        };
+        let file = w.config.conversation_settings_file("s_ana");
+        let kept_on = || {
+            let settings: Value = serde_json::from_str(&read(file.clone())).unwrap();
+            settings["disableAllHooks"] == false
+        };
+        say(&w, &root, "s_ana", "one", "opus").await;
+        assert_eq!((said(), kept_on()), (1, false));
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "two", "sonnet").await;
+        assert_eq!((said(), kept_on()), (1, false));
+        // Turned on again, then off: that is news.
+        std::fs::remove_file(&theirs).unwrap();
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "three", "opus").await;
+        assert_eq!((said(), kept_on()), (1, true));
+        std::fs::write(&theirs, r#"{ "disableAllHooks": true }"#).unwrap();
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "four", "sonnet").await;
+        assert_eq!((said(), kept_on()), (2, false));
+        // One that starts on a file from before, as the boot writes it too:
+        // the file is no word to the person.
+        w.with("s_ana", |s| s.hooks_off_told = false);
+        w.refresh_conversation_settings();
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "five", "opus").await;
+        assert_eq!((said(), kept_on()), (3, false));
+        // One with limits has the hooks on, whatever the person's settings say.
+        w.with("s_ana", |s| s.limited = true);
+        assert!(
+            !w.write_conversation_settings("s_ana", None, Default::default())
+                .unwrap()
+        );
+        assert!(kept_on());
+        w.stop();
     }
 
     /// The worker starts again on what `w` saved.
@@ -735,7 +821,8 @@ esac
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             let launching = s.launching.clone();
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, Default::default())
+                .unwrap();
             let file = w.config.conversation_settings_file(id);
             let start = launching.clone().lock_owned().await;
             w.forget(id).await;
@@ -772,7 +859,8 @@ esac
         let s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
         let launching = s.launching.clone();
         w.world().sessions.insert("s_ana".into(), s);
-        w.write_conversation_settings("s_ana", None).unwrap();
+        w.write_conversation_settings("s_ana", None, Default::default())
+            .unwrap();
         let file = w.config.conversation_settings_file("s_ana");
         {
             // Deleted, and about to remove the file.
@@ -794,7 +882,10 @@ esac
         }
         assert!(!file.exists());
         let _start = launching.lock().await;
-        assert!(w.write_conversation_settings("s_ana", None).is_err());
+        assert!(
+            w.write_conversation_settings("s_ana", None, Default::default())
+                .is_err()
+        );
         assert!(!file.exists());
     }
 
@@ -808,7 +899,8 @@ esac
         for id in ["s_ana", "s_leo"] {
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, Default::default())
+                .unwrap();
         }
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
@@ -843,7 +935,8 @@ esac
             s.delegated = delegated;
             w.world().sessions.insert(id.into(), s);
             if id != "s_mira" {
-                w.write_conversation_settings(id, None).unwrap();
+                w.write_conversation_settings(id, None, Default::default())
+                    .unwrap();
             }
             w.keep_unnamed(id, delegated, &w.config, &error);
         }

@@ -99,6 +99,8 @@ export interface PanelContextEvent<T extends JsonValue = JsonValue> {
   /** Registered page id that owns this context. */
   pageId: string
   context: T
+  /** The chat it was sent from. A chat's own panel gets only that chat's. */
+  conversationId?: string | null
 }
 
 export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
@@ -106,11 +108,17 @@ export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
   pageId: string
   /** Worker-defined, JSON-serializable context delivered to that page. */
   context?: T
+  /**
+   * The chat the page is opened for. Leave it out for the chat the person is
+   * using, which is right for anything they just clicked.
+   */
+  conversationId?: string
 }
 
 /** A workspace screen placed from this browser, in the tab on screen. */
 export interface ScreenOpenRequest {
-  /** `traces`, `workers`, `chat`, `chat:<session-id>`, or `ext:<page-id>`. */
+  /** `traces`, `workers`, `pull-requests`, `issues`, `chat`,
+   * `chat:<session-id>`, or `ext:<page-id>`. */
   screen: string
   /** Screen the new column goes beside; a named one is looked for in every
    *  tab, the one on screen first. Defaults to chat. */
@@ -201,7 +209,7 @@ export interface PageRenderProps {
    */
   onRequestClose?: () => void
   /**
-   * The active chat conversation's working directory, live: the page
+   * The working directory of the chat in `conversationId`, live: the page
    * re-renders with the new value when the user picks another folder in
    * chat, so filesystem-shaped pages can follow along. `null`/absent when
    * no conversation is active or none is set.
@@ -214,8 +222,16 @@ export interface PageRenderProps {
    * not this payload.
    */
   panelContext?: PanelContextEvent
-  /** Active chat session id. Reactive pages use it to subscribe to exact
-      Harness turn boundaries without receiving another chat's events. */
+  /**
+   * The chat this page belongs to. A page opened from a chat is that chat's:
+   * it is on screen only beside it, and this never changes under it. A page
+   * every chat shares (`PageRegistration.belongsTo: 'workspace'`, or pinned
+   * by the person) gets the chat used last, which does change.
+   *
+   * Show what belongs to this chat first (its tabs, its terminals, its
+   * files), and never another chat's as if it were this one's. It says what
+   * to show, not what is allowed.
+   */
   conversationId?: string | null
   /**
    * Report unsaved work: `true` or a short label (e.g. the file name) while
@@ -230,6 +246,16 @@ export interface PageRenderProps {
    * return its remover. Absent on older consoles; feature-detect.
    */
   commands?: PageCommandsApi
+  /**
+   * The page is in a window that opened for one look (a file link over the
+   * chat). `paneId` is new for every such window and never comes back, so
+   * store no UI state and leave nothing running under it. Absent in a pane and
+   * on older consoles.
+   */
+  transient?: boolean
+  /** In such a window: report what the page shows now, as the `panelContext`
+      that would open it. "Open in panel" and the window's name follow it. */
+  reportShown?: (context: JsonValue) => void
 }
 
 /** A binding in the console's shortcut syntax: `Mod+S`, `Shift+Enter`, or a
@@ -330,14 +356,54 @@ export interface PageRegistration {
    * settings modal. Pages must not render a second configuration button.
    */
   configurationId?: string
+  /**
+   * Whose page this is. `workspace` (the default): the same page whatever
+   * chat is on screen, for content that is no chat's (a board, a schedule, a
+   * database). `chat`: opened from a chat it belongs to that chat and comes
+   * back with it, for a page that shows what one chat is working on (its
+   * browser, its files, its terminals). The person can change either for one
+   * panel. An older console ignores this and shares every page.
+   */
+  belongsTo?: 'chat' | 'workspace'
+  /**
+   * A button for this page in the header of every chat, for a page people reach
+   * for all day. Give it to a page that belongs to a chat (`belongsTo: 'chat'`).
+   * It opens the page beside its chat, and closes it when it is there; the
+   * shortcut does the same anywhere in the chat. For the same key to close the
+   * page from inside it, the page registers a command of its own that calls
+   * `onRequestClose`. An older console ignores this.
+   */
+  chatButton?: {
+    /** Drawn at 16px, as in `PageHeader`. */
+    icon: React.ReactNode
+    shortcut?: PageShortcut
+  }
+  /**
+   * The page can wait out of sight: its effects work a second time after
+   * their cleanup, with the state kept. The console then keeps it as it was
+   * left while another workspace is on screen. Without it the page starts
+   * over each time its workspace is shown.
+   */
+  resumable?: boolean
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
 }
 
+/** What the named thing on a row opens. A file opens in the IDE. */
+export type FunctionCallRowTarget =
+  | { session: string }
+  | { file: string; line?: number }
+  | { page: string; context?: JsonValue }
+  | { url: string }
+
 /** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
 export interface FunctionCallRowSummary {
-  /** Replaces the function id as the row's title. */
+  /**
+   * One plain sentence for what happened, in the tense of the call's state
+   * (`callState` and `actionTitle` in `@iii-dev/console-ui/row-words`). It
+   * replaces the agent's description, which moves to the line under it.
+   */
   title: string
   /** Replaces the line under the title, including a failed call's error digest. */
   subtitle?: string
@@ -347,6 +413,12 @@ export interface FunctionCallRowSummary {
    * while the call is pending or running.
    */
   failed?: boolean
+  /**
+   * Makes the thing the title names clickable. `text` is that part of the
+   * title, word for word; a link whose text is not in the title, or whose
+   * target cannot be opened here, stays plain text.
+   */
+  link?: { text: string; to: FunctionCallRowTarget }
 }
 
 /**
@@ -375,7 +447,12 @@ export interface FunctionCallRenderer {
    * request/response details remain collapsed.
    */
   metadata?: {
-    display?: boolean
+    /**
+     * `'beside'`: `tryRenderDisplay` stands under the call's row, folded or open,
+     * and the row opens as without it. The console doesn't fetch an earlier call
+     * to find out whether it has something to show.
+     */
+    display?: boolean | 'beside'
     /** Keep the display as the card header and expand details underneath it. */
     displayAction?: 'expand'
   }
@@ -399,13 +476,25 @@ export interface FunctionCallRenderer {
   redactRaw?(value: unknown): unknown
   /**
    * Words for the collapsed row of a call this renderer claims. `title`
-   * replaces the function id (an agent's own `description` still wins);
-   * `subtitle` replaces the line under it, a failed call's error digest
-   * included (a pending approval and a gate denial keep theirs). Plain text:
-   * the host makes both one line and clips them. Receives the message after
-   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   * replaces the function id and the agent's own `description`, which moves
+   * to the line under it; `subtitle` replaces that line, a failed call's
+   * error digest included (a pending approval and a gate denial keep theirs).
+   * Plain text: the host makes both one line and clips them. Receives the
+   * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.
    */
   rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
+  /**
+   * Functions whose closed row reads the same from a brief of the result:
+   * `rowSummary`, or the console's own words when there is none. The console
+   * then fetches a long output only when the row is opened, and `rowSummary`
+   * is called with an `output` that has its texts cut to their first and last
+   * line and its lists to their first items (null after them), at their full
+   * length. Exact ids, each covered by a test with `briefOf` from
+   * `@iii-dev/console-ui/result-brief`. Failed and running calls always come
+   * whole; so does what a `metadata.display` renderer claims. Not for a
+   * function that returns pictures: the side panel lists them from the output.
+   */
+  rowFromBrief?: readonly string[]
 }
 
 /**
@@ -606,6 +695,28 @@ export interface ContextSectionSummary {
   empty?: boolean
   /** Work under way (`2 running`), with a pulsing dot, folded or not. */
   live?: string
+  /**
+   * The section draws the `observers` it was given. Only while it says so
+   * are they left out of the panel's own Observers section.
+   */
+  observers?: boolean
+}
+
+/** One of the chat's observers, handed to the section that shows its kind. */
+export interface ContextSectionObserver {
+  id: string
+  /** The observed function, one of the section's `observes`. */
+  functionId: string
+  /** What the console calls it. */
+  label: string
+  /** What the observed function was asked for: a schedule's expression. */
+  args?: Readonly<Record<string, unknown>>
+  /** Nothing comes from it any more; listed while the chat holds its events. */
+  ended: boolean
+  /** It is still there to remove. */
+  removable: boolean
+  /** How many of its events the chat holds. */
+  events: number
 }
 
 /** Props a worker's section in the chat's Context panel receives. */
@@ -621,6 +732,15 @@ export interface ContextSectionProps {
   isStreaming: boolean
   /** The header's count and brief; `empty` leaves the section out. */
   setSummary(summary: ContextSectionSummary): void
+  /**
+   * The chat's observers of the functions named in `observes`. Absent on
+   * older consoles, which list them under Observers themselves.
+   */
+  observers?: readonly ContextSectionObserver[]
+  /** Show one's details and events in the console's own dialog. */
+  openObserver?(id: string): void
+  /** Remove one, after the console has asked. */
+  removeObserver?(id: string): void
 }
 
 /**
@@ -640,6 +760,17 @@ export interface ContextSectionRegistration {
    * order the user drags wins.
    */
   order?: number
+  /**
+   * Observed functions whose observers this section shows (`cron::on-tick`):
+   * it gets them as `observers`, and says with `setSummary({ observers: true })`
+   * that it draws them.
+   */
+  observes?: readonly string[]
+  /**
+   * Left out until the person ticks it in the panel's "Sections" list; a
+   * section nobody ticked never renders. A console from before this shows it.
+   */
+  offAtFirst?: boolean
   render: React.ComponentType<ContextSectionProps>
 }
 
@@ -678,6 +809,20 @@ export interface ComposerActionProps {
   /** Active session id, or `null` while the conversation has none yet. */
   sessionId: string | null
   isStreaming: boolean
+  /** The composer's own send. Absent on consoles that predate it. */
+  sending?: ComposerSending
+}
+
+/** For an action whose words are still on their way, such as a dictation. */
+export interface ComposerSending {
+  /** What the Send button does: the draft goes, or joins the queue. */
+  send(): void
+  /**
+   * Finish something before the next send, by button or key: the draft goes
+   * once `finish` says `true`, and stays when it says `false`, fails, or
+   * another chat is open by then. Asked once. The answer takes it back.
+   */
+  finishFirst(finish: () => Promise<boolean>): () => void
 }
 
 /**
@@ -707,6 +852,56 @@ export interface ComposerActionRegistration {
   render: React.ComponentType<ComposerActionProps>
   /** Optional palette row and shortcut for the same action. */
   command?: ComposerActionCommand
+  /**
+   * The worker does not know yet whether it can offer the action: it holds the
+   * place until something else is registered there or it is taken away. An
+   * action without `command` that is not pending is one nobody can start.
+   */
+  pending?: boolean
+}
+
+/**
+ * The finished text a reply action belongs to. A turn that wrote something,
+ * called functions and wrote again has a button under each text; `text` and
+ * `element()` are always that one text, never the whole turn.
+ */
+export interface ReplyActionProps {
+  sessionId: string
+  /** The entry's id in the session's transcript: `entry_id` of
+   *  `session::messages-tail`, the same after a reload. */
+  messageId: string
+  /** Tells an entry's texts apart, when it has more than one. A chat that is
+   *  read again (a reload, a new connection) can number them anew: then look
+   *  for the button with the same `messageId` and `text`. */
+  textId: string
+  /** What the agent wrote, in Markdown. Some agents don't say when a text is
+   *  done and add to it: the button is drawn again with the whole of it. */
+  text: string
+  /**
+   * The element `text` is drawn in; null while the reply isn't on the page. A
+   * long chat draws only the rows near the view, so ask each time. Read it,
+   * change nothing in it; a code block has its header and buttons in there too.
+   * It and `reveal` go on working after the button has left the page.
+   */
+  element(): HTMLElement | null
+  /** Brings the reply into view in its open chat, or once that chat is opened.
+   *  Only the newest request in the console counts. */
+  reveal(): void
+}
+
+/**
+ * A button under each finished text of a reply, after "Copy reply" and before the
+ * time: `Button` with `variant="quiet"` and `size="icon-xs"`, and a tooltip.
+ * One that renders `null` takes no room. The reply leaves the page when it is
+ * scrolled away, and its button with it: keep what is under way outside of the
+ * component. Duplicate `id`: last registration wins.
+ */
+export interface ReplyActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  /** Lower comes first; 100 without one, and those in registration order. */
+  order?: number
+  render: React.ComponentType<ReplyActionProps>
 }
 
 /**
@@ -747,18 +942,18 @@ export interface ComposerControlProps {
 /**
  * A compact per-session control rendered in the composer: beside the model
  * picker (a value that applies to the session from its next turn on, the way
- * the model does), or with `placement: 'project'` in the working-directory
- * strip after the folder. Duplicate `id`: last registration wins.
+ * the model does), or with `placement: 'project'` beside the chat's folder. Duplicate `id`: last registration wins.
  */
 export interface ComposerControlRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
   id: string
   render: React.ComponentType<ComposerControlProps>
   /**
-   * `footer` (the default) sits beside the model picker. `project` sits in
-   * the working-directory strip above the composer, right after the folder,
-   * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. `agent` sits right after the agent
+   * `footer` (the default) sits beside the model picker. `project` sits
+   * beside the chat's folder, for what belongs to that folder (its git
+   * branch): above the composer in a new chat, and in the Context pane's
+   * Project section once it has started. It can be mounted in both at once.
+   * `agent` sits right after the agent
    * picker, for what belongs to the chat's agent profile (its run
    * settings); a chat without that picker shows it in the footer.
    * Consoles that predate a placement render the control in the footer.
@@ -771,6 +966,56 @@ export interface ComposerControlRegistration {
    * renders `null`.
    */
   label?: string
+}
+
+/**
+ * What a selection action's `run` gets: the finished text of a reply the mark
+ * lies wholly in, and the mark. A turn that wrote something, called functions
+ * and wrote again has several texts; `text` and `element()` are always that
+ * one text, whole, never the turn. The marked words are `range.toString()`.
+ */
+export interface SelectionActionProps {
+  sessionId: string
+  /** The entry's id in the session's transcript: `entry_id` of
+   *  `session::messages-tail`, the same after a reload. */
+  messageId: string
+  /** Tells an entry's texts apart, when it has more than one. It can
+   *  change when the chat is read again: find a text again by `messageId` and
+   *  `text`. */
+  textId: string
+  /** What the agent wrote, in Markdown: all of it, not only what is marked. */
+  text: string
+  /**
+   * The element `text` is drawn in; null while the reply isn't on the page. A
+   * long chat draws only the rows near the view, so ask each time. Read it,
+   * change nothing in it; a code block has its header and buttons in there too.
+   */
+  element(): HTMLElement | null
+  /**
+   * A copy of the marked range, inside `element()` as it was drawn then. Once
+   * the reply is drawn anew it no longer points at the words on the page, so
+   * read what you need from it in `run`.
+   */
+  range: Range
+}
+
+/**
+ * An entry in the small bar over text marked in a reply, after "Copy" and "Ask
+ * in side chat". It shows for a mark inside one finished text of the agent,
+ * nowhere else. The bar draws it as an icon button with `label` as its tooltip
+ * and its name for a screen reader; entries stand in the order of their ids.
+ * Pressing it closes the bar, clears the selection and calls `run`. The same
+ * `id` from the same script: last registration wins. Two scripts with the same
+ * `id` have an entry each.
+ */
+export interface SelectionActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  /** Names the action: "Read aloud from here". */
+  label: string
+  /** One 16 px icon (an `@iii-workers/icons` element). */
+  icon: React.ReactNode
+  run(props: SelectionActionProps): void | Promise<void>
 }
 
 /**
@@ -858,11 +1103,56 @@ export interface MentionRendererRegistration {
     because that chat's composer is not mounted. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
+/** Words put into a chat's draft, followed for as long as nobody changes them. */
+export interface PlacedWords {
+  /** The box they are in. */
+  element(): Element | null
+  /** The wording that stands there, also after an undo; null once it was changed, sent or left. */
+  text(): string | null
+  /** Another wording in its place, in one undo step. False when `text` is null. */
+  replace(text: string): boolean
+  release(): void
+}
+
+/** A marked place in a chat's draft (`host.chat.holdPlace`). */
+export interface ComposerPlace {
+  readonly chatId?: string
+  /** The draft on either side of it. A chip is U+FFFC. */
+  around(): { before: string; after: string; code: boolean }
+  /**
+   * Put the text there, as it is, in one undo step; once. False when nothing
+   * was written: the chat is gone, or its box didn't take it. True can also
+   * mean that it waits until a queued message leaves the box; `lost` is called
+   * if it finds no place after all. `placed` is called with the words once they
+   * stand in a box on screen; release them when done. `heard` is what the
+   * recogniser wrote. Give it with all dictated text, also where no clean-up
+   * changed it: without it the words count as somebody else's, and light up no
+   * phrase of a skill. Nor do words that come while the chat is off screen.
+   */
+  insert(
+    text: string,
+    dictation?: {
+      heard?: string
+      lost?(): void
+      placed?(words: PlacedWords): void
+    },
+  ): boolean
+  /** Give the place up. */
+  release(): void
+}
+
 export interface Host {
   iii: ExtensionIii
   components: ConsoleApi['components']
   useTheme: ConsoleApi['useTheme']
   uiClasses: ConsoleApi['uiClasses']
+  /**
+   * This browser tab of the console: the same after a reload and when a closed
+   * tab is opened again, new in a duplicated tab and in a new window. Key what
+   * one window holds by it, such as a terminal it shows. Absent on consoles
+   * that predate it.
+   */
+  windowId?: string
   /** The script's asset path, e.g. `state/page.js`. */
   path: string
   /**
@@ -947,6 +1237,17 @@ export interface Host {
       // biome-ignore lint/suspicious/noConfusingVoidType: an older console's openDraft returns nothing
     ): string | void
     /**
+     * Mark where the caret (or the selection) is in a chat's composer, for
+     * text that comes later: dictation starts there and has its words a while
+     * after. The place moves with what is typed meanwhile, nothing changed
+     * since is replaced, and it stays with its chat when another one is
+     * opened. `near`: an element drawn with the composer that is meant, such
+     * as the button pressed; without it the composer in focus, else the one
+     * used last. Null when there is none. Absent on older consoles;
+     * feature-detect and use `compose`.
+     */
+    holdPlace?(at?: { near?: Element | null }): ComposerPlace | null
+    /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used
      * last (never several at once). Files become attachments. `inline`
@@ -957,12 +1258,16 @@ export interface Host {
     compose(draft: {
       text?: string
       files?: File[]
+      /** The full path each of `files` was read from, in their order. */
+      sources?: string[]
       inline?: boolean
       /**
        * Send the draft once the text lands, rather than leaving it for the
        * user to send. For a surface handing over a whole prompt, where the
        * click already WAS the decision to send. Ignored by a composer that
        * cannot send right now (streaming, blocked): the text stays a draft.
+       * Ignored without `sessionId`: a chat the console picked for the
+       * caller is sent nothing the person has not seen there.
        */
       submit?: boolean
       /**
@@ -994,8 +1299,12 @@ export interface Host {
     registerMessageBlockRenderer(
       renderer: MessageBlockRendererRegistration,
     ): () => void
+    /** Feature-detect on older consoles. */
+    registerSelectionAction?(action: SelectionActionRegistration): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
+    /** Feature-detect on older consoles. */
+    registerReplyAction?(action: ReplyActionRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**
@@ -1020,6 +1329,17 @@ export interface Host {
       sessionId: string
       path: string
     }): boolean
+    /**
+     * Whether a chat's composer takes the answer to this question. Its card in
+     * the transcript is then a record of what was asked and answered; any
+     * other card (a permission request, one in a read-only transcript) takes
+     * the answer itself. `subscribe` hears every change. Absent on older
+     * consoles; feature-detect.
+     */
+    answersQuestions?: {
+      takes(sessionId: string, questionId: string): boolean
+      subscribe(onChange: () => void): () => void
+    }
     /**
      * Ask the mounted conversation to adopt a reasoning effort — one of
      * `THINKING_LEVELS`; anything else is refused. The page cannot write this
@@ -1061,7 +1381,12 @@ export type SetupFn = (
   host: Host,
 ) => void | (() => void) | Promise<void | (() => void)>
 
-export type UiAssetKind = 'script' | 'style' | 'module'
+/**
+ * `script` is imported at mount, `style` mounted as a `<link>`, `module`
+ * imported by `host.importModule`. A `form` is a script imported when someone
+ * opens the settings of the worker its path names, not before.
+ */
+export type UiAssetKind = 'script' | 'style' | 'module' | 'form'
 
 export interface UiAssetRef {
   path: string
@@ -1088,7 +1413,8 @@ declare global {
       ReactDOMClient: unknown
       JsxRuntime: unknown
       /** `lucide-react`, served as /vendor/lucide-react.js for worker pages
-       *  built outside this repo. Nothing in this repo imports it. */
+       *  built outside this repo. Nothing in this repo imports it. Null until
+       *  its file is here, which is before any injected script runs. */
       Lucide: unknown
       /** `@iii-workers/icons`, served as /vendor/icons.js. */
       Icons: unknown

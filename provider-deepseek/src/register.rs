@@ -10,9 +10,8 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::observe_router_ready;
-use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
 };
@@ -43,10 +42,13 @@ pub fn declaration() -> ProviderDeclaration {
         // mid-range model first, then its predecessors (router picks the
         // first one the live catalog holds).
         default_models: Some(vec!["deepseek-flash".into(), "deepseek-v4-flash".into()]),
-        default_thinking_level: Some(ThinkingLevel::Minimal),
+        // None: a chat that names no level runs at the model's own default.
+        default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
         locality: None,
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // No static slice: refresh_models discovers the catalog right after
         // registration (see declare_and_refresh), gated on a configured
         // credential — no key → empty slice, so the picker never shows
@@ -151,7 +153,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+        typed_stream(
+            declaration(),
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
             invalid_request_from_serde,
@@ -225,6 +228,13 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::declaration;
+
+    /// The harness puts a declared level on a new chat that names none, so none
+    /// is declared: "Default" is the model's own.
+    #[test]
+    fn a_new_chat_is_given_no_level() {
+        assert_eq!(declaration().default_thinking_level, None);
+    }
 
     #[test]
     fn declaration_uses_credential_env_var_const() {

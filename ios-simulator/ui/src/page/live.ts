@@ -23,7 +23,7 @@ const RENEW_MS = 5_000
  * immediately, since the observer only carries frames produced after it.
  * Stops by itself when the lease lapses.
  */
-export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enabled: boolean) {
+export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enabled: boolean, preview = false) {
   const [screen, setScreen] = useState<Screen | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [fps, setFps] = useState(0)
@@ -57,7 +57,7 @@ export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enab
     let cancelled = false
     const renew = async (first: boolean) => {
       try {
-        const lease = await api.watch(udid)
+        const lease = await api.watch(udid, preview)
         size.current = { w: lease.device_width, h: lease.device_height }
         if (first) {
           const seed = await api.frame(udid)
@@ -68,7 +68,15 @@ export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enab
       }
     }
     void renew(true)
-    const timer = window.setInterval(() => void renew(false), RENEW_MS)
+    // Nobody looks at a hidden tab: the live view pauses, and an unused simulator
+    // may be shut down.
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void renew(false)
+    }, RENEW_MS)
+    const onVisible = () => {
+      if (!document.hidden) void renew(true)
+    }
+    document.addEventListener('visibilitychange', onVisible)
     const fpsTimer = window.setInterval(() => {
       const now = performance.now()
       setFps(arrivals.current.filter((t) => now - t < 1000).length)
@@ -97,10 +105,11 @@ export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enab
       cancelled = true
       window.clearInterval(timer)
       window.clearInterval(fpsTimer)
+      document.removeEventListener('visibilitychange', onVisible)
       for (const off of offs) off()
     }
     // biome-ignore lint/correctness/useExhaustiveDependencies: apply only touches refs and setters
-  }, [host, api, udid, enabled, instance])
+  }, [host, api, udid, enabled, preview, instance])
 
   return { screen, error, fps }
 }

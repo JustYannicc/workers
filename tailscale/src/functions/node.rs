@@ -20,6 +20,7 @@ use super::{
     strings_at,
 };
 use crate::config::{SharedConfig, WorkerConfig};
+use crate::guard::{self, NodeAction};
 
 pub const STATUS_ID: &str = "tailscale::status";
 pub const CONFIGURATION_ID: &str = "tailscale::configuration";
@@ -74,27 +75,69 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 pub fn register(iii: &IIIClient, config: &SharedConfig) {
-    register_fn!(iii, config, STATUS_ID, STATUS_DESC, EmptyInput, status);
+    register_fn!(
+        iii,
+        config,
+        STATUS_ID,
+        STATUS_DESC,
+        EmptyInput,
+        status,
+        needs_human: false
+    );
     register_fn!(
         iii,
         config,
         CONFIGURATION_ID,
         CONFIGURATION_DESC,
         EmptyInput,
-        configuration
+        configuration,
+        needs_human: false
     );
-    register_fn!(iii, config, CONNECT_ID, CONNECT_DESC, EmptyInput, connect);
+    register_fn!(
+        iii,
+        config,
+        CONNECT_ID,
+        CONNECT_DESC,
+        EmptyInput,
+        connect,
+        needs_human: true
+    );
     register_fn!(
         iii,
         config,
         DISCONNECT_ID,
         DISCONNECT_DESC,
         EmptyInput,
-        disconnect
+        disconnect,
+        needs_human: true
     );
-    register_fn!(iii, config, LOGIN_ID, LOGIN_DESC, EmptyInput, login);
-    register_fn!(iii, config, LOGOUT_ID, LOGOUT_DESC, EmptyInput, logout);
-    register_fn!(iii, config, VERSION_ID, VERSION_DESC, VersionInput, version);
+    register_fn!(
+        iii,
+        config,
+        LOGIN_ID,
+        LOGIN_DESC,
+        EmptyInput,
+        login,
+        needs_human: true
+    );
+    register_fn!(
+        iii,
+        config,
+        LOGOUT_ID,
+        LOGOUT_DESC,
+        EmptyInput,
+        logout,
+        needs_human: true
+    );
+    register_fn!(
+        iii,
+        config,
+        VERSION_ID,
+        VERSION_DESC,
+        VersionInput,
+        version,
+        needs_human: false
+    );
     register_fn!(iii, config, IP_ID, IP_DESC, IpInput, ip);
     register_fn!(
         iii,
@@ -102,7 +145,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         NETCHECK_ID,
         NETCHECK_DESC,
         EmptyInput,
-        netcheck
+        netcheck,
+        needs_human: false
     );
     register_fn!(iii, config, PING_ID, PING_DESC, PingInput, ping);
     register_fn!(iii, config, WHOIS_ID, WHOIS_DESC, WhoisInput, whois);
@@ -112,7 +156,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         DNS_STATUS_ID,
         DNS_STATUS_DESC,
         EmptyInput,
-        dns_status
+        dns_status,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -166,10 +211,16 @@ pub struct StatusOutput {
 pub struct ConfigurationOutput {
     /// Local Console URL the Console share routes proxy to; empty asks this project's ADE (`ade::status`) at share time.
     pub console_url: String,
-    /// HTTPS port used when a share request omits one.
+    /// HTTPS port used when a share request omits one; 0: a request must name its port.
     pub default_https_port: u16,
     /// Whether public Funnel shares are permitted by the operator.
     pub allow_funnel: bool,
+    /// The node guard in force (the only serve ports and node-wide changes this worker may
+    /// make); `null` when nothing is guarded.
+    pub node_guard: Option<guard::NodeGuard>,
+    /// Whether the machine requires a guard (`III_TAILSCALE_NODE_GUARD`); the one above then
+    /// holds until the worker restarts.
+    pub node_guard_required: bool,
     /// Per-command timeout for the Tailscale CLI.
     pub command_timeout_ms: u64,
     /// Active Serve and Funnel routes on this node.
@@ -495,6 +546,8 @@ async fn configuration(
         console_url: config.console_url.clone(),
         default_https_port: config.default_https_port,
         allow_funnel: config.allow_funnel,
+        node_guard: config.node_guard.clone(),
+        node_guard_required: guard::required(),
         command_timeout_ms: config.command_timeout_ms,
         routes: normalize_routes(&serve_config),
         serve_config,
@@ -514,6 +567,8 @@ async fn connect_output(
 }
 
 async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    // `tailscale up` signs in a node that needs it, as `login` does.
+    guard::allow(config, NodeAction::Login)?;
     let prefs = parse_prefs(&run_json(config, &["debug", "prefs"]).await?);
     let args = up_args(&prefs);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -522,6 +577,7 @@ async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, 
 }
 
 async fn disconnect(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    guard::allow(config, NodeAction::Down)?;
     run(config, &["down"]).await?;
     disconnect_output(config).await
 }
@@ -535,11 +591,13 @@ async fn disconnect_output(config: &WorkerConfig) -> Result<DisconnectOutput, St
 }
 
 async fn login(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    guard::allow(config, NodeAction::Login)?;
     let authorization_url = run_with_login_watch(config, &["login"], LOGIN_TIMEOUT_SECS).await?;
     connect_output(config, authorization_url).await
 }
 
 async fn logout(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    guard::allow(config, NodeAction::Logout)?;
     run(config, &["logout"]).await?;
     disconnect_output(config).await
 }
@@ -1043,5 +1101,24 @@ mod tests {
             Some("1.99.0")
         );
         assert!(parse_upstream("1.98.8").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_node_guard_refuses_what_it_does_not_name() {
+        let config = WorkerConfig::guarded(&[], &[]);
+        let none = EmptyInput::default;
+        let error = disconnect(&config, none()).await.unwrap_err();
+        assert!(error.contains("`down`"), "{error}");
+        let error = logout(&config, none()).await.unwrap_err();
+        assert!(error.contains("`logout`"), "{error}");
+        let error = login(&config, none()).await.unwrap_err();
+        assert!(error.contains("`login`"), "{error}");
+        // `connect` signs in a node that needs it.
+        let error = connect(&config, none()).await.unwrap_err();
+        assert!(error.contains("`login`"), "{error}");
+        // What is in force can be read, whatever the CLI answers.
+        let shown = configuration(&config, none()).await.unwrap();
+        assert_eq!(shown.node_guard, config.node_guard);
+        assert_eq!(shown.node_guard_required, guard::required());
     }
 }

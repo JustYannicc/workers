@@ -1,4 +1,6 @@
+import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { forgetHostTimeForTests, noteHostTime } from '@/lib/host-clock'
 import type {
   Attachment,
   FunctionCallMessage,
@@ -76,6 +78,16 @@ function resultItem(
 }
 
 describe('entrySegments', () => {
+  it('keeps the device a message was written on, and nothing odd', () => {
+    const from = { device: { name: 'Studio Mac', form: 'computer' } }
+    const [msg] = entrySegments({ ...userItem('m', 'hello'), from })
+    expect(msg).toMatchObject({ from })
+    const [odd] = entrySegments({ ...userItem('m', 'hello'), from: 'mac' })
+    expect(odd).not.toHaveProperty('from')
+    const [updated] = applyEntryUpsert([msg], userItem('m', 'new words'))
+    expect(updated).toMatchObject({ content: 'new words', from })
+  })
+
   it('maps a user entry to one user message whose id IS the entry id', () => {
     const [msg] = entrySegments(userItem('msg-1-user-0', 'hello'))
     expect(msg).toMatchObject({
@@ -245,6 +257,59 @@ describe('entrySegments', () => {
           { id: 'a_2', offset: 18 },
         ],
       })
+    })
+
+    it('tells a place at the end from no place at all', () => {
+      const picture = (id: string) => [
+        {
+          ...fileBlock,
+          attachment_id: id,
+          name: 'image.png',
+          mime: 'image/png',
+        },
+        {
+          type: 'image' as const,
+          mime: 'image/png',
+          data: 'AA',
+          attachment_id: id,
+        },
+      ]
+      const [a, aPicture] = picture('a')
+      const [b, bPicture] = picture('b')
+      const words = { type: 'text' as const, text: 'look' }
+      const trailing = (content: unknown[]) => {
+        const [msg] = entrySegments({
+          entry_id: 'msg-5d-user-0',
+          message: { role: 'user', content, timestamp: 1 },
+        } as Parameters<typeof entrySegments>[0])
+        const { attachments = [] } = msg as { attachments?: Attachment[] }
+        return attachments.map((chip) => chip.trailing ?? false)
+      }
+      expect(trailing([words, a, aPicture, b, bPicture])).toEqual([
+        false,
+        false,
+      ])
+      // As every message was sent before: the pictures after everything.
+      expect(trailing([words, a, b, aPicture, bPicture])).toEqual([true, true])
+    })
+
+    it('keeps the place of a picture that was sent without a reference', () => {
+      const picture = { type: 'image' as const, mime: 'image/png', data: 'AA' }
+      const [msg] = entrySegments({
+        entry_id: 'msg-5c-user-0',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'see ' },
+            picture,
+            { type: 'text', text: ' now' },
+            picture,
+          ],
+          timestamp: 1,
+        },
+      })
+      const { attachments = [] } = msg as { attachments?: Attachment[] }
+      expect(attachments.map(({ offset }) => offset)).toEqual([4, undefined])
     })
 
     it('folds a file block into its attached-file expansion as one chip', () => {
@@ -702,6 +767,22 @@ describe('entrySegments', () => {
     ).not.toHaveProperty('validation')
   })
 
+  it('tells the turns of a goal from what the person wrote', () => {
+    const next = 'The goal is not met yet: two tests fail.'
+    expect(
+      entrySegments(
+        userItem('e-1', next, { goal: { id: 'g', turn: 2, max_turns: 25 } }),
+      )[0],
+    ).toMatchObject({ goalTurn: { turn: 2, maxTurns: 25 } })
+    // Read back, a message has no origin.
+    expect(
+      entrySegments(userItem('e_goal_0a1f_turn_12', next))[0],
+    ).toMatchObject({ role: 'user', goalTurn: { turn: 12 } })
+    expect(
+      entrySegments(userItem('e-2', 'All tests pass'))[0],
+    ).not.toHaveProperty('goalTurn')
+  })
+
   it('renders durable skill catalog updates as skill-index markers', () => {
     const content = [
       'The available skills have changed. This list supersedes the previous',
@@ -926,6 +1007,31 @@ describe('entrySegments', () => {
     expect((call as FunctionCallMessage).description).toBeUndefined()
   })
 
+  it('keeps the folder a step worked in, on its text and its calls', () => {
+    const roots = (origin?: Record<string, unknown>) =>
+      entrySegments({
+        ...assistantItem('e-a', [
+          { type: 'text', text: 'See `src/a.ts`.' },
+          { type: 'thinking', text: 'hm' },
+          {
+            type: 'function_call',
+            id: 'fc-1',
+            function_id: 'shell::exec',
+            arguments: {},
+          },
+        ]),
+        ...(origin ? { origin } : {}),
+      }).map((segment) => segment.root)
+    const all = (root: unknown) => [root, root, root]
+    expect(roots({ turn_id: 't1', root: '/work/app' })).toEqual(
+      all('/work/app'),
+    )
+    expect(roots({ turn_id: 't1', root: null })).toEqual(all(null))
+    expect(roots({ turn_id: 't1' })).toEqual(all(undefined))
+    expect(roots({ root: 7 })).toEqual(all(undefined))
+    expect(roots()).toEqual(all(undefined))
+  })
+
   it('reads the bank of each recalled memory from the hook annotations', () => {
     const item = {
       ...assistantItem('e-a', [{ type: 'text', text: 'hi' }]),
@@ -1010,6 +1116,21 @@ describe('entrySegments', () => {
       kind: 'compaction',
       summaryText: 'older turns',
       tokensBefore: 1200,
+    })
+  })
+
+  it('maps the line of a fresh session, which sums nothing up', () => {
+    const [line] = entrySegments({
+      entry_id: 'e-n',
+      custom: {
+        custom_type: 'compaction',
+        data: { summary: '', trigger: 'clear', cleared: true, timestamp: 9 },
+      },
+    })
+    expect(line).toMatchObject({
+      kind: 'compaction',
+      cleared: true,
+      content: 'New session',
     })
   })
 
@@ -1321,8 +1442,27 @@ describe('entrySegments', () => {
     ).toEqual([])
   })
 
+  it('hides the day the model is told from the chat', () => {
+    expect(
+      entrySegments({
+        entry_id: 'e_t1_notice_0',
+        custom: {
+          custom_type: 'model_notice',
+          data: {
+            text: 'NOTE: today is Sunday, 27 December 2026 (UTC).',
+            kind: 'today',
+          },
+        },
+      }),
+    ).toEqual([])
+  })
+
   it('never renders harness bookkeeping custom entries', () => {
-    for (const custom_type of ['message_order', 'runtime_context']) {
+    for (const custom_type of [
+      'message_order',
+      'runtime_context',
+      'reply_as_written',
+    ]) {
       expect(
         entrySegments({
           entry_id: `e-${custom_type}`,
@@ -1373,6 +1513,26 @@ describe('entrySegments', () => {
       tone: 'info',
       content: 'max_turns (8) reached',
     })
+  })
+
+  it('puts a card the person opened where its record stands, by its ids alone', () => {
+    const row = (data: unknown) =>
+      entrySegments({
+        entry_id: 'e_card',
+        custom: { custom_type: 'secret_card', data },
+      })
+    const ids = { session_id: 's1', question_id: 'q1' }
+    const [card] = row({ ...ids, secret: { label: 'made up' } })
+    expect(card).toMatchObject({
+      id: 'e_card',
+      functionId: 'harness::ask::secret',
+      output: {
+        details: { status: 'awaiting_answer', keep_working: true, ...ids },
+      },
+    })
+    expect(JSON.stringify(card)).not.toContain('made up')
+    expect(row({ question_id: 'q1' })).toEqual([])
+    expect(row(null)).toEqual([])
   })
 
   it('lets a notice raise its own tone (a failed compaction warns)', () => {
@@ -1627,10 +1787,23 @@ describe('entrySegments', () => {
         entry_id: 'e-recovery',
         custom: {
           custom_type: 'recovery',
-          data: { status: 'recovering', summary: 'resuming (1/1)' },
+          data: {
+            status: 'recovering',
+            summary: 'resuming (1/3)',
+            code: 'router/provider_unavailable',
+            provider: 'openai',
+          },
         },
       })[0],
-    ).toMatchObject({ tone: 'warn', content: 'resuming (1/1)' })
+    ).toMatchObject({
+      tone: 'warn',
+      content: 'resuming (1/3)',
+      recovery: { status: 'recovering' },
+      technicalDetails: {
+        code: 'router/provider_unavailable',
+        provider: 'openai',
+      },
+    })
 
     expect(
       entrySegments({
@@ -1678,6 +1851,27 @@ describe('entrySegments', () => {
     expect(resolved).toMatchObject({
       functionId: 'shell::run',
       unresolvedTarget: undefined,
+    })
+  })
+
+  // Prevents: a way that is still there, and no line that leads to it.
+  it('maps a went_back entry to the line that leads to what was left', () => {
+    const line = (data: object) =>
+      entrySegments({
+        entry_id: 'e_back_1',
+        custom: { custom_type: 'went_back', data },
+      })[0]
+    expect(
+      line({ leaf: 'e_9', messages: 4, brought_back: false, timestamp: 7 }),
+    ).toMatchObject({
+      kind: 'went-back',
+      content: 'You went back here',
+      wentBack: { messages: 4, broughtBack: false, leadsBack: true },
+      createdAt: 7,
+    })
+    // A fork has the line and not what was left.
+    expect(line({ leaf: null, messages: 4 })).toMatchObject({
+      wentBack: { leadsBack: false },
     })
   })
 
@@ -1927,6 +2121,69 @@ describe('inChainOrder', () => {
   })
 })
 
+describe('a long transcript', () => {
+  const user = (id: string) => userItem(id, 'go on')
+  const calls = (id: string, ...ids: string[]) =>
+    assistantItem(
+      id,
+      ids.map((call) => ({
+        type: 'function_call',
+        id: call,
+        function_id: 'shell::run',
+        arguments: { command: call },
+      })),
+    )
+
+  it('is put together at once', () => {
+    // One entry after the other over the whole list took 11 s for this.
+    const items = Array.from({ length: 1000 }, (_, turn) => [
+      user(`e-u${turn}`),
+      ...Array.from({ length: 9 }, (_, step) => [
+        calls(`e-${turn}-${step}`, `fc-${turn}-${step}`),
+        resultItem(`fr-${turn}-${step}`, `fc-${turn}-${step}`, 'ok'),
+      ]).flat(),
+      assistantItem(`e-${turn}`, [{ type: 'text', text: 'done' }]),
+    ]).flat()
+    const messages = transcriptToMessages(items, 's')
+    expect(messages).toHaveLength(11_000)
+    expect(messages.every((m) => m.role !== 'function-call' || m.output)).toBe(
+      true,
+    )
+  })
+
+  it('reads as when every entry is looked up in the whole list', () => {
+    // Results that come late, twice or before their call, ids used again,
+    // entries that come again: made up, but the same ones each time.
+    let seed = 7
+    const pick = (below: number) => {
+      seed = (seed * 48271) % 2147483647
+      return seed % below
+    }
+    for (let round = 0; round < 60; round++) {
+      const items = Array.from({ length: 220 }, (_, at) => {
+        const near = `fc-${Math.max(0, at - pick(6))}`
+        const far = `fc-${pick(at + 1)}`
+        const id = pick(60) === 0 ? `e-${pick(at + 1)}` : `e-${at}`
+        const kind = pick(10)
+        if (kind === 0) return user(id)
+        if (kind < 5) return calls(id, `fc-${at}`)
+        if (kind === 5) return calls(id, `fc-${at}`, near)
+        if (kind === 6) return assistantItem(id, [{ type: 'text', text: id }])
+        return resultItem(id, pick(40) === 0 ? far : near, `${at}`)
+      })
+      const working = round % 2 === 0
+      const last = items.map((i) => i.message?.role).lastIndexOf('assistant')
+      let expected: Message[] = []
+      for (const [at, item] of items.entries())
+        expected = applyEntryUpsert(expected, item, {
+          sessionId: 's',
+          working: working && at === last,
+        })
+      expect(transcriptToMessages(items, 's', { working })).toEqual(expected)
+    }
+  })
+})
+
 describe('applyEntryUpsert', () => {
   // `/compact` never becomes a user message: the harness writes its start
   // notice under the send's entry id, so the sender's optimistic command row
@@ -2072,6 +2329,136 @@ describe('applyEntryUpsert', () => {
     })
   })
 
+  // Some models use the ids of an earlier turn again.
+  describe('a call id that is used again', () => {
+    const runs = (entry: string, command: string) =>
+      assistantItem(entry, [
+        {
+          type: 'function_call',
+          id: 'call_1',
+          function_id: 'shell::run',
+          arguments: { command },
+        },
+      ])
+    const twoTurns = [
+      runs('e-a', 'one'),
+      resultItem('fr-a', 'call_1', 'first'),
+      userItem('e-u', 'again'),
+      runs('e-b', 'two'),
+    ]
+    const text = (out: string) => ({
+      content: [{ type: 'text', text: out }],
+      details: {},
+    })
+    const calls = (messages: Message[]) =>
+      messages.flatMap((m) =>
+        m.role === 'function-call'
+          ? [{ id: m.id, input: m.input, output: m.output, running: m.running }]
+          : [],
+      )
+
+    it('leaves the finished call its row, and the new one runs', () => {
+      const messages = transcriptToMessages(twoTurns, 's', { working: true })
+      expect(messages.map((m) => m.id)).toEqual(['e-a:0', 'e-u', 'e-b:0'])
+      expect(calls(messages)).toEqual([
+        {
+          id: 'e-a:0',
+          input: { command: 'one' },
+          output: text('first'),
+          running: false,
+        },
+        {
+          id: 'e-b:0',
+          input: { command: 'two' },
+          output: undefined,
+          running: true,
+        },
+      ])
+    })
+
+    it('gives each call its own result', () => {
+      const messages = transcriptToMessages(
+        [...twoTurns, resultItem('fr-b', 'call_1', 'second')],
+        's',
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+      // The first one's result, delivered once more.
+      const again = applyEntryUpsert(
+        messages,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(again)).toEqual(calls(messages))
+    })
+
+    it('pairs a result that comes before its call', () => {
+      const messages = [
+        resultItem('fr-b', 'call_1', 'second'),
+        runs('e-b', 'two'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item),
+        transcriptToMessages(twoTurns.slice(0, 3)),
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+    })
+
+    it('does not take a result whose own call is on an older page', () => {
+      const messages = transcriptToMessages(twoTurns.slice(1), 's', {
+        working: true,
+      })
+      expect(calls(messages).map((c) => [c.output, c.running])).toEqual([
+        [text('first'), undefined],
+        [undefined, true],
+      ])
+    })
+
+    it('stays when the later call is one the chat does not show', () => {
+      const messages = applyEntryUpsert(
+        transcriptToMessages([runs('e-a', 'one'), userItem('e-u', 'again')]),
+        {
+          entry_id: 'fr-b',
+          message: {
+            role: 'function_result',
+            function_call_id: 'call_1',
+            function_id: 'harness::set-description',
+            content: [],
+            details: {},
+            is_error: false,
+            timestamp: 3,
+          },
+        },
+      )
+      expect(calls(messages).map((c) => c.id)).toEqual(['e-a:0'])
+    })
+
+    it("leaves a sub-agent's waiting call alone", () => {
+      const child: Message = {
+        id: 'local-1',
+        role: 'function-call',
+        functionId: 'shell::run',
+        input: { command: 'child' },
+        pendingApproval: true,
+        functionCallId: 'call_1',
+        sessionId: 'child',
+        createdAt: 0,
+      }
+      const messages = [
+        runs('e-a', 'one'),
+        resultItem('fr-a', 'call_1', 'first'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item, { sessionId: 's' }),
+        [child] as Message[],
+      )
+      expect(messages[0]).toEqual(child)
+      expect(calls(messages)[1]).toMatchObject({ output: text('first') })
+    })
+  })
+
   it('carries filesystemAccess through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
@@ -2108,6 +2495,39 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+    })
+  })
+
+  it('keeps that no "always" counts when the transcript entry replaces the pending row', () => {
+    const local: Message = {
+      id: 'local-1',
+      role: 'function-call',
+      functionId: 'mail::send',
+      input: {},
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc-1',
+      sessionId: 'sess-a',
+      eachTime: true,
+      described: 'Sends a mail.',
+      createdAt: 0,
+    }
+    const next = applyEntryUpsert(
+      [local],
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'mail::send',
+          arguments: {},
+        },
+      ]),
+    )
+    expect(next[0]).toMatchObject({
+      id: 'e-a:0',
+      pendingApproval: true,
+      eachTime: true,
+      described: 'Sends a mail.',
     })
   })
 
@@ -2628,6 +3048,150 @@ describe('elided placeholders', () => {
     expect((bare[0] as FunctionCallMessage).running).toBeUndefined()
   })
 
+  describe('a long result that comes as its brief', () => {
+    const text = (n: number) => `first\n${'a line\n'.repeat(n)}last`
+    const call = assistantItem(
+      'e_a1',
+      [
+        {
+          type: 'function_call',
+          id: 'fc_1',
+          function_id: 'coder::read-file',
+          arguments: { path: 'a.ts' },
+        },
+      ],
+      'function_call',
+    )
+    const whole = (n: number, revision = 0): TranscriptItem => ({
+      ...resultItem('e_r1', 'fc_1', text(n)),
+      revision,
+    })
+    const inBrief = (n: number, revision = 0): TranscriptItem => {
+      const { message } = whole(n)
+      if (message?.role !== 'function_result') throw new Error('no result')
+      const brief = briefOf(message)
+      if (!brief) throw new Error('no brief')
+      return {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        brief,
+        revision,
+      }
+    }
+    const output = (n: number) => ({
+      content: [{ type: 'text', text: text(n) }],
+      details: {},
+    })
+
+    it('settles the row, which has its arguments and the brief', () => {
+      const [row] = transcriptToMessages([call, inBrief(900)], 's-1', {
+        working: true,
+      })
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        running: false,
+        unloaded: true,
+        brief: { content: [{ type: 'text', text: 'first\n…\nlast' }] },
+      })
+      expect(row).not.toHaveProperty('output')
+    })
+
+    it('makes way for the whole one when the row is opened', () => {
+      const again = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900)]),
+        call,
+      )
+      expect(again[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      const [row] = applyEntryUpsert(again, whole(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+      expect(row).toHaveProperty('brief', undefined)
+    })
+
+    it('leaves a whole output this window holds', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+    })
+
+    // Of the same size, too: it goes by the revision.
+    it('says when the result has changed since: the old output goes', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900, 1))
+      expect(row).toMatchObject({ unloaded: true, input: { path: 'a.ts' } })
+      expect(row).toHaveProperty('output', undefined)
+    })
+
+    it('stays with its arguments when a later page leaves both out', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const page = [
+        elidedCall('e_a1', [{ id: 'fc_1', functionId: 'coder::read-file' }]),
+        elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+      ]
+      const [row] = page.reduce(
+        (rows, item) => applyEntryUpsert(rows, item),
+        held,
+      )
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        unloaded: true,
+        brief: { details: {} },
+      })
+    })
+
+    it('stands for a call whose own entry is lost, too', () => {
+      const page = transcriptToMessages([inBrief(900, 2)])
+      expect(page[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      expect(applyEntryUpsert(page, inBrief(800, 1))).toEqual(page)
+      // Opened, it shows its output: no call comes that it could wait for.
+      expect(applyEntryUpsert(page, whole(900, 2))[0]).toMatchObject({
+        unloaded: false,
+        output: output(900),
+      })
+    })
+
+    it('leaves the words of an older brief behind, too', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const leftOut = {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        revision: 1,
+      }
+      expect(applyEntryUpsert(held, leftOut)[0]).toMatchObject({
+        unloaded: true,
+        brief: undefined,
+      })
+    })
+
+    it('takes nothing older than what the row has', () => {
+      const held = transcriptToMessages([call, whole(900, 2)])
+      for (const older of [inBrief(800, 1), whole(800, 1)])
+        expect(applyEntryUpsert(held, older)[0]).toMatchObject({
+          unloaded: false,
+          output: output(900),
+          resultRevision: 2,
+        })
+      const [row] = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900, 2)]),
+        inBrief(800, 1),
+      )
+      expect(row).toMatchObject({ resultRevision: 2 })
+      expect(applyEntryUpsert([row], whole(800, 1))).toEqual([row])
+    })
+
+    it('is no longer red when a failed result turned out well', () => {
+      const held = transcriptToMessages([
+        call,
+        {
+          ...elidedResult('e_r1', 'fc_1', 'coder::read-file', true),
+          revision: 0,
+        },
+      ])
+      expect(held[0]).toMatchObject({ unloaded: true, failed: true })
+      expect(applyEntryUpsert(held, inBrief(900, 1))[0]).toMatchObject({
+        unloaded: true,
+        failed: false,
+      })
+    })
+  })
+
   it('records the result entry on a whole row too', () => {
     const messages = transcriptToMessages([
       assistantItem(
@@ -2866,8 +3430,12 @@ describe('queuedRowText', () => {
    watches stream. An assistant entry's timestamp is when the model call
    began, which is when a thought that opens the reply began too. */
 describe('thought timing', () => {
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    forgetHostTimeForTests()
+  })
 
+  const HOST = 1_800_000_000_000
   const thinking = { type: 'thinking' as const, text: 'pondering' }
   const text = { type: 'text' as const, text: 'first, a word' }
   const call = {
@@ -2938,6 +3506,25 @@ describe('thought timing', () => {
     const stale = applyEntryUpsert([], reply([thinking], -3_600_000), live)
     expect(thoughtOf(stale)?.startedAt).toBe(10_000)
   })
+
+  it.each([3 * 60_000, -3 * 60_000])(
+    'times it right on a device that is %i ms off',
+    (off) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(HOST + off)
+      noteHostTime(HOST)
+      const calledAt = HOST - 1_000
+      let messages = applyEntryUpsert([], reply([thinking], calledAt), live)
+      expect(thoughtOf(messages)?.startedAt).toBe(calledAt)
+      vi.setSystemTime(HOST + off + 4_500)
+      messages = applyEntryUpsert(
+        messages,
+        reply([thinking, call], calledAt),
+        live,
+      )
+      expect(thoughtOf(messages)?.durationMs).toBe(5_500)
+    },
+  )
 
   it('leaves a thought it never saw stream without a duration', () => {
     const messages = transcriptToMessages([reply([thinking, call])])

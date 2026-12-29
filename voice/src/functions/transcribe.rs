@@ -51,7 +51,9 @@ pub struct Response {
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
     state.refuse_paid_step(ID, &cfg, Side::Listening).await?;
-    let cfg = agreed_to(state, cfg, Side::Listening, &req.agreed.into()).await?;
+    let agreed = req.agreed.into();
+    let cfg = crate::session::listening_route(cfg, req.language.as_deref(), &agreed);
+    let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
     let bytes = match (req.path.as_deref(), req.audio_base64.as_deref()) {
         (Some(_), Some(_)) => {
             return Err("pass either path or audio_base64, not both".to_string());
@@ -90,7 +92,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     if decoded.samples.is_empty() {
         return Err("the file holds no audio samples".to_string());
     }
-    let (transcript, backend, model) = if cfg.stt.backend == SttBackend::Router {
+    let (mut transcript, backend, model) = if cfg.stt.backend == SttBackend::Router {
         let (transcript, model) =
             crate::router::transcribe(&state.iii, &cfg, &decoded.samples, req.language.as_deref())
                 .await?;
@@ -102,6 +104,9 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
             .transcribe(&cfg, decoded.samples, req.language.as_deref())
             .await?
     };
+    // The dictionary fixes what recognisers keep mishearing.
+    let dictionary = crate::dictionary::for_request(cfg.dictionary.as_ref()).await;
+    dictionary.correct(&mut transcript);
     Ok(Response {
         text: transcript.text,
         segments: transcript.segments,

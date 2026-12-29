@@ -28,12 +28,16 @@ pub struct UpstreamArgs {
     /// rejects the tier itself. Unlike Anthropic, OpenAI's fast and standard
     /// traffic share one rate limit, so a 429 is not retried here.
     pub standard_fallback: Option<StandardFallback>,
+    /// The body holds a recording: an error, or a line in the log, then says
+    /// what failed in our words, since the upstream's could quote it.
+    pub holds_audio: bool,
 }
 
 pub fn spawn_upstream(
     client: reqwest::Client,
     args: UpstreamArgs,
 ) -> mpsc::Receiver<AssistantMessageEvent> {
+    let holds_audio = args.holds_audio;
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
         // Race the call against receiver-side closure: send errors alone only
@@ -45,6 +49,27 @@ pub fn spawn_upstream(
         tokio::select! {
             _ = run_upstream(client, args, tx) => {}
             _ = closed.closed() => {}
+        }
+    });
+    if holds_audio { in_our_words(rx) } else { rx }
+}
+
+/// `events` with every error reworded by [`crate::audio::in_our_words`]. The
+/// returned receiver dropping drops `events`, which aborts the upstream.
+fn in_our_words(
+    mut events: mpsc::Receiver<AssistantMessageEvent>,
+) -> mpsc::Receiver<AssistantMessageEvent> {
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        loop {
+            let event = tokio::select! {
+                event = events.recv() => event,
+                _ = tx.closed() => return,
+            };
+            let Some(event) = event else { return };
+            if tx.send(crate::audio::in_our_words(event)).await.is_err() {
+                return;
+            }
         }
     });
     rx
@@ -127,19 +152,25 @@ async fn run_upstream(
     };
 
     // A rejected priority tier runs once more at standard. Reading the body
-    // consumes the response, so a failure is held as (status, text).
+    // consumes the response, so a failure is held as (status, retry-after, text).
     let settled = if resp.status().is_success() {
         Ok(resp)
     } else {
         let status = resp.status();
+        let retry_after = asked_pause(&resp);
         let text = resp.text().await.unwrap_or_default();
         let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
         match (args.standard_fallback.take(), reason) {
             (Some(fallback), Some(reason)) => {
+                let upstream = if args.holds_audio {
+                    reason.to_string()
+                } else {
+                    reason_text(&text)
+                };
                 tracing::warn!(
                     model = %args.model,
                     %status,
-                    upstream = %reason_text(&text),
+                    %upstream,
                     "openai refused the priority tier; retrying at standard"
                 );
                 args.warnings
@@ -148,8 +179,8 @@ async fn run_upstream(
                 match post(&fallback.body).await {
                     Ok(r) if r.status().is_success() => Ok(r),
                     Ok(r) => {
-                        let status = r.status();
-                        Err((status, r.text().await.unwrap_or_default()))
+                        let (status, retry_after) = (r.status(), asked_pause(&r));
+                        Err((status, retry_after, r.text().await.unwrap_or_default()))
                     }
                     Err(e) => {
                         let _ = tx.send(fetch_failed(e)).await;
@@ -157,15 +188,15 @@ async fn run_upstream(
                     }
                 }
             }
-            _ => Err((status, text)),
+            _ => Err((status, retry_after, text)),
         }
     };
     let resp = match settled {
         Ok(resp) => resp,
-        Err((status, text)) => {
-            // The ChatGPT backend sends its usage limit as a 429.
+        Err((status, retry_after, text)) => {
+            // The ChatGPT backend and gateways send their usage limits as a 429.
             let details = (status.as_u16() == 429)
-                .then(|| usage_limit_details(&text, crate::now_ms()))
+                .then(|| usage_limit_details(&text, retry_after.as_deref(), crate::now_ms()))
                 .flatten();
             let event = failure_event(status, details, text, &args.model);
             let _ = tx.send(event).await;
@@ -255,6 +286,12 @@ async fn run_upstream(
     let _ = tx.send(event).await;
 }
 
+/// The response's `Retry-After`, read before its body consumes it.
+fn asked_pause(resp: &reqwest::Response) -> Option<String> {
+    let value = resp.headers().get(reqwest::header::RETRY_AFTER)?;
+    value.to_str().ok().map(str::to_owned)
+}
+
 /// The upstream's own words for a refused fast request, for the log line:
 /// the error message when the body is the usual JSON envelope, else the
 /// first 300 characters.
@@ -300,6 +337,7 @@ mod tests {
             warnings: vec![],
             fast: None,
             standard_fallback: None,
+            holds_audio: false,
         }
     }
 
@@ -459,6 +497,23 @@ mod tests {
         }
     }
 
+    /// A gateway with no account left.
+    const NONE_LEFT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"model_cooldown\",\"message\":\"All credentials are cooling down\",\"reset_seconds\":7200}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_gateway_with_no_account_left_is_a_usage_limit_with_its_time() {
+        let before = crate::now_ms() as u64;
+        for responses in [vec![NONE_LEFT], vec![TIER_REJECTED, NONE_LEFT]] {
+            let (url, _) = stub_seq(responses).await;
+            let events = collect(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+            let error = the_error(&events);
+            assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+            let back_at = error.error_details.as_ref().unwrap().resets_at_ms.unwrap();
+            let hour = before + 3_600_000..before + 3_660_000;
+            assert!(hour.contains(&back_at), "{back_at}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_429_is_not_retried_because_the_limit_is_shared() {
         let (url, bodies) = stub_seq(vec![RATE_LIMITED, OK_COMPLETED]).await;
@@ -468,6 +523,68 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    /// Every way an upstream can name the recording it was sent, `c2VjcmV0`.
+    const QUOTED_ON_400: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"Invalid audio_url 'data:audio/wav;base64,c2VjcmV0'\",\"type\":\"invalid_request_error\",\"code\":\"audio_too_large\"}}";
+    const QUOTED_IN_STREAM: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_prompt\",\"message\":\"bad audio c2VjcmV0\"}}}\n\n";
+    const QUOTED_WITH_TIER: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"service_tier is off for c2VjcmV0\",\"type\":\"invalid_request_error\"}}";
+
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// One thread, so the log of the spawned tasks is captured as well.
+    #[tokio::test]
+    async fn a_refused_recording_is_in_no_error_and_no_log() {
+        // With a second subscriber alive, tracing asks both about each line. A
+        // single one would let a parallel test switch the line off for all.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+        let log = Log::default();
+        let writer = log.clone();
+        let _capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        for (holds_audio, quoted) in [(true, false), (false, true)] {
+            log.0.lock().unwrap().clear();
+            for responses in [
+                vec![QUOTED_ON_400],
+                vec![QUOTED_IN_STREAM],
+                vec![QUOTED_WITH_TIER, QUOTED_ON_400],
+            ] {
+                let (url, _) = stub_seq(responses.clone()).await;
+                let args = UpstreamArgs {
+                    holds_audio,
+                    ..fast_args(url)
+                };
+                let events = collect(spawn_upstream(reqwest::Client::new(), args)).await;
+                let said = serde_json::to_string(&events).unwrap();
+                assert!(said.contains("\"error\""), "{said}");
+                // the control: without audio the upstream's words are kept
+                assert_eq!(said.contains("c2VjcmV0"), quoted, "{said}");
+                if holds_audio {
+                    assert!(
+                        said.contains("The model didn't take the recording"),
+                        "{said}"
+                    );
+                }
+            }
+            let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            assert!(logged.contains("refused the priority tier"), "{logged}");
+            assert_eq!(logged.contains("c2VjcmV0"), quoted, "{logged}");
+        }
     }
 
     async fn drain(mut rx: mpsc::Receiver<AssistantMessageEvent>) -> Vec<AssistantMessageEvent> {

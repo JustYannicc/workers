@@ -2,13 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   checkProviderKey,
   composeEventProgress,
+  installedWorkerNames,
   judgeFunctionsSignature,
   projectFileFor,
   runStep,
   SignInRequiredError,
   type StepProgress,
+  waitForWorkers,
 } from './api'
+import { awaitFunctions } from './functions'
 import type { PlanStep } from './plan'
+
+const engineFunctions = vi.hoisted(() => ({ forget: vi.fn() }))
+vi.mock('@/lib/engine-functions', async (original) => ({
+  ...(await original<typeof import('@/lib/engine-functions')>()),
+  forgetEngineFunctions: engineFunctions.forget,
+}))
 
 const call = vi.fn()
 
@@ -24,11 +33,15 @@ const observers: Observer[] = []
 /** Observers and calls in the order they happened. */
 const order: string[] = []
 const connected = new Set<string>()
+/** Workers of the engine's list that name a namespace, and the console's own. */
+const spaced: { name: string; namespace: string }[] = []
+let connection: { namespace?: string } | undefined
 
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call,
     browserId: 'tab',
+    connection,
     on: (id: string, handler: (payload: unknown) => void) => {
       handlers.set(`${id}::tab`, handler)
       return () => handlers.delete(`${id}::tab`)
@@ -44,10 +57,15 @@ vi.mock('@/lib/iii-client', () => ({
   }),
 }))
 
+vi.mock('./functions', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./functions')>()
+  return { ...real, awaitFunctions: vi.fn(real.awaitFunctions) }
+})
+
 vi.mock('@/pages/Workers/api/workers', () => ({
   fetchEngineWorkersList: async () => {
     order.push('engine::workers::list')
-    return { workers: [...connected].map((name) => ({ name })) }
+    return { workers: [...[...connected].map((name) => ({ name })), ...spaced] }
   },
 }))
 
@@ -92,6 +110,8 @@ function resetBus() {
   observers.length = 0
   order.length = 0
   connected.clear()
+  spaced.length = 0
+  connection = undefined
 }
 
 const META = {
@@ -134,6 +154,18 @@ describe('runStep store-secret', () => {
       'secrets::access',
       { name: 'DEEPSEEK_API_KEY', consumers: ['llm-router'], store: 'env' },
       expect.anything(),
+    )
+  })
+
+  // Prevents: a step that fails because the secrets worker it has just added
+  // cannot say yet who may read the key.
+  it.each([
+    { mode: 'paste', value: 'sk-e2e-pasted-7777' },
+    { mode: 'env' },
+  ] as const)('waits for the read of its readers, $mode', async (input) => {
+    await runStep(storeStep(input), context)
+    expect(vi.mocked(awaitFunctions).mock.lastCall?.[0]).toContain(
+      'secrets::get',
     )
   })
 
@@ -209,6 +241,28 @@ describe('runStep add-workers', () => {
 
   const start = (signal = { cancelled: false }) =>
     runStep(addStep, { consoleConfig: null, report, signal })
+
+  it('drops the function list from before the install, once the worker runs', async () => {
+    engineFunctions.forget.mockReset()
+    engineFunctions.forget.mockImplementation(() => order.push('forget'))
+    const done = start()
+    await settle()
+    expect(engineFunctions.forget).not.toHaveBeenCalled()
+    snapshot = { status: 'succeeded', phase: 'done', completed: 1, total: 1 }
+    connected.add('judge')
+    emit('compose::on-operation-progress', {
+      operation_id: operationId(),
+      phase: 'done',
+      terminal: true,
+    })
+    await done
+    expect(order.at(-1)).toBe('forget')
+
+    // Running already, perhaps since a moment ago.
+    engineFunctions.forget.mockClear()
+    await start()
+    expect(engineFunctions.forget).toHaveBeenCalledTimes(1)
+  })
 
   it('observes the operation progress before compose::add and follows its events', async () => {
     const done = start()
@@ -442,6 +496,69 @@ describe('runStep add-workers', () => {
       value: true,
       writable: true,
     })
+  })
+})
+
+describe('installedWorkerNames', () => {
+  beforeEach(resetBus)
+
+  it('leaves out a worker of another project on the same engine', async () => {
+    connection = { namespace: 'orchard' }
+    connected.add('state')
+    spaced.push(
+      { name: 'judge', namespace: 'orchard' },
+      { name: 'ide', namespace: 'pantry' },
+    )
+    expect(await installedWorkerNames()).toEqual(new Set(['state', 'judge']))
+  })
+
+  it('takes an unset namespace of its own for the default one', async () => {
+    connected.add('state')
+    spaced.push(
+      { name: 'judge', namespace: 'default' },
+      { name: 'ide', namespace: 'pantry' },
+    )
+    expect(await installedWorkerNames()).toEqual(new Set(['state', 'judge']))
+  })
+})
+
+describe('waitForWorkers with a reason to give up', () => {
+  beforeEach(() => {
+    resetBus()
+    vi.useFakeTimers()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('looks at first and when its source is called, not on a timer', async () => {
+    const check = vi.fn(async () => {})
+    const done = waitForWorkers(['ide'], context, {
+      source: { function_id: 'ade::compose::on-changed' },
+      check,
+    })
+    await settle()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(check).toHaveBeenCalledTimes(1)
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await settle()
+    expect(check).toHaveBeenCalledTimes(2)
+    const failed = expect(done).rejects.toThrow('went down')
+    check.mockRejectedValue(new Error('went down'))
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await failed
+    expect(live('ade::compose::on-changed')).toHaveLength(0)
+  })
+
+  it('does not look once the worker is there', async () => {
+    const check = vi.fn(async () => {})
+    const done = waitForWorkers(['ide'], context, {
+      source: { function_id: 'ade::compose::on-changed' },
+      check,
+    })
+    await settle()
+    connected.add('ide')
+    check.mockRejectedValue(new Error('went down'))
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await expect(done).resolves.toBeUndefined()
   })
 })
 

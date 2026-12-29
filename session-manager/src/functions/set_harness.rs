@@ -1,10 +1,11 @@
 //! `session::set-harness` — move a session to another harness.
 //!
 //! Internal: harness::switch calls it between turns. It stores the new
-//! harness and removes the metadata keys the old harness owned (a switch
-//! names `model`, `thinking_level`, `speed`) in one write under the session's
-//! write lock, so readers never see the new harness with the old agent's
-//! settings.
+//! harness, records the one it replaces in `SessionMeta.earlier_harnesses`
+//! when that one ran, and removes the metadata keys the old harness owned (a
+//! switch names `model`, `thinking_level`, `speed`) in one write under the
+//! session's write lock, so readers never see the new harness with the old
+//! agent's settings.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,8 +22,9 @@ pub struct SetHarnessRequest {
     /// characters).
     pub harness: String,
     /// Top-level metadata keys to remove in the same write (a switch removes
-    /// `model`, `thinking_level`, `speed`); `archived_at` is refused
-    /// (`session/invalid_request`): only `session::unarchive` removes it.
+    /// `model`, `thinking_level`, `speed`); `archived_at`, `settled`, `snoozed`,
+    /// `chat_group`, `read_at` and `pinned` are refused (`session/invalid_request`): only their own
+    /// functions remove them.
     pub unset: Option<Vec<String>>,
 }
 
@@ -36,7 +38,8 @@ pub async fn handle(
     deps: &Deps,
     req: SetHarnessRequest,
 ) -> Result<SetHarnessResponse, SessionError> {
-    let (resp, events) = deps.service.set_harness(req).await?;
+    let (mut resp, events) = deps.service.set_harness(req).await?;
     deps.sink.publish_all(&events).await;
+    resp.meta = deps.told(resp.meta);
     Ok(resp)
 }

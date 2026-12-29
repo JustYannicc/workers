@@ -42,6 +42,8 @@ struct Seen {
     talk: Option<Value>,
     /// It fails at once with this.
     refuses: Option<&'static str>,
+    /// Voice chat is switched off.
+    is_off: bool,
     /// By name and direction.
     channels: HashMap<String, Socket>,
 }
@@ -277,6 +279,13 @@ impl Seen {
                     ("router::talk", Some(why)) => {
                         answer["error"] = json!({ "code": "invocation_failed", "message": why });
                     }
+                    ("configuration::get", _)
+                        if frame["data"]["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("voice-speech-")) =>
+                    {
+                        answer["result"] = json!({ "value": { "speech": {} } });
+                    }
                     _ => answer["result"] = self.answer(id),
                 }
                 frame["invocation_id"].is_string().then_some(answer)
@@ -314,6 +323,7 @@ impl Seen {
                 json!({ "turn_id": format!("t_{made}"), "queued": made > 1, "merged": made == 2 })
             }
             "harness::send" => json!({ "turn_id": format!("t_{made}") }),
+            _ if self.is_off => json!({ "value": { "parts": { "voice_chat": false } } }),
             _ => json!({ "value": {} }),
         }
     }
@@ -385,6 +395,7 @@ async fn voice() -> (Engine, Worker, tempfile::TempDir) {
     let engine = Engine::start().await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
         .env("III_URL", &engine.url)
+        .env_remove("III_CONFIG_NAME")
         .env("OTEL_ENABLED", "false")
         .env("NO_PROXY", "127.0.0.1")
         .env("HOME", dir.path())
@@ -402,8 +413,13 @@ async fn voice() -> (Engine, Worker, tempfile::TempDir) {
     (engine, worker, dir)
 }
 
+/// What the person speaks on.
+fn phone() -> Value {
+    json!({ "device": { "form": "phone" }, "system": "Android", "app": "iii Mobile" })
+}
+
 fn start() -> Value {
-    json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR",
+    json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR", "from": phone(),
         "agreed": { "talk": ["openai"], "consult": ["openai"] } })
 }
 
@@ -460,6 +476,7 @@ async fn a_question_is_heard_looked_up_and_answered_aloud() {
     );
     assert_eq!(options["consult"], json!({ "agreed": "openai" }));
     assert_eq!(options["require_existing_session"], true);
+    assert_eq!(options["from"], phone());
     // They said no more: it may act.
     let settled = engine
         .until("the settle", |seen| {
@@ -650,6 +667,44 @@ async fn a_link_that_does_not_open_says_why_and_another_talk_takes_the_first_ove
     assert_eq!(refused["code"], "wrong_talk_token");
 }
 
+async fn switches_voice_chat_off(engine: &Engine) {
+    engine.seen.lock().unwrap().is_off = true;
+    let changed = json!({ "id": "voice" });
+    engine.call("voice::on-config-change", changed).await;
+}
+
+/// It is paid by the minute: the provider's link closes, and nothing waits for
+/// somebody to press Stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_talk_ends_when_voice_chat_is_switched_off() {
+    let (engine, _worker, _dir) = voice().await;
+    let (talk, talker) = engine.start_a_talk().await;
+    switches_voice_chat_off(&engine).await;
+    talker.closes(&engine).await;
+    let reason = engine.event("the end", |event| {
+        (event["state"] == "ended").then(|| event["reason"].clone())
+    });
+    assert_eq!(reason.await, "stopped");
+    let refused = engine.refused("voice::talk::push", push(&talk, 1, &[]));
+    assert_eq!(refused.await["code"], "talk_ended");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_talk_that_was_starting_while_voice_chat_is_switched_off_is_refused() {
+    let (engine, _worker, _dir) = voice().await;
+    let switched = async {
+        // Asked for, and not heard yet.
+        engine
+            .until("router::talk", |seen| seen.talk.is_some().then_some(()))
+            .await;
+        switches_voice_chat_off(&engine).await;
+        engine.talker().await.closes(&engine).await;
+    };
+    let start = engine.refused("voice::talk::start", start());
+    let (refused, ()) = tokio::join!(start, switched);
+    assert_eq!(refused["code"], "voice_chat_switched_off");
+}
+
 const HOME: &str = "s_home";
 
 /// As `home::chat::talk` answers it.
@@ -696,7 +751,9 @@ async fn a_conversation_of_the_persons_own_is_talked_in_itself() {
     );
     assert_eq!(refused["message"], question["text"]);
 
-    let (talk, mut talker) = engine.start_a_talk_with(start_in_home()).await;
+    let mut start = start_in_home();
+    start["from"] = phone();
+    let (talk, mut talker) = engine.start_a_talk_with(start).await;
     assert_eq!(talk["session_id"], HOME);
     assert_eq!(talk["ends_after_silence_secs"], 180);
     let asked = &talker.talk["data"];
@@ -727,6 +784,7 @@ async fn a_conversation_of_the_persons_own_is_talked_in_itself() {
     let given = &sent["options"];
     assert_eq!(given["functions"], home()["send"]["options"]["functions"]);
     assert_eq!(given["voice"], json!({ "returnable": true }));
+    assert_eq!(given["from"], phone());
     assert!(given.get("consult").is_none(), "{given}");
 
     let answer = json!({ "entry_id": "e_t_1_0", "origin": { "turn_id": "t_1" }, "message": {

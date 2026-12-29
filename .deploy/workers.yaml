@@ -90,6 +90,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: acp-client/cursor
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   approval-gate:
     source:
@@ -122,6 +141,25 @@ workers:
         - build
         outputs:
         - dist
+    publish: true
+  backup:
+    source:
+      path: backup
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: backup
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: Requires Unix file permissions, signals and a private password pipe
     publish: true
   bridge:
     source:
@@ -847,6 +885,18 @@ workers:
         name: rust
         version: 1.97.1
       binary: identity
+      targets: *id001
+    publish: true
+  identity-oidc:
+    source:
+      path: identity-oidc
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: identity-oidc
       targets: *id001
     publish: true
   iii-cloud:
@@ -1590,6 +1640,33 @@ workers:
       - dist/bundle/index.mjs
       - iii.worker.yaml
     publish: true
+  onepassword:
+    source:
+      path: onepassword
+      package_manifest: package.json
+    artifact:
+      kind: javascript-bundle
+      workspace_root: onepassword
+      runtime:
+        name: node
+        version: 22.20.0
+      package_manager:
+        name: pnpm
+        version: 11.13.1
+      lockfile: pnpm-lock.yaml
+      install_command:
+      - pnpm
+      - install
+      - --frozen-lockfile
+      build_command:
+      - pnpm
+      - run
+      - build:bundle
+      include:
+      - dist/bundle/index.mjs
+      - dist/bundle/core_bg.wasm
+      - iii.worker.yaml
+    publish: true
   opengantry:
     source:
       path: opengantry
@@ -2155,6 +2232,18 @@ workers:
       binary: secrets
       targets: *id001
     publish: true
+  oauth:
+    source:
+      path: oauth
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: oauth
+      targets: *id001
+    publish: true
   # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   security-scan:
     source:
@@ -2581,6 +2670,25 @@ workers:
       windows_exception: the system worker reads Linux's /proc and /sys or macOS's IOKit, with no Windows build
       frontends:
       - workspace_root: .
+        source_path: system/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
         source_path: system/native-ui
         runtime:
           name: node
@@ -2622,6 +2730,50 @@ workers:
         name: rust
         version: 1.97.1
       binary: palette
+      targets: *id001
+    publish: true
+  usage:
+    source:
+      path: usage
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: usage
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: usage/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
+  notifications:
+    source:
+      path: notifications
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: notifications
       targets: *id001
     publish: true
   control-plane:
@@ -2750,6 +2902,18 @@ workers:
         outputs:
         - dist
     publish: true
+  reader:
+    source:
+      path: reader
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: reader
+      targets: *id001
+    publish: true
   whatsapp:
     source:
       path: whatsapp
@@ -2862,3 +3026,64 @@ workers:
         outputs:
         - dist
     publish: false
+  writing:
+    source:
+      path: writing
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: writing
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: writing/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
+  wrapped:
+    source:
+      path: wrapped
+      package_manifest: package.json
+    artifact:
+      kind: javascript-bundle
+      workspace_root: wrapped
+      runtime:
+        name: node
+        version: 22.20.0
+      package_manager:
+        name: pnpm
+        version: 11.13.1
+      lockfile: pnpm-lock.yaml
+      install_command:
+      - pnpm
+      - install
+      - --frozen-lockfile
+      build_command:
+      - pnpm
+      - run
+      - build:bundle
+      include:
+      - dist/bundle/index.mjs
+      - dist/bundle/page.js
+      - dist/bundle/styles.css
+      - iii.worker.yaml
+      - NOTICE
+    publish: true

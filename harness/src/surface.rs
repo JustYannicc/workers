@@ -2,7 +2,8 @@
 //! function's id and schemars-derived request/response schemas. Golden-tested
 //! in `tests/schemas.rs`; keep in lockstep with `functions::register_all`.
 //!
-//! Internal observer targets (`harness::sweep-pending`,
+//! The chat mention functions (`harness::mention::*`) have the schemas of
+//! `mention-contract`. Internal observer targets (`harness::sweep-pending`,
 //! `harness::on-config-change`, `harness::observer::deliver`) are
 //! intentionally excluded — they are not part of the agent-facing surface.
 
@@ -14,7 +15,8 @@ use crate::functions::{
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
 use crate::functions::{
-    agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, projects, switch,
+    agent_named, budget, chat_settings, ext_turn, folders, harnesses, hook_report, hooks_list,
+    project_clones, projects, switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -38,6 +40,8 @@ use crate::functions::{
     stop::{StopRequest, StopResponse},
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
 };
+use crate::linked_items;
+use crate::titles::{next_prompt, regenerate};
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
 pub struct FunctionSpec {
@@ -80,6 +84,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CompactRequest, CompactOutcome>(COMPACT_ID),
         spec::<SpawnRequest, SpawnResponse>(SPAWN_ID),
         spec::<AskRequest, AskResponse>(ASK_ID),
+        spec::<crate::ask_secret::SecretRequest, crate::ask_secret::SecretResponse>(
+            crate::ask_secret::ID,
+        ),
         spec::<crate::ask_store::AnswerRequest, crate::ask_store::Entry>(
             crate::ask_store::ANSWER_ID,
         ),
@@ -92,13 +99,67 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::ask_store::ListRequest, crate::ask_store::ListResponse>(
             crate::ask_store::LIST_ID,
         ),
+        spec::<crate::ask_secret::SecretCardRequest, crate::ask_secret::SecretCardResponse>(
+            crate::ask_store::SECRET_CARD_ID,
+        ),
+        spec::<crate::ask_secret::failed_call::FailedCallRequest, crate::ask_secret::SecretResponse>(
+            crate::ask_secret::failed_call::ID,
+        ),
         spec::<crate::ask_store::RelayRequest, crate::ask_store::Entry>(crate::ask_store::RELAY_ID),
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,
         ),
+        spec::<crate::notices::PresentRequest, crate::notices::PresentResponse>(
+            crate::notices::PRESENT_ID,
+        ),
+        spec::<crate::notices::ShownRequest, crate::notices::ShownResponse>(
+            crate::notices::SHOWN_ID,
+        ),
+        spec::<crate::notices::ListRequest, crate::notices::ListResponse>(crate::notices::LIST_ID),
+        spec::<
+            crate::app_picture::draw::AppPictureRequest,
+            crate::app_picture::draw::AppPictureResponse,
+        >(crate::app_picture::draw::PICTURE_ID),
+        spec::<
+            crate::app_picture::draw::AppPicturesRequest,
+            crate::app_picture::draw::AppPicturesResponse,
+        >(crate::app_picture::draw::PICTURES_ID),
+        spec::<
+            crate::app_picture::servers::ServersRequest,
+            crate::app_picture::servers::ServersResponse,
+        >(crate::app_picture::servers::SERVERS_ID),
+        spec::<
+            crate::app_picture::servers::ChooseRequest,
+            crate::app_picture::servers::ServersResponse,
+        >(crate::app_picture::servers::CHOOSE_ID),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<crate::chat_key::RegisterRequest, crate::chat_key::RegisterResponse>(
+            crate::chat_key::REGISTER_ID,
+        ),
+        spec::<crate::chat_key::RevokeRequest, crate::chat_key::RevokeResponse>(
+            crate::chat_key::REVOKE_ID,
+        ),
+        spec::<crate::chat_key::CheckRequest, crate::chat_key::CheckResponse>(
+            crate::chat_key::CHECK_ID,
+        ),
+        spec::<linked_items::LinkRequest, linked_items::LinkResponse>(linked_items::LINK_ID),
+        spec::<linked_items::UnlinkRequest, linked_items::LinksResponse>(linked_items::UNLINK_ID),
+        spec::<linked_items::LinksRequest, linked_items::LinksResponse>(linked_items::LINKS_ID),
+        spec::<linked_items::LinkedChatsRequest, linked_items::LinkedChatsResponse>(
+            linked_items::LINKED_CHATS_ID,
+        ),
+        spec::<crate::functions::settle::SettleRequest, crate::functions::settle::SettleResponse>(
+            crate::functions::settle::ID,
+        ),
+        spec::<crate::functions::message::MessageRequest, crate::functions::message::MessageResponse>(
+            crate::functions::message::ID,
+        ),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
+        spec::<
+            crate::functions::waiting::NeedsPersonRequest,
+            crate::functions::waiting::NeedsPersonResponse,
+        >(crate::functions::waiting::NEEDS_PERSON_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),
         spec::<FunctionCallRequest, FunctionCallResponse>(FUNCTION_CALL_ID),
         spec::<FunctionResolveRequest, FunctionResolveResponse>(FUNCTION_RESOLVE_ID),
@@ -119,9 +180,6 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ObserversListRequest, ObserversListResponse>(OBSERVERS_LIST_ID),
         spec::<ObserversDisposeRequest, ObserversDisposeResponse>(OBSERVERS_DISPOSE_ID),
         // chat-projects phase 1
-        spec::<crate::description::SetDescriptionRequest, crate::description::SetDescriptionResponse>(
-            crate::description::SET_DESCRIPTION_ID,
-        ),
         spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
             crate::agent_extend::EXTEND_ID,
         ),
@@ -132,6 +190,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<projects::ProjectsListRequest, projects::ProjectsListResponse>(projects::LIST_ID),
         spec::<projects::ProjectCreateRequest, projects::ProjectWriteResponse>(projects::CREATE_ID),
         spec::<projects::ProjectUpdateRequest, projects::ProjectWriteResponse>(projects::UPDATE_ID),
+        spec::<projects::ProjectIconRequest, projects::ProjectIconResponse>(projects::ICON_ID),
         spec::<projects::ProjectDeleteRequest, projects::ProjectDeleteResponse>(
             projects::DELETE_ID,
         ),
@@ -139,6 +198,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
             projects::ASSIGN_ID,
         ),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(projects::UPSERT_ID),
+        spec::<project_clones::ProjectCloneRequest, project_clones::ProjectCloneResponse>(
+            project_clones::CLONE_ID,
+        ),
+        spec::<project_clones::ProjectCreateNewRequest, project_clones::ProjectCreateNewResponse>(
+            project_clones::CREATE_NEW_ID,
+        ),
+        spec::<project_clones::ProjectCloneIdRequest, project_clones::ProjectCloneResponse>(
+            project_clones::STOP_CLONE_ID,
+        ),
+        spec::<project_clones::ProjectRetryCloneRequest, project_clones::ProjectCloneResponse>(
+            project_clones::RETRY_CLONE_ID,
+        ),
         spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(
             crate::context_items::CONTEXT_ITEMS_ID,
         ),
@@ -147,6 +218,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<chat_settings::ChatSettingsSetRequest, chat_settings::ChatSettingsSetResponse>(
             chat_settings::SET_ID,
+        ),
+        spec::<crate::new_chats::NewChatModelRequest, crate::new_chats::NewChatModelResponse>(
+            crate::new_chats::READ_ID,
         ),
         // chat-projects phase 2
         spec::<crate::side_chat::SideChatOpenRequest, crate::side_chat::SideChatOpenResponse>(
@@ -206,6 +280,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
         ),
+        spec::<crate::limit_wait::LimitsListRequest, crate::limit_wait::LimitsListResponse>(
+            crate::limit_wait::LIST_ID,
+        ),
+        spec::<crate::limit_wait::CheckRequest, crate::limit_wait::CheckResponse>(
+            crate::limit_wait::CHECK_ID,
+        ),
+        spec::<crate::limit_wait::CarryOnRequest, crate::limit_wait::LimitWait>(
+            crate::limit_wait::CARRY_ON_ID,
+        ),
+        spec::<crate::limit_wait::DontWaitRequest, Option<crate::limit_wait::LimitWait>>(
+            crate::limit_wait::DONT_WAIT_ID,
+        ),
         spec::<crate::accounts::AccountSplitRequest, Vec<crate::accounts::AccountSplit>>(
             crate::accounts::ACCOUNT_SPLIT_ID,
         ),
@@ -236,12 +322,22 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<hooks_list::HooksListRequest, hooks_list::HooksListResponse>(hooks_list::ID),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
+        spec::<hook_report::HookReportRequest, hook_report::HookReportResponse>(hook_report::ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
         spec::<agent_named::AgentNamedRequest, agent_named::AgentNamedResponse>(agent_named::ID),
+        spec::<regenerate::RegenerateTitleRequest, regenerate::RegenerateTitleResponse>(
+            regenerate::ID,
+        ),
+        spec::<next_prompt::NextPromptRequest, next_prompt::NextPromptResponse>(next_prompt::ID),
         spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
             crate::handoff::RENDER_ID,
         ),
         spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
+        spec::<crate::fork::ForkRequest, crate::fork::ForkResponse>(crate::fork::ID),
+        spec::<crate::merge_fork::MergeForkRequest, crate::merge_fork::MergeForkResponse>(
+            crate::merge_fork::ID,
+        ),
+        spec::<crate::go_back::GoBackRequest, crate::go_back::GoBackResponse>(crate::go_back::ID),
         // harness-hub W1
         spec::<facade::ListRequest, facade::ListResponse>(accounts_facade::LIST_ID),
         spec::<facade::UsageReadRequest, facade::UsageReadResponse>(accounts_facade::USAGE_READ_ID),

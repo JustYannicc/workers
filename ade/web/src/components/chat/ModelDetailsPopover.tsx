@@ -7,6 +7,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/shadcn/popover'
+import { PrivateText } from '@/components/ui/PrivateText'
 import { getDefaultBackend } from '@/lib/backend'
 import { useClaudeAccounts } from '@/lib/backend/claude-accounts'
 import { resetShort } from '@/lib/claude-accounts-words'
@@ -115,6 +116,7 @@ export function ModelDetails({
   unavailable,
   onNavigate,
 }: ModelDetailsProps & { onNavigate?: () => void }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const kind = connectionKindOf(providerId, provider, account)
   const status = statusOf(provider, unavailable, kind)
@@ -162,22 +164,25 @@ export function ModelDetails({
         ) : null}
         {account?.username ? (
           <Row label="Username">
-            <span className="truncate">{account.username}</span>
+            <PrivateText value={account.username} what="username" />
           </Row>
         ) : null}
         {account?.email ? (
-          <Row label="Email" title={account.email}>
-            <span className="truncate">{account.email}</span>
+          <Row label="Email">
+            <PrivateText value={account.email} what="email" />
           </Row>
         ) : null}
         {account?.organization ? (
           <Row label="Organization">
-            <span className="truncate">{account.organization}</span>
+            {/* A personal one is named after its owner's email. */}
+            <PrivateText value={account.organization} what="organization" />
           </Row>
         ) : null}
         {!account?.email && account?.detail ? (
-          <Row label="Account ID" title={account.detail}>
-            <span className="truncate font-mono text-xs">{account.detail}</span>
+          <Row label="Account ID">
+            <span className="flex min-w-0 font-mono text-xs">
+              <PrivateText value={account.detail} what="account ID" />
+            </span>
           </Row>
         ) : null}
         {kind === 'api' && account ? (
@@ -266,6 +271,7 @@ export function ModelDetailsPopover({
   className,
   align = 'end',
   size = 'xs',
+  onLeave,
   ...details
 }: ModelDetailsProps & {
   children: ReactNode
@@ -273,6 +279,8 @@ export function ModelDetailsPopover({
   align?: 'start' | 'center' | 'end'
   /** `icon-xs` for a lone glyph, `xs` when a label or a dot rides along. */
   size?: 'xs' | 'icon-xs'
+  /** Hears that somebody goes on to the provider's settings or accounts. */
+  onLeave?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const kind = connectionKindOf(
@@ -304,7 +312,13 @@ export function ModelDetailsPopover({
         aria-label="model details"
         className="w-[min(22rem,calc(100vw-24px))]"
       >
-        <ModelDetails {...details} onNavigate={() => setOpen(false)} />
+        <ModelDetails
+          {...details}
+          onNavigate={() => {
+            setOpen(false)
+            onLeave?.()
+          }}
+        />
       </PopoverContent>
     </Popover>
   )

@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::AgentEntry;
+use crate::delegated;
 use crate::host::state_set;
 use crate::manager::Manager;
 use crate::permission::single_line;
 use crate::report::{Report, TurnOutcome};
-use crate::runtime::lock;
+use crate::runtime::{load_row, lock};
 use crate::subagents::NAME_CHARS;
 
 pub const TASK_SCOPE: &str = "agent_tasks";
@@ -25,6 +26,8 @@ const SEND_FN: &str = "harness::send";
 const SEND_TIMEOUT_MS: u64 = 30_000;
 /// The `error` of a task whose turn was stopped.
 pub const STOPPED: &str = "The turn was stopped before it finished.";
+/// The `error` of a task whose agent ended its turn at a no.
+pub const DECLINED: &str = "The agent stopped when its request was declined.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TaskRequest {
@@ -131,6 +134,13 @@ impl Manager {
         if req.task.trim().is_empty() {
             return Err("The task is empty.".into());
         }
+        if let Some(session_id) = &req.session_id {
+            let row = load_row(self.host().as_ref(), session_id).await;
+            let row = row.map_err(|e| format!("Could not read who started this session: {e}"))?;
+            if row.is_some_and(|row| row.delegated) {
+                return Err(delegated::TASK_BY_SPAWN.into());
+            }
+        }
         let harness = entry.harness_id();
         // Chosen here, not by the harness: the turn starts inside the send,
         // so the task must be known before it.
@@ -208,9 +218,12 @@ impl Manager {
 
     /// Writes the outcome of the task whose turn `report` ends, once; the
     /// turns no task started write nothing. `reply` is the agent's last text.
-    pub(crate) async fn settle_task(&self, report: &Report, reply: &str) {
+    /// `at_no`: the agent ended the turn because a request was declined, so
+    /// the task isn't done though its turn completed.
+    pub(crate) async fn settle_task(&self, report: &Report, reply: &str, at_no: bool) {
         let session_id = &report.session_id;
         let (status, error) = match report.status {
+            Some(TurnOutcome::Completed) if at_no => ("error", Some(DECLINED.to_string())),
             Some(TurnOutcome::Completed) => ("done", None),
             Some(TurnOutcome::Cancelled) => ("error", Some(STOPPED.to_string())),
             _ => ("error", report.reason.clone()),

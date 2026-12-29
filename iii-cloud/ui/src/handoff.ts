@@ -36,6 +36,20 @@ export async function setReach(host: Host, handoffId: string, reach: Reach): Pro
 const sendBack = (host: Host, handoffId: string, confirm: string) =>
   host.iii.call<ReachResult>('iii-cloud::handoff::reach', { handoff_id: handoffId, reach: 'production', confirm })
 
+/** The console's own connection was gone when the answer came: the call may have arrived. */
+const wasAway = (e: unknown) => (e as { connectionLost?: unknown } | null)?.connectionLost === true
+
+/** Says why a hand-off didn't go. After a lost connection: to look first, at what is read again for it. */
+function refuse(host: Host, e: unknown) {
+  if (!wasAway(e)) {
+    setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+    return
+  }
+  // Without its code, TIMEOUT, whose words are "wait a moment, then try again".
+  setLaunch({ kind: 'refused', error: workerError(e, undefined, errorMessage(e)), lost: true })
+  void hubOf(host).refresh(false)
+}
+
 /**
  * Hands the work to the agent. The message is one plain sentence the person might have typed:
  * the worker registers the hand-off first (`iii-cloud::handoff`) and its marker leads the text;
@@ -114,14 +128,15 @@ export async function handOff(
       ...(more.reach ? { reach: more.reach } : {}),
       // A click leaves the message in the chat for the person to send (they may change the model first). A fix of the
       // items they pressed it on is sent at once: the worker starts its chat on their model, under the fix's policy.
-      ...(more.auto || more.problems?.length ? {} : { draft: true }),
+      // The automatic one sends only in a chat of its own: elsewhere its message waits for the person too.
+      ...((more.auto && ownFolder(host, status)) || more.problems?.length ? {} : { draft: true }),
     })
   } catch (e) {
     // An older worker has no hand-off function, and a timeout or a lost connection may have come after the worker
     // registered it: the message still goes. Any other answer is a refusal: say it, open no chat.
-    const error = workerError(e, errorCode(e), errorMessage(e))
-    if (!isMissingFunction(e) && !isTransportError(error)) {
-      setLaunch({ kind: 'refused', error })
+    // Not when the console itself was away: a chat started from here could put a second agent on the problem.
+    if (wasAway(e) || (!isMissingFunction(e) && !isTransportError(workerError(e, errorCode(e), errorMessage(e))))) {
+      refuse(host, e)
       return false
     }
   }
@@ -137,7 +152,7 @@ export async function handOff(
       await sendBack(host, id, word)
       return true
     } catch (e) {
-      setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+      refuse(host, e)
       return false
     }
   }
@@ -223,7 +238,7 @@ export async function askAgent(
       ...(intent ? { intent } : {}),
     })
   } catch (e) {
-    setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+    refuse(host, e)
     return false
   }
   const check = status.check?.id
@@ -259,9 +274,14 @@ const isMissingFunction = (e: unknown) => {
 /** The chat each hand-off's message waits in, unsent (this tab's memory): "Open chat" brings it back. */
 const drafts = new Map<string, string>()
 
+/** The folder a chat of the hand-off's own goes to; null where the console can't open one and move it. */
+const ownFolder = (host: Host, status: Status) =>
+  host.chat?.openDraft && host.chat.requestWorkingDirectoryChange ? workFolder(status) : null
+
 /**
  * Starts the chat; false when the console could not take it (never silent). A click only puts the message in the
- * chat, for the person to send once they have chosen the model; the automatic hand-off sends it.
+ * chat, for the person to send once they have chosen the model; the automatic hand-off sends it where the chat is its
+ * own and in the project.
  */
 async function launchChat(
   host: Host,
@@ -275,7 +295,7 @@ async function launchChat(
 ): Promise<boolean> {
   const compose = host.chat?.compose
   if (!compose) return false
-  const folder = workFolder(status)
+  const folder = ownFolder(host, status)
   const chat = host.chat as NonNullable<Host['chat']>
   const refused = (r: unknown) => r === 'ambiguous' || r === 'unavailable'
   // An automatic hand-off never takes the person's place: the console focuses the composer on every compose,
@@ -284,7 +304,7 @@ async function launchChat(
   const restore = () => {
     if (held instanceof HTMLElement && document.activeElement !== held) held.focus()
   }
-  if (chat.openDraft && chat.requestWorkingDirectoryChange && folder) {
+  if (chat.openDraft && folder) {
     // (a) a draft chat, moved into the worktree: a click's holds the message, the automatic one's is sent
     const id = chat.openDraft({ text: auto ? '' : text, title }, { show: !auto })
     if (typeof id === 'string' && id) {
@@ -328,12 +348,13 @@ async function launchChat(
       return !refused(sent)
     }
   }
-  // (b) the chat in front of the person, wherever it is
+  // (b) the chat in front of the person, wherever it is: about anything, so it is never sent there by itself. Whether
+  // the console would is its own matter (an older one does), and the page couldn't tell.
   void named()
-  const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
+  const left = await compose({ text, beside: 'ext:iii-cloud' })
   restore()
-  if (auto && !refused(sent)) markChatBeside()
-  return !refused(sent)
+  if (auto && !refused(left)) markChatBeside()
+  return !refused(left)
 }
 
 /** Where the agent works: the worktree, or the checkout when there is none. */

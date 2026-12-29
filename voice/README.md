@@ -24,9 +24,21 @@ Three surfaces, one worker:
    in the chat: tap to start and tap to stop, or hold the chord while you
    talk and let go (the palette lists it as `Chat: Dictate`). While you
    speak the mic turns blue and glows with your voice; the cleaned-up text
-   lands in the composer when you stop, ready to edit before sending. `As I said
-   it`, right above the composer, puts the words you said in its place, and
-   another click puts it back.
+   lands in the composer when you stop, ready to edit before sending. It goes in
+   where the caret was when you began, or over what was selected, with spaces, a
+   capital and a full stop that fit the sentence around it, also when you typed
+   on or opened another chat meanwhile. On a console that can't keep the place
+   it goes to the end. `As I said it`, right above the composer, puts the words
+   you said in its place, and another click puts it back.
+   In a chat, Send beside Finish stops, writes and sends in one press, and so
+   does Enter.
+   Escape throws the recording away. What could not be written is kept, also
+   while you dictate on, until you try again, throw it away or close the page.
+   Every other box where sentences are written has the mic too, in its corner,
+   while the cursor is in it: comments, commit messages, descriptions, on the
+   workers' pages as well. The words go in at the cursor, and an open
+   chat doesn't show that recording as its own. A box that turns the spelling check off, as those for code and keys do, gets none; a page can say
+   so with `data-dictation="off"`.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words
@@ -45,10 +57,35 @@ Three surfaces, one worker:
    [`voice::cleanup`](#a-text-you-already-have).
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
-   controls above the composer (off by default).
+   controls above the composer (off by default). A button under each finished reply
+   is there as soon as there is a voice and the console has a place for it; it reads
+   from the text that is marked in the reply, else from the start. A mark in another
+   reply does not count. While a reply is read, the
+   word you hear lights up in it and the chat goes along, until you scroll
+   away; click a word to read on from there. The light follows the times the
+   voice gives (ElevenLabs does), else it is guessed from the length of the
+   sound, and a click then asks for the sound from that word on.
 4. **A voice page.** The `voice` page shows the engine state, downloads the
    model, transcribes a WAV file with per-segment timestamps, and runs a
    dictation test.
+
+Each of dictation, reading aloud and voice chat has one switch, on **Setup**
+under **What Voice does** ([`parts`](#configuration)). Off means gone: no mic and no
+key that listens, no button under a reply, nothing in the palette, a refusal from
+the function that would start it, and no model in memory once neither dictation nor
+voice chat is on. A call or a talk that runs ends, and a dictation closes with what was
+said so far. Who listens and who reads stays chosen for when it is on again. The
+switches are about the microphone and the loudspeaker: `voice::transcribe` still writes
+down a file, with its model in memory for as long as that takes. A worker from before
+the switches refuses a configuration with `parts`: before you go back to one, turn
+everything on again, and take `parts` out of the configuration if it still stands there,
+as it does when somebody wrote it by hand.
+
+An app of your own, on a phone or a desktop, follows the same switches: ask
+`voice::doctor` for `parts` (`dictation`, `read_aloud`, `voice_chat`; a worker without
+them does everything), leave out what is `false`, and ask again on `voice::on-choice`,
+which also comes when a switch was turned. When it reads an answer in a voice chat, it
+sends `voice_chat: true` to `voice::speak`, and the switch of voice chat counts.
 
 Agents get the same through `voice::*` functions and by observing
 `voice::on-transcript`.
@@ -124,12 +161,18 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   `voice::voices::sample` says a sentence, in the language you name or the
   voice's own, and answers its sound with the sentence in `text`; `sample.says`
   tells that it uses your account.
-- **Voice never changes who does it by itself.** When a service fails, the error
+- **Service failures.** When a service fails, the error
   says what happened and the ways out (`ways_out`: another key, the account, try
-  again, choose another). It does not turn to another service or to a local
-  model.
+  again, choose another). Voice only tries another service when a
+  [speech preset](#speech-settings-and-presets) specifies a fallback chain.
 - **`voice::choices::remove`** tells what goes and what stays when you take a
-  service out, and with `apply: true` lets go of it.
+  service out. With `apply: true` it turns off the default choices that use it.
+  **Language overrides and presets stay.** When a final transcription model
+  or a non-device preset entry names the service or omits the provider,
+  `stays` includes `speech_settings` in both the preview and the reply.
+  These routes can still send audio or text to the service while it is
+  available, for example when Chat keeps its worker and key.
+  Check `voice::settings::get` and change those routes before removal.
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
 options changed because a provider came, went, or got its key, or because a model
@@ -159,6 +202,9 @@ iii call voice::choices::set --json '{"for": "reading", "accents": ["pt-BR"]}'
   (`accent`: `asked` or `voice`).
 - **The caller says the `language`** of the text. Without one, as the ADE reads
   today, nobody knows which country to take, and none is.
+- **A preset reads with its own voice and settings.** The country is for what no
+  preset reads, so a default preset that takes a language without one of its own
+  reads it without the country.
 - **A region that only comes with a call asks for nothing**, and costs nothing:
   apps have always sent `pt-BR`. `voice::voices::sample` is the exception, there
   the region is the one to hear.
@@ -235,6 +281,10 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - **Nobody takes its place.** The router gives a model whose provider it does not
   know to whoever has one of that name, or to its default provider. A call with
   `agreed` names the provider beside the model, so it goes there or fails.
+- **Language and preset choices.** With `agreed`, Voice checks the final
+  recognizer selected for the language. A preset needs a qualified
+  `provider::model` and agreement for every reachable provider, including
+  fallbacks, before the first attempt. Side chats bypass presets.
 - **What goes on stays with who has it.** A dictation keeps who it began with to
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
@@ -257,10 +307,10 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   choose `sarvam` to listen in the middle of that call, and it gets what the
   person says next. The other functions do one thing each, so their `agreed` is
   for that.
-- **Turned off, or taken out with `voice::choices::remove`**, who listens hears
-  no more of a call: `push` is refused with `listening_off`, and the sentence that
-  was being said goes to nobody. It stays so until the call ends: once another is
-  chosen, start a new one. A dictation goes on to its end.
+- **Turning listening off** (including by removing the default listener)
+  stops the call from sending audio. `push` is refused with `listening_off`.
+  The unfinished sentence goes to nobody. Once another listener is
+  chosen, start a new call. A dictation goes on to its end.
 - **A yes taken back in the middle** ends the call or the dictation:
   `voice::call::stop` or `voice::dictation::stop`, with `discard: true`. Without
   it the last sentence still goes to who listens, to be written.
@@ -298,6 +348,9 @@ nothing live until you say yes again, and only `voice::choices::set` takes it. A
 yes that another screen writes into the settings does not count. What changes
 while this worker is stopped is seen when it starts, by the settings alone: a
 service that left and came back in between keeps its yes.
+
+A language setting that selects a different final model sends whole
+sentences to that model. It does not turn on paid live words for it.
 
 With a service each sentence is one call of `router::transcribe_live`:
 
@@ -521,9 +574,9 @@ punctuation and symbols are preserved rather than deleting all asterisks or
 underscores: `2 * 3`, `snake_case` and escaped markers remain literal.
 
 The `voice::speak` request accepts `text_format: "markdown"` (default) or
-`text_format: "plain"` to preserve text literally. The chat's selected-passage
-button uses `plain` because it receives already-rendered text; full replies,
-automatic reading and the Voice text area use `markdown`. Conversion affects
+`text_format: "plain"` to preserve text literally. The chat uses `plain`: a
+selected passage is rendered already, and a reply goes through
+`voice::speech::prepare` first. The Voice text area uses `markdown`. Conversion affects
 only the speech input, never the saved message. `tts.max_speak_chars` is checked
 against the converted text; if no readable prose remains, the request reports
 an empty-text error instead of generating audio for formatting symbols.
@@ -669,9 +722,30 @@ tts:
     model: piper-pt-br-faber-medium
 ```
 
+While something is read, a player stands above the message box of its chat, and at
+the bottom of the screen while that chat is out of sight: pause, a way back to the
+word that is heard, volume, speed (0.75 to 2 times) and stop. The player itself
+changes speed and volume, so they hold for every voice and are heard at once; they
+are kept in this browser. An iPhone and an iPad leave the volume to their own keys. Dictating pauses the reading. What you asked to hear goes
+on when you open another chat.
+
+**How you like it read** is on Voice → Read aloud, for you and kept in this browser:
+speed, volume, a voice of your own from the service that reads, the language, whether
+new answers are read by themselves, and whether code, tables and written-out web
+addresses are read (code is not, by default). By themselves, answers are read in the
+chat you have open, also where `tts.chat_controls` is off, and once however many
+panes and tabs show it (a page that is not secure only knows its own panes). What
+you asked to hear is read to its end first. Who reads aloud, and
+with which model, is chosen for the whole engine on Setup.
+Your voice reads every language, and waits while another service or model reads than
+the one you chose it for. Where you chose a speed, the voice is asked for its own pace
+and the player does the rest.
+
 The chat footer has three independent controls:
 
-- **Read aloud** reads the last final assistant reply.
+- **Read aloud** reads the last final assistant reply, in clips of whole
+  sentences of at most 600 characters (or the configured speech cap, whichever
+  is smaller), with one clip made ahead.
 - **Read selection** appears when you highlight a passage in this conversation's
   messages. It reads only that passage, not selections in other panes or forms.
   The Voice → Read aloud text area also supports selecting only a passage.
@@ -685,8 +759,8 @@ The chat footer has three independent controls:
   include text already generated in that current message.
   Duplicate/out-of-order message revisions are ignored. Completion flushes only
   the unread tail, not the full response again. A new turn or cancellation clears
-  the old queue. **Stop** also turns automatic reading off. Switching chats,
-  closing the view, or a playback error disables it; other clients are unaffected.
+  the old queue. **Stop** in the player also turns automatic reading off. Switching
+  chats, closing the view, or a playback error disables it; other clients are unaffected.
 
 Streaming speech still synthesizes on the worker, one short text request
 at a time, with at most one next clip prepared ahead of the current audio. It is not
@@ -699,7 +773,8 @@ final flush. A message rewrite that changes already-queued speech stops automati
 reading with an error rather than repeating/replacing words already heard.
 
 `voice::speech::prepare` is stateless and returns plain text plus the configured
-chunk cap without generating audio. The browser then queues `voice::speak` with
+chunk cap without generating audio. `code: true` reads blocks of code too, `tables:
+false` and `links: false` leave tables and written-out addresses out. The browser then queues `voice::speak` with
 `text_format: plain`. Queue overflow (128 waiting clips), oversized messages
 (256 KiB), or more than 128 message entries in one turn stops with an actionable
 error. Stopping discards local pending work and late audio; it cannot cancel an
@@ -718,8 +793,365 @@ or fixing its executable, retry Read aloud without reloading the conversation.
 
 The browser may block automatic playback according to its autoplay policy; errors
 are shown rather than claiming playback succeeded. Piper loads its model per
-request and returns the completed WAV, so there is a generation delay. The
-configured `tts.max_speak_chars` still applies; select a shorter passage if needed.
+request and returns the completed WAV, so there is a generation delay.
+
+The word that is heard is lit in the message, with the paragraph around it. What
+is said and what is shown differ (a link is said by its site, a block of code not
+at all), so both are matched word by word, and what matches nothing is not lit.
+With the times of the voice a click on a word of the clip that is heard goes to its
+sound at once; any other asks for the sound from that word on, so that no word is
+skipped. In a voice chat, which reads while the answer is written, the chat stays at
+the answer's end until you scroll to the word. A
+browser without the CSS Custom Highlight API reads without the light.
+
+## Speech settings and presets
+
+One record in the voice configuration says which voice reads each language
+and which models transcribe it, so every caller of `voice::speak`, and every
+client that reads the record, follows the same choices. It lives under
+`speech` in a separate configuration entry. Its id is `voice-speech-`
+followed by the first 48 lowercase hex digits of the SHA-256 digest of
+the deployment configuration id. Voice reserves that exact form for
+speech records. The entry description names the deployment. A preset
+save never writes the deployment entry, so a simultaneous change to the
+engine or microphone survives.
+Keep provider credentials in the provider. The speech record accepts
+neither environment references nor secret references.
+
+```yaml
+speech:
+  version: 3                    # raised by every write through the functions below
+  speed: 1.0                    # default speaking rate, 0.25 to 4.0
+  default_language: en          # for text whose language cannot be told
+  languages:
+    en: { speak: english, transcribe: { final: openai::whisper-1 } }
+    de: { speak: deutsch, transcribe: { final: elevenlabs::scribe_v2 } }
+  presets:
+    english:
+      label: English
+      chain:                    # tried in order through router::speak
+        - { model: elevenlabs::eleven_v3, voice: <voice id> }
+        - { model: elevenlabs::eleven_flash_v2_5, voice: <voice id> }
+        - { model: say, voice: Samantha, where: device }
+      fallback: chain           # chain: try the next entry; fail: never another voice
+    deutsch:
+      chain: [ { model: elevenlabs::eleven_v3, voice: <voice id>, settings: { stability: 0.6 } } ]
+      fallback: fail
+      tags: { tag: "[calm]", placement: sentence }
+  cleanup: {}                   # clean-up profiles for clients; not applied by this worker yet
+  modes: []                     # dictation modes for clients; not applied by this worker yet
+```
+
+- **Which preset reads.** An explicit `preset` selects that preset. An
+  explicit `voice` bypasses presets. Supplying both is an error.
+  Otherwise, a supplied `language` selects its matching preset or the
+  preset of `default_language` if there is no match.
+  With no language or `language: auto`, **a single configured language
+  with a preset reads all text**, even text in another language or just
+  digits. This can send text to a provider even with a local default engine.
+  With several such languages, Voice detects the language among them
+  using character trigrams without downloading a model. When several
+  tags match a confident detection, the default wins if it matches.
+  Otherwise the first matching tag in key order wins. A weak guess yields
+  to the default preset if there is one. If detection has no guess, Voice
+  tries the default preset. When no preset is selected, `tts.backend` reads.
+- **The chain.** Each entry is a `router::speak` model and voice (the
+  provider's default voice when absent); `settings` are sent along as
+  `router::speak`'s `settings` and take effect where the router forwards them
+  to the provider. For nonempty settings use `provider::model`. Voice
+  sends the provider explicitly so another catalog owner cannot inherit
+  those settings. A bare model with settings fails that chain attempt.
+  Without settings a bare model follows its current catalog owner.
+  Entries marked `where: device` are for clients that render
+  the model themselves and are skipped by the worker. With `fallback: chain`
+  a failed entry hands over to the next; with `fail` the first entry the
+  worker renders is the only one tried. Each entry may take up to the
+  router's speak timeout. The reply adds `preset`, `fell_back`, `language`,
+  and the router's `provider`, `model`, `voice` and `duration_secs`, plus
+  `words` (asked with `words: true`) and `characters_billed` where the router
+  returns them.
+- **Read aloud and chat.** `voice::doctor` reports `speech_version` and,
+  when language presets are configured, `tts.presets.renderable_languages`
+  and `max_attempts`. A mix of device-only and worker-rendered presets
+  shows partial availability. If the router lists no models or its catalog
+  cannot be checked, Read aloud still lets you try a worker-rendered
+  preset. A registered provider can accept a qualified model id without
+  listing it. The console allows 120 seconds per possible
+  router attempt in the longest automatic chain, plus ten seconds for the
+  reply. Device entries are skipped. A strict chain gets one attempt.
+  Manual playback sends `if_speech_version` and `max_attempts` to `voice::speak`.
+  When reading is unavailable, the visible page and chat controls also
+  recheck on focus, a pointer press or a key press, at most once every
+  30 seconds per view. An idle page waits for an event or a refresh.
+  Queued chat also limits attempts. It checks the worker instance and
+  reading route so a speed edit can take effect without interrupting a reply.
+  Queued chat sets `require_provider: true`. When the router default
+  can read, `voice::doctor` resolves an empty or bare `tts.router.model`
+  using the router's rules. An empty model selects the first registered
+  TTS provider by ID and leaves the model up to that provider. A bare ID
+  must have exactly one TTS provider in the catalog. For a qualified
+  `provider::model`, Voice reports the named provider even if the catalog
+  omits the model. A default that no chat text can reach is left out.
+  The chat row shows the router default provider before playback. Each
+  chunk echoes `chat_router_provider` as `if_router_provider`. Voice checks it against
+  the last reported choice for that route and sends the provider explicitly
+  without looking it up again. If a model or provider lookup fails or times
+  out, Voice keeps the last provider for the same reading settings. A
+  successful lookup that changes or loses the choice advances `tts_revision`
+  and stops the old queue even if the provider returns later. An older
+  overlapping check cannot replace a newer report.
+  If Voice cannot identify a provider, the button is
+  disabled and `chat_problem` explains why. Choose `provider::model` to
+  specify the destination. Each automatic preset needs a worker voice and
+  qualified IDs for all reachable attempts, including fallbacks.
+  Manual playback still accepts bare IDs without provider settings.
+  A report showing only Host or Piper sets `local_only: true`, which
+  refuses provider synthesis even if the version is unchanged. The worker
+  checks these optional fields against the snapshot used for synthesis.
+  Review a changed route before retrying. Failed text is never replayed
+  automatically.
+- **Tags** go before every sentence (`sentence`) or clause (`clause`) of the
+  text sent to the first entry the worker renders, for providers that read
+  bracketed directions; a fallback voice gets the text without them.
+- **Transcription.** On the `router` backend, `voice::transcribe` and the
+  second pass of dictated sentences use the `transcribe.final` model of the
+  call's language (or `stt.router.language`) in place of `stt.router.model`,
+  so those ids must be router models there. Voice stores `transcribe.live`
+  and `transcribe.cleanup` for clients. Use the listening choices for live
+  words and `stt.cleanup` for dictation clean-up. `voice::doctor` reports the
+  target for a new session as `stt.dictation_model`. Stop open sessions
+  before changing providers. A session keeps its original second-pass
+  settings until stopped. Its `model` names the requested models.
+  In `voice::dictation::list` and `voice::dictation::stop`, `final_models`
+  lists the distinct provider and model IDs reported by the router for
+  whole-sentence second passes that returned text. It excludes sentences
+  finalized by live transcription, failed attempts and timeouts.
+- **The Voices page.** The voice page's Voices section lists the presets with
+  a Preview that sends the sample to the preset's providers for playback
+  in this browser. Without a text of your own the sample is a short sentence
+  in a language the preset is assigned to (the default language first), else in
+  the only language the router lists for its voice, else in English.
+  Providers may charge for these requests. Preview requires
+  `provider::model` for every voice the worker can try, including fallbacks.
+  Edit bare IDs first. Device-only entries are skipped. With fallback set
+  to `fail`, only the first worker voice needs a provider. The editor
+  lets you change a preset's voices
+  (models from `router::models::list`, voices from `router::voices::list`
+  as suggestions, with any voice ID accepted as input), its fallback
+  and tag. You can add or remove languages, assign their presets, pick the
+  language for unclear text and set the default speed. It follows
+  `voice::on-settings-changed` and refreshes on reconnect, when the tab
+  becomes visible and when it comes back online while visible. If the
+  subscription fails to start or you suspect a missed event, press Refresh.
+  Refresh also accepts a lower version after a restore and restart.
+  If Voice restarts while you edit a preset, the draft stays visible
+  and Save is disabled. Copy any edits you want to keep, press Refresh,
+  then cancel and reopen the editor to review the restored preset.
+- **Changes are live and announced.** `voice::settings::set` replaces the
+  record and `voice::presets::set` / `remove` edit one preset; a write that
+  changes something raises `version`, takes effect on the next call with no
+  restart, and emits `voice::on-settings-changed { version }`. Pass
+  `if_version` to refuse a write when the record changed since you read it.
+  A restore can reuse a version. For a guard across restarts also request
+  `with_instance: true` from `voice::settings::get`. Take `worker_instance`
+  out of the reply and pass it as `if_instance` alongside `if_version`
+  on edits, or alongside `if_speech_version` on `voice::speak`.
+  `voice::doctor` also returns the instance and a separate `tts_revision`.
+  For routes that can send text to a provider, the console passes
+  `if_tts_revision` to reject queued text after a change to the reading
+  engine, reported router default, language settings or presets.
+  Local-only playback can switch
+  between local engines. The instance changes on every restart
+  and never goes in the stored settings. Older clients that omit this
+  check should close stale editors and stop playback before restoring.
+  Use one active Voice writer per deployment. Events are best effort.
+  After reconnecting or a failed reload, call `voice::settings::get` with
+  `refresh: true` to reconcile storage under the same lock as a save.
+  This can repair a version and announce a change. A plain `{}` still
+  reads the live snapshot during a conflict or storage outage.
+  Agent reads and writes require approval by default.
+- **Direct edits.** Use the Voice functions for concurrent edits. A reload
+  raises the version of a same-version edit. A lower version is repaired
+  only when the rest of the record matches. If it differs, Voice keeps its
+  live copy and refuses saves without overwriting the stored edit. Compare
+  `voice::settings::get` with the raw speech entry before restarting. Save
+  the intended content in that entry with a version above the live version.
+  Restarting loads the stored version.
+- **Concurrent writers.** Voice checks the stored value again before
+  replacing it. The engine has no conditional `configuration::set`. If a
+  direct writer changes the entry in the remaining window, Voice reports a
+  conflict and tries to put back the previous value returned by the engine,
+  stopping if another write is already visible. This is best effort. Others
+  may see the replacement, and a crash, repeated races or a lost reply can
+  prevent recovery. Inspect storage before retrying. Edits to files the
+  engine has not yet loaded are outside this check.
+- **Startup.** Voice needs a valid speech record before serving any
+  function. For a broken speech record with the Voice name and wrapper,
+  startup restores its schema without replacing the value. Repair the named
+  entry with `configuration::set` and restart Voice. If the name or wrapper
+  is damaged, restore the entry from a known good backup. Starting with
+  defaults could route audio or text to a different provider. If the
+  hashed entry is absent, Voice imports a preview build's
+  `<deployment id>-speech` entry named `Voice speech settings` if present,
+  then checks for inline `speech`, then uses a YAML seed or defaults.
+  Only the first available record is imported. A broken import stops
+  startup. If a registered entry at the preview ID has a missing or blank
+  name, verify ownership and restore the name before retrying. After an
+  engine restart the name remains even if the schema is absent.
+  Compose can supply a value before registration. In that case
+  `configuration::schema` returns `NOT_FOUND` and Voice leaves the value
+  for its own deployment. Once the configuration observer is
+  active, Voice checks storage again for a speech edit missed during startup.
+  A missing or invalid `--config` file warns and allows a restart
+  only when the engine already has both the deployment and separate speech
+  record. Voice will not seed either entry from defaults in this case.
+  For a first installation or import, fix the file or omit the option.
+- **Upgrades and rollback.** Before the first upgrade, fix or remove a
+  stale `--config`. Earlier versions ignored a broken seed. This version
+  stops with a broken seed if the speech record is missing, even if inline or
+  preview settings exist. Voice chat can still use an empty or bare
+  router default when the catalog identifies a provider. If it cannot,
+  choose `provider::model` or use manual reading.
+  The inline and preview imports are for
+  people who ran preview builds of speech settings before their first
+  release. A deployment upgrading from a version without speech settings
+  has no presets to migrate.
+  The separate record wins over obsolete inline settings at boot and on
+  reload. The engine still expands environment references across the
+  deployment, so remove any unresolved ones.
+
+  1. A version without a [country and a summary](#the-country-of-the-voice)
+     does not start while they are set. Before going back to one, note
+     them and clear them while Voice still runs. Then, before each switch,
+     pause speech traffic and stop the old worker.
+     Back up the raw deployment and its actual speech entries before
+     upgrading or rolling back. Verify ownership first if a preview
+     deployment shared an ID with a speech entry. A deployment cannot
+     reuse an ID occupied by a speech record.
+  2. Check the preview build as well as the deployment ID. The earliest
+     previews kept `speech` in the deployment. The first builds with a
+     separate record used `<deployment id>-speech` for IDs up to 57 ASCII
+     characters and the hashed entry for longer IDs. Later previews use
+     the hashed entry for every ID. If the preview used the hashed entry,
+     both builds write the same record and there is no separate rollback
+     copy. This version imports a suffix or inline record only when the
+     hashed entry is absent.
+  3. Before starting a preview again, restore or reconcile the settings
+     in the entry it reads and check compatibility with that build.
+     Before starting a version that predates presets, verify the separate
+     backup and remove inline `speech` from the deployment.
+  4. On the next upgrade, reconcile any edits made during rollback with
+     the hashed record. An existing record takes precedence even if the
+     preview or inline settings changed. Start only the intended worker
+     and check the active providers, presets and language assignments
+     with `voice::settings::get` and `voice::doctor` before resuming traffic.
+
+The example assumes the YAML above seeded both presets and language
+mappings, with real voice IDs. The first command replaces only `english`.
+The second uses the existing `de` mapping to select `deutsch`.
+
+```bash
+iii call voice::presets::set id=english 'preset={"chain":[{"model":"elevenlabs::eleven_v3","voice":"<voice id>"}]}'
+iii call voice::speak language=de text="Guten Morgen, alles ist bereit."
+```
+
+## Vocabulary from a dictionary
+
+The dictionary is off by default. In Voice settings, enter a trusted
+worker name under **Dictionary** or set `dictionary: { worker: words }`
+in the Voice configuration. Clear the field or omit `dictionary` to turn
+it off. Replacements can change text typed into any focused app, including
+a terminal. In a voice call they can change what the agent receives
+without an edit step. Recogniser hints can send words to a remote provider.
+A [talk](#talks-a-side-chat-in-real-time) does not use the dictionary: its
+model listens and speaks by itself.
+[`voice::cleanup`](#a-text-you-already-have) does not use it either.
+
+Before rolling back to a Voice version without dictionary support, clear
+the field and save. Remove `dictionary` from any seed file too. Older
+versions reject the key even if the producer has stopped. If the old
+worker already fails to start, restore a compatible configuration or
+run the newer Voice version to clear the field before retrying.
+
+Only the operator should grant or change this trust. Anyone who can write
+the Voice configuration can choose this worker. The repository's
+[`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/iii-permissions.yaml) denies agents the four
+configuration writes when its rules apply. In a deployment with agents,
+use the [approval gate](https://github.com/iii-hq/workers/blob/main/approval-gate/README.md#permission-model) with
+`never: ["configuration::*"]` to keep configuration calls out of agent
+hands even in full mode. This also blocks reads. Keep direct engine access,
+configuration files and other ways to write them outside agent control.
+Voice receives the stored value and cannot tell who wrote it.
+
+The `agreed` list on a transcription request limits which service may
+receive the audio and dictionary hints. It does not select a dictionary.
+
+Voice checks that the configured worker serves `dictionary::list` in the
+same namespace before and after fetching its list. Both checks must return
+the same worker ID. These registry checks rely on the engine controlling
+who can connect and claim the name. They do not authenticate the provider.
+
+The reply is `{entries: [...]}` or a bare array of `{word, replaces?, say?:
+{respell?}, languages?, status?, uses?, added_at?}` (`replaces` and
+`languages` take one string or a list). Voice considers the first 2,048
+rows and keeps at most 4,096 replacement forms across them. Words, forms
+and respellings over 512 bytes are skipped.
+
+- **Hints.** For whole recordings and the second pass of dictated sentences,
+  `openai` sends a `prompt` directly to the configured endpoint. The `router`
+  backend passes it through llm-router. Hints only help when the provider
+  uses them. The ElevenLabs and Sarvam workers currently ignore the prompt.
+  Voice still applies replacements to their transcripts.
+  The prompt includes words in the requested language and words with no
+  language. Without a known language, only the latter qualify. Voice picks
+  the most used and most recently added words, each once, up to 50 words
+  and 600 characters. The most important come last because Whisper keeps
+  the end of a long prompt.
+  Streaming `router::transcribe_live` gets no prompt. Replacements still
+  apply to its final words.
+- **Replacements.** Each `replaces` form becomes its word in
+  `voice::transcribe`'s text and segments, and in each dictated sentence as
+  it settles, so its `final` event and the `voice::dictation::stop` reply
+  (before the clean-up pass) carry it: whole words, ignoring case, the
+  longest match first, once, from every active entry whatever its language.
+  Matching uses Unicode simple case folding, one character at a time.
+  For a recording, a match across timed segments puts the corrected word
+  in the first segment. Later segments keep their times and can become
+  empty. If the provider gives different words for the recording and its
+  segments, Voice returns a corrected recording as one segment spanning
+  the original intervals. Without a match the provider's text stays intact.
+- **Pronunciation.** `voice::speak` replaces each word that has a
+  `say.respell` with the respelling before synthesis, unless that would
+  take the text past `tts.max_speak_chars`. Entries without a language
+  always qualify. With `language` set, entries matching its primary
+  language also qualify (for example, `de` for `de-CH`).
+
+Only entries whose `status` is `active` (or absent) apply. Voice fetches
+in the background on startup and configuration reload, then on use after
+30 seconds. The cache can serve the previous list until the background
+refresh checks ownership. A reload drops the old list. A request or dictation still
+using the previous configuration loses access to the dictionary. Restart
+dictation to use the new settings. Work already sent cannot be recalled.
+If changed settings can't be read, Voice turns the dictionary off. It is
+back once they are read: at their next change, or when Voice connects or
+starts again.
+A missing function, failed ownership check or change of worker ID clears
+the old list on refresh. Only the same verified worker can keep its last
+list after a failed call, a malformed reply or a nonempty list with no valid
+rows. The next use after five seconds retries. A valid empty list clears
+it. Voice uses the valid rows of a partial reply and logs rejection
+counts by reason without recording the words. A warning names the worker
+and what is wrong. Identical warnings
+are suppressed until the outcome or counts change.
+A form split across two dictated sentences is not replaced.
+
+Run `III_ENGINE_BIN=/path/to/iii cargo test --locked --test dictionary_engine`
+with iii 0.28.0 and Node 22 as in CI. The test starts Voice on isolated
+engines. A local test worker serves the dictionary and echoes the text
+sent to the router. It also receives synthetic audio. The test checks
+pronunciation, prompts, transcripts and final events with both the trusted
+worker and another owner.
+No model or speech account is needed.
 
 ## Dictation over the bus
 
@@ -832,13 +1264,20 @@ iii call voice::call::push call_id=c_… call_token=… seq=1 pcm16_base64=…
 iii call voice::call::stop call_id=c_… call_token=…
 ```
 
-- `start` checks everything that would fail later: the side chat, the harness,
-  a model that writes the language and a voice that speaks it. Its refusals are
+- `start` checks the side chat, the harness, a model that writes the
+  language and a voice that speaks it. Calls use the reading backend and
+  bypass speech presets, even when no voice is named. Its refusals are
   JSON objects with a `code`: `not_a_side_chat`, `harness_missing`,
   `voice_unavailable`, `too_many_calls` (`max_sessions` at a time), and the ones
   of dictation. `voice_unavailable` has a `problem`: an object as those of a
   dictation, with what the person can do for the answers to be read aloud. A side
   chat has one call; a second `start` ends the first.
+- `from` in `start` (here and in `voice::talk::start`) says what the person speaks on,
+  `{ "device": { "name": "…", "form": "phone" }, "system": "Android", "app": "iii Mobile" }`,
+  each part optional. It goes along with every message of theirs as `options.from` of
+  `harness::send`, so that "here" means that device. It is only for understanding words
+  and allows nothing; a harness that doesn't know it lets it be. Send it with every
+  `start`, also with one that `continues` a talk: the device may be another by then.
 - What fails later comes in an event, and the call goes on: `error`, one
   sentence, and `problem` beside it when there is something the person can do.
   When an answer could not be read aloud, `entry_id` is its message in the side
@@ -905,8 +1344,10 @@ iii call voice::call::stop call_id=c_… call_token=…
   own is closed. If the connection to ElevenLabs is still opening, none of such a
   sentence is sent, also when it has just ended; `provider-elevenlabs` up to
   0.2.6 sends it once the connection is open. A second `start` in the same side
-  chat drops the sentence of the first call too, when its `agreed` doesn't name
-  who was listening there.
+  chat drops the first call's sentence if the new listening list
+  (`agreed_for.listening`, or `agreed` for older apps) excludes its listener.
+  Voice checks the first call's actual listener, including the language
+  override, and pins the approved router provider for the last sentence.
 - `stop` returns the call's `turns`, who said or did what, when and for how
   long, and answers the same for ten minutes after the end.
   `harness::side-chat::summarize { session_id, items: true }` then says what
@@ -1043,13 +1484,16 @@ temporary file that is deleted at once.
 What it sends is below, and what the engine's traces keep of it is in
 [What the traces keep](#what-the-traces-keep).
 
+- **Dictionary words** can go to a transcription provider as hints for
+  whole recordings or sentences. [Replacements](#vocabulary-from-a-dictionary)
+  can change what a voice call sends to the agent.
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
-  `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
+  `stt.cleanup.model`, or the one chosen under Settings, Writing while that is
+  empty, through llm-router. A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
   model on the engine's own machine only, whatever the step says. `voice::cleanup`
-  sends its `text` and `hints` to the model in `stt.cleanup.model` too, and when a
-  step calls it, only to one on the engine's own machine.
+  sends its `text` and `hints` to that same model, and when a step calls it, only to one on the engine's own machine.
 - **A summary sends the whole message**, with `tts.summary` on, to the chat model
   in `tts.summary.model`, through llm-router. It is off by default, and a model
   outside the engine gets it only with that provider in `agreed`. As `text`
@@ -1057,6 +1501,11 @@ What it sends is below, and what the engine's traces keep of it is in
   as they keep the message in the conversation.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
+- **A matching speech preset can send text through the router** even
+  with a local reading default. Pass `local_only: true` to `voice::speak`
+  to refuse such a route. With router transcription a language can also
+  name a different final model. Check the speech settings before changing
+  providers and stop open sessions to end their previous route.
 - **A talk in a conversation of its own** sends the person's voice, silence included, the `brief` that the caller
   gave, the last 12 messages and the text of the answers, those to what is typed there meanwhile too, to the service
   that talks. The agent gets what the person asks for, and what was said and not asked beside its next message.
@@ -1088,6 +1537,7 @@ endpointing change reloads the recognizer on next use.
 | `models_dir` | `data/voice/models` | Where models live (relative to the project directory). |
 | `unload_after_minutes` | `5` | Minutes without use after which a model leaves [memory](#memory). `0` keeps it. |
 | `added` | empty | What Voice's own page put on the engine (workers, names of keys), so that taking a service out knows what is its to remove. Never a key. |
+| `dictionary.worker` | unset | [Trusted dictionary worker](#vocabulary-from-a-dictionary). Can change dictation and the words sent to an agent in a voice call. |
 | `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
 | `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
 | `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
@@ -1101,7 +1551,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
 | `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it, and the text that `voice::cleanup` is given: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the text as it came. The `cleanup` field of either function overrides it. |
-| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the default model of the first configured provider. |
+| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen under Settings, Writing (the `writing` worker), when one is chosen there, else the default model of the first configured provider. While the `writing` worker is stopped or can't say which was chosen, the text stays as it was heard: only a model named here is asked then. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
@@ -1117,14 +1567,16 @@ endpointing change reloads the recognizer on next use.
 | `tts.summary.enabled`, `model`, `instructions` | `false`, empty, empty | [A summary](#a-summary-before-a-message-is-read) before a message is read: the chat model (`provider::model`) and a prompt of your own (8,000 characters at most, without `${`). |
 | `tts.summary.min_chars`, `timeout_ms` | `200`, `30000` | A message that is shorter to read stays as it is; past the time it is read as it was written. |
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
+| `parts.dictation`, `parts.read_aloud`, `parts.voice_chat` | `true` | What Voice does here at all. With one off, `voice::dictation::start`, `voice::speak`, or `voice::call::start` and `voice::talk::start` answer `dictation_switched_off`, `read_aloud_switched_off` or `voice_chat_switched_off`; `parts` of `voice::doctor` tells a screen what to leave out. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
-| `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
+| `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. Voice chat pins the reported provider for an empty or bare default. A call's `language` and `speed` go to the router with the text. |
 | `talk.provider`, `talk.model`, `talk.voice` | `openai`, empty, empty | Who [talks](#talks-a-side-chat-in-real-time). Empty: the provider's own model, and a voice of the person's language. |
 | `talk.pause_after_secs`, `talk.limit_minutes` | `60`, `30` | When a talk ends by itself: seconds with nobody speaking and nothing looked up (10 to 600), and minutes in all (1 to 55). |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers, and open calls. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
+| `speech` (seed only) | empty | The speech settings record: presets, each language's preset and transcription models, default speed. See [Speech settings and presets](#speech-settings-and-presets). |
 
 A local whisper server (whisper.cpp `server`, speaches, and similar) works as
 the `openai` backend with an empty `api_key`.
@@ -1138,7 +1590,7 @@ the `openai` backend with an empty `api_key`.
 | `voice::cleanup` | The clean-up of a dictation, for [a text you already have](#a-text-you-already-have). |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
 | `voice::talk::options` / `start` / `push` / `hush` / `stop` | A side chat in real time, through a service: see [Talks](#talks-a-side-chat-in-real-time). |
-| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice, and [the country](#the-country-of-the-voice) that was chosen for it; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
+| `voice::speak` | Generate audio for the requesting client to play. The reply includes the duration when known. Without a preset, `language` chooses an installed Piper voice and [the country](#the-country-of-the-voice) that was chosen for it. With presets set, reads with the named or the language's preset; `words: true` asks the router for word timings, where it returns them. On the `router` backend and with presets, `language` (BCP-47) and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. `words: true` also asks when each word is said: `words` is `[{text, start, end}]` in seconds, from the voices of the `router` backend that know (ElevenLabs), and absent otherwise. A server that is only like ElevenLabs and has no address for that (HTTP 404 or 405) is asked again without. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speech::summarize` | [A message as a person would tell it](#a-summary-before-a-message-is-read), by the model that was chosen; else the message as it came, and why. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
@@ -1147,6 +1599,8 @@ the `openai` backend with an empty `api_key`.
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
+| `voice::settings::get` / `voice::settings::set` | Read or replace the speech settings record. |
+| `voice::presets::list` / `get` / `set` / `remove` | Read or edit one speech preset; `remove` is refused while a language reads with it. |
 
 An agent may call `voice::choices::list`, `voice::voices::list` and `voice::doctor`
 freely. The rest waits for the person's yes, as any function does. `voice::choices::check`
@@ -1178,13 +1632,14 @@ yes to the pipe would cover whatever is in it. This worker refuses these as
 steps, whatever the version of `fp`:
 
 - `voice::choices::set`, `remove` and `check`, `voice::voices::sample`,
-  `voice::models::download` and `remove`, and `voice::call::start`, always;
+  `voice::models::download` and `remove`, `voice::call::start`, and all
+  `voice::settings::*` and `voice::presets::*` functions, always;
 - `voice::setup::detect_language` with `download: true`, when its model isn't
   there;
 - `voice::speak`, `voice::transcribe` and `voice::dictation::start` when a
   service or another address reads or listens, because the text or the sound
-  would go there and may be charged. With a voice or a model on this engine they
-  run as steps.
+  would go there and may be charged. This includes presets even with a
+  local default. Local routes still run as steps.
 
 Called by itself, each works as before. Voice goes by the connection the call
 came through and what that one has registered, not by a name, which a step can
@@ -1261,8 +1716,22 @@ holes. What it is known to let through:
   a correction, all of which may have been taken back.
 
 "As I said it" is there for these. The words it
-reasons with are Portuguese, English and Spanish; in other languages a good
-reply is refused more often. A reply cut by the model's limit is refused whole.
+reasons with are Portuguese, English, Spanish and German; in other languages a
+good reply is refused more often. A reply cut by the model's limit is refused
+whole.
+
+**German** is read first, so that "einundzwanzig" is 21 and "halb zehn" is 9:30.
+It is held more strictly: besides fillers ("ähm", "also", "irgendwie"), articles
+and what you took back no word may go without a reason, not one in eight, and
+one that turns a sentence must stay as well: "an" and "aus", "vor" and "nach",
+"für" and "von", "nur", "mindestens", "täglich", and who it is of, "mich" and
+"dich". The verb and who does it may change places, and so may the only day or
+time, within its part of the sentence. "Nein", "Moment", "warte" or "ich meine"
+take back what the words after them replace ("um drei, Moment, um vier"). With a
+"nicht" or a "kein" before such a word, in the same part of the sentence,
+nothing is cleaned up. A dictation counts as German by its small words, its days
+and its numbers. A very short one may not, and a few of its words in a text of
+another language may have that one compared as German.
 
 ## What the traces keep
 
@@ -1271,12 +1740,14 @@ which the engine keeps on its machine, for 30 days unless `iii-observability`
 says otherwise. This worker never records them, whatever
 `III_DISABLE_TRACE_PAYLOADS` says. Its spans keep names, times and errors, so an
 error names the field it refuses instead of repeating it, and of a speech
-service's error it keeps the status, type, code and field, not the message,
-which may repeat the text. What a speech command prints is left out as soon as a
+service's error it keeps the status and only known diagnostic types, codes
+and field names. Even with the dictionary off, the message and unfamiliar
+codes are omitted because they can repeat the input. What a speech command prints is left out as soon as a
 word of its input is in it; the error then names the setting it ran with
 (`voice`, the model) and the command to run by hand on this machine.
 
-Other workers still record what this one sends them. `voice::doctor` says what
+Other workers can record what this one sends them, including dictionary
+hints in an llm-router transcription prompt. `voice::doctor` says what
 that comes to for a dictation, as the worker is configured now:
 
 ```json
@@ -1297,8 +1768,9 @@ are in llm-router's answer either way.
 dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone; the
 text of `voice::cleanup` goes through llm-router, which records it, each time it
 is cleaned up, and so does the message of `voice::speech::summarize`. With
-`tts.backend: router`, llm-router gets the text to read aloud and answers its
-sound. A worker that observes `voice::on-transcript` records the words itself,
+`tts.backend: router` or a matching speech preset, llm-router gets the text to
+read aloud and answers its sound. A preset can match even with a local default.
+A worker that observes `voice::on-transcript` records the words itself,
 and the harness labels every span of an agent's turn with the start of its
 message. Without `keeps`, the worker is older than the field, and its traces
 keep both.
@@ -1317,10 +1789,11 @@ A call is not a dictation, and more workers handle it:
 ## Events
 
 Functions that carry sound or the token of a call cannot be observed, nor can
-`voice::cleanup`, which carries a person's words; the events tell what comes of
-the others.
+`voice::cleanup`, which carries a person's words, or `voice::settings::*` and
+`voice::presets::*`, which can carry provider settings; the events tell what
+comes of the others, and `voice::on-settings-changed` of a changed setting.
 
-The worker provides seven event functions. Each is private (only the voice
+The worker provides eight event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event
 it is called with, so observers observe the event. The worker calls them only
 while something observes them. Select events with filters on the event's
@@ -1335,6 +1808,7 @@ fields.
 | `voice::on-model-progress` | none | `input.id`, `input.done` | `Progress { id, file, received_bytes, total_bytes, done, error? }` |
 | `voice::on-choice` | none | `input.for`, `input.state` | `ChoiceEvent { for?, option?, state: getting \| chosen \| failed \| cancelled \| options, received_bytes?, total_bytes?, problem?, timestamp_ms }` |
 | `voice::on-hotkey` | none | `input.action` | `HotkeyEvent { key: fn, action: down \| up \| chord, timestamp_ms }`; macOS only, with Input Monitoring for the app running iii (`voice::doctor` reports `fn_key`) |
+| `voice::on-settings-changed` | none | `input.version` | `SettingsChangedEvent { version, timestamp_ms }`: the speech settings record changed |
 
 Follow one dictation session's transcript:
 
@@ -1358,7 +1832,7 @@ The worker observes `configuration::on-updated` (filters on `input.id` and
 (through the shared console UI crate) to serve its console page. It observes
 `router::on-ready`, `router::provider::on-changed` and `router::models::on-changed`
 to know when a provider came or went. The console
-page observes `voice::on-choice`, `voice::on-model-progress` and
+page observes `voice::on-settings-changed`, `voice::on-choice`, `voice::on-model-progress` and
 `voice::on-hotkey`, and
 `harness::on-turn-started`, `harness::on-turn-completed` and
 `session::on-message-*` with filters on `input.session_id`.
@@ -1437,6 +1911,13 @@ cargo build                 # builds ui/ with pnpm first
 cargo test
 III_VOICE_UI_WATCH=1 cargo run   # hot-reloads the console UI from ui/dist
 ```
+
+Run `III_ENGINE_BIN=/path/to/iii cargo test --locked --test speech_configuration`
+with iii 0.28.0, Python 3 and Node 22 as in CI. This checks concurrent
+configuration writes and starts Voice on fresh engines to verify inline
+and preview imports. It observes a preset save, checks the stored record,
+tries a stale edit, changes the speed and removes the preset. No speech
+models, microphone or provider account are needed.
 
 Run the recognizer against real audio with the model on disk:
 

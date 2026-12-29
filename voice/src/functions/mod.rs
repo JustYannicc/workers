@@ -8,10 +8,12 @@
 
 pub mod call;
 pub mod catalog;
+mod chat_route;
 pub mod choices;
 pub mod cleanup;
 pub mod dictation;
 pub mod doctor;
+pub mod settings;
 pub mod setup;
 pub mod speak;
 pub mod speech_prepare;
@@ -29,15 +31,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agreed::{self, Agreed};
+use crate::call::EndReason;
 use crate::call::driver::Calls;
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::engine::Engine;
 use crate::events::Emitter;
-use crate::problem::Side;
+use crate::problem::{Part, Problem, Side};
 use crate::refusal::Checked;
 use crate::session::Sessions;
 use crate::steps::Steps;
+use crate::talk::TalkOver;
 use crate::talk::driver::Talks;
 use crate::tts::Speaker;
 
@@ -64,12 +68,82 @@ pub struct AppState {
     pub talks: Arc<Talks>,
     pub speaker: Arc<Speaker>,
     pub emitter: Arc<Emitter>,
+    pub settings: Arc<settings::SettingsStore>,
     pub desk: Arc<choices::Desk>,
     /// Tells a step of a pipe from the other calls.
     pub steps: Steps,
 }
 
+/// How long the screens have to bring a dictation to its end once dictation is
+/// switched off, so what was said arrives where it was said for.
+pub const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl AppState {
+    /// The settings changed: ends what runs of a part that is off. Nothing said
+    /// is lost: a call keeps its talk so far, and a dictation closes as by its own
+    /// stop, once `last_words` is over ([`LAST_WORDS`]).
+    pub async fn end_what_is_off<W>(&self, last_words: impl Fn() -> W)
+    where
+        W: Future<Output = ()>,
+    {
+        let ends = {
+            // Whoever switches it on waits for this look: what begins then is
+            // none of these.
+            let cfg = self.cfg.read().await;
+            (!cfg.parts.voice_chat).then(|| {
+                (
+                    self.calls.stop_all(EndReason::Stopped),
+                    self.talks.stop_all(TalkOver::Stopped),
+                )
+            })
+        };
+        if let Some((calls, talks)) = ends {
+            tokio::join!(calls, talks);
+        }
+        self.end_dictations(last_words).await;
+        if !self.cfg.read().await.parts.listens() {
+            self.engine.unload_idle(std::time::Duration::ZERO).await;
+        }
+    }
+
+    async fn end_dictations<W>(&self, last_words: impl Fn() -> W)
+    where
+        W: Future<Output = ()>,
+    {
+        'look: loop {
+            let now = self.cfg.read().await.clone();
+            if now.parts.dictation {
+                return;
+            }
+            let running = self.sessions.ids().await;
+            last_words().await;
+            for id in running {
+                // Before each: the one before may have waited long for its text.
+                // Dictation may have been on and off again since, and then the
+                // last words have their time from there.
+                if !Arc::ptr_eq(&now, &*self.cfg.read().await) {
+                    continue 'look;
+                }
+                let _ = self.sessions.stop(&id, false, "switched_off").await;
+            }
+            return;
+        }
+    }
+
+    /// The refusal of `part` when it is off by now. For whoever has just made
+    /// something of it known to [`Self::end_what_is_off`]: that one may have
+    /// looked while it was still getting ready.
+    async fn off_by_now(&self, part: Part) -> Option<String> {
+        let cfg = self.cfg.read().await.clone();
+        let parts = &cfg.parts;
+        let is_on = match part {
+            Part::Dictation => parts.dictation,
+            Part::ReadAloud => parts.read_aloud,
+            Part::VoiceChat => parts.voice_chat,
+        };
+        (!is_on).then(|| Problem::switched_off(part).into())
+    }
+
     /// An error when the call being answered is a step and `cfg` gives this
     /// side to a service or to another server: the sound or the text would
     /// leave, and be paid, with the yes to the pipe. `cfg` is what the call
@@ -188,6 +262,24 @@ pub fn catalog() -> Vec<FunctionSpec> {
             catalog::REMOVE_DESC,
         ),
         spec::<doctor::Request, doctor::Response>(doctor::ID, doctor::DESC),
+        spec::<settings::GetRequest, settings::GetResponse>(settings::GET_ID, settings::GET_DESC),
+        spec::<settings::SetRequest, settings::WriteResponse>(settings::SET_ID, settings::SET_DESC),
+        spec::<settings::PresetsListRequest, settings::PresetsListResponse>(
+            settings::PRESETS_LIST_ID,
+            settings::PRESETS_LIST_DESC,
+        ),
+        spec::<settings::PresetsGetRequest, settings::PresetEntry>(
+            settings::PRESETS_GET_ID,
+            settings::PRESETS_GET_DESC,
+        ),
+        spec::<settings::PresetsSetRequest, settings::WriteResponse>(
+            settings::PRESETS_SET_ID,
+            settings::PRESETS_SET_DESC,
+        ),
+        spec::<settings::PresetsRemoveRequest, settings::PresetsRemoveResponse>(
+            settings::PRESETS_REMOVE_ID,
+            settings::PRESETS_REMOVE_DESC,
+        ),
         spec::<choices::ListRequest, choices::ListResponse>(choices::LIST_ID, choices::LIST_DESC),
         spec::<choices::SetRequest, choices::SetResponse>(choices::SET_ID, choices::SET_DESC),
         spec::<choices::CheckRequest, choices::CheckResponse>(
@@ -301,7 +393,13 @@ pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps, desk: Arc<choi
 /// deletes a model, is theirs to allow one call at a time. A step of a pipe
 /// runs with the yes to the pipe. What only spends when a service listens or
 /// reads asks [`AppState::refuse_paid_step`] by itself.
-const NOT_AS_A_STEP: [&str; 8] = [
+const NOT_AS_A_STEP: [&str; 14] = [
+    settings::GET_ID,
+    settings::SET_ID,
+    settings::PRESETS_LIST_ID,
+    settings::PRESETS_GET_ID,
+    settings::PRESETS_SET_ID,
+    settings::PRESETS_REMOVE_ID,
     choices::SET_ID,
     choices::REMOVE_ID,
     choices::CHECK_ID,
@@ -314,8 +412,15 @@ const NOT_AS_A_STEP: [&str; 8] = [
 ];
 
 /// Functions no worker may observe: they get or answer sound, the token that
-/// lets its holder speak in a call, or the words of a person in another app.
-const SEALED: [&str; 14] = [
+/// lets its holder speak in a call, provider settings, or the words of a person
+/// in another app.
+const SEALED: [&str; 20] = [
+    settings::GET_ID,
+    settings::SET_ID,
+    settings::PRESETS_LIST_ID,
+    settings::PRESETS_GET_ID,
+    settings::PRESETS_SET_ID,
+    settings::PRESETS_REMOVE_ID,
     dictation::PUSH_ID,
     transcribe::ID,
     cleanup::ID,
@@ -548,6 +653,54 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
+        settings::GET_ID,
+        settings::GET_DESC,
+        settings::get,
+        title("Read speech settings")
+    );
+    register!(
+        iii,
+        state,
+        settings::SET_ID,
+        settings::SET_DESC,
+        settings::set,
+        title("Replace speech settings")
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_LIST_ID,
+        settings::PRESETS_LIST_DESC,
+        settings::presets_list,
+        title("List speech presets")
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_GET_ID,
+        settings::PRESETS_GET_DESC,
+        settings::presets_get,
+        title("Read a speech preset")
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_SET_ID,
+        settings::PRESETS_SET_DESC,
+        settings::presets_set,
+        title("Save a speech preset")
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_REMOVE_ID,
+        settings::PRESETS_REMOVE_DESC,
+        settings::presets_remove,
+        title("Remove a speech preset")
+    );
+    register!(
+        iii,
+        state,
         choices::LIST_ID,
         choices::LIST_DESC,
         choices::list,
@@ -637,7 +790,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 32);
+        assert_eq!(ids.len(), 38);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

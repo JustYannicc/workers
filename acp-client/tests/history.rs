@@ -8,7 +8,8 @@ mod support;
 use std::time::{Duration, Instant};
 
 use acp_client::history::{
-    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, batches, from_replay, strip_iii,
+    FRAMING, HOOK_NOTE, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, SENT_FROM, batches,
+    from_replay, strip_iii,
 };
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,
@@ -172,6 +173,34 @@ fn what_was_said_aloud_is_known_by_the_harnesss_own_words() {
     ));
     let head = format!("const HEAD: &str = \"{SAID_ALOUD}");
     assert!(harness.contains(&head), "{head}");
+    let hooks = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness/src/hooks/prompt_note.rs"
+    ));
+    let head = format!("const HEAD: &str = \"{HOOK_NOTE}");
+    assert!(hooks.contains(&head), "{head}");
+}
+
+// Prevents: the line about the person's device shown as their words.
+#[test]
+fn the_line_about_the_device_is_known_by_the_harnesss_own_words() {
+    let harness = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness/src/sent_from.rs"
+    ));
+    let head = format!("const HEAD: &str = \"{SENT_FROM}");
+    assert!(harness.contains(&head), "{head}");
+    let line = format!("{SENT_FROM}\"Studio Mac\". Your tools may run on another machine.]");
+    assert_eq!(strip_iii(&line), "");
+    // In one text with the message, as OpenCode keeps it.
+    assert_eq!(strip_iii(&format!("Look here{line}")), "Look here");
+    assert_eq!(strip_iii(&format!("Look here\n{line}\n")), "Look here");
+    for own in [
+        format!("{SENT_FROM}my phone"),
+        format!("{line} What is this?"),
+    ] {
+        assert_eq!(strip_iii(&own), own, "the person's own words stay");
+    }
 }
 
 #[test]
@@ -196,6 +225,7 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
         format!("{context}\n{left_out}"),
         format!("{NOTE_HEAD}\na note cut short"),
         format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi"),
+        format!("{HOOK_NOTE}not from the person.]\nAna likes rye."),
     ] {
         assert_eq!(strip_iii(&only_iii), "");
     }
@@ -225,6 +255,25 @@ fn a_block_without_its_tag_is_stripped_too() {
     assert!(history(vec![user_chunk(&block, None)]).rows.is_empty());
     let quoted = format!("hello, you said: {FRAMING}");
     assert_eq!(strip_iii(&quoted), quoted);
+}
+
+// Prevents: iii's own blocks shown as the end of what the person wrote, in a
+// chat that goes on from the agent's session.
+#[test]
+fn what_iii_put_beside_a_message_is_not_glued_to_it() {
+    let beside = [
+        format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi"),
+        format!("{HOOK_NOTE}not from the person.]\nAna likes rye."),
+    ];
+    let h = history(vec![
+        user_chunk("bake bread", Some("m1")),
+        user_chunk(&beside[0], Some("m1")),
+        user_chunk(&beside[1], Some("m1")),
+    ]);
+    assert_eq!(h.rows.len(), 1);
+    let row = serde_json::to_string(&h.rows).unwrap();
+    assert!(row.contains("bake bread"), "{row}");
+    assert!(!row.contains("aloud") && !row.contains("rye"), "{row}");
 }
 
 #[test]

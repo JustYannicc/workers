@@ -6,6 +6,7 @@
  */
 
 import { getIiiClient } from '@/lib/iii-client'
+import { startSettingsChangedSubscription } from './approval-events-live'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
 
@@ -71,14 +72,35 @@ function coerceSettings(raw: unknown): ApprovalSettings {
   }
 }
 
+/** A call the gate never answers stops here, so that what was asked after it
+    gets its turn. The connection drops one that was still to be sent. */
+export const GATE_GIVES_UP_MS = 30_000
+const LIMIT = { timeoutMs: GATE_GIVES_UP_MS }
+/** A gate that hangs is asked again rather than waited for. */
+const READ_TIMEOUT_MS = 10_000
+/** Until then the picked mode shows, though nobody knows that it holds. */
+const SET_MODE_TIMEOUT_MS = 15_000
+
+/** The settings, and why this console may not change them; null when it may, or when the gate doesn't say (an older one). */
+export interface ApprovalSettingsRead {
+  settings: ApprovalSettings
+  lockedReason: string | null
+}
+
 export async function getApprovalSettings(
   sessionId: string,
-): Promise<ApprovalSettings> {
+): Promise<ApprovalSettingsRead> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::get-settings', {
-    session_id: sessionId,
-  })
-  return coerceSettings(raw)
+  const raw = await client.call(
+    'approval::get-settings',
+    { session_id: sessionId },
+    { timeoutMs: READ_TIMEOUT_MS },
+  )
+  const reason = (raw as { not_a_decider?: unknown } | null)?.not_a_decider
+  return {
+    settings: coerceSettings(raw),
+    lockedReason: typeof reason === 'string' && reason ? reason : null,
+  }
 }
 
 export async function setApprovalMode(
@@ -86,10 +108,11 @@ export async function setApprovalMode(
   mode: PermissionMode,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::set-mode', {
-    session_id: sessionId,
-    mode,
-  })
+  const raw = await client.call(
+    'approval::set-mode',
+    { session_id: sessionId, mode },
+    { timeoutMs: SET_MODE_TIMEOUT_MS },
+  )
   return coerceSettings(raw)
 }
 
@@ -98,10 +121,14 @@ export async function addAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::add-always-allow', {
-    session_id: sessionId,
-    function_id: functionId,
-  })
+  const raw = await client.call(
+    'approval::add-always-allow',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -110,10 +137,14 @@ export async function removeAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::remove-always-allow', {
-    session_id: sessionId,
-    function_id: functionId,
-  })
+  const raw = await client.call(
+    'approval::remove-always-allow',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -123,11 +154,15 @@ export async function approveAlways(
   namespace?: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::approve-always', {
-    session_id: sessionId,
-    function_id: functionId,
-    ...(namespace !== undefined ? { namespace } : {}),
-  })
+  const raw = await client.call(
+    'approval::approve-always',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+      ...(namespace !== undefined ? { namespace } : {}),
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -138,4 +173,32 @@ export async function clearApprovalSettings(sessionId: string): Promise<void> {
     .catch(() => {
       /* best-effort cleanup on conversation deletion */
     })
+}
+
+/**
+ * Says when a session's settings may have changed: `approval-gate` says so, or
+ * the connection is back and what it said meanwhile is lost. An older gate
+ * never says so.
+ */
+export function onApprovalSettingsChanged(
+  sessionId: string,
+  onChanged: () => void,
+): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConnection: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startSettingsChangedSubscription(client, sessionId, onChanged)
+      offConnection = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onChanged()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConnection?.()
+  }
 }

@@ -131,6 +131,12 @@ impl Store {
                 }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
+            "session::archived" => Ok(json!({ "sessions": data["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
             "session::get" => Ok(self
                 .sessions
                 .get(sid)
@@ -236,6 +242,9 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
+/// Its calls are recorded with their metadata too.
+const STOP_OWN: &str = "shell::servers::stop-own";
+
 impl Stack {
     async fn new(parent_status: &str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -314,6 +323,12 @@ impl Stack {
                         store.calls.push((
                             "namespace of shell::kill-session-jobs".into(),
                             message["namespace"].clone(),
+                        ));
+                    }
+                    if function == STOP_OWN {
+                        store.calls.push((
+                            format!("metadata of {STOP_OWN}"),
+                            message["metadata"].clone(),
                         ));
                     }
                     (result, code)
@@ -1167,6 +1182,9 @@ async fn observe_session(stack: &Stack, id: &str, session_id: &str) {
         dedup_key: None,
         fires: 0,
         claimed_at: None,
+        brake: None,
+        paused_at: None,
+        gap: None,
         created_at: 0,
     };
     stack.deps.bindings().await.reserve(&binding).await.unwrap();
@@ -1233,7 +1251,8 @@ async fn the_last_observer_gone_ends_a_quietly_stopped_session_as_cancelled() {
 
     let removed = store.get("removed").await.unwrap().unwrap();
     store.delete("removed").await.unwrap();
-    expiry::report_observer_removed(&stack.deps, &removed, "test").await;
+    let cause = expiry::ObserverLost::Unregistered { by: "test" };
+    expiry::report_observer_lost(&stack.deps, &removed, cause).await;
     assert_eq!(turn_field(&stack, "grandchild1", "status"), "cancelled");
     assert_eq!(turn_field(&stack, "grandchild1", "exchange_finished"), true);
 
@@ -2122,6 +2141,65 @@ async fn ordinary_stop_persists_abort_on_router_failure_but_deletion_fails_close
     }
 }
 
+/// `shell::servers::stop-own` acts on the calling chat's servers, so only this
+/// harness's own turn may name the chat. A call the person released is still
+/// that turn's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_turns_own_call_names_its_chat_for_stop_own() {
+    let stack = Stack::new("completed").await;
+    let named = |stack: &Stack| {
+        let store = stack.store.lock().unwrap();
+        let calls = store.calls.iter();
+        calls
+            .filter(|(id, _)| *id == format!("metadata of {STOP_OWN}"))
+            .map(|(_, metadata)| metadata["__harness_own_turn"].clone())
+            .collect::<Vec<_>>()
+    };
+    {
+        let mut store = stack.store.lock().unwrap();
+        let mut turn = store.state("harness_turn", "child2");
+        turn["options"]["functions"] = json!({"allow": ["*"]});
+        store.put("harness_turn", "child2", turn);
+    }
+    harness::functions::function_call::handle(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "child2",
+            "call": {"id": "c1", "function_id": STOP_OWN, "arguments": {"id": "1-2-3"}}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(named(&stack), [Value::Null], "only the turn loop sets it");
+
+    {
+        let mut store = stack.store.lock().unwrap();
+        let mut turn = store.state("harness_turn", "child1");
+        turn["status"] = json!("awaiting_functions");
+        turn["calls"] = json!({"held-1": {
+            "state": "pending",
+            "function_id": STOP_OWN,
+            "held_by": "gone::gate",
+            "held_arguments": {"id": "1-2-3"}
+        }});
+        store.put("harness_turn", "child1", turn);
+    }
+    harness::functions::function_resolve::handle(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "child1",
+            "turn_id": "t_child1",
+            "function_call_id": "held-1",
+            "action": "execute"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(named(&stack), [Value::Null, json!("child1")]);
+}
+
 /// MOT-5407: a stop reaps the background jobs of the whole stopped subtree,
 /// idle members included, and never another branch's; a shell worker failure
 /// does not fail the stop.
@@ -2155,6 +2233,89 @@ async fn ordinary_stop_kills_the_stopped_subtree_background_jobs() {
         .fail
         .insert("shell::kill-session-jobs".into());
     ordinary_stop(&stack, "child1").await;
+}
+
+/// `child2` runs the turn `turn_id`.
+fn runs(stack: &Stack, turn_id: &str) {
+    let mut store = stack.store.lock().unwrap();
+    let mut turn = store.state("harness_turn", "child2");
+    turn["status"] = json!("running");
+    turn["turn_id"] = json!(turn_id);
+    store.put("harness_turn", "child2", turn);
+}
+
+fn swept_sessions(stack: &Stack) -> Vec<Value> {
+    let store = stack.store.lock().unwrap();
+    let sweeps = store
+        .calls
+        .iter()
+        .filter(|(id, _)| id == "shell::kill-session-jobs");
+    sweeps
+        .map(|(_, data)| data["session_ids"].clone())
+        .collect()
+}
+
+/// A stop answers while a step holds its session's lock. By then the parked
+/// sessions of the tree have their flag: a caller that disposes their observers
+/// next would start a turn in each otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_answers_early_has_flagged_the_parked_sessions() {
+    let stack = Stack::new("completed").await;
+    observe_session(&stack, "observer", "grandchild1").await;
+    runs(&stack, "t_live");
+    let step = stack.deps.locks.guard("child2").await;
+
+    stop_with(&stack, "child2", true).await;
+
+    assert_eq!(turn_field(&stack, "grandchild1", "abort"), true);
+    assert_ne!(turn_field(&stack, "child2", "abort"), true, "still locked");
+    drop(step);
+}
+
+/// The person goes on as soon as the stop has answered. The jobs of the stopped
+/// turn are gone by then, and what is left of the stop must not reach the next one
+/// or its jobs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_left_of_an_answered_stop_spares_the_next_turn() {
+    let stack = Stack::new("completed").await;
+    runs(&stack, "t_live");
+    let step = stack.deps.locks.guard("child2").await;
+    assert!(ordinary_stop(&stack, "child2").await.stopping);
+    assert_eq!(swept_sessions(&stack), [json!(["child2", "grandchild1"])]);
+
+    runs(&stack, "t_next");
+    drop(step);
+    let swept = async {
+        while swept_sessions(&stack).len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), swept)
+        .await
+        .expect("the stop goes on by itself");
+
+    assert_eq!(
+        swept_sessions(&stack),
+        [json!(["child2", "grandchild1"]), json!(["grandchild1"])]
+    );
+    assert_ne!(turn_field(&stack, "child2", "abort"), true);
+    // Through: its note is gone, so no later start takes it up again.
+    let noted = async {
+        let is_left = || {
+            let store = stack.store.lock().unwrap();
+            let mut notes = store
+                .state
+                .iter()
+                .filter(|((scope, _), _)| scope == "harness_stop");
+            notes.any(|(_, note)| !note.is_null())
+        };
+        while is_left() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), noted)
+        .await
+        .expect("the note is cleared");
 }
 
 /// A background job started in another namespace runs under that namespace's
@@ -2263,32 +2424,35 @@ async fn recovery_skips_malformed_rows_and_continues_after_an_enqueue_failure() 
 }
 
 /// MOT-5407: an agent's `shell::exec_bg` reaches the shell worker owned by the
-/// calling session, whatever owner the model put in the arguments.
+/// calling session, whatever owner the model put in the arguments. So does its
+/// `shell::exec`: a server the command leaves running is that chat's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_exec_bg_is_stamped_with_the_calling_session() {
+async fn agent_commands_are_stamped_with_the_calling_session() {
     let stack = Stack::new("completed").await;
     let engine = stack.deps.engine().await;
     let policy = harness::policy::CompiledPolicy::from(None);
-    harness::functions::observe::invoke(
-        &stack.deps,
-        &engine,
-        &policy,
-        "shell::exec_bg",
-        None,
-        &json!({"command": "sleep", "args": ["300"], "session_id": "parent"}),
-        "child1",
-        false,
-        None,
-    )
-    .await;
-    let store = stack.store.lock().unwrap();
-    let (_, sent) = store
-        .calls
-        .iter()
-        .find(|(id, _)| id == "shell::exec_bg")
-        .expect("exec_bg reached the target");
-    assert_eq!(sent["session_id"], "child1");
-    assert_eq!(sent["command"], "sleep");
+    for function in ["shell::exec_bg", "shell::exec"] {
+        harness::functions::observe::invoke(
+            &stack.deps,
+            &engine,
+            &policy,
+            function,
+            None,
+            &json!({"command": "sleep", "args": ["300"], "session_id": "parent"}),
+            "child1",
+            false,
+            None,
+        )
+        .await;
+        let store = stack.store.lock().unwrap();
+        let (_, sent) = store
+            .calls
+            .iter()
+            .find(|(id, _)| id == function)
+            .unwrap_or_else(|| panic!("{function} reached the target"));
+        assert_eq!(sent["session_id"], "child1", "{function}");
+        assert_eq!(sent["command"], "sleep", "{function}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2807,6 +2971,53 @@ async fn tree_deletion_purges_each_members_todo_list() {
     }
 }
 
+/// How a chat was started goes with it, and a chat below keeps the whole chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_chat_takes_only_its_own_start_along() {
+    const SCOPE: &str = harness::started_in::SCOPE;
+    let started_in = |chain: Value| json!({ "origin": "chat", "chain": chain });
+    let stack = Stack::new("completed").await;
+    {
+        let mut store = stack.store.lock().unwrap();
+        for id in ["child2", "grandchild1"] {
+            store.put(SCOPE, id, started_in(json!(["parent"])));
+        }
+        store.put(SCOPE, "elsewhere", started_in(json!(["child2", "parent"])));
+    }
+    let accepted = stack.request("child2").await;
+    let done = stack.run(&accepted.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    let store = stack.store.lock().unwrap();
+    for id in ["child2", "grandchild1"] {
+        assert!(store.state(SCOPE, id).is_null(), "{id}");
+    }
+    assert_eq!(
+        store.state(SCOPE, "elsewhere"),
+        started_in(json!(["child2", "parent"]))
+    );
+}
+
+/// Prevents: the late notice of a deleted chat dropping the record of one made
+/// under the same id since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_sessions_start_goes_only_once_the_session_is_gone() {
+    const SCOPE: &str = harness::started_in::SCOPE;
+    let stack = Stack::new("completed").await;
+    let person = json!({ "origin": "person", "chain": [] });
+    let event = json!({ "session_id": "child2", "timestamp": 1 });
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .put(SCOPE, "child2", person.clone());
+    session_deleted(&stack.deps, event.clone()).await;
+    assert_eq!(stack.store.lock().unwrap().state(SCOPE, "child2"), person);
+    stack.store.lock().unwrap().sessions.remove("child2");
+    session_deleted(&stack.deps, event).await;
+    let store = stack.store.lock().unwrap();
+    assert!(store.state(SCOPE, "child2").is_null());
+}
+
 /// A finished record written before prompt refs: its frozen texts inline,
 /// one done call a finished record no longer keeps.
 fn inline_prompt_turn(stack: &Stack, id: &str, prompt: &str, index: &str) {
@@ -3149,6 +3360,7 @@ async fn status_reports_a_session_without_its_prompt_body() {
         harness::functions::status::StatusRequest {
             session_id: "parent".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await

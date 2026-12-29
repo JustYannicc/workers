@@ -44,6 +44,15 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub tts: TtsConfig,
 
+    /// Playback guards are local to this process. Never store this counter.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub tts_revision: u64,
+    /// Trusted source for recogniser hints, transcript replacements and
+    /// pronunciation. Omit to disable all dictionary access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictionary: Option<std::sync::Arc<DictionaryConfig>>,
+
     /// Largest inline audio payload accepted by `voice::transcribe`, in bytes
     /// (decoded). Larger files must be passed by path.
     #[serde(default = "default_max_audio_bytes")]
@@ -58,10 +67,23 @@ pub struct WorkerConfig {
     #[serde(default = "default_session_idle_secs")]
     pub session_idle_secs: u64,
 
+    /// Only a seed for the separate speech entry. Once that entry exists,
+    /// this field is ignored.
+    // The schema accepts anything here, or the engine would refuse the whole
+    // deployment entry over a leftover record nobody reads. The running worker
+    // keeps its live speech snapshot in this field.
+    #[serde(default)]
+    #[schemars(with = "Value")]
+    pub speech: crate::speech_settings::SpeechSettings,
     /// Minutes without use after which the speech models leave memory; they
     /// load again on the next use. 0 keeps them.
     #[serde(default = "default_unload_after_minutes")]
     pub unload_after_minutes: u64,
+
+    /// What Voice does here at all, one switch each.
+    // As `talk`: only there once changed.
+    #[serde(default, skip_serializing_if = "PartsConfig::is_default")]
+    pub parts: PartsConfig,
 
     /// What Voice's own screens put on this engine, and so may take out again.
     #[serde(default, skip_serializing_if = "Added::is_empty")]
@@ -72,6 +94,41 @@ pub struct WorkerConfig {
     // A worker of before refuses the key: it is only there once changed.
     #[serde(default, skip_serializing_if = "TalkConfig::is_default")]
     pub talk: TalkConfig,
+}
+
+/// A part that is off is gone from every screen, its functions refuse to start,
+/// and no model is loaded for it. Who listens and who reads stays chosen.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct PartsConfig {
+    /// Speech into text wherever somebody writes: the microphone, its keys.
+    pub dictation: bool,
+    /// Replies and marked text read aloud.
+    pub read_aloud: bool,
+    /// Conversations by voice: `voice::call::*`, `voice::talk::*`, and answers
+    /// read as they are written.
+    pub voice_chat: bool,
+}
+
+impl Default for PartsConfig {
+    fn default() -> Self {
+        Self {
+            dictation: true,
+            read_aloud: true,
+            voice_chat: true,
+        }
+    }
+}
+
+impl PartsConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether anybody can speak to it by a microphone.
+    pub fn listens(&self) -> bool {
+        self.dictation || self.voice_chat
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
@@ -137,6 +194,13 @@ impl Added {
     fn is_empty(&self) -> bool {
         self.workers.is_empty() && self.keys.is_empty()
     }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DictionaryConfig {
+    /// Named worker serving dictionary::list in this namespace.
+    pub worker: String,
 }
 
 /// Which speech-to-text engine answers.
@@ -252,7 +316,8 @@ pub struct CleanupConfig {
     pub enabled: bool,
 
     /// Chat model as llm-router lists it (`provider::model`, or a bare id the
-    /// router resolves). Empty uses the default model of the first configured
+    /// router resolves). Empty uses the model chosen for the writing worker
+    /// (Settings, Writing), else the default model of the first configured
     /// provider.
     #[serde(default)]
     pub model: String,
@@ -761,10 +826,14 @@ impl Default for WorkerConfig {
             setup_completed: false,
             stt: SttConfig::default(),
             tts: TtsConfig::default(),
+            tts_revision: 0,
+            dictionary: None,
             max_audio_bytes: default_max_audio_bytes(),
             max_sessions: default_max_sessions(),
             session_idle_secs: default_session_idle_secs(),
+            speech: crate::speech_settings::SpeechSettings::default(),
             unload_after_minutes: default_unload_after_minutes(),
+            parts: PartsConfig::default(),
             added: Added::default(),
             talk: TalkConfig::default(),
         }
@@ -876,14 +945,63 @@ impl WorkerConfig {
         self.setup_completed && !self.stt.chosen && !self.tts.chosen
     }
 
-    /// Parse a seed config from YAML, expanding `${NAME}` against the process
-    /// env FIRST (the seed file is the only path that needs expansion — values
-    /// fetched from `configuration::get` are already env-expanded by the
-    /// configuration worker), then deserializing.
+    /// Expand deployment variables before deserializing the YAML seed.
+    /// Errors reach startup logs. Keep values and user-defined keys out of them.
+    /// Speech settings must be independent of the process environment.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
-        let expanded = expand_env(yaml);
-        let mut parsed: Self =
-            serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+        // A raw `${NAME}` cannot be parsed inside a YAML flow mapping.
+        // Mask references before checking the speech seed, so deployment
+        // fields keep their original expansion rules.
+        let speech_seed = if yaml.contains("${") {
+            // Deserialize speech with the same YAML types as WorkerConfig.
+            // Deployment fields may still contain placeholders for non-strings.
+            #[derive(Deserialize)]
+            struct Seed {
+                #[serde(default)]
+                speech: crate::speech_settings::SpeechSettings,
+            }
+            let mask = format!("voice_env_{}", uuid::Uuid::new_v4().simple());
+            let masked = expand(yaml, |_, _| mask.clone());
+            let seed: Seed = match serde_yaml_ng::from_str(&masked) {
+                Ok(seed) => seed,
+                Err(error) => {
+                    // A placeholder can supply the entire deployment, but
+                    // never its speech record, even if it equals the defaults.
+                    let whole = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&masked);
+                    if whole.as_ref().ok().and_then(|v| v.as_str()) != Some(mask.as_str()) {
+                        return Err(yaml_problem(error, "before environment expansion"));
+                    }
+                    let expanded = expand_env(yaml);
+                    let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(&expanded)
+                        .map_err(|e| yaml_problem(e, "after environment expansion"))?;
+                    if document.get("speech").is_some() {
+                        return Err("speech settings cannot reference environment variables".into());
+                    }
+                    return Self::parse_expanded(yaml, &expanded, Some(Default::default()));
+                }
+            };
+            let speech = serde_json::to_string(&seed.speech)
+                .map_err(|_| "cannot check speech settings before environment expansion")?;
+            if speech.contains(mask.as_str()) {
+                return Err("speech settings cannot reference environment variables".into());
+            }
+            Some(seed.speech)
+        } else {
+            None
+        };
+        Self::parse_expanded(yaml, &expand_env(yaml), speech_seed)
+    }
+
+    fn parse_expanded(
+        yaml: &str,
+        expanded: &str,
+        speech_seed: Option<crate::speech_settings::SpeechSettings>,
+    ) -> Result<Self, String> {
+        let mut parsed: Self = serde_yaml_ng::from_str(expanded)
+            .map_err(|e| yaml_problem(e, "after environment expansion"))?;
+        if speech_seed.is_some_and(|seed| seed != parsed.speech) {
+            return Err("speech settings cannot reference environment variables".into());
+        }
         // Neither goes into the settings with a variable in its place.
         let written = expand(yaml, |_, _| A_VARIABLE.into());
         let written = serde_yaml_ng::from_str(&written).unwrap_or_default();
@@ -893,6 +1011,16 @@ impl WorkerConfig {
 
     /// Reject values that parse but cannot mean anything.
     fn validate(mut self) -> Result<Self, String> {
+        if let Some(dictionary) = &self.dictionary {
+            let name = &dictionary.worker;
+            if name.is_empty()
+                || name.starts_with("iii-cli:")
+                || name.contains("::")
+                || name.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err("dictionary.worker must be a plain worker name".into());
+            }
+        }
         if self.models_dir.trim().is_empty() {
             return Err("models_dir must not be empty".to_string());
         }
@@ -961,27 +1089,39 @@ impl WorkerConfig {
         if self.stt.cleanup.enabled && self.stt.cleanup.timeout_ms < 1_000 {
             return Err("stt.cleanup.timeout_ms must be at least 1000".to_string());
         }
+        self.speech.validate()?;
         Ok(self)
     }
 
     /// Read and parse a YAML seed file (env-expanded — see [`Self::from_yaml`]).
     pub fn from_file(path: &str) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read file ({})", e.kind()))?;
         Self::from_yaml(&raw)
     }
 
     /// Parse a config from a JSON value already env-expanded by the
     /// configuration worker. Does NOT run [`expand_env`] (double expansion
     /// would be a bug) and tolerates a zero-field object (serde defaults fill
-    /// in).
+    /// in). An inline `speech` is dropped unread: the separate speech entry
+    /// is authoritative, and its first import checks the inline record.
     pub fn from_json(value: &Value) -> Result<Self, String> {
-        let parsed: Self =
-            serde_json::from_value(value.clone()).map_err(|e| format!("json parse: {e}"))?;
+        let mut value = value.clone();
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("speech");
+        }
+        let parsed: Self = serde_json::from_value(value).map_err(|e| format!("json parse: {e}"))?;
         parsed.validate()
     }
 
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).expect("WorkerConfig serializes")
+        let mut value = serde_json::to_value(self).expect("WorkerConfig serializes");
+        // Only a seed file or legacy entry carries inline speech settings.
+        // Readers predating presets reject even an empty speech field.
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("speech");
+        }
+        value
     }
 
     /// The JSON Schema registered with the `configuration` worker. Field
@@ -1007,6 +1147,15 @@ impl WorkerConfig {
     pub fn models_path(&self) -> std::path::PathBuf {
         iii_worker_paths::resolve_path(&self.models_dir)
     }
+}
+
+// YAML errors can quote expanded values or include arbitrary keys in their path.
+fn yaml_problem(error: serde_yaml_ng::Error, stage: &str) -> String {
+    let mut message = format!("invalid Voice YAML {stage}");
+    if let Some(at) = error.location() {
+        message.push_str(&format!(" at line {}, column {}", at.line(), at.column()));
+    }
+    message
 }
 
 /// What stands for a variable in a seed that is read without them.
@@ -1055,6 +1204,21 @@ fn expand(input: &str, value: impl Fn(&str, Option<&str>) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dictionary_requires_an_explicit_worker_name() {
+        let empty = WorkerConfig::from_json(&serde_json::json!({})).unwrap();
+        assert!(empty.dictionary.is_none());
+        assert!(empty.to_json().get("dictionary").is_none());
+        for worker in ["", " ", "iii-cli:123", "words::list", "two words"] {
+            assert!(
+                WorkerConfig::from_json(&serde_json::json!({"dictionary":{"worker":worker}}))
+                    .is_err()
+            );
+        }
+        let cfg = WorkerConfig::from_yaml("dictionary: { worker: words }").unwrap();
+        assert_eq!(cfg.dictionary.unwrap().worker, "words");
+    }
 
     #[test]
     fn a_seed_puts_no_variable_into_what_is_shown() {
@@ -1166,11 +1330,115 @@ mod tests {
     }
 
     #[test]
+    fn every_part_is_on_until_somebody_switches_it_off() {
+        use serde_json::json;
+        let config = WorkerConfig::from_json(&json!({})).unwrap();
+        assert!(config.parts.dictation && config.parts.read_aloud && config.parts.voice_chat);
+        assert_eq!(config.to_json().get("parts"), None);
+        let changed = json!({ "parts": { "dictation": false } });
+        let config = WorkerConfig::from_json(&changed).unwrap();
+        assert!(!config.parts.dictation && config.parts.read_aloud && config.parts.listens());
+        assert_eq!(config.to_json()["parts"]["dictation"], false);
+        assert!(WorkerConfig::from_json(&json!({ "parts": { "dictaton": false } })).is_err());
+    }
+
+    #[test]
     fn a_cleanup_timeout_under_a_second_is_rejected_only_while_enabled() {
         let too_short = serde_json::json!({"stt": {"cleanup": {"timeout_ms": 200}}});
         assert!(WorkerConfig::from_json(&too_short).is_err());
         let off = serde_json::json!({"stt": {"cleanup": {"enabled": false, "timeout_ms": 200}}});
         assert!(WorkerConfig::from_json(&off).is_ok());
+    }
+
+    #[test]
+    fn speech_is_separate_from_the_deployment_value() {
+        assert!(WorkerConfig::default().to_json().get("speech").is_none());
+        assert!(
+            WorkerConfig::from_yaml(
+                "speech:\n  presets:\n    demo:\n      chain:\n        - model: '${MODEL:example}'"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_whole_deployment_can_come_from_one_variable_but_speech_cannot() {
+        let cfg = WorkerConfig::from_yaml("# deployment\n${VOICE_TEST_DOCUMENT:max_sessions: 7}\n")
+            .unwrap();
+        assert_eq!(cfg.max_sessions, 7);
+        assert!(WorkerConfig::from_yaml("${VOICE_TEST_DOCUMENT:speech:\n  speed: 1.25}").is_err());
+        assert!(WorkerConfig::from_yaml("${VOICE_TEST_DOCUMENT:speech:\n  speed: 1.0}").is_err());
+        assert!(WorkerConfig::from_yaml("speech: { speed: ${VOICE_TEST_SPEED:1.0} }").is_err());
+    }
+
+    #[test]
+    fn deployment_variables_still_expand_in_flow_mappings() {
+        let cfg = WorkerConfig::from_yaml(
+            "stt: { openai: { model: ${VOICE_TEST_FLOW_MODEL:example} } }\nspeech: { speed: 1.25 }",
+        )
+        .unwrap();
+        assert_eq!(cfg.stt.openai.model, "example");
+        assert_eq!(cfg.speech.speed, 1.25);
+        assert!(
+            WorkerConfig::from_yaml("speech: { speed: ${VOICE_TEST_FLOW_SPEED:1.25} }").is_err()
+        );
+    }
+
+    #[test]
+    fn deployment_expansion_preserves_yaml_speech_types() {
+        let deployment = "stt: { openai: { model: ${VOICE_TEST_FLOW_MODEL:example} } }";
+        for speech in [
+            "speech:",
+            "speech:\n  presets:",
+            "speech:\n  languages:\n  presets:\n    demo:\n      chain: [{ model: edge, voice: 12345 }]",
+        ] {
+            let expected = WorkerConfig::from_yaml(speech).unwrap();
+            let actual = WorkerConfig::from_yaml(&format!("{deployment}\n{speech}")).unwrap();
+            assert_eq!(actual.speech, expected.speech);
+            assert_eq!(actual.stt.openai.model, "example");
+        }
+    }
+
+    #[test]
+    fn a_speech_seed_with_a_dangling_preset_is_rejected() {
+        let cfg = WorkerConfig::from_yaml(
+            "speech:\n  languages: { en: { speak: english } }\n  presets: { english: { chain: [{ model: edge }] } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.speech.presets["english"].chain[0].model, "edge");
+        let err =
+            WorkerConfig::from_yaml("speech: { languages: { en: { speak: gone } } }").unwrap_err();
+        assert!(err.contains("speak") && !err.contains("gone"), "{err}");
+    }
+
+    /// Boot and reload both read the deployment entry with `from_json`.
+    #[test]
+    fn an_obsolete_inline_speech_record_cannot_block_the_deployment() {
+        for speech in [
+            serde_json::json!({ "speed": 1.5 }),
+            serde_json::json!({ "languages": { "en": { "speak": "gone" } } }),
+            serde_json::json!({ "unknown": true }),
+            serde_json::json!("not a record"),
+            Value::Null,
+        ] {
+            let cfg = WorkerConfig::from_json(
+                &serde_json::json!({ "max_sessions": 3, "speech": speech }),
+            )
+            .unwrap();
+            assert_eq!(cfg.max_sessions, 3);
+            assert_eq!(cfg.speech, WorkerConfig::default().speech);
+        }
+        let invalid = serde_json::json!({ "max_sessions": 0, "speech": "not a record" });
+        assert!(WorkerConfig::from_json(&invalid).is_err());
+
+        // The engine checks the stored value against this schema on every
+        // read. The property must exist, because unknown ones are refused.
+        let schema = WorkerConfig::json_schema();
+        assert_eq!(schema["additionalProperties"], false);
+        let speech = schema["properties"]["speech"].as_object().unwrap();
+        for key in speech.keys() {
+            assert!(["description", "default"].contains(&key.as_str()), "{key}");
+        }
     }
 
     #[test]

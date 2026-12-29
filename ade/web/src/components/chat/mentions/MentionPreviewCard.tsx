@@ -6,9 +6,11 @@ import {
   factValueClassName,
 } from '@/components/ui/FactCard'
 import { Pressable } from '@/components/ui/Pressable'
+import { openLinkedChat } from '@/lib/chat-link'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import type { MentionProvider, MentionView } from '@/lib/mentions/types'
 import { useMentionView } from '@/lib/mentions/views'
+import type { LinkClick } from '@/lib/open-link'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import { useExtMentionRenderer } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
@@ -23,6 +25,8 @@ import { useOpenMention } from './open-mention'
 interface MentionPreviewCardProps {
   name: string
   id: string
+  /** A message of the mentioned chat, where the card opens it. */
+  entryId?: string
 }
 
 const cardShell =
@@ -34,7 +38,11 @@ const cardShell =
  * the generic card otherwise — and the generic card again if that renderer
  * throws.
  */
-export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
+export function MentionPreviewCard({
+  name,
+  id,
+  entryId,
+}: MentionPreviewCardProps) {
   const state = useMentionView(name, id)
   const provider = useMentionProviders().byName.get(name)
   const renderer = useExtMentionRenderer(name)
@@ -66,8 +74,9 @@ export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
   }
 
   const view = state.view
-  const onOpen = () => {
-    open(view.open)
+  const onOpen = (click?: LinkClick) => {
+    if (entryId) openLinkedChat({ sessionId: id, entryId })
+    else open(view.open, click)
   }
   const generic = (
     <GenericMentionCard
@@ -83,7 +92,7 @@ export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
     <ExtensionScopeProvider scope={renderer.scope}>
       <div data-iii-ui={renderer.scope} style={{ display: 'contents' }}>
         <ErrorBoundary fallback={() => generic}>
-          <Preview provider={name} view={view} open={onOpen} />
+          <Preview provider={name} view={view} open={() => onOpen()} />
         </ErrorBoundary>
       </div>
     </ExtensionScopeProvider>
@@ -94,7 +103,7 @@ interface GenericMentionCardProps {
   provider?: MentionProvider
   name: string
   view: MentionView
-  onOpen?: () => void
+  onOpen?: (click?: LinkClick) => void
 }
 
 /** Fields the generic card shows at most. */

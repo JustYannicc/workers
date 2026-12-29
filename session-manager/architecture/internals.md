@@ -11,7 +11,7 @@ in-process.
 
 | Path | Responsibility |
 |---|---|
-| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 37 functions + `session::on-config-change` with its `configuration::on-updated` observer + `session::config-status`), Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
+| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 56 functions + `session::tool-output::on-night` + `session::on-config-change` with its `configuration::on-updated` observers + `session::config-status`), then the nightly clean-up if its setting is on and the sweep of idle uploads, Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
 | [src/config.rs](../src/config.rs) | `WorkerConfig { adapter, default_list_limit, max_list_limit, max_attachment_bytes, max_upload_bytes, search_cache_mb }` with serde + `schemars::JsonSchema`. `adapter` is an adjacently tagged enum `StorageAdapter` (`name` + `config`, `rename_all = "snake_case"`) → `Fs(FsBackendConfig)` / `Bridge(BridgeBackendConfig)`, each `config` a typed `deny_unknown_fields` struct; `schemars` emits a `oneOf` so the console shows a variant picker plus the selected adapter's fields. `resolve_adapter()` returns the typed selection; bridge `url` is required at parse time. `~/` expansion for `data_dir`; `${VAR}` seed expansion; `json_schema()` / `to_json` / `from_json` / `from_file`; `boot_signature()` = the `adapter` half, compared on reload to decide rebuild-vs-tune. |
 | [src/configuration.rs](../src/configuration.rs) | Integration with the `configuration` worker: `register_config` (schema + seed), `fetch_config`, the hot-swappable `AppState` (live `SessionRuntime` + reload lock + `ReloadStatus`), `apply_runtime` / `reload_serialized` (build a candidate then swap; last-good on failure), `register_config_observer` (registers `session::on-config-change` and observes `configuration::on-updated` with it, filtered to this entry's `configuration:updated` events), `register_config_status` (`session::config-status`), `ConfigCell` (per-call list-limit snapshot). |
 | [src/runtime.rs](../src/runtime.rs) | `SessionRuntime` (store + service + sink + local emitter + `AdapterMode` + optional bridge remote and relay; `close_bridge` retires both), `SessionBuildContext`, `build_runtime` (constructs the runtime for an adapter; pure, so the reload path builds a candidate and only swaps on success). |
@@ -20,18 +20,32 @@ in-process.
 | [src/names.rs](../src/names.rs) | `unique_name`: an attachment's name, numbered when the session has it. Pure, unit-tested. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
-| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child`, `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage`, `archived_ids` and `ids_marked`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/settled.rs](../src/settled.rs) | `Settled { at, by? }` under `metadata.settled`; what counts as settled (`settled_ids`: marked, and nothing in the tree works) and what takes the mark off (`opens`, `says_somebody`) |
+| [src/snooze.rs](../src/snooze.rs) | `Snooze { at, until?, woke_at? }` under `metadata.snoozed`; asleep is decided against now when read |
+| [src/wakes.rs](../src/wakes.rs) | Tells of each snooze that is over: `NextWake` in the main instance's `Emitter` hears when the next one ends, `look` stores `woke_at` and calls `session::on-meta-updated`; the sessions are read at the start and when one is due |
+| [src/groups.rs](../src/groups.rs) | `ChatGroup` under `metadata.chat_group`, carried whole by each member; `collect` rebuilds the groups from the metas, the highest `revision` winning; a child is in none, whatever it carries |
+| [src/pins.rs](../src/pins.rs) | `Pin { at, position }` under `metadata.pinned`, the order of the pins and the number between two neighbours; the writes are in [src/service/pins.rs](../src/service/pins.rs), `pin` under one lock for all pins, then each session's own |
+| [src/read_marks.rs](../src/read_marks.rs) | `metadata.read_at` and when a conversation is unread; the writes are in [src/service/read_marks.rs](../src/service/read_marks.rs), and `set_status` marks the first result |
+| [src/reserved.rs](../src/reserved.rs) | The keys only their own functions write (`archived_at`, `settled`, `snoozed`, `chat_group`, `read_at`, `pinned`): `refuse_write` for the merging writers, `keep` for `set-meta` |
+| [src/service/placement.rs](../src/service/placement.rs) | The writes behind `session::settle`, `session::reopen`, `session::snooze`, `session::unsnooze` and `session::groups::*`; group writes hold one lock for all groups, then each member's session lock, and hand back the event of each write also when a later one fails |
+| [src/cleanup.rs](../src/cleanup.rs) | Which old tool results may lose their output, for `session::tool-output::report` and the nightly pass: `skip_reason` (chats in use), `Plan` (one chat, from its index: compaction boundary, idle age, last turns, shared branches) and `Plan::judge` (one result: failed, pictures and other bytes, small). `cut_output` ([cut_form.rs](../src/cleanup/cut_form.rs)) makes the form of a result without its output (see [integration.md](integration.md) §3). Where the last turns start is read from the `origin` of the entries around the newest user messages ([turns.rs](../src/cleanup/turns.rs)). Only functions listed in [readers.rs](../src/cleanup/readers.rs) may lose output; the report says what stays for that reason alone. When a rule cannot tell, the result stays. No function deletes by these rules, because agents may call every function by default. `Waiting` ([waiting.rs](../src/cleanup/waiting.rs)) asks the harness and the approval gate which chats wait for a person; the rest is pure. Unit-tested. |
+| [src/nightly.rs](../src/nightly.rs) | When the output is deleted: the setting `delete_old_tool_output` in a configuration entry of its own, the observer of `cron::on-tick` that exists while it is on, its target `session::tool-output::on-night`, and `Engine`, the calls a pass makes. See §5.6. |
+| [src/service/delete_output.rs](../src/service/delete_output.rs) | The pass that deletes, the only code that does: every reason to do nothing (`Stop`) and the second look before each write. See §5.6. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
 | [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
+| [src/store/changes.rs](../src/store/changes.rs) | `ChangeLog`: which sessions were written, numbered, the 1,000 that changed last, in memory under the store's cache lock. Every write passes `Cache::wrote` or `Cache::rewrote`, which number it. |
 | [src/store/uploads.rs](../src/store/uploads.rs) | The uploads in parts the fs backend stages on disk, and the one place a session's file gets its name. |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
+| [src/service/chat_file.rs](../src/service/chat_file.rs) | `session::export` / `session::import`: the pages of an export (stateless, the cursor carries the log's length), the imports under way (in memory), the checks on what comes in. |
+| [src/chat_file.rs](../src/chat_file.rs) | The records of a whole chat (`ChatRecord`), their version and which metadata comes along. |
 | [src/service/uploads.rs](../src/service/uploads.rs) | The `session::upload-*` operations: what a request may ask, and what each refusal says. |
-| [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 37 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/events.rs](../src/events.rs) | The nine private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 56 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (27 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (29 raw store functions, `stored-sizes` and `changes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -56,7 +70,8 @@ flowchart LR
   (wrong types / unknown enum values fail before any logic), then business
   validation in the service (`session/not_found`, `session/parent_not_found`, ...).
 - The service returns events; the handler publishes them **after** the
-  mutation succeeded. Event delivery is fire-and-forget — a failed delivery
+  mutation succeeded (a group change that failed halfway: those of the sessions
+  it had written). Event delivery is fire-and-forget — a failed delivery
   never fails the mutation.
 
 ## 3. Domain model and hard invariants
@@ -64,13 +79,17 @@ flowchart LR
 State per session (logical model, independent of backend):
 
 - `SessionMeta` — `session_id`, `title`, `description`, `status`
-  (idle/working/done/error), optional `status_reason`, `kind`
+  (idle/working/done/error), optional `status_reason` and `status_failure`, `kind`
   (user/automation/e2e — who the session is for, set at creation, copied by
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
   back as `user`), optional `harness` (the worker name of the loop that runs
   it, set at creation, changed only by `session::set-harness`, copied by
-  `fork`; absent reads as `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
-  `forked_from`, optional `draft` (unsent composer input, written only by the
+  `fork`; absent reads as `metadata.agent`, else `iii`), optional
+  `earlier_harnesses` (the harnesses that ran it before, written only by
+  `session::set-harness` in the same record, copied by `fork`), optional app
+  `metadata` (the tenancy hook), optional
+  `forked_from` and `fork_point` (the entry a fork was cut at, under its id in
+  the source and in the fork), optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.
 - Entries — `SessionEntry::Message { id, parent_id, timestamp, revision, origin, message }`
@@ -97,18 +116,20 @@ one is a regression even if all types still line up):
 6. **Entry timestamps never change after creation** (they anchor history);
    event timestamps are the mutation time. `meta.updated_at` bumps on every
    mutation of the session.
-7. **`set_status` is spec-strict:** same status AND same stored reason ⇒ no
-   write, no event. A reason change alone re-emits (live phase detail within
+7. **`set_status` is spec-strict:** same status AND same stored reason and
+   failure ⇒ no write, no event. A reason change alone re-emits (live phase detail within
    one `working` stretch). `status_reason` is stored with `error` (failure
    cause), `working` (phase detail), and `done` (terminal detail such as a
-   user stop); `idle` clears it.
+   user stop); `idle` clears it. `status_failure` (`{ code, resets_at_ms? }`)
+   is stored with `error` only. `status_since` moves only when the status
+   itself becomes another one.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
    tenancy hook; merging would leak stale keys). An all-`None` request is a
    silent no-op.
 9. **Fork is copy-on-fork:** the root→`entry_id` path (including custom
    entries) is copied with fresh ids, structure preserved, revisions reset to
    0, original timestamps kept, source `metadata` copied (tenancy follows),
-   `forked_from` set, new active leaf = copy of the fork point. After the
+   `forked_from` and `fork_point` set, new active leaf = copy of the fork point. After the
    fork the two sessions share nothing — deleting one never affects the other.
 10. **Delete removes everything** (entries, leaf pointer, meta) and is a
     `{ deleted: false }` no-op without an event for unknown ids. A
@@ -142,6 +163,10 @@ at or after it; only that page's bodies are read.
   hold. Reads take no lock. Lock entries are never removed (a few dozen bytes
   per touched session per process lifetime) — removing them would allow two
   waiters to serialize on different locks.
+- **One lock for all chat groups**, held by a group change from reading the
+  members to writing the last of them, and by `fork` while it reads its source's
+  group and writes the copy. It is taken before a session's lock and never while
+  holding one: `fork` lets go of its source first.
 - **Single-writer assumption:** one session-manager instance is the only
   writer of its store. In bridge topologies the *main* is the storage owner
   but each bridged instance serializes only its own sessions — deployments
@@ -194,7 +219,37 @@ Record per line, discriminated by `type`:
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  update; the superseded ones go when the file is trimmed.
+- **Trims.** After an append, a file holding at least 16 MiB of superseded
+  lines, and more of them than live ones, is rewritten without them in the
+  background, one file at a time. The live lines go to
+  `<encoded_session_id>.jsonl.trim` without the cache lock; lines appended
+  meanwhile are copied after them, and the file is renamed into place under
+  the lock. All but the last few lines are synced before the rename, those
+  right after it. A rewrite or a delete in between drops the copy; a failed
+  trim leaves the file as it is and is tried again 16 MiB later. A shutdown,
+  and an adapter change to another folder or to a bridge, retire the store,
+  which ends its trims. A file with a whole line the index lacks (a record of
+  another version, or a write of another process) is not trimmed until a replay
+  reads every line, and entries and the meta keep fields this version does not
+  know.
+  The new file gets the owner, group and mode of the old one; where the worker
+  may not set them, there is no trim. Access lists beyond the mode are not
+  copied.
+- **One cache per folder.** After an adapter change the old store finishes its
+  requests while a new one may be on the same folder, under another spelling of
+  its path. `FsStore::open` gives all stores of the process on one folder the
+  same cache, with its lock and its index. Every append, trim and delete, and
+  the last step of the nightly pass (§5.6), is made under that lock, so none
+  works from an index that another store has made stale. This does not reach
+  another process on the same folder, nor the same folder mounted twice.
+- **Leftover copies.** The first store a process opens on a folder removes the
+  `*.jsonl.trim` and `*.jsonl.cut` (§5.6) files a crash left there, and
+  deleting a chat's entries or meta removes its copies. Both only try: a copy
+  that cannot be removed is logged and stays, with the text in it. Where that
+  text has to be gone, check that no such file is left. An older version does
+  not know them: after going back to one, stop the worker and remove them by
+  hand.
 - **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed. `delete_active_leaf` appends a
@@ -281,26 +336,89 @@ and refuses an upload when it is started.
 
 ### 5.4 The store protocol (`session::store::*`, fs mode only)
 
-Twenty-eight functions registered by `store_protocol::register_store_protocol`:
+Thirty functions registered by `store_protocol::register_store_protocol`:
 the raw store trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
 `list_metas`, `get_entry`, `put_entry`, `commit_append`, `list_entries`,
 `list_entry_summaries`, `get_entries`, `delete_entries`, `get_active_leaf`,
-`set_active_leaf`, `delete_active_leaf`, the attachment and upload calls and
-`stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
+`set_active_leaf`, `delete_active_leaf`, the attachment and upload calls,
+`attachment_owners` and `stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
 deployment plumbing for bridges, not an app API. Bridge-mode instances never
 serve them (a bridge forwarding to itself would recurse; boot also fails when
 the bridge adapter's `config.url` equals the local `--url`). Deployments must
 deny them to agents.
 
+### 5.5 A pass over every chat
+
+`SessionStore::open_apart` reads one session without the cache
+(`ApartSession`): it replays the file into an index of its own and reads the
+bodies from the same open file. A pass over every session through the cache
+would evict the ones people use; this one takes no cache lock, and a rewrite
+or a trim meanwhile leaves the file it opened as it was. Only a store that
+`holds_files` has it. `session::tool-output::report` and the nightly pass use
+it, and hold one chat's index and one 4 MiB chunk of results at a time.
+
+### 5.6 The nightly pass that deletes tool output
+
+Off by default. `SessionService::delete_old_tool_output` goes over every chat;
+`nightly.rs` starts it.
+
+- **Who can start it.** An observer's target has to be a registered function,
+  and agents may call every function by default. `session::tool-output::on-night`
+  starts a pass only when the invocation's `activation`, which the engine
+  stamps, names the worker's own observer. That observer exists only while the
+  setting is on. A call by name, and an observer somebody else makes, do
+  nothing. Whoever may call `configuration::set` can switch the setting on.
+- **When it runs.** At 03:00 UTC. `cron::on-tick` does not make up for a night
+  the cron worker was not running. Its timer stands still while the computer
+  sleeps, so the tick can come hours late.
+- **The setting** is in the entry `<config_id>-cleanup`. The worker's own entry
+  must parse or the worker does not start, and a change of it that does not
+  parse leaves the last good one in use: neither is right for a switch that
+  deletes. Here everything but a clear `true` is off.
+- **One chat**, in this order:
+  1. `judge_chat` reads it apart from the cache and applies the rules, as the
+     report does. A chat with a line that is no JSON stops here: a rewrite would
+     drop the line, and a whole record can be glued into it.
+  2. The question cards in the transcript have to be closed, by the list read
+     when the pass began or by the chat's settlements. This comes before the
+     copy, so that a card nobody ever closes does not cost one each night.
+  3. `SessionStore::rewrite` writes the file anew to
+     `<encoded_session_id>.jsonl.cut` with the results cut, and syncs it. It
+     goes the way of a trim (§5.2), so superseded lines go too. Entries and the
+     meta keep fields this version does not know.
+  4. Under the session's lock, `may_still_cut` asks again: the setting, the
+     questions and held calls of the chat and of those above it, by their ids,
+     the question cards, and the state they are all in. It has 3 seconds for all
+     of that, since a message to the chat waits meanwhile. When it takes longer,
+     the pass ends.
+  5. `Rewrite::put_in_place` renames the file under the cache lock and the
+     folder's (§5.2), only if the chat's file is still the one read in step 1,
+     to the byte. Every change adds a line or replaces the file, so this proves
+     that each entry is still the one judged and that the chat was not used. It
+     also covers a bridged instance, whose writes do not take the session's
+     lock.
+- **A crash** leaves the old file or the new one, each complete. A `.cut` file
+  left behind is never listed; the next start, rewrite or delete of the chat
+  removes it.
+- **Stopping.** The setting is read before each chat. A change of folder, or
+  to a bridge, and a shutdown retire the store, which also ends a copy in
+  progress and refuses the rename.
+- **No event, no new `revision`, the same `updated_at`.** The text kept for
+  search has no tool results in it, so it stays as it is.
+- **Not installed is not known.** To a caller, a harness or an approval gate
+  that is not installed looks like one that restarts. Deleting can wait for a
+  night, so in either case the pass does not start, or ends where it is. What it
+  cut before stays cut.
+
 ## 6. Event pipeline
 
 ### 6.1 Event functions
 
-Six private event functions, registered first by
+Seven private event functions, registered first by
 `events::register_event_functions`: `session::on-created`,
 `session::on-message-added`, `session::on-message-updated`,
 `session::on-status-changed`, `session::on-meta-updated`,
-`session::on-deleted`. Each handler returns the event it is called with
+`session::on-settled-changed`, `session::on-deleted`. Each handler returns the event it is called with
 (`WithSessionMetadata<E>`: the event's fields plus `session_metadata`), so
 its observers receive the event, and its request and response schemas are
 the same. `private` means only this worker may call them: a call from
@@ -315,7 +433,22 @@ has none) for the tenancy filter: `session::on-meta-updated` carries the
 metadata. A `kind:"custom"` entry's `session::on-message-added` event
 carries `custom` and no `message`, so a role filter never matches it.
 
-All six carry `trace_hidden` metadata and are called inside an
+`session::on-message-streamed` is a seventh, for what a write to a streaming
+reply changed ([src/events/streamed.rs](../src/events/streamed.rs)). No
+mutation produces it and no envelope carries it: the `Emitter` derives it from
+the `session::on-message-updated` events that pass through it, holding the last
+sent content of the replies that stream right now (at most 64, none while
+nothing observes the function). So every instance serves its own observers,
+whatever version its main has. Its handler returns the event without
+`session_metadata`, which observers can still filter on.
+
+`session::on-result-brief` is an eighth, for a function result as its reader's
+closed row needs it ([src/events/results.rs](../src/events/results.rs),
+[src/brief.rs](../src/brief.rs)). The `Emitter` derives it too, from the added
+and updated events of results, and holds nothing for it. Its handler leaves
+`session_metadata` out as well.
+
+All eight carry `trace_hidden` metadata and are called inside an
 `iii.tag.hidden` baggage scope: every mutation (every streaming delta) calls
 one, so trace UIs hide them by default.
 
@@ -425,12 +558,14 @@ Boot rules (see `main.rs` header for the full sequence):
 - **Invalid bridge `config` ⇒ fatal.** A bridge without a `url` fails at parse
   time, so a misconfigured bridge never silently falls back to writing a local
   fs store.
-- Registration order: the six event functions + the internal
-  `session::store::on-events` feed (both registered unconditionally, even in
+- Registration order: the nine event functions + the internal
+  `session::store::on-events` feed (all registered unconditionally, even in
   bridge mode, so a later bridge→fs reload has them ready) → `build_runtime`
   for the boot adapter → the `session::store::*` protocol (mode-gated) → the
-  37 functions → `session::on-config-change` and its observer of
-  `configuration::on-updated` → `session::config-status`.
+  56 functions → `session::tool-output::on-night` →
+  `session::on-config-change` and its observers of `configuration::on-updated`
+  → `session::config-status`. Last, the nightly clean-up is scheduled if its
+  setting is on.
   Handlers read the live runtime from `AppState` per call, so registration
   happens once and never needs to repeat across a reload.
 - **Adapter hot-reload (full).** Every field reloads live. On
@@ -465,7 +600,7 @@ contract (see [integration.md §6](integration.md)). Mapping happens once, in
 `session/not_found`, `session/entry_not_found`, `session/parent_not_found`,
 `session/invalid_entry_kind`, `session/details_not_supported`,
 `session/empty_batch`, `session/invalid_cursor`, `session/invalid_request`,
-`session/storage`. Adding a variant means: add the code, a `Display` test in
+`session/conflict`, `session/changed`, `session/import_not_started`, `session/storage`. Adding a variant means: add the code, a `Display` test in
 `error.rs`, and an `errors.feature` scenario.
 
 ## 9. Determinism hooks recap
@@ -541,10 +676,20 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **A file is trimmed only after an append** (§5.2): a large one nobody
+  writes to again keeps its superseded lines until it is deleted, or until the
+  nightly pass cuts a result in it.
+- **The nightly pass asks the local harness and approval gate only.** A chat of
+  a bridged instance can wait for a person on another engine. Its status and
+  the question cards in its transcript still keep it.
+- **An unreadable question stops the nightly pass for good**: the harness counts
+  it each night. The log and the report's `last_deletion` say so.
+- **An unreadable held call does not**: the approval gate leaves it out of its
+  list and does not say so. The chat's status `working` usually still keeps it.
+- **A fork with a copy of a question card is not cut until the copy is answered or dismissed in it.** The harness knows the
+  card only as the source's, and the pass does not ask about the source.
+- **A line that is no JSON keeps a chat from the nightly pass, but not from a
+  trim** (§5.2), which drops it.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.

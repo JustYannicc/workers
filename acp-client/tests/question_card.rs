@@ -227,6 +227,66 @@ async fn a_request_with_one_option_is_declined_with_a_notice() {
     assert!(calls_to(&s, OPEN).is_empty());
 }
 
+/// OpenCode 2 ends its turn at a no. The person stopped nothing and
+/// nothing failed, so the turn ends as any other, with a line on what now.
+#[tokio::test]
+async fn a_turn_the_agent_ends_at_a_no_is_no_stopped_turn() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Look"});
+    let over = json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed"});
+    let itself = json!({"reason": "cancelled", "message": "The agent stopped the turn itself.", "tone": "warn"});
+    let declined = json!({"reason": "declined",
+        "message": "The agent stopped when its request was declined. Tell it what to do instead."});
+    // The declined call, told only now.
+    let late = json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls"});
+    let no = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+    let cases = [
+        (
+            no.clone(),
+            late,
+            "completed",
+            "e_t1_stopped_early",
+            &declined,
+        ),
+        (
+            no.clone(),
+            over,
+            "completed",
+            "e_t1_stopped_early",
+            &declined,
+        ),
+        (
+            json!({"dismissed": true}),
+            json!(null),
+            "completed",
+            "e_t1_stopped_early",
+            &declined,
+        ),
+        // It went on after the no, or had a yes: it stopped for its own reasons.
+        (no, call, "cancelled", "e_t1_stopped", &itself),
+        (json!({}), json!(null), "cancelled", "e_t1_stopped", &itself),
+    ];
+    for (choice, then, status, id, data) in cases {
+        let updates: Vec<&Value> = [&then].into_iter().filter(|u| !u.is_null()).collect();
+        let step = json!({"permission": permission(allow_reject()), "answered": updates, "stop_reason": "cancelled"});
+        let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        carded(&s).await;
+        let label = format!("{choice} {then}");
+        assert_eq!(answer(&s, choice).await, json!({"delivered": true}));
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{label}");
+        let notices: Vec<Value> = s
+            .host
+            .transcript("s1")
+            .into_iter()
+            .filter(|e| e["custom"]["custom_type"] == "notice")
+            .collect();
+        assert_eq!(notices.len(), 1, "{label}: {notices:#?}");
+        assert_eq!(notices[0]["id"], id, "{label}");
+        assert_eq!(&notices[0]["custom"]["data"], data, "{label}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_ask_open_declines_with_a_notice() {
     let s = boot(asks(allow_reject()), json!({}), fast_run()).await;
@@ -249,6 +309,85 @@ async fn a_failed_ask_open_declines_with_a_notice() {
     );
 }
 
+// Prevents: the next message going out right after the person said no to a card and the
+// agent ended its turn for it, and the queue standing still when nobody said no.
+#[tokio::test]
+async fn an_agent_that_stops_after_a_no_was_stopped_by_the_person() {
+    let no = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+    let dismissed = json!({"dismissed": true, "answers": []});
+    let yes = json!({});
+    for (said, by) in [(no, "person"), (dismissed, "person"), (yes, "agent")] {
+        let step = json!({"permission": permission(allow_reject()), "then": "end",
+            "stop_reason": "cancelled"});
+        let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        carded(&s).await;
+
+        assert_eq!(answer(&s, said.clone()).await, json!({"delivered": true}));
+
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "cancelled");
+        assert_eq!(completed["stopped_by"], by, "{said}");
+        let notice = entry(&s, "e_t1_stopped").expect("the stopped notice");
+        let says = match by {
+            "person" => "The agent ended the turn after your no.",
+            _ => "The agent stopped the turn itself.",
+        };
+        assert_eq!(notice["custom"]["data"]["message"], says, "{said}");
+    }
+}
+
+// Prevents: the next message going out after a no, because another card of the same
+// turn got a yes, or never opened.
+#[tokio::test]
+async fn a_no_counts_to_the_end_of_the_turn() {
+    for opens in [true, false] {
+        // The agent waits for the answer to its second request, then ends.
+        let mut last = permission(allow_reject());
+        last["id"] = json!("last");
+        let mut script = asks_both(json!({"permission": last, "then": "end",
+            "stop_reason": "cancelled"}));
+        let raw = &mut script["prompts"][0]["raw"];
+        raw.as_array_mut().unwrap().truncate(1);
+        let s = boot(script, json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let first = opened(&s, 1).await;
+        // The second waits behind the first by now.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if !opens {
+            s.host.answer_with(OPEN, |_| Err("stale_turn".into()));
+        }
+        let no = json!({"question_id": first,
+            "answers": [{"header": "Permission", "choice": "Reject"}]});
+        assert_eq!(answer(&s, no).await, json!({"delivered": true}));
+        if opens {
+            let yes = json!({"question_id": opened(&s, 2).await});
+            assert_eq!(answer(&s, yes).await, json!({"delivered": true}));
+        }
+
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "cancelled");
+        assert_eq!(completed["stopped_by"], "person", "opens: {opens}");
+    }
+}
+
+// Prevents: a card that nobody saw counting as the person's no.
+#[tokio::test]
+async fn an_agent_that_stops_after_a_card_that_did_not_open_stopped_by_itself() {
+    let step = json!({"permission": permission(allow_reject()), "then": "end",
+        "stop_reason": "cancelled"});
+    let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+    s.host
+        .answer_with(OPEN, |_| Err("stale_turn: not the running turn".into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "cancelled");
+    assert_eq!(completed["stopped_by"], "agent");
+}
+
 #[tokio::test]
 async fn with_auto_allow_on_a_request_is_allowed_without_a_card() {
     let on = json!({"auto_allow": true});
@@ -265,18 +404,185 @@ async fn with_auto_allow_on_a_request_is_allowed_without_a_card() {
     assert!(row["question_id"].is_null(), "{row}");
 }
 
-#[tokio::test]
-async fn with_no_auto_allow_key_a_request_is_allowed_without_a_card() {
-    let s = boot(asks(allow_reject()), json!({}), fast_run()).await;
+const GET_SETTINGS: &str = "approval::get-settings";
+
+/// The entry with no `auto_allow` key, as a new install has it, in a chat
+/// whose permission mode reads as `settings`.
+async fn boot_following(script: Value, settings: Result<Value, String>) -> Started {
+    let s = boot(script, json!({}), fast_run()).await;
     let absent = json!({"agents": {"fake": s.agent.entry()}});
     s.manager.apply_config(RawConfig::from_value(&absent)).await;
+    s.host.answer_with(GET_SETTINGS, move |_| settings.clone());
     ask_open_echo(&s.host);
+    s
+}
+
+fn mode(mode: &str) -> Result<Value, String> {
+    Ok(
+        json!({"settings": {"mode": mode, "always_allow": [], "approved_always": [], "mode_set_at": 1},
+              "source": "stored"}),
+    )
+}
+
+#[tokio::test]
+async fn with_no_auto_allow_key_a_chat_that_is_not_full_shows_the_card() {
+    let gone = Err("function_not_found: approval::get-settings".to_string());
+    let unread = [
+        mode("manual"),
+        mode("auto"),
+        // Nothing that is not a clear "full" allows.
+        mode("FULL"),
+        Ok(json!({})),
+        Ok(json!({"mode": "full"})),
+        Ok(Value::Null),
+        gone,
+    ];
+    for settings in unread {
+        let s = boot_following(asks(allow_reject()), settings.clone()).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        carded(&s).await;
+        assert_eq!(
+            calls_to(&s, GET_SETTINGS).last(),
+            Some(&json!({"session_id": "s1"})),
+            "{settings:?}"
+        );
+        assert!(permission_answers(&s).is_empty(), "{settings:?}");
+        let reject = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+        assert_eq!(answer(&s, reject).await, json!({"delivered": true}));
+        assert_eq!(permission_answer(&s).await, selected("reject"));
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        // The gate is only read: a card's answer works also where the gate
+        // takes decisions (`approval::resolve`) from few callers.
+        let gate = s.host.calls().into_iter().map(|(id, _)| id);
+        let gate: Vec<String> = gate.filter(|id| id.starts_with("approval::")).collect();
+        assert!(gate.iter().all(|id| id == GET_SETTINGS), "{gate:?}");
+    }
+}
+
+#[tokio::test]
+async fn with_no_auto_allow_key_a_chat_on_full_is_allowed_without_a_card() {
+    let s = boot_following(asks(allow_reject()), mode("full")).await;
     s.turn("s1", "t1", json!({})).await.unwrap();
 
     assert_eq!(permission_answer(&s).await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert!(calls_to(&s, OPEN).is_empty());
     assert!(entry(&s, "e_t1_q_t1_1").is_none());
+}
+
+/// How requests are answered is the worker's; an agent without Codex's modes
+/// keeps its own.
+#[tokio::test]
+async fn neither_the_default_nor_a_level_sets_the_agents_mode() {
+    let levels = [
+        json!(null),
+        json!("chat"),
+        json!(true),
+        json!("edits"),
+        json!(false),
+    ];
+    for level in levels {
+        for chat in ["manual", "full"] {
+            let top = json!({"auto_allow": level});
+            let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+            s.host.answer(GET_SETTINGS, mode(chat).unwrap());
+            s.turn("s1", "t1", json!({})).await.unwrap();
+            assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+            let sets = s.log().into_iter().filter(|f| {
+                let method = f["method"].as_str().unwrap_or_default();
+                method.starts_with("session/set_")
+            });
+            assert_eq!(sets.count(), 0, "{level} on {chat}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_set_auto_allow_does_not_read_the_chats_mode() {
+    for (level, answered) in [(json!(true), "allow"), (json!(false), "reject")] {
+        let top = json!({"auto_allow": level});
+        let s = boot_with(asks(allow_reject()), json!({}), top, fast_run(), None).await;
+        // The other way round from the setting.
+        let other = if answered == "allow" {
+            "manual"
+        } else {
+            "full"
+        };
+        s.host.answer(GET_SETTINGS, mode(other).unwrap());
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        if answered == "reject" {
+            carded(&s).await;
+            let reject = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+            assert_eq!(answer(&s, reject).await, json!({"delivered": true}));
+        }
+        assert_eq!(permission_answer(&s).await, selected(answered));
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        assert!(calls_to(&s, GET_SETTINGS).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_request_too_long_to_read_whole_is_declined_and_says_why() {
+    for (padding, shown) in [(19_000, true), (20_000, false)] {
+        let command = format!("echo {}; rm -rf x; echo", "x".repeat(padding));
+        let mut request = permission(allow_reject());
+        request["toolCall"]["title"] = json!(command);
+        let script = json!({"prompts": [{"permission": request}]});
+        let s = boot_following(script, mode("manual")).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        if shown {
+            carded(&s).await;
+            let question = &calls_to(&s, OPEN)[0]["request"]["questions"][0]["question"];
+            assert_eq!(question, &json!(command));
+            continue;
+        }
+        assert_eq!(permission_answer(&s).await, selected("reject"));
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        assert!(calls_to(&s, OPEN).is_empty());
+        let notice = entry(&s, "e_t1_declined_1").expect("a notice");
+        let message = notice["custom"]["data"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("too long for a card") && message.len() < 1_500,
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_mode_picked_in_a_chat_on_full_still_shows_the_card() {
+    let s = boot_following(asks(allow_reject()), mode("full")).await;
+    pick_mode(&s, "s1").await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+/// fx 0.0.14 and newer can leave a picked mode by themselves: the chat asks on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_fx_leaves_by_itself_takes_no_card_from_a_chat_that_asks() {
+    let list = |now: &str| {
+        let named = |mode: &str| json!({"value": mode, "name": mode});
+        json!([{"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": now,
+            "options": [named("ask"), named("auto"), named("full-access")]}])
+    };
+    let moved = json!({"sessionUpdate": "config_option_update", "configOptions": list("auto")});
+    let script = json!({
+        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": list("auto")}}},
+        "prompts": [{"updates": [moved], "permission": permission(allow_reject())}],
+    });
+    let (_dir, fx) = support::fake_agent::as_program("fx");
+    let s = boot_with(script, fx, json!({"auto_allow": null}), fast_run(), None).await;
+    s.host.answer_with(GET_SETTINGS, |_| mode("full"));
+    ask_open_echo(&s.host);
+    let pick = json!({"session_id": "s1", "id": "mode", "value": "ask"});
+    s.host.invoke(SET, pick).await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 
 #[tokio::test]
@@ -349,6 +655,10 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        env: &[],
+        shared_name: false,
+        before: acp_client::before::Before::NONE,
+        app_server: None,
         asks_in: &[],
     }];
     let found = Scripted::new(json!({}));
@@ -396,6 +706,229 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
 fn asks_twice(delay_ms: u64) -> Value {
     let ask = permission(allow_reject());
     json!({"prompts": [{"permission": [ask, ask], "delay_ms": delay_ms}]})
+}
+
+/// Two permission requests at once, as an agent with parallel tool calls sends.
+fn asks_both(then: Value) -> Value {
+    let ask = |id: &str| {
+        let mut params = permission(allow_reject());
+        params["sessionId"] = json!("fake-1");
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": params})
+    };
+    let mut step = json!({"raw": [ask("perm-1"), ask("perm-2")], "then": "stall"});
+    for (key, value) in then.as_object().cloned().unwrap_or_default() {
+        step[key] = value;
+    }
+    json!({"prompts": [step]})
+}
+
+async fn opened(s: &Started, n: usize) -> Value {
+    eventually(&format!("card {n} opens"), || async {
+        calls_to(s, OPEN).len() == n
+    })
+    .await;
+    calls_to(s, OPEN)[n - 1]["question_id"].clone()
+}
+
+#[tokio::test]
+async fn a_request_while_a_card_is_open_gets_its_own_card_next() {
+    let s = boot(asks_both(json!({})), json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let first = opened(&s, 1).await;
+    // Longer than a decline would take.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(permission_answers(&s).is_empty());
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+
+    let reject = json!([{"header": "Permission", "choice": "Reject"}]);
+    let req = json!({"question_id": first, "answers": reject});
+    assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, selected("reject"));
+    let second = opened(&s, 2).await;
+    assert_ne!(first, second);
+    let req = json!({"question_id": second});
+    assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
+    // iii's hooks are asked once about each, also about the one that waited.
+    assert_eq!(calls_to(&s, "harness::hook::report").len(), 2);
+    cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+// Prevents: the person's answer lost, and their card closed as not delivered,
+// because a hook thinks about the agent's next request.
+#[tokio::test]
+async fn a_slow_hook_does_not_hold_the_answer_to_an_open_card() {
+    let s = boot(asks_both(json!({})), json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    s.host.answer_with("harness::hook::report", move |_| {
+        match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Ok(json!({"observed": true, "must_answer": true})),
+            _ => Err(support::HANG.into()),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let first = opened(&s, 1).await;
+    eventually("the second hook thinks", || async {
+        calls_to(&s, "harness::hook::report").len() == 2
+    })
+    .await;
+    let reject = json!([{"header": "Permission", "choice": "Reject"}]);
+    let req = json!({"question_id": first, "answers": reject});
+    assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, selected("reject"));
+    cancel_turn(&s).await;
+    assert_eq!(
+        answer_to(&s, "perm-2").await,
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_waiting_request_is_judged_when_its_turn_comes() {
+    let s = boot_following(asks_both(json!({})), mode("manual")).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let first = opened(&s, 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Switched to Full with the first card open: that one still waits.
+    s.host.answer_with(GET_SETTINGS, |_| mode("full"));
+    assert!(permission_answers(&s).is_empty());
+    let reject = json!([{"header": "Permission", "choice": "Reject"}]);
+    let req = json!({"question_id": first, "answers": reject});
+    assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, selected("reject"));
+    assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn on_full_a_request_does_not_wait_behind_the_agents_question() {
+    let mut ask = permission(allow_reject());
+    ask["sessionId"] = json!("fake-1");
+    let ask = json!({"jsonrpc": "2.0", "id": "perm-1",
+                     "method": "session/request_permission", "params": ask});
+    let raw = json!([raw_question("e1", Some("fake-1")), ask]);
+    let script = json!({"prompts": [{"raw": raw, "then": "stall"}]});
+    let s = boot_following(script, mode("full")).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(answer_to(&s, "perm-1").await, selected("allow"));
+    // The question is still the person's.
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    assert!(s.log().into_iter().all(|f| f["id"] != "e1"));
+    cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_waiting_request_whose_card_does_not_open_is_declined() {
+    let s = boot(asks_both(json!({})), json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let first = opened(&s, 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    s.host.answer_with(OPEN, |_| Err("stale_turn".into()));
+    let req = json!({"question_id": first});
+    assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-2").await, selected("reject"));
+    cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    // Each request got one answer.
+    assert_eq!(
+        permission_answers(&s),
+        [selected("allow"), selected("reject")]
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_that_ends_cancels_the_requests_that_wait() {
+    let s = boot(
+        asks_both(json!({"then": "end", "delay_ms": 300, "updates": [cancel_request("other")]})),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    answer_to(&s, "perm-1").await;
+    answer_to(&s, "perm-2").await;
+    let mut answers = permission_answers(&s);
+    answers.dedup();
+    assert_eq!(answers, [cancelled]);
+    assert_eq!(permission_answers(&s).len(), 2);
+}
+
+#[tokio::test]
+async fn a_permission_mode_that_does_not_come_in_time_shows_the_card() {
+    let s = boot_following(asks(allow_reject()), Err(support::HANG.into())).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert!(permission_answers(&s).is_empty());
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_stop_while_the_chats_mode_is_read_wins_over_full() {
+    let s = boot(asks(allow_reject()), json!({}), fast_run()).await;
+    let absent = json!({"agents": {"fake": s.agent.entry()}});
+    s.manager.apply_config(RawConfig::from_value(&absent)).await;
+    ask_open_echo(&s.host);
+    // A slow approval-gate: "full" comes a second after it was asked.
+    s.host.answer(GET_SETTINGS, mode("full").unwrap());
+    let slow = Duration::from_secs(1);
+    s.host.delay_state(GET_SETTINGS, "", slow, 1);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the mode is being read", || async {
+        !calls_to(&s, GET_SETTINGS).is_empty()
+    })
+    .await;
+    cancel_turn(&s).await;
+
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(permission_answer(&s).await, cancelled);
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(permission_answers(&s), [cancelled]);
+    assert!(calls_to(&s, OPEN).is_empty());
+}
+
+#[tokio::test]
+async fn stop_cancels_the_requests_that_wait_behind_a_card() {
+    let s = boot(asks_both(json!({})), json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    opened(&s, 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    cancel_turn(&s).await;
+
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(answer_to(&s, "perm-1").await, cancelled);
+    assert_eq!(answer_to(&s, "perm-2").await, cancelled);
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+#[tokio::test]
+async fn the_agent_withdrawing_a_waiting_request_shows_no_card_for_it() {
+    let script = asks_both(json!({"delay_ms": 300, "updates": [cancel_request("perm-2")]}));
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let first = opened(&s, 1).await;
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(answer_to(&s, "perm-2").await, cancelled);
+    let req = json!({"question_id": first});
+    assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, selected("allow"));
+    cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
 }
 
 #[tokio::test]
@@ -681,8 +1214,8 @@ async fn a_failed_ask_open_cancels_the_question() {
     );
 }
 
-#[tokio::test]
-async fn a_question_while_a_card_is_open_is_cancelled() {
+/// The agent asks two questions at once.
+async fn asks_two_questions() -> (Started, Value) {
     let raw = [
         raw_question("e1", Some("fake-1")),
         raw_question("e2", Some("fake-1")),
@@ -691,21 +1224,62 @@ async fn a_question_while_a_card_is_open_is_cancelled() {
     let s = boot(script, json!({}), fast_run()).await;
     ask_open_echo(&s.host);
     s.turn("s1", "t1", json!({})).await.unwrap();
-    carded(&s).await;
+    let first = opened(&s, 1).await;
+    // Longer than a cancel would take.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    (s, first)
+}
 
-    assert_eq!(answer_to(&s, "e2").await, cancel());
-    has_entry(&s, "e_t1_unshown_2").await;
-    let opened = calls_to(&s, OPEN);
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0]["question_id"], "q_t1_1");
-    let postgres = pick(json!([{"header": "DB", "choice": "Postgres"}]));
+#[tokio::test]
+async fn a_question_while_a_card_is_open_gets_its_own_card_next() {
+    let (s, first) = asks_two_questions().await;
+    let choose = |id: &Value, choice: &str| json!({"question_id": id, "answers": [{"header": "DB", "choice": choice}]});
+    let postgres = choose(&first, "Postgres");
     assert_eq!(answer(&s, postgres).await, json!({"delivered": true}));
     assert_eq!(
         answer_to(&s, "e1").await,
         accept(json!({"question_0": "Postgres"}))
     );
+    let second = opened(&s, 2).await;
+    assert_ne!(first, second);
+    let redis = choose(&second, "Redis");
+    assert_eq!(answer(&s, redis).await, json!({"delivered": true}));
+    assert_eq!(
+        answer_to(&s, "e2").await,
+        accept(json!({"question_0": "Redis"}))
+    );
     cancel_turn(&s).await;
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn stop_cancels_the_question_that_waits_behind_a_card() {
+    let (s, _) = asks_two_questions().await;
+    cancel_turn(&s).await;
+    assert_eq!(answer_to(&s, "e1").await, cancel());
+    assert_eq!(answer_to(&s, "e2").await, cancel());
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+#[tokio::test]
+async fn a_question_between_turns_is_cancelled_with_a_notice() {
+    let later = [raw_question("e1", Some("fake-1"))];
+    let script = json!({"prompts": [{"later_delay_ms": 50, "later": later}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(answer_to(&s, "e1").await, cancel());
+    has_entry(&s, "e_t1_after_declined_1").await;
+    let notice = entry(&s, "e_t1_after_declined_1").unwrap();
+    assert_eq!(
+        notice["custom"]["data"],
+        json!({"reason": "question_not_shown", "tone": "warn",
+               "message": "Fake asked a question while no turn ran, so the agent was told it went unanswered."})
+    );
+    assert!(calls_to(&s, OPEN).is_empty());
 }
 
 #[tokio::test]
@@ -823,6 +1397,23 @@ async fn the_agent_withdrawing_a_question_withdraws_its_card() {
     assert_eq!(answer(&s, postgres).await, json!({"delivered": false}));
     cancel_turn(&s).await;
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+/// OpenCode 1 asks with the tool's name alone; the command is in its call.
+#[tokio::test]
+async fn a_card_with_a_bare_title_says_which_command_it_is_about() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "bash",
+        "kind": "execute", "status": "pending", "rawInput": {"command": "npm test"}});
+    let mut permission = permission(allow_reject());
+    permission["toolCall"]["title"] = json!("bash");
+    let script = json!({"prompts": [{"updates": [call], "permission": permission}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    let opened = calls_to(&s, OPEN);
+    let question = &opened[0]["request"]["questions"][0]["question"];
+    assert_eq!(question, "bash: npm test");
 }
 
 #[tokio::test]
@@ -1383,18 +1974,119 @@ async fn at_edits_a_path_the_tool_call_named_before_counts() {
 }
 
 #[tokio::test]
-async fn only_true_answers_with_allow_always() {
+async fn an_always_is_never_chosen_for_the_person() {
     let always = || {
         json!([
             {"optionId": "always", "name": "Always", "kind": "allow_always"},
             {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
         ])
     };
-    let s = asks_at(json!("edits"), |s| change("edit", &[&inside(s)], always())).await;
-    gets_the_card(&s).await;
+    for level in [json!("edits"), json!(true)] {
+        let s = asks_at(level, |s| change("edit", &[&inside(s)], always())).await;
+        gets_the_card(&s).await;
+        assert!(!s.log().iter().any(|f| f["id"] == "perm-1"));
+    }
+}
 
-    let s = asks_at(json!(true), |s| change("edit", &[&inside(s)], always())).await;
-    allowed(&s, "always").await;
+#[tokio::test]
+async fn an_always_with_no_other_option_is_declined_with_a_notice() {
+    let always = json!([{"optionId": "always", "name": "Always", "kind": "allow_always"}]);
+    let s = asks_at(json!(true), |_| permission(always)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(permission_answer(&s).await, cancelled);
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let notice = entry(&s, "e_t1_declined_1").expect("the declined notice");
+    assert_eq!(notice["custom"]["data"]["reason"], "permission_declined");
+    assert!(calls_to(&s, OPEN).is_empty());
+}
+
+/// A link an MCP server asks the person to open, as Codex's adapter sends it.
+fn mcp_link() -> Value {
+    json!({"method": "session/request_permission", "params": {
+        "toolCall": {"toolCallId": "elicitation-1", "kind": "fetch", "title": "MCP server requests to open a URL",
+            "rawInput": {"serverName": "docs", "description": "Sign in to go on.", "url": "https://example.com/sign-in"}},
+        "options": [
+            {"optionId": "accept", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "decline", "name": "Deny", "kind": "reject_once"},
+            {"optionId": "cancel", "name": "Cancel", "kind": "reject_once"},
+        ],
+    }})
+}
+
+/// The three kinds only the person answers, with `auto_allow` on.
+#[tokio::test]
+async fn what_only_the_person_answers_is_cancelled_between_turns() {
+    let always = json!([
+        {"optionId": "always", "name": "Always", "kind": "allow_always"},
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+    ]);
+    let choices = json!([
+        {"optionId": "a", "name": "Postgres", "kind": "allow_once"},
+        {"optionId": "b", "name": "SQLite", "kind": "allow_once"},
+    ]);
+    let kinds = [
+        permission(always),
+        permission(choices),
+        mcp_link()["params"].clone(),
+    ];
+    let later: Vec<Value> = (kinds.into_iter().enumerate())
+        .map(|(n, mut params)| {
+            params["sessionId"] = json!("fake-1");
+            json!({"jsonrpc": "2.0", "id": format!("bg-{n}"), "method": "session/request_permission", "params": params})
+        })
+        .collect();
+    let script = json!({"prompts": [{"later_delay_ms": 50, "later": later}]});
+    let top = json!({"auto_allow": true});
+    let s = boot_with(script, json!({}), top, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    for n in 0..3 {
+        assert_eq!(answer_to(&s, &format!("bg-{n}")).await, cancelled, "{n}");
+    }
+    eventually("the notices are written", || async {
+        entry(&s, "e_t1_after_declined_3").is_some()
+    })
+    .await;
+    assert!(calls_to(&s, OPEN).is_empty());
+}
+
+/// Nobody looks at the chat: no time limit answers for the person.
+#[tokio::test]
+async fn with_auto_allow_on_an_mcp_servers_link_waits_for_the_person() {
+    let run = RunTimings {
+        turn_idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let script = json!({"prompts": [{"permission": mcp_link()}]});
+    let s = boot_with(script, json!({}), json!({"auto_allow": true}), run, None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    let why = &calls_to(&s, OPEN)[0]["request"]["about"]["why"];
+    assert_eq!(why, "https://example.com/sign-in (docs: Sign in to go on.)");
+
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(!s.log().iter().any(|f| f["id"] == "perm-1"));
+    let deny = json!({"answers": [{"header": "Permission", "choice": "Deny"}]});
+    assert_eq!(answer(&s, deny).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("decline"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_question_sent_as_a_permission_keeps_its_choices() {
+    let choices: Vec<Value> = (1..=6)
+        .map(|n| json!({"optionId": format!("c{n}"), "name": format!("Choice {n}"), "kind": "allow_once"}))
+        .collect();
+    let s = asks_at(json!(true), |_| permission(json!(choices))).await;
+    gets_the_card(&s).await;
+    let sixth = json!({"answers": [{"header": "Permission", "choice": "Choice 6"}]});
+    assert_eq!(answer(&s, sixth).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("c6"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 
 #[tokio::test]

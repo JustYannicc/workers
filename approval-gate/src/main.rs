@@ -15,10 +15,11 @@
 //!      is a required boot dependency: a failed register/fetch aborts
 //!      startup — the gate must run on a known, authoritative policy
 //!      surface, never a guessed one.
-//!   4. Register the two event functions (`approval::on-pending-created`,
-//!      `approval::on-pending-resolved`) — first, because the function
+//!   4. Register the event functions (`approval::on-pending-created`,
+//!      `approval::on-pending-resolved`,
+//!      `approval::on-settings-changed`) — first, because the function
 //!      handlers call them through the emitter.
-//!   5. Register the 13 `approval::*` functions (each reads the live config
+//!   5. Register the 15 `approval::*` functions (each reads the live config
 //!      snapshot per call).
 //!   6. Observe the harness hook functions (gate + filesystem-access-watch),
 //!      `session::on-deleted` and `harness::on-turn-completed`. An observer
@@ -112,8 +113,22 @@ fn load_seed(path: &str) -> Seed {
 const SESSION_ON_DELETED_FN: &str = "session::on-deleted";
 const HARNESS_ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The gate's payloads carry the whole arguments of every held call: keep
+    // them out of the SDK's traces. Set before the runtime starts, while this
+    // is the only thread, unless the operator chose otherwise.
+    if std::env::var_os("III_DISABLE_TRACE_PAYLOADS").is_none() {
+        // SAFETY: no other thread exists yet; nothing reads the environment
+        // concurrently.
+        unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -179,15 +194,20 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading approval-gate configuration")?;
+    approval_gate::deciders::warn_on_prefixes(&cfg.deciders);
     // A stored entry wins over a seed; on a restart a seed that asks for a
     // different floor or policy is not applied, and an operator should know.
     if let Some(seed) = &seed
         && (seed.never != cfg.never
             || seed.always_ask != cfg.always_ask
+            || seed.always_judge != cfg.always_judge
+            || seed.needs_no_human != cfg.needs_no_human
+            || seed.ask_unmarked_in_full != cfg.ask_unmarked_in_full
+            || seed.allow_listing_commands != cfg.allow_listing_commands
             || seed.policy != cfg.policy)
     {
         tracing::warn!(
-            "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set"
+            "the stored configuration entry is authoritative: the seed's never, always_ask, always_judge, needs_no_human, ask_unmarked_in_full, allow_listing_commands or policy differ from it and were not applied; change them with configuration::set"
         );
     }
 
@@ -201,6 +221,8 @@ async fn main() -> Result<()> {
         iii: iii.clone(),
         sink,
         config: cell.clone(),
+        receipts: Default::default(),
+        held: Default::default(),
     });
 
     functions::register_all(&iii, &deps);
@@ -222,7 +244,7 @@ async fn main() -> Result<()> {
     // snapshot cell.
     configuration::observe_config_changes(&iii, cell);
 
-    tracing::info!("approval-gate ready: 13 approval::* functions + 2 event functions");
+    tracing::info!("approval-gate ready: 15 approval::* functions + 3 event functions");
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("approval-gate shutting down");

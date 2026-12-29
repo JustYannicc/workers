@@ -31,9 +31,15 @@ const ON_TURN_COMPLETED_FN = 'harness::on-turn-completed'
 const ON_TURN_STARTED_FN = 'harness::on-turn-started'
 const ON_MESSAGE_QUEUED_FN = 'harness::on-message-queued'
 const ON_OBSERVERS_CHANGED_FN = 'harness::on-observers-changed'
+const WAITING_CHANGED_HANDLER = 'iii::console::waiting_changed'
+const ON_WAITING_CHANGED_FN = 'harness::on-waiting-changed'
 const ON_ASK_FN = 'harness::on-ask'
 const ON_ASK_SETTLED_FN = 'harness::on-ask-settled'
 const ASK_SETTLE_FN = 'harness::ask::settle'
+const ON_NEEDS_YOU_FN = 'harness::on-needs-you'
+const ON_HARNESSES_CHANGED_FN = 'harness::harnesses::on-changed'
+const ON_FUNCTIONS_CHANGED_FN = 'engine::on-functions-changed'
+const RESUME_CHANGED_HANDLER = 'iii::console::resume_changed'
 
 type ClientSubset = Pick<IiiClient, 'browserId' | 'on' | 'observe'>
 
@@ -156,6 +162,25 @@ export function startObserversChangedSubscription(
 }
 
 /**
+ * Observe `harness::on-waiting-changed` for one session: what the chat waits
+ * for may have changed. A doorbell — consumers refetch
+ * `harness::waiting::list`. Returns a cleanup.
+ */
+export function startWaitingChangedSubscription(
+  client: ClientSubset,
+  sessionId: string,
+  onChanged: () => void,
+): () => void {
+  return bind<ObserversChangedEvent>(
+    client,
+    WAITING_CHANGED_HANDLER,
+    ON_WAITING_CHANGED_FN,
+    sessionId,
+    onChanged,
+  )
+}
+
+/**
  * Observe `harness::on-observers-changed` for every session: the chat list's
  * doorbell to refetch `harness::observers::waiting`. Its own handler id, so
  * the per-session streams above never see these deliveries. Returns a cleanup.
@@ -199,5 +224,48 @@ export function startAskEventsSubscription(
   )
   return () => {
     for (const off of offs) off()
+  }
+}
+
+/**
+ * Observe what can let an idle chat go on (`harness::resume::get`): its turn
+ * is over, a card or an approval came or went (`harness::on-needs-you`, for
+ * the whole tree, so not filtered), or a harness did. Each comes once the
+ * harness has the change. `engine::on-functions-changed` is for a question
+ * that failed because a worker behind the harness was away. Returns a cleanup.
+ */
+export function startResumeEventsSubscription(
+  client: ClientSubset,
+  sessionId: string,
+  onChanged: () => void,
+): () => void {
+  const offTurn = bind<unknown>(
+    client,
+    RESUME_CHANGED_HANDLER,
+    ON_TURN_COMPLETED_FN,
+    sessionId,
+    onChanged,
+  )
+  const offAny = client.on(`${RESUME_CHANGED_HANDLER}_any`, onChanged)
+  const offs = [
+    ON_NEEDS_YOU_FN,
+    ON_HARNESSES_CHANGED_FN,
+    ON_FUNCTIONS_CHANGED_FN,
+  ].map((functionId) =>
+    client.observe(
+      functionId,
+      `${RESUME_CHANGED_HANDLER}_any::${client.browserId}`,
+    ),
+  )
+  return () => {
+    offTurn()
+    offAny()
+    for (const off of offs) {
+      try {
+        off()
+      } catch {
+        // SDK already disposed; nothing to do.
+      }
+    }
   }
 }

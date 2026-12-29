@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { useEffect } from 'react'
+import { type ComponentProps, useEffect } from 'react'
 import { SpawnActivityCard } from '@/components/chat/harness/SpawnView'
 import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
+import { ConversationsContext } from '@/lib/conversations-context'
 import { registerExtRenderer } from '@/lib/ui-slots'
 import { coderFixtures } from '@/stories/fixtures/coder-fixtures'
 import { directoryFixtures } from '@/stories/fixtures/directory-fixtures'
@@ -34,6 +35,18 @@ const fcallPendingSingle: FCallType = {
   role: 'function-call',
   functionId: 'engine::echo',
   input: { text: 'hello, world.' },
+  pendingApproval: true,
+  createdAt: Date.now(),
+}
+
+const fcallPendingDescribed: FCallType = {
+  id: 'f0c',
+  role: 'function-call',
+  functionId: 'mail::empty-mailbox',
+  input: { mailbox: 'archive-2024' },
+  described:
+    'Deletes every message in a mailbox for good. Nothing brings them back, not even a backup of the mailbox.',
+  eachTime: true,
   pendingApproval: true,
   createdAt: Date.now(),
 }
@@ -166,6 +179,31 @@ const fcallDoneMulti: FCallType = {
   createdAt: Date.now(),
 }
 
+const fcallOutputRemoved: FCallType = {
+  id: 'f3-removed',
+  role: 'function-call',
+  functionId: 'shell::exec',
+  description: 'Running the test suite',
+  input: { command: 'pnpm', args: ['test'] },
+  output: {
+    content: [
+      {
+        type: 'text',
+        text: '[Output of shell::exec removed to save disk space: was 182 KB]',
+      },
+    ],
+    details: {
+      output_removed: {
+        original_bytes: 186_368,
+        at: Date.now(),
+        exit_code: 0,
+      },
+    },
+  },
+  durationMs: 41_200,
+  createdAt: Date.now(),
+}
+
 /** Denied at the approval gate: the gate's DenialEnvelope rides in the error
  *  details — the call never ran, so the header makes no "called" claim. */
 const fcallDenied: FCallType = {
@@ -259,6 +297,11 @@ export const PendingMultiArg: Story = {
   args: { message: fcallPendingMulti },
 }
 
+export const PendingDescribed: Story = {
+  name: "awaiting permission (with the worker's line)",
+  args: { message: fcallPendingDescribed },
+}
+
 export const Running: Story = {
   name: 'calling',
   args: { message: fcallRunning },
@@ -318,6 +361,33 @@ export const SubagentLiveStates: Story = {
       </div>
     )
   },
+}
+
+const CHATS = {
+  conversations: [
+    {
+      id: 'child',
+      parentId: 'parent',
+      title: 'Look into the tests',
+      model: null,
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ],
+} as unknown as ComponentProps<typeof ConversationsContext.Provider>['value']
+
+/** A sub-agent's held call in the chat that started it. */
+export const PendingOfASubagent: Story = {
+  name: 'pending, asked by a sub-agent',
+  args: { message: fcallPendingSingle, askedBy: 'child' },
+  decorators: [
+    (Story) => (
+      <ConversationsContext.Provider value={CHATS}>
+        <Story />
+      </ConversationsContext.Provider>
+    ),
+  ],
 }
 
 export const ObserverAddedWidget: Story = {
@@ -384,6 +454,11 @@ export const DoneExpanded: Story = {
 export const DoneMultiFieldExpanded: Story = {
   name: 'called · multi-field (expanded)',
   args: { message: fcallDoneMulti, defaultOpen: true },
+}
+
+export const OutputRemoved: Story = {
+  name: 'called · output removed (expanded)',
+  args: { message: fcallOutputRemoved, defaultOpen: true },
 }
 
 export const DeniedNeverRan: Story = {

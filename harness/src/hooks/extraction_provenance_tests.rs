@@ -25,6 +25,8 @@ async fn delivered(stack: &Stack, session: &str, id: &str, text: &str) -> TurnRe
             message: &message,
             entry_id: Some(id),
             origin: None,
+            sender: None,
+            from: None,
             channel: DeliveryChannel::Direct,
             continuation_entry_id: None,
             lineage: &crate::functions::send::TurnLineage::default(),
@@ -33,8 +35,12 @@ async fn delivered(stack: &Stack, session: &str, id: &str, text: &str) -> TurnRe
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: Default::default(),
             budget_ledger: None,
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -92,6 +98,8 @@ async fn failed_preassistant_on_off_bank_changes_and_restart_retain_actual_ack()
             message: &original,
             entry_id: Some("opaque-a"),
             origin: None,
+            sender: None,
+            from: None,
             channel: DeliveryChannel::Direct,
             continuation_entry_id: None,
             lineage: &crate::functions::send::TurnLineage::default(),
@@ -100,8 +108,12 @@ async fn failed_preassistant_on_off_bank_changes_and_restart_retain_actual_ack()
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: Default::default(),
             budget_ledger: None,
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -344,6 +356,8 @@ async fn full_digest_edit_fork_active_path_and_retention_fail_closed() {
                 message: &message,
                 entry_id: Some(&id),
                 origin: None,
+                sender: None,
+                from: None,
                 channel: DeliveryChannel::Direct,
                 continuation_entry_id: None,
                 lineage: &crate::functions::send::TurnLineage::default(),
@@ -352,8 +366,12 @@ async fn full_digest_edit_fork_active_path_and_retention_fail_closed() {
                 written_at: None,
                 keyed: false,
                 inherits_prompt: false,
+                model_switch: Default::default(),
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
+                hold_on_restart: false,
+                after_turn: false,
             },
         )
         .await
@@ -806,7 +824,13 @@ async fn a_stopped_exchange_ending_later_finishes_its_proof_boundary() {
         json!({"status":"completed","exchange_finished":false})
     );
     // A stop reached it, and its last observer went without a delivery.
-    crate::turn_loop::finish_stopped_exchange(&stack.deps, "s", &record.turn_id).await;
+    crate::turn_loop::finish_stopped_exchange(
+        &stack.deps,
+        "s",
+        &record.turn_id,
+        crate::turn_loop::ExchangeEnd::Stopped,
+    )
+    .await;
     let closed = stack.record("s").await;
     assert_eq!(closed.status, Cancelled);
     assert!(closed.exchange_finished);

@@ -261,6 +261,7 @@ export function SecretKeyField({
       <Button
         size="sm"
         variant="destructive"
+        data-agent-confirm="Takes the key out of this provider's settings. The key itself stays where it is stored."
         onClick={() => void remove()}
         disabled={locked}
       >
@@ -516,6 +517,7 @@ export function SecretKeyField({
 
   return (
     <section
+      data-private-entry=""
       aria-label={label}
       className={cn(
         'flex flex-col gap-3 overflow-hidden rounded-xl bg-surface p-4 font-inter text-sm text-ink ring-1 ring-inset ring-edge',

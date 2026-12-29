@@ -588,10 +588,186 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
     assert_eq!(next_event(&mut rung, "the workspace ring").await, json!({}));
     observer.dispose().await.expect("dispose failed");
 
-    // 7. Injectable UI.
+    // 7. A theme an agent sets, up to the window that shows it.
+    themes(client).await;
+
+    // 8. The chat rows an agent arranges, the same way.
+    chat_rows(client).await;
+
+    // 9. Injectable UI.
     ui_assets(client, &rebound_base).await;
 
     harness.client.shutdown_async().await;
+}
+
+/// `ade::themes::*` against the engine: a window observes the doorbell, reads
+/// the change an agent made in its chat, says that it shows it, and the
+/// agent's call answers so.
+async fn themes(client: &IIIClient) {
+    async fn call(client: &IIIClient, name: &str, payload: Value) -> Value {
+        client
+            .call(CallRequest {
+                function_id: format!("ade::themes::{name}"),
+                payload,
+                action: None,
+                timeout_ms: Some(10_000),
+            })
+            .await
+            .unwrap_or_else(|error| panic!("ade::themes::{name} failed: {error}"))
+    }
+    let mut rung = output_target(client, "integration::themes-rung");
+    let observer = client.observe(
+        Source::function("ade::themes::on-changed").capture([Capture::Output]),
+        "integration::themes-rung",
+    );
+    active(&observer, "the ade::themes::on-changed observer").await;
+    assert_eq!(next_event(&mut rung, "the first ring").await, json!({}));
+
+    // As the harness calls it for a chat.
+    let asked = async {
+        let request = CallRequest::new(
+            "ade::themes::set",
+            json!({ "name": "Forest", "dark": { "background": "#102018" } }),
+        )
+        .metadata(json!({ "__harness_session": "chat-1" }))
+        .timeout(Duration::from_secs(10));
+        client.call(request).await.expect("ade::themes::set failed")
+    };
+    let window = async {
+        loop {
+            next_event(&mut rung, "the ring of a change").await;
+            let read = call(client, "read", json!({})).await;
+            let Some(change) = read.get("change") else {
+                continue;
+            };
+            assert_eq!(change["session_id"], "chat-1");
+            assert_eq!(read["themes"][0]["id"], change["theme_id"]);
+            let shown = json!({ "change": change["id"], "adjusted": ["warning"], "visible": true });
+            assert_eq!(call(client, "shown", shown).await, json!({ "ok": true }));
+            return;
+        }
+    };
+    let (said, ()) = tokio::join!(asked, window);
+    assert_eq!(said["shown"], true, "{said:#}");
+    assert_eq!(said["adjusted"], json!(["warning"]));
+    // The engine's own keys in a call are fine, a misspelled one is refused.
+    let wrong = json!({ "id": said["id"], "drak": { "background": "#200000" } });
+    match client
+        .call(CallRequest::new("ade::themes::set", wrong))
+        .await
+    {
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(code, "THEMES_INVALID");
+            assert!(message.contains("`drak`"), "{message}");
+        }
+        other => panic!("a misspelled field was taken: {other:?}"),
+    }
+    assert_eq!(
+        call(client, "delete", json!({ "id": said["id"] })).await,
+        json!({ "ok": true })
+    );
+    observer.dispose().await.expect("dispose failed");
+}
+
+/// `ade::chat-rows::*` against the engine: a window observes the doorbell, reads
+/// what an agent changes in its chat and says what its rows have now; the
+/// agent's call gives that back in the form it takes.
+async fn chat_rows(client: &IIIClient) {
+    async fn call(client: &IIIClient, name: &str, payload: Value) -> Result<Value, Error> {
+        // As the harness calls it for a chat.
+        let request = CallRequest::new(format!("ade::chat-rows::{name}"), payload)
+            .metadata(json!({ "__harness_session": "chat-1" }))
+            .timeout(Duration::from_secs(10));
+        client.call(request).await
+    }
+    let mut rung = output_target(client, "integration::chat-rows-rung");
+    let observer = client.observe(
+        Source::function("ade::chat-rows::on-changed").capture([Capture::Output]),
+        "integration::chat-rows-rung",
+    );
+    active(&observer, "the ade::chat-rows::on-changed observer").await;
+    assert_eq!(next_event(&mut rung, "the first ring").await, json!({}));
+
+    let arrangement = json!({
+        "items": [
+            { "item": "pull_request", "line": "top", "at": 0 },
+            { "item": "spacer", "line": "top", "at": 1 },
+            { "item": "time", "line": "top", "at": 2 },
+            { "item": "title", "line": "middle", "at": 0 },
+        ],
+        "same_height": true,
+        "title_wraps": false,
+    });
+    // Names no chat, so it waits for no window, and costs none of the four
+    // changes a minute.
+    let nowhere = CallRequest::new("ade::chat-rows::arrange", json!({ "reset": true }));
+    let said = client.call(nowhere).await.expect("arrange failed");
+    assert_eq!(said["shown"], false, "{said:#}");
+    let read = call(client, "read", json!({})).await.expect("read failed");
+    assert_eq!(read, json!({ "changes": [] }));
+
+    // Asked for with a name, then with what came back.
+    let mut asks = json!({
+        "items": [{ "item": "pull_request", "line": "top", "before": "time" }],
+        "same_height": true,
+    });
+    let mut taken: Vec<Value> = Vec::new();
+    for changed in [true, false, false] {
+        let window = async {
+            loop {
+                next_event(&mut rung, "the ring of a change").await;
+                let read = call(client, "read", json!({})).await.expect("read failed");
+                // One taken before is still there for a slower window.
+                let changes = read["changes"].as_array().expect("a list");
+                let Some(change) = changes.iter().find(|one| !taken.contains(&one["id"])) else {
+                    continue;
+                };
+                assert_eq!(change["session_id"], "chat-1");
+                assert_eq!(change["items"], asks["items"]);
+                assert_eq!(change["same_height"], true);
+                assert_eq!(change["reset"], false);
+                // The themes have no part in it; the look from before may still
+                // be there.
+                let theirs = |name: &str, payload: Value| {
+                    client.call(CallRequest::new(format!("ade::themes::{name}"), payload))
+                };
+                let themes = theirs("read", json!({})).await.expect("read failed");
+                assert_ne!(themes["change"]["id"], change["id"]);
+                let look = json!({ "change": change["id"], "adjusted": [], "visible": true });
+                let ok = theirs("shown", look).await.expect("shown failed");
+                assert_eq!(ok, json!({ "ok": false }));
+                let shown = json!({ "change": change["id"], "arrangement": arrangement,
+                    "changed": changed, "compact": false });
+                let ok = call(client, "shown", shown).await.expect("shown failed");
+                assert_eq!(ok, json!({ "ok": true }));
+                taken.push(change["id"].clone());
+                return;
+            }
+        };
+        let (said, ()) = tokio::join!(call(client, "arrange", asks.clone()), window);
+        let said = said.expect("ade::chat-rows::arrange failed");
+        assert_eq!(said["shown"], true, "{said:#}");
+        assert_eq!(said["changed"], changed, "{said:#}");
+        assert_eq!(said["arrangement"], arrangement);
+        asks = said["arrangement"].clone();
+    }
+
+    let wrong = json!({ "items": [{ "item": "title", "line": "hidden" }] });
+    match call(client, "arrange", wrong).await {
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(code, "CHAT_ROWS_INVALID");
+            assert!(message.contains("`title`"), "{message}");
+        }
+        other => panic!("a hidden title was taken: {other:?}"),
+    }
+
+    // Three, and the theme before: the next look is the fifth change in a minute.
+    let fifth = CallRequest::new("ade::themes::set", json!({ "id": "iii" }));
+    match client.call(fifth).await {
+        Err(Error::Remote { code, .. }) => assert_eq!(code, "THEMES_TOO_MANY"),
+        other => panic!("a fifth change in a minute was taken: {other:?}"),
+    }
+    observer.dispose().await.expect("dispose failed");
 }
 
 /// `ade::ui::on-assets-changed` and `ade::ui::asset` against the
@@ -853,6 +1029,74 @@ async fn console_assets_served(client: &IIIClient) {
         );
         sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// The views people saved, through the engine as the pages call them: their
+/// input, their answers and the code of a refusal.
+#[tokio::test]
+async fn saved_views_are_kept_renamed_and_deleted_through_the_engine() {
+    if !in_private_home("saved_views_are_kept_renamed_and_deleted_through_the_engine") {
+        return;
+    }
+    let Some(harness) = boot().await else {
+        return;
+    };
+    let call = |name: &str, payload: Value| {
+        let request = CallRequest {
+            function_id: format!("ade::saved-views::{name}"),
+            payload,
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        harness.client.call(request)
+    };
+    // The worker listens before its functions are all known to the engine.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let none = loop {
+        match call("list", json!({ "kind": "issue" })).await {
+            Ok(answer) => break answer,
+            Err(error) if Instant::now() > deadline => panic!("never listed: {error}"),
+            Err(_) => sleep(Duration::from_millis(100)).await,
+        }
+    };
+    assert_eq!(none, json!({ "views": [] }));
+
+    let bugs =
+        json!({ "id": "a", "kind": "issue", "name": "Bugs", "view": { "query": "label:bug" } });
+    assert_eq!(call("save", bugs).await.unwrap(), json!({ "ok": true }));
+    // Only the name is given: the filters stay.
+    let renamed = json!({ "id": "a", "kind": "issue", "name": "All bugs" });
+    assert_eq!(
+        call("change", renamed).await.unwrap(),
+        json!({ "ok": true })
+    );
+    let kept =
+        json!({ "id": "a", "kind": "issue", "name": "All bugs", "view": { "query": "label:bug" } });
+    let listed = call("list", json!({ "kind": "issue" })).await.unwrap();
+    assert_eq!(listed, json!({ "views": [kept] }));
+    let others = call("list", json!({ "kind": "pull_request" }))
+        .await
+        .unwrap();
+    assert_eq!(others, json!({ "views": [] }));
+
+    let nameless = json!({ "id": "b", "kind": "issue", "name": " ", "view": {} });
+    let gone = json!({ "id": "c", "kind": "issue", "name": "Not there" });
+    for (name, payload) in [("save", nameless), ("change", gone)] {
+        match call(name, payload).await {
+            Err(Error::Remote { code, .. }) => assert_eq!(code, "SAVED_VIEWS_INVALID", "{name}"),
+            other => panic!("{name} was not refused: {other:?}"),
+        }
+    }
+    let odd = json!({ "id": "b", "kind": "letter", "name": "Odd", "view": {} });
+    assert!(call("save", odd).await.is_err());
+
+    let it = json!({ "id": "a", "kind": "issue" });
+    assert_eq!(
+        call("delete", it.clone()).await.unwrap(),
+        json!({ "ok": true })
+    );
+    assert_eq!(call("delete", it).await.unwrap(), json!({ "ok": false }));
+    harness.client.shutdown_async().await;
 }
 
 /// iii decision 52 against the engine: the call the console makes for one

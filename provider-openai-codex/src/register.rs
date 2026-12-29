@@ -16,9 +16,8 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::observe_router_ready;
-use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
 };
@@ -62,11 +61,14 @@ pub fn declaration() -> ProviderDeclaration {
             "codex/gpt-6-luna".into(),
             "codex/gpt-5.6-luna".into(),
         ]),
-        default_thinking_level: Some(ThinkingLevel::Minimal),
+        // None: a chat that names no level runs at the model's own default.
+        default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
         models: None,
         worker_id: Some("provider-openai-codex".into()),
         // The mark the console paints beside this provider's models; the
@@ -255,7 +257,8 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+        typed_stream(
+            declaration(),
             make_stream(
                 iii.clone(),
                 http.clone(),
@@ -265,10 +268,13 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
             ),
             invalid_request_from_serde,
             invalid_request_from_serde,
-            &[],
+            surface::INPUTS,
         )
         .description(surface::STREAM_DESC)
-        .metadata(json!({ "internal": true })),
+        .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+            json!({ "internal": true }),
+            surface::INPUTS,
+        )),
     );
     iii.register_function(
         surface::ABORT_ID,
@@ -295,7 +301,7 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
             },
             llm_router::provider_scaffold::registration::sdk_decode_error,
             |e| crate::errors::invalid_request(format!("bad CountTokensRequest: {e}")),
-            &[],
+            surface::INPUTS,
         )
         .response_format(llm_router::provider_scaffold::registration::schema_of::<
             crate::count_tokens::CountTokensResponse,
@@ -394,4 +400,16 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
     ));
     tokio::spawn(refresh_models_periodically(iii, http, refresh_state, auth));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declaration;
+
+    /// The harness puts a declared level on a new chat that names none, so none
+    /// is declared: "Default" is the model's own.
+    #[test]
+    fn a_new_chat_is_given_no_level() {
+        assert_eq!(declaration().default_thinking_level, None);
+    }
 }

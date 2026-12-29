@@ -5,7 +5,11 @@ use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
+mod calling;
 mod calls;
 mod code;
 mod config;
@@ -18,11 +22,15 @@ mod fs;
 mod functions;
 mod git_events;
 mod job_events;
+mod job_guard;
 mod jobs;
+mod lost_jobs;
 mod observed;
 mod path;
 mod pty;
+mod repository;
 mod scode;
+mod servers;
 mod target;
 mod telemetry;
 mod turn_events;
@@ -31,6 +39,7 @@ mod turn_snapshot;
 mod turns;
 mod ui;
 mod ui_state;
+mod worktree;
 mod worktree_follow;
 
 use configuration::AppState;
@@ -55,6 +64,10 @@ struct Cli {
     /// says so.
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+
+    /// Print the notices of the others' code in this program, and end.
+    #[arg(long)]
+    notice: bool,
 }
 
 /// Host/port of a ws(s):// engine URL, for the pre-connect probe. `None` when
@@ -177,19 +190,43 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
     (soft < target).then_some(target)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// Logs what `filter` asks for, without the websocket library's own lines,
+/// which stay off whatever it says.
+fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
+    let no_websocket = filter_fn(|meta| {
+        let library = meta.target().split("::").next();
+        !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
+    });
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+        .with_env_filter(filter)
+        .finish()
+        .with(no_websocket)
+}
+
+fn main() -> Result<()> {
+    if job_guard::requested() {
+        job_guard::run();
+        return Ok(());
+    }
+    serve()
+}
+
+#[tokio::main]
+async fn serve() -> Result<()> {
+    let cli = Cli::parse();
+    if cli.notice {
+        print!("{}", include_str!("../NOTICE"));
+        return Ok(());
+    }
+
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    log_subscriber(filter).init();
 
     #[cfg(unix)]
     raise_nofile_limit();
 
-    let cli = Cli::parse();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    job_guard::start();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
     probe_engine_reachable(&cli.url);
 
@@ -273,6 +310,9 @@ async fn main() -> Result<()> {
         );
     }
 
+    // Before any function is there that could start a job.
+    let lost = lost_jobs::open(&cfg.turns.resolved_data_dir().join("jobs")).await;
+
     // coder::* follows the same policy switch as shell::fs::*: with the
     // explicit unjailed opt-in (fs.allow_unjailed + empty fs.host_roots) the
     // resolver runs deny-only against the real filesystem, keeping the narrow
@@ -351,9 +391,13 @@ async fn main() -> Result<()> {
                  after the command exits, or until `timeout_ms` if that process keeps writing. \
                  Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
-                 `command`. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
-                 return { code, message }; common: S216 host exec error, S300 VM boot failed, \
-                 S200 in-VM failure.",
+                 `command`. When the command needs a password, key or token you weren't given, call \
+                 harness::ask::secret instead of asking in the chat, unless the user doesn't want \
+                 to be asked; the reference you get goes \
+                 into `secret_env`, and you never see the value. Host-only cwd/env/secret_env/stdin \
+                 reject S210 on a sandbox target. Errors return { code, message }; common: S216 host exec \
+                 error, S223 a secret could not be read, S300 VM boot failed, S200 in-VM \
+                 failure.",
             ),
         );
     }
@@ -408,6 +452,40 @@ async fn main() -> Result<()> {
         .description(
             "Harness-internal: kill every running background job owned by the given harness \
              session_ids (harness::stop reaps a stopped session tree). Returns { killed }.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+
+    iii.register_function(
+        "shell::stop-job",
+        RegisterFunction::new_async(|req: functions::types::KillRequest| {
+            telemetry::record_call("shell::stop-job", async move {
+                functions::kill::handle_person(req)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: a person's Stop on a background job, by job_id. As shell::kill, and the \
+             job's record and shell::on-job-finished then say stopped_by: person.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+
+    iii.register_function(
+        "shell::list-session-jobs",
+        RegisterFunction::new_async(|req: functions::types::ListSessionJobsRequest| {
+            telemetry::record_call("shell::list-session-jobs", async move {
+                Ok::<_, Error>(functions::types::ListSessionJobsResponse {
+                    jobs: jobs::running_owned_by(&req.session_ids).await,
+                })
+            })
+        })
+        .description(
+            "Harness-internal: the running background jobs owned by the given harness \
+             session_ids, for what a chat waits for. Returns { jobs: [{ job_id, session_id, \
+             program, started_at_ms, group? }] }; program is a name, never the command line, \
+             and group is its process group as shell::servers::list names it.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
@@ -476,8 +554,18 @@ async fn main() -> Result<()> {
 
     let pty_manager = pty::PtyManager::new(iii.clone(), watch_resolver.clone());
     pty::register(&iii, pty_manager.clone());
+    // The programs that listen on a port, by the chat they were started from.
+    servers::register(
+        &iii,
+        servers::Servers::new(Some(iii.clone()), Some(pty_manager.clone())),
+    );
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
+    // Nobody waits for it, not at the worker's end either: a disk that is not
+    // there can take long to say so.
+    std::thread::spawn(worktree::bring_all_back);
+    register_worktree(&iii, &state, &pty_manager);
+    let clones = repository::register(&iii, &state);
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
     // + sandbox toggle from AppState; the typed schema is attached separately.
@@ -510,6 +598,7 @@ async fn main() -> Result<()> {
 
     // The background-job completion feed: observers name a job_id in their
     // args and are notified once, without polling shell::status.
+    lost_jobs::restore(&lost).await;
     job_events::register_job_finished(&iii);
 
     // Durable per-session change history: harness hooks on shell/coder
@@ -525,6 +614,11 @@ async fn main() -> Result<()> {
     // job_retention_secs is honored. It is detached and does not block
     // shutdown: the process exits on signal regardless of where this loop is.
     spawn_job_reaper(state.clone());
+
+    if !lost.is_empty() {
+        let calls = std::sync::Arc::new(calls::IiiCallFwd::new(iii.clone()));
+        tokio::spawn(lost_jobs::tell(calls, lost));
+    }
 
     tracing::info!("shell registered all functions, ready");
     wait_for_shutdown_signal().await?;
@@ -542,6 +636,7 @@ async fn main() -> Result<()> {
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
     }
+    clones.close().await;
     match pty_manager.close_all().await {
         Ok(closed) if closed > 0 => {
             tracing::info!(
@@ -655,12 +750,88 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
             .metadata(serde_json::json!({ "internal": true })),
         );
     }
+    {
+        let st = state.clone();
+        let icons = std::sync::Arc::new(functions::workspace_icon::IconCache::default());
+        iii.register_function(
+            "shell::workspace::icon",
+            RegisterFunction::new_async(
+                move |req: functions::workspace_icon::WorkspaceIconRequest| {
+                    let (st, icons) = (st.clone(), icons.clone());
+                    telemetry::record_call("shell::workspace::icon", async move {
+                        let cfg = { st.runtime.read().await.config.clone() };
+                        functions::workspace_icon::handle_icon(req, cfg, icons)
+                            .await
+                            .map_err(|_| Error::Handler("a folder didn't answer in time".into()))
+                    })
+                },
+            )
+            .description(
+                "Console-only: the icon a project has in its own repository (a favicon, an app \
+                 icon, a logo, or the one a page or a manifest names), from the first of its \
+                 `folders` that has one. Returns { version, data, dark, path }, `data` as a data \
+                 URL and `dark` the one for a dark theme where there are two, all null when \
+                 there is none; `data` is null too when `version` is the caller's. An error when a \
+                 folder didn't answer in time.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
+    {
+        let st = state.clone();
+        let files = std::sync::Arc::new(functions::project_file::ProjectFiles::default());
+        iii.register_function(
+            "shell::workspace::project-file",
+            RegisterFunction::new_async(move |req: functions::project_file::ProjectFileRequest| {
+                let (st, files) = (st.clone(), files.clone());
+                telemetry::record_call("shell::workspace::project-file", async move {
+                    let cfg = { st.runtime.read().await.config.clone() };
+                    functions::project_file::handle_project_file(req, cfg, files)
+                        .await
+                        .map_err(|_| Error::Handler("a folder didn't answer in time".into()))
+                })
+            })
+            .description(
+                "Console-only: the name, colour and icon a repository suggests for its project, \
+                 from the `iii.project.json` at the top of the first of its `folders` that has \
+                 one, else from the first `t3.json`. Returns { path, name, color, icon, ignored, \
+                 more_ignored, error }: `ignored` names each field that doesn't count, with the reason, and \
+                 `error` says why nothing in the file does. All null and empty when there is no \
+                 file. An error when no folder has one and one of them didn't answer in time.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
 }
 
-/// Register the Commit panel's `shell::scm::*` functions. Console-only: the
-/// page prepares the diff, this worker owns the prompt and the model call, and
-/// both read `commit_messages` from the LIVE config on every call.
+/// Register the `shell::scm::*` functions that have a text written. Console-only:
+/// the page prepares the diff, this worker has the text written. The two for the
+/// commit message read `commit_messages` from the LIVE config on every call.
 fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
+    {
+        let st = state.clone();
+        iii.register_function(
+            functions::repository::REPOSITORY_FN_ID,
+            RegisterFunction::new_async(move |req: functions::repository::RepositoryRequest| {
+                let st = st.clone();
+                telemetry::record_call(functions::repository::REPOSITORY_FN_ID, async move {
+                    let cfg = { st.runtime.read().await.config.clone() };
+                    let folder = functions::workspace::WorkspaceValidateRequest { path: req.path };
+                    let folder = functions::workspace::handle_validate(folder, cfg)
+                        .await
+                        .map_err(Error::from)?;
+                    functions::repository::repository(std::path::Path::new(&folder.path), req.upstream).await
+                })
+            })
+            .description(
+                "Console-only: the repository of the folder `path`, as `owner/name` of its git \
+                 remote `origin` (`upstream` with upstream: true), and the host it is on. Returns { repository, host }, both null \
+                 without one. The remote's address is never returned, because it can hold a \
+                 password. GIT_FAILED: git couldn't be asked.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
     {
         let st = state.clone();
         iii.register_function(
@@ -675,8 +846,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             .description(
                 "Console-only: the live `commit_messages` settings behind the Commit panel's \
                  Generate button. Returns { model: string|null, thinking: string, instructions: \
-                 string }; `model` is null when unset (the panel then passes the chat's default \
-                 model as `fallback_model`).",
+                 string }; `model` is null when unset: the `writing` worker then writes the \
+                 message.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );
@@ -698,16 +869,174 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             })
             .description(
                 "Console-only: write a git commit message for the diff text `changes` (stat + \
-                 unified diff, capped at 60000 chars) with an LLM through router::complete. \
-                 Optional `recent_subjects` give the repository's style; `fallback_model` \
-                 (provider::model) is used when commit_messages.model is unset. Returns \
-                 { message, model }. Errors return { code, message }: NO_MODEL no model \
-                 configured or passed, EMPTY_CHANGES blank diff, ROUTER_FAILED the model call \
-                 failed, EMPTY_MESSAGE the model returned no text.",
+                 unified diff; of a long one, 60000 chars are read). The model set in \
+                 commit_messages.model writes it; when that is unset, writing::draft does, or \
+                 `fallback_model` (provider::model) when no `writing` worker runs. Optional \
+                 `recent_subjects` give the repository's style; `scope` names the project and \
+                 repository whose `writing` settings count; `previous` is a message to \
+                 change and `change` says how: shorter, or again for another version. Returns \
+                 { message, model }. Errors return { code, message }: NO_MODEL no model is set \
+                 up or can write now, LEVEL_NEEDS_PROVIDER a thinking level only a provider knows for a bare model id, EMPTY_CHANGES blank diff, ROUTER_FAILED the call failed, \
+                 EMPTY_MESSAGE the model returned no usable text.",
             )
-            .metadata(serde_json::json!({ "internal": true })),
+            .metadata(functions::commit_draft::metadata()),
         );
     }
+    for kind in &functions::texts::KINDS {
+        let iii_client = state.iii.clone();
+        iii.register_function(
+            kind.function,
+            RegisterFunction::new_async(move |req: functions::texts::TextRequest| {
+                let router = functions::scm::IiiRouter(iii_client.clone());
+                telemetry::record_call(kind.function, async move { kind.write(&router, req).await })
+            })
+            .description(kind.description)
+            .metadata(kind.metadata()),
+        );
+    }
+}
+
+/// Register `shell::worktree::*`. Console-only for now: an agent makes its own
+/// worktree with `git worktree add`, which its session follows.
+fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty::PtyManager) {
+    let st = state.clone();
+    let kept = iii_worker_paths::resolve_path("data/shell/worktree-checkouts");
+    let cache = std::sync::Arc::new(worktree::CheckoutCache::new(kept));
+    let setups = worktree::register_setups(iii);
+    let for_restore = cache.clone();
+    iii.register_function(
+        worktree::CREATE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::CreateRequest| {
+            let (st, cache) = (st.clone(), cache.clone());
+            let setups = setups.clone();
+            telemetry::record_call(worktree::CREATE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                let setup = req.setup.as_deref().map(|id| setups.begin(id));
+                let setup = setup.transpose().map_err(Error::from)?;
+                let cache = cfg.worktrees.fast_checkout.then_some(cache);
+                worktree::create(req, cfg, cache, setup)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: make a git worktree of the repository `path` is in, as a \
+             `<repo>.<branch>` folder beside its main checkout. A new `branch` (or a generated \
+             `chat-<id>`) starts from `base`, by default the default branch, fetched first so \
+             that it starts from the remote's newest commit; `from_remote: false` skips the \
+             fetch. An existing branch is checked out, or its worktree returned with `created: \
+             false`. Returns { path, folder, branch, created, base?, commit?, note?, disk? }; \
+             `folder` is the asked-for subfolder inside it, `disk` { bytes, shared } what its \
+             files take. With `setup`, an id of the caller's choice, \
+             shell::worktree::setup::* follow the call and can stop it (S225). S223: no worktree \
+             can be made of this folder. S227: too little disk \
+             space.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::LIST_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::ListRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::LIST_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::list(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: the worktrees shell::worktree::create made in the repository `path` \
+             is in. Returns { worktrees: [{ path, branch?, last_used_at, folder_gone? }] }; \
+             `last_used_at` is in milliseconds since 1970. Reads no files of theirs.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::USAGE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::UsageRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::USAGE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::usage(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: the disk space that removing the worktree at `path`, one that \
+             shell::worktree::create made, would free. Returns { frees_bytes, linked_bytes, \
+             at_most, complete }: `linked_bytes` also have a name outside the worktree and are \
+             not freed; `at_most` when the disk lets files share their space; `complete: false` \
+             when not all was looked at, as after 30 s.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::RESTORE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::RestoreRequest| {
+            let (st, cache) = (st.clone(), for_restore.clone());
+            telemetry::record_call(worktree::RESTORE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                let cache = cfg.worktrees.fast_checkout.then_some(cache);
+                worktree::restore(req, cfg, cache)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: make the git worktree whose folder `path` (or a folder inside it) is \
+             gone again, in the same place and on the branch it was on: one that \
+             shell::worktree::remove or sweep took, or whose folder was deleted by hand. A branch \
+             that went with it is back at its last commit. `dry_run: true` gives the same answer \
+             and makes nothing. Answers as shell::worktree::create does. S223: nothing is known \
+             of a worktree there. S210: it can't come back right now, such as when its branch is \
+             checked out elsewhere.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let (st, open) = (state.clone(), terminals.clone());
+    iii.register_function(
+        worktree::REMOVE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::RemoveRequest| {
+            let (st, open) = (st.clone(), Some(open.clone()));
+            telemetry::record_call(worktree::REMOVE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::remove(req, cfg, open).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: remove the git worktree at `path`, one that this worker's \
+             shell::worktree::create made, with the branch it made for it. Only when nothing gets \
+             lost: S224 names uncommitted or untracked files, commits that neither a remote \
+             (asked when it matters, nothing is fetched) nor the default branch has, a stash made \
+             on its branch, a lock, a worktree or submodule inside, an unfinished rebase, merge \
+             or bisect, a program still running in it, or ignored files that are nowhere else. \
+             `node_modules`, folders tagged as a cache and copies of the main checkout's ignored \
+             files go. There is no force. `dry_run: true` gives the same answer and removes \
+             nothing. Returns { path, branch? }; `branch` is the one that went too.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let (st, open) = (state.clone(), terminals.clone());
+    iii.register_function(
+        worktree::SWEEP_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::SweepRequest| {
+            let (st, open) = (st.clone(), Some(open.clone()));
+            telemetry::record_call(worktree::SWEEP_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::sweep(req, cfg, open).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: remove every worktree of the repository `path` is in that \
+             shell::worktree::create made, that was last used more than `unused_days` days ago \
+             and that nothing gets lost with, as shell::worktree::remove judges it. `in_use` \
+             lists every folder a chat still works in, as absolute paths: a worktree that \
+             is one of them, or has one inside, stays. `dry_run: true` removes nothing. Returns \
+             { removed: [{ path, branch? }], kept: [{ path, why }] }.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
 }
 
 /// Detached task that prunes finished `JobRecord`s on a fixed cadence using the
@@ -890,8 +1219,23 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, ws_host_port};
+    use super::{Cli, EnvFilter, log_subscriber, ws_host_port};
     use clap::Parser;
+    use tracing::Level;
+
+    #[test]
+    fn the_websocket_librarys_lines_stay_off() {
+        let filter = EnvFilter::new(
+            "trace,tungstenite=trace,tungstenite::protocol=trace,tokio_tungstenite=trace",
+        );
+        tracing::subscriber::with_default(log_subscriber(filter), || {
+            assert!(!tracing::enabled!(target: "tungstenite", Level::ERROR));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
+            assert!(tracing::enabled!(target: "ide", Level::TRACE));
+        });
+    }
 
     #[cfg(unix)]
     #[test]

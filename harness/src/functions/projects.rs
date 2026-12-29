@@ -32,32 +32,49 @@ pub const LIST_ID: &str = "harness::projects::list";
 pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of folders, and the conversations \
      started in them (a conversation's `metadata.project_id`). Always send `{ \"version\": 2 }`; \
      it answers { version, revision, projects: [{ id, name, color, folders, account, accounts?, autocompact, \
-     skip_permissions, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
+     skip_permissions, tools?, worktree, scripts?, repositories?, repository?, clone?, created_at_ms, updated_at_ms }], tool_switches }; \
+     `clone` is there while its \
+     repository is still being cloned ({ state, stage?, percent?, failure?, … }), and no conversation \
+     can work in it before that is done; `repository` is where it came from; skip_permissions is { mode: \"inherit\" | \"on\" \
      | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
      Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and \
-     counts, as off). Without `version: 2` it answers the old saved-folder \
+     counts, as off); tools is { skills: { <name>: true | false }, servers: { <name>: true | false } }, \
+     the project's skills and MCP servers that are not as everywhere (the Chat settings' tools, else on); \
+     tool_switches names what can be switched so, and is absent on an older harness, which drops \
+     tools without a word. Without `version: 2` it answers the old saved-folder \
      list, kept for apps released before projects.";
 pub const CREATE_ID: &str = "harness::projects::create";
 pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { name, color, folders, account?, \
-     autocompact?, skip_permissions?, bring_existing? }; account is { mode: \"global\" } (the default) or \
+     autocompact?, skip_permissions?, tools?, worktree?, scripts?, repositories?, bring_existing? }; account is { mode: \"global\" } (the default) or \
      { mode: \"pinned\", account_id } (invalid_account otherwise); autocompact is { mode: \"inherit\" } \
      (the default), { mode: \"off\" } or { mode: \"tokens\", tokens } with 20,000-2,000,000 tokens \
      (bad_setting, bad_tokens otherwise); skip_permissions is { mode: \"inherit\" } (the default: the \
      global Chat setting), { mode: \"on\" } (Claude Code runs with --dangerously-skip-permissions in the \
      project's conversations) or { mode: \"off\" } (it always asks), bad_setting with field \
-     \"skip_permissions\" otherwise; bring_existing stamps the root conversations already in its \
+     \"skip_permissions\" otherwise; tools is { skills?: { <name>: true | false }, servers?: { <name>: \
+     true | false } }, what the project's agents have or don't have whatever the Chat settings say \
+     (bad_setting with field \"tools\" otherwise); bring_existing stamps the root conversations already in its \
      folders. Answers { project, moved }.";
 pub const UPDATE_ID: &str = "harness::projects::update";
 pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a patch: only the fields sent change); \
+     worktree and scripts (the whole list) are checked as on create (bad_setting); \
+     repositories: { remove_agent_credits: true | false | null, merge_method: \"merge\" | \"squash\" | \"rebase\" | null } is what a merge in the console \
+     starts with (null: the Chat setting; bad_setting otherwise); \
      accounts: { <family>: { mode, account_id? } } pins it to accounts of other families than \
      Claude Code (codex, ...), and a family left out keeps its own; \
      autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update \
      without skip_permissions, or with skip_permissions: null, keeps it (as for autocompact); \
+     tools changes only the names it holds, null takes a name's switch away; \
+     icon is { kind: \"emoji\", emoji }, { kind: \"symbol\", name }, { kind: \"picture\", data }, \
+     { kind: \"letters\", text }, { kind: \"folder\" } or { kind: \"none\" } (bad_icon otherwise); \
      bring_existing applies to the folders added in this call. \
      Answers { project, moved }.";
+pub const ICON_ID: &str = "harness::projects::icon";
+pub const ICON_DESC: &str = "Internal control-plane: the picture a chat project { id } has as its icon, as a data URL. \
+     Answers { version, data }, both null when its icon is no picture; the list names the version.";
 pub const DELETE_ID: &str = "harness::projects::delete";
 pub const DELETE_DESC: &str = "Internal control-plane: delete a chat project { id }; its conversations go to No project \
-     ({ released }). { path } without an id forwards to harness::folders::delete (apps released \
+     ({ released }), and a clone that is still under way is stopped and cleared away. { path } without an id forwards to harness::folders::delete (apps released \
      before projects).";
 pub const ASSIGN_ID: &str = "harness::projects::assign";
 pub const ASSIGN_DESC: &str = "Internal control-plane: move conversations { session_ids, project: <id> | \"none\" } and \
@@ -66,8 +83,9 @@ pub const UPSERT_ID: &str = "harness::projects::upsert";
 pub const UPSERT_DESC: &str =
     "Deprecated: forwards to harness::folders::upsert (apps released before chat projects).";
 pub const ON_CHANGED_FN: &str = "harness::projects::on-changed";
-pub const ON_CHANGED_DESC: &str = "A chat project was created, updated or deleted: { revision, project_id, change }. Refetch \
-     harness::projects::list { version: 2 }.";
+pub const ON_CHANGED_DESC: &str = "A chat project was created, updated or deleted: { revision, project_id, change }. While its \
+     repository is being cloned also `updated` with { clone }, how far that is, at most twice a second \
+     and with the revision as it was. Refetch harness::projects::list { version: 2 }.";
 
 // ── wire shapes ──
 
@@ -86,6 +104,30 @@ pub struct ProjectsListV2 {
     /// Goes up on every change of the store.
     pub revision: u64,
     pub projects: Vec<Project>,
+    /// What a project's `tools` can switch: `skills` and `servers`. Absent:
+    /// an older harness, which drops `tools` without a word, so show no
+    /// switches.
+    #[serde(default)]
+    pub tool_switches: Vec<String>,
+    /// The kinds of icon `harness::projects::update` takes. Absent from a
+    /// harness without icons, which would drop one without a word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icon_kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ProjectIconRequest {
+    /// The project's id.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectIconResponse {
+    /// As the project's `icon.version`: another picture has another one.
+    /// Null, as `data`, when its icon is no picture.
+    pub version: Option<String>,
+    /// The picture as a data URL.
+    pub data: Option<String>,
 }
 
 /// The saved folders, as `harness::projects::list` answered before projects.
@@ -131,6 +173,35 @@ pub struct ProjectCreateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// Its skills and MCP servers that are not as everywhere, by name.
+    /// Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<crate::tool_switches::ToolsPatch>")]
+    pub tools: Option<Value>,
+    /// Whether new chats get a git worktree of their own: `{mode: "inherit" |
+    /// "on" | "off", base?, from_remote?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub worktree: Option<Value>,
+    /// The whole script list, at most 50: `{id, name, command, icon?,
+    /// on_worktree_create?, wait?, on_done?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub scripts: Option<Vec<Value>>,
+    /// The model the project's new chats start with: `{mode: "inherit"}` (the
+    /// default: the Chat setting `new_chats`) or `{mode: "set", default:
+    /// {harness, model, options}}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub new_chats: Option<Value>,
+    /// What a merge from the console starts with in this project:
+    /// `{remove_agent_credits: bool | null, merge_method: "merge" | "squash" |
+    /// "rebase" | null}`. Only the fields
+    /// sent change; `null` follows the Chat setting. Anything else is
+    /// `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub repositories: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -164,6 +235,46 @@ pub struct ProjectUpdateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// Switch skills and MCP servers on or off for the project, by name. Only
+    /// the names it holds change, so send only those; `null` takes a name's
+    /// switch away. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<crate::tool_switches::ToolsPatch>")]
+    pub tools: Option<Value>,
+    /// Whether new chats get a git worktree of their own: `{mode: "inherit" |
+    /// "on" | "off", base?, from_remote?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub worktree: Option<Value>,
+    /// The whole script list, at most 50: `{id, name, command, icon?,
+    /// on_worktree_create?, wait?, on_done?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub scripts: Option<Vec<Value>>,
+    /// The model the project's new chats start with: `{mode: "inherit"}` (the
+    /// default: the Chat setting `new_chats`) or `{mode: "set", default:
+    /// {harness, model, options}}`. Anything else is `bad_setting`;
+    /// left out, the stored value stays.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub new_chats: Option<Value>,
+    /// Its icon: `{kind: "emoji", emoji}`, `{kind: "symbol", name}`,
+    /// `{kind: "picture", data}` with a PNG, JPEG or WebP of at most 48 KB as
+    /// a data URL, `{kind: "letters", text}` with one or two letters or
+    /// digits, `{kind: "folder"}` for only the coloured folder, or `{kind:
+    /// "none"}` for the automatic one. Anything else is `bad_icon`. Left out,
+    /// the stored icon stays.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub icon: Option<Value>,
+    /// What a merge from the console starts with in this project:
+    /// `{remove_agent_credits: bool | null, merge_method: "merge" | "squash" |
+    /// "rebase" | null}`. Only the fields
+    /// sent change; `null` follows the Chat setting. Anything else is
+    /// `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub repositories: Option<Value>,
     /// Bring the conversations in the folders this call adds.
     #[serde(default)]
     pub bring_existing: Option<bool>,
@@ -225,6 +336,10 @@ pub struct ProjectsChangedEvent {
     pub project_id: String,
     /// `created`, `updated` or `deleted`.
     pub change: String,
+    /// How far the project's clone is, when only that changed: the revision
+    /// is the one from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<projects::ide::CloneStatus>,
 }
 
 // ── handlers ──
@@ -269,22 +384,44 @@ pub async fn list(
         }));
     }
     let file_path = deps.cfg().await.projects_file_path.clone();
-    let document = deps.projects.list(&file_path).await?;
+    let mut document = deps.projects.list(&file_path).await?;
+    if projects::clones::look(deps, &document.projects).await {
+        document = deps.projects.list(&file_path).await?;
+    }
+    let shown = |project| shown(deps, project);
     Ok(ProjectsListResponse::Projects(ProjectsListV2 {
         version: 2,
         revision: document.revision,
         projects: document.projects.into_iter().map(shown).collect(),
+        tool_switches: crate::tool_switches::KINDS.map(String::from).to_vec(),
+        icon_kinds: projects::icon::KINDS.map(String::from).to_vec(),
     }))
 }
 
-/// A project as the API answers it: `skip_permissions` is the `{mode}` a
+/// A project as the API answers it: a picture without its bytes
+/// ([`projects::icon`]), and `skip_permissions` is the `{mode}` a
 /// turn resolves (a stored value this harness cannot read shows as
-/// `{mode: "off"}`, D10). The stored value stays as written until an update
-/// sets it.
-fn shown(mut project: Project) -> Project {
+/// `{mode: "off"}`, D10), and each of its `tools` is on or off. The stored
+/// value stays as written until an update sets it. `clone` is how far its clone is, as last heard.
+fn shown(deps: &Deps, mut project: Project) -> Project {
     project.skip_permissions =
         crate::skip_permissions::shown_project_setting(&project.skip_permissions);
-    project
+    if !project.tools.is_null() {
+        project.tools = json!(crate::tool_switches::ToolSwitches::read(&project.tools));
+    }
+    project.icon = projects::icon::shown(&project.icon);
+    deps.clones.show(project)
+}
+
+/// The project as it is now, with the store's revision, for the answer to a
+/// write.
+pub(super) async fn answer(deps: &Deps, project: Project) -> Result<(u64, Project), HarnessError> {
+    projects::clones::look(deps, std::slice::from_ref(&project)).await;
+    let file_path = deps.cfg().await.projects_file_path.clone();
+    let document = deps.projects.list(&file_path).await?;
+    let revision = document.revision;
+    let now = document.projects.into_iter().find(|p| p.id == project.id);
+    Ok((revision, shown(deps, now.unwrap_or(project))))
 }
 
 pub async fn upsert_shim(
@@ -312,6 +449,11 @@ pub async fn create(
                 account: request.account,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                tools: request.tools,
+                worktree: request.worktree,
+                scripts: request.scripts,
+                new_chats: request.new_chats,
+                repositories: request.repositories,
             },
             home.as_deref(),
         )
@@ -329,7 +471,7 @@ pub async fn create(
     };
     emit_changed(deps, written.revision, &written.project.id, "created").await;
     Ok(ProjectWriteResponse {
-        project: shown(written.project),
+        project: answer(deps, written.project).await?.1,
         moved,
     })
 }
@@ -354,6 +496,12 @@ pub async fn update(
                 accounts: request.accounts,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                tools: request.tools,
+                worktree: request.worktree,
+                scripts: request.scripts,
+                new_chats: request.new_chats,
+                icon: request.icon,
+                repositories: request.repositories,
             },
             home.as_deref(),
         )
@@ -373,9 +521,22 @@ pub async fn update(
         emit_changed(deps, written.revision, &written.project.id, "updated").await;
     }
     Ok(ProjectWriteResponse {
-        project: shown(written.project),
+        project: answer(deps, written.project).await?.1,
         moved,
     })
+}
+
+/// The picture a project has as its icon.
+pub async fn icon(
+    deps: &Deps,
+    request: ProjectIconRequest,
+) -> Result<ProjectIconResponse, HarnessError> {
+    let file_path = deps.cfg().await.projects_file_path.clone();
+    let document = deps.projects.list(&file_path).await?;
+    let project = document.projects.iter().find(|p| p.id == request.id);
+    let project = project.ok_or_else(|| projects::not_found(&request.id))?;
+    let (version, data) = projects::icon::picture_of(&project.icon).unzip();
+    Ok(ProjectIconResponse { version, data })
 }
 
 pub async fn delete(
@@ -386,9 +547,13 @@ pub async fn delete(
         (Some(id), _) => {
             let file_path = deps.cfg().await.projects_file_path.clone();
             let written = deps.projects.delete(&file_path, &id).await?;
-            let released = release(deps, &id).await?;
+            let released = release(deps, &id).await;
             emit_changed(deps, written.revision, &id, "deleted").await;
-            Ok(ProjectDeleteResponse::Project(ProjectDeleted { released }))
+            // Last, as it can take a while.
+            projects::clones::drop_with(deps, &written.project).await;
+            Ok(ProjectDeleteResponse::Project(ProjectDeleted {
+                released: released?,
+            }))
         }
         (None, Some(path)) => {
             warn_deprecated_once("harness::projects::delete { path }");
@@ -438,7 +603,7 @@ pub async fn assign(
     Ok(ProjectAssignResponse { updated })
 }
 
-async fn emit_changed(deps: &Deps, revision: u64, project_id: &str, change: &str) {
+pub(crate) async fn emit_changed(deps: &Deps, revision: u64, project_id: &str, change: &str) {
     deps.events
         .emit_projects_changed(json!({
             "revision": revision,
@@ -648,6 +813,14 @@ mod tests {
             accounts: Value::Null,
             autocompact: projects::default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            tools: Value::Null,
+            worktree: crate::project_worktrees::default_worktree(),
+            scripts: Vec::new(),
+            new_chats: crate::new_chats::setting::default_project_setting(),
+            repository: Value::Null,
+            clone: Value::Null,
+            icon: Value::Null,
+            repositories: Value::Null,
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -796,6 +969,11 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": "on" })),
+                tools: None,
+                worktree: None,
+                scripts: None,
+                new_chats: None,
+                repositories: None,
             },
         )
         .await
@@ -810,6 +988,12 @@ mod tests {
             accounts: None,
             autocompact: None,
             skip_permissions,
+            tools: None,
+            worktree: None,
+            scripts: None,
+            new_chats: None,
+            icon: None,
+            repositories: None,
             bring_existing: None,
         };
         let listed = |deps: &Deps| {
@@ -833,6 +1017,11 @@ mod tests {
         let kept = update(&deps, request).await.unwrap();
         assert_eq!(kept.project.skip_permissions, json!({ "mode": "on" }));
         assert_eq!(listed(&deps).await, json!({ "mode": "on" }));
+
+        // How a client tells this harness from one that drops `tools`.
+        let answer = list(&deps, ProjectsListRequest { version: Some(2) });
+        let answer = serde_json::to_value(answer.await.unwrap()).unwrap();
+        assert_eq!(answer["tool_switches"], json!(["skills", "servers"]));
 
         // A value a later harness (or a hand edit) stored.
         let path = dir.path().join("harness-projects.json");
@@ -911,6 +1100,11 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
+                worktree: None,
+                scripts: None,
+                new_chats: None,
+                repositories: None,
             },
         )
         .await
@@ -964,6 +1158,11 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
+                worktree: None,
+                scripts: None,
+                new_chats: None,
+                repositories: None,
             },
         )
         .await
@@ -1125,6 +1324,11 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
+                worktree: None,
+                scripts: None,
+                new_chats: None,
+                repositories: None,
             },
         )
         .await
@@ -1144,6 +1348,12 @@ mod tests {
                 accounts: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
+                worktree: None,
+                scripts: None,
+                new_chats: None,
+                icon: None,
+                repositories: None,
                 bring_existing: Some(true),
             },
         )
@@ -1162,6 +1372,11 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
+                worktree: None,
+                scripts: None,
+                new_chats: None,
+                repositories: None,
             },
         )
         .await
@@ -1236,9 +1451,14 @@ mod tests {
             version: 2,
             revision: 3,
             projects: vec![],
+            tool_switches: vec!["skills".into()],
+            icon_kinds: vec![],
         }))
         .unwrap();
-        assert_eq!(v2, json!({ "version": 2, "revision": 3, "projects": [] }));
+        assert_eq!(
+            v2,
+            json!({ "version": 2, "revision": 3, "projects": [], "tool_switches": ["skills"] })
+        );
         let request: ProjectsListRequest = serde_json::from_value(json!({})).unwrap();
         assert_eq!(request.version, None);
         let request: ProjectDeleteRequest =

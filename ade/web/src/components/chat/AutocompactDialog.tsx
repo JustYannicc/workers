@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Switch } from '@/components/shadcn/switch'
@@ -29,6 +29,7 @@ import {
 import { TickSlider } from '@/components/ui/TickSlider'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { LiveText } from '@/hooks/use-live-text'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   AUTOCOMPACT_DEFAULT_TOKENS,
@@ -86,6 +87,7 @@ import {
 } from '@/lib/backend/projects'
 import { isSideChat } from '@/lib/chat-aside'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
 import { formatRelative } from '@/lib/relative-age'
 import {
   sessionListHasMore,
@@ -94,7 +96,9 @@ import {
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { AutocompactTokenInput } from './AutocompactTokenInput'
+import { BackgroundSummaryRow } from './BackgroundSummaryRow'
 import { ConversationDetailsDialog } from './ConversationDetailsDialog'
+import { IdleCompactionRow } from './IdleCompactionRow'
 
 /** The two harness reads behind the page; tests and stories replace them. */
 export interface AutocompactSource {
@@ -110,10 +114,6 @@ const ENGINE_SOURCE: AutocompactSource = {
 interface Loaded<T> {
   rows: T[] | null
   error: string | null
-}
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }
 
 const FIELD =
@@ -366,7 +366,12 @@ export function AutocompactDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog
+        open={open}
+        onOpenChange={onOpenChange}
+        // Everything but the summary's text is saved as it changes.
+        closesWithTypedText={!instructionsDirty}
+      >
         <PanelDialogContent
           data-autocompact-dialog=""
           className="flex max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100vw-2rem))] flex-col [--dialog-max-width:48rem]"
@@ -487,7 +492,16 @@ export function AutocompactDialog({
               <p id={`${ids}-hint`} className="text-xs text-ink-faint">
                 {SETTINGS_HINT}
               </p>
+              <BackgroundSummaryRow
+                setting={chatSettings.backgroundSummary}
+                onChange={chatSettings.setBackgroundSummary}
+              />
             </section>
+
+            <IdleCompactionRow
+              value={chatSettings.idleCompaction}
+              onChange={chatSettings.setIdleCompaction}
+            />
 
             <section
               className="flex flex-col gap-2"
@@ -644,7 +658,7 @@ export function AutocompactDialog({
                       >
                         <span className="flex items-center gap-2 text-sm font-medium text-ink">
                           {row.project ? (
-                            <ProjectDot color={row.project.color} />
+                            <ProjectIcon project={row.project} />
                           ) : null}
                           <span className="min-w-0 flex-1 truncate">
                             {row.where}
@@ -689,8 +703,8 @@ export function AutocompactDialog({
                           <TableCell>
                             <span className="flex min-w-32 items-start gap-2 font-medium whitespace-normal text-ink">
                               {row.project ? (
-                                <ProjectDot
-                                  color={row.project.color}
+                                <ProjectIcon
+                                  project={row.project}
                                   className="mt-1.5"
                                 />
                               ) : null}
@@ -759,7 +773,11 @@ export function AutocompactDialog({
                           )}
                         </span>
                         <span className="w-10 shrink-0 text-right font-mono text-meta text-ink-faint tabular-nums">
-                          {entry.at_ms ? formatRelative(entry.at_ms) : ''}
+                          {entry.at_ms ? (
+                            <LiveText
+                              read={() => formatRelative(entry.at_ms as number)}
+                            />
+                          ) : null}
                         </span>
                       </Pressable>
                     </li>

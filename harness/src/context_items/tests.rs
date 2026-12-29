@@ -96,6 +96,89 @@ fn reads_the_pr_a_github_pr_create_call_returned() {
     assert!(links.is_empty(), "function results give PRs, never links");
 }
 
+/// Where a person is asked first, the pull request is as much the agent's; one
+/// that was refused only names it.
+#[test]
+fn a_pull_request_opened_after_a_yes_is_created_too() {
+    let returned = |id: &str, call: &str, number: u64, is_error: bool| {
+        let mut entry = result(
+            id,
+            call,
+            "github::pr::create-any",
+            json!([{ "type": "text", "text": format!("https://github.com/o/r/pull/{number}") }]),
+            Value::Null,
+        );
+        entry["message"]["is_error"] = json!(is_error);
+        entry
+    };
+    let items = [
+        returned("e1", "c1", 7, false),
+        returned("e2", "c2", 9, true),
+    ];
+    let (prs, ..) = lists(&items, json!({}));
+    assert_eq!(
+        prs.iter()
+            .map(|p| (p.number, p.source.as_str()))
+            .collect::<Vec<_>>(),
+        [(9, "mentioned"), (7, "created")]
+    );
+}
+
+/// One rule with the links of a chat (`linked_items::created`).
+#[test]
+fn a_pr_a_shell_command_opened_is_created_and_one_it_viewed_is_not() {
+    let ran = |id: &str, call: &str, function: &str, arguments: Value| {
+        json!({ "entry_id": id, "message": { "role": "assistant", "timestamp": 1,
+            "content": [{ "type": "function_call", "id": call, "function_id": function,
+                          "arguments": arguments }] }})
+    };
+    let url = |n: u64| format!("https://github.com/o/r/pull/{n}");
+    let items = [
+        ran(
+            "a1",
+            "c1",
+            "shell::exec",
+            json!({ "command": "gh pr create --fill" }),
+        ),
+        result(
+            "e1",
+            "c1",
+            "shell::exec",
+            json!([]),
+            json!({ "stdout": format!("{}\n", url(1)) }),
+        ),
+        ran(
+            "a2",
+            "c2",
+            "shell::exec",
+            json!({ "command": "gh pr view 2 --json url" }),
+        ),
+        result(
+            "e2",
+            "c2",
+            "shell::exec",
+            json!([]),
+            json!({ "stdout": url(2) }),
+        ),
+        ran(
+            "a3",
+            "c3",
+            "agent::execute",
+            json!({ "input": { "command": "gh pr create --fill" } }),
+        ),
+        result(
+            "e3",
+            "c3",
+            "agent::execute",
+            json!([{ "type": "text", "text": url(3) }]),
+            Value::Null,
+        ),
+    ];
+    let (prs, ..) = lists(&items, json!({}));
+    let sources: Vec<_> = prs.iter().map(|p| (p.number, p.source.as_str())).collect();
+    assert_eq!(sources, [(3, "created"), (2, "mentioned"), (1, "created")]);
+}
+
 /// chat-aside review fixes: a malformed escape keeps its link, and PR URLs
 /// are case-insensitive.
 #[test]
@@ -205,6 +288,33 @@ fn lists_attached_and_tool_images_newest_first() {
     assert_eq!(attachments[0].size, Some(10));
 }
 
+/// Prevents: a picture or file another chat's agent sent listed as the
+/// person's own.
+#[test]
+fn what_another_chat_sent_was_not_sent_by_the_person() {
+    let directions = |sender: Value| {
+        let mut message = json!({ "entry_id": "u1", "message": {
+            "role": "user", "timestamp": 1,
+            "content": [
+                { "type": "text", "text": "look" },
+                { "type": "image", "mime": "image/png", "data": "", "attachment_id": "a1" },
+                { "type": "file", "attachment_id": "a2", "name": "notes.md",
+                  "mime": "text/markdown", "size": 10 },
+            ],
+        }});
+        message["sender"] = sender;
+        let (_, _, attachments, images, _) = lists(&[message], json!({}));
+        (
+            attachments[0].direction.clone(),
+            images[0].direction.clone(),
+        )
+    };
+    let chat = json!({ "kind": "session", "session_id": "s_2", "title": "Fix login bug" });
+    let both = |direction: &str| (direction.to_string(), direction.to_string());
+    assert_eq!(directions(chat), both("received"));
+    assert_eq!(directions(Value::Null), both("sent"));
+}
+
 /// collectChatFiles: attached files are sent; a file the agent wrote outside
 /// the working folder is received; one inside it, a failed write, or a
 /// sandbox write is not listed.
@@ -293,22 +403,92 @@ fn caps_mark_the_lists_truncated() {
 /// `statusCheckRollup`.
 #[test]
 fn summarizes_checks_by_their_worst_state() {
-    assert_eq!(summarize_checks(&[]), None);
+    let word = |rollup: &[serde_json::Value]| count_checks(rollup).map(checks_word);
+    assert_eq!(word(&[]), None);
     let pass = json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS" });
     let skip = json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED" });
     let running = json!({ "__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": "" });
     let failed =
         json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE" });
+    let status_pass = json!({ "__typename": "StatusContext", "state": "SUCCESS" });
     let status_pending = json!({ "__typename": "StatusContext", "state": "PENDING" });
     let status_error = json!({ "__typename": "StatusContext", "state": "ERROR" });
-    assert_eq!(summarize_checks(&[pass.clone(), skip]), Some("passing"));
-    assert_eq!(summarize_checks(&[pass.clone(), running]), Some("pending"));
+    assert_eq!(word(&[pass.clone(), skip.clone()]), Some("passing"));
+    assert_eq!(word(std::slice::from_ref(&skip)), Some("passing"));
+    assert_eq!(word(&[pass.clone(), running.clone()]), Some("pending"));
     assert_eq!(
-        summarize_checks(&[pass.clone(), status_pending]),
+        word(&[pass.clone(), status_pending.clone()]),
         Some("pending")
     );
-    assert_eq!(summarize_checks(&[pass.clone(), failed]), Some("failing"));
-    assert_eq!(summarize_checks(&[pass, status_error]), Some("failing"));
+    assert_eq!(word(&[pass.clone(), failed.clone()]), Some("failing"));
+    assert_eq!(
+        word(&[running.clone(), status_error.clone()]),
+        Some("failing")
+    );
+    // A skipped check never ran: it is in no count, the total included.
+    assert_eq!(
+        count_checks(&[
+            pass,
+            status_pass,
+            skip,
+            running,
+            status_pending,
+            failed,
+            status_error,
+        ]),
+        Some(CheckCounts {
+            total: 6,
+            passed: 2,
+            failed: 2,
+            running: 2
+        })
+    );
+
+    // A later run of the same check stands in for one that passed or was
+    // cancelled, never for one that failed.
+    let run = |conclusion: &str, started: &str| {
+        json!({
+            "__typename": "CheckRun", "name": "test", "workflowName": "CI",
+            "status": if conclusion.is_empty() { "QUEUED" } else { "COMPLETED" },
+            "conclusion": conclusion, "startedAt": started,
+        })
+    };
+    let (early, late) = ("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z");
+    let never = "0001-01-01T00:00:00Z";
+    let one = |passed: u32, failed: u32, running: u32| {
+        Some(CheckCounts {
+            total: passed + failed + running,
+            passed,
+            failed,
+            running,
+        })
+    };
+    for (rollup, expected) in [
+        (
+            [run("CANCELLED", early), run("SUCCESS", late)],
+            one(1, 0, 0),
+        ),
+        ([run("SUCCESS", late), run("SUCCESS", early)], one(1, 0, 0)),
+        ([run("SUCCESS", early), run("", never)], one(0, 0, 1)),
+        ([run("SUCCESS", early), run("SKIPPED", late)], one(0, 0, 0)),
+        // Ended without a start: never the later one.
+        ([run("SUCCESS", early), run("SKIPPED", never)], one(1, 0, 0)),
+        (
+            [run("CANCELLED", never), run("SUCCESS", early)],
+            one(1, 0, 0),
+        ),
+        ([run("FAILURE", early), run("SUCCESS", late)], one(1, 1, 0)),
+        (
+            [run("SUCCESS", early), run("CANCELLED", late)],
+            one(0, 1, 0),
+        ),
+        ([run("SUCCESS", early), run("SUCCESS", early)], one(2, 0, 0)),
+    ] {
+        assert_eq!(count_checks(&rollup), expected, "{rollup:?}");
+    }
+    let mut other = run("SUCCESS", late);
+    other["workflowName"] = json!("Release");
+    assert_eq!(count_checks(&[run("SUCCESS", early), other]), one(2, 0, 0));
 
     let view = r#"{"number":482,"title":"Login form","state":"OPEN","isDraft":true,"statusCheckRollup":[]}"#;
     assert_eq!(
@@ -316,7 +496,8 @@ fn summarizes_checks_by_their_worst_state() {
         Some(PrReading {
             title: Some("Login form".into()),
             state: Some("draft".into()),
-            checks: None
+            checks: None,
+            check_counts: None
         })
     );
     assert_eq!(
@@ -326,6 +507,12 @@ fn summarizes_checks_by_their_worst_state() {
             .as_deref(),
         Some("merged")
     );
+    let running = parse_pr_view(
+        r#"{"state":"OPEN","statusCheckRollup":[{"status":"QUEUED"},{"status":"COMPLETED","conclusion":"SUCCESS"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(running.checks.as_deref(), Some("pending"));
+    assert_eq!(running.check_counts, one(1, 0, 1));
     assert_eq!(parse_pr_view("not json"), None);
 }
 

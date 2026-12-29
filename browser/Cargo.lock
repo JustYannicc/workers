@@ -219,9 +219,11 @@ dependencies = [
  "flate2",
  "futures",
  "html-escape",
+ "iii-calling-chat",
  "iii-config-client",
  "iii-console-ui",
  "iii-native-ui",
+ "iii-processes",
  "iii-sdk",
  "iii-worker-paths",
  "image",
@@ -1113,6 +1115,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-calling-chat"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -1177,6 +1186,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "iii-processes"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "schemars",
+ "serde",
+ "sysinfo",
  "tracing",
 ]
 

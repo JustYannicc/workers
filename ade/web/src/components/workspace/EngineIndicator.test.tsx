@@ -1,14 +1,20 @@
 // @vitest-environment jsdom
+
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import {
+  changeEngine,
+  removeSavedEngine,
+  upsertSavedEngine,
+} from '@/lib/engines'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { engineDisplay } from './EngineAddress'
 import {
   connectionStatusLabel,
   EngineIndicator,
   engineAddress,
-  engineDisplay,
   engineHostLabel,
 } from './EngineIndicator'
 
@@ -115,6 +121,34 @@ describe('EngineIndicator', () => {
     expect(host.querySelector('.bg-ok')).not.toBeNull()
   })
 
+  it('keeps the address of an engine on another machine out of the page', async () => {
+    vi.mocked(getIiiClient).mockResolvedValue({
+      connection: {
+        wsUrl: 'ws://localhost:5180/ws',
+        namespace: 'default',
+        engineUrl: 'wss://iii.example.com',
+      },
+      addConnectionStateListener: (listener: typeof changeConnection) => {
+        listener('connected')
+        return off
+      },
+    } as never)
+    for (const variant of ['row', 'pill'] as const) {
+      await act(async () => {
+        root.render(<EngineIndicator key={variant} variant={variant} />)
+      })
+      expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
+        /^Engine: on another machine, Connected/,
+      )
+      expect(host.innerHTML).not.toContain('iii.example.com')
+    }
+    await act(async () => host.querySelector('button')?.click())
+    expect(document.body.textContent).toContain('Engine URL')
+    expect(document.body.innerHTML).not.toContain('iii.example.com')
+    // Its namespace is no address: there to read.
+    expect(document.querySelector('[title="default"]')).not.toBeNull()
+  })
+
   // Review on #1760: every value in the popover is something to paste.
   it('puts a copy button beside each value in the popover', async () => {
     await act(async () => {
@@ -181,6 +215,41 @@ describe('EngineIndicator', () => {
     expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
       /Switch engine$/,
     )
+  })
+
+  it('shows the name the person gave the home engine', async () => {
+    changeEngine('home', { name: 'Studio' })
+    await act(async () => {
+      root.render(<EngineIndicator />)
+    })
+    expect(host.querySelector('button')?.textContent).toBe(
+      'Studio · 49134 · Connecting…',
+    )
+    expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
+      /^Engine: Studio, 127/,
+    )
+    changeEngine('home', { name: '' })
+  })
+
+  it('offers no engine that is switched off, and leads to all of them', async () => {
+    const engine = { url: 'ws://10.0.0.2:1', addedAt: 1 }
+    upsertSavedEngine({ ...engine, id: 'on', name: 'Rack' })
+    upsertSavedEngine({ ...engine, id: 'off', name: 'Attic', off: true })
+    await act(async () => {
+      root.render(<EngineIndicator />)
+    })
+    await act(async () => host.querySelector('button')?.click())
+    expect(document.body.textContent).toContain('Rack')
+    expect(document.body.textContent).not.toContain('Attic')
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-engine-manage]')
+        ?.click(),
+    )
+    expect(window.location.hash).toBe('#/configuration/engines')
+    window.location.hash = ''
+    removeSavedEngine('on')
+    removeSavedEngine('off')
   })
 
   it('renders nothing for a backend without an engine', async () => {

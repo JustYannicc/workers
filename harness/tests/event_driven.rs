@@ -116,6 +116,12 @@ impl Store {
                 Ok(json!({ "swapped": swapped, "current": current }))
             }
             "state::claim-namespace" => Ok(json!({ "claimed": true })),
+            "session::archived" => Ok(json!({ "sessions": data["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
             "session::get" => Ok(json!({ "meta": {
                 "session_id": data["session_id"], "title": "owner", "metadata": {}
             }})),
@@ -329,6 +335,9 @@ fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
         dedup_key: Some(json!({ "function_id": "state::on-changed" })),
         fires: 0,
         claimed_at: None,
+        brake: None,
+        paused_at: None,
+        gap: None,
         created_at: 0,
     }
 }
@@ -548,6 +557,7 @@ async fn status(stack: &Stack) -> harness::functions::status::StatusReport {
     let req = harness::functions::status::StatusRequest {
         session_id: "s_owner".into(),
         verbose: false,
+        ..Default::default()
     };
     harness::functions::status::handle(&stack.deps, req)
         .await
@@ -742,6 +752,11 @@ async fn a_notified_turn_outlasting_a_failed_retire_ends_the_exchange() {
     assert_eq!(notified.status, harness::types::turn::TurnStatus::Running);
     let turn_id = notified.turn_id.expect("the notified turn");
     assert_ne!(turn_id, "t_parked");
+    // It knows what woke it: `harness::waiting::needs-person` goes by that.
+    assert_eq!(
+        stored_turn(&stack)["fired_observers"],
+        json!(["sub_notify"])
+    );
 
     harness::turn_loop::fail_turn(&stack.deps, "s_owner", &turn_id, "boom")
         .await

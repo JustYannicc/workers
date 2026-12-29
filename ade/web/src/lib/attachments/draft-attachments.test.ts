@@ -3,12 +3,16 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Attachment } from '@/types/chat'
 import {
   createDraftAttachmentStore,
+  createReplacedCopies,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  hasUnstoredDraftAttachments,
   mergeSyncedAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
+  restoredDraftAttachment,
+  withLateFiles,
 } from './draft-attachments'
 
 function chip(id: string, extra: Partial<Attachment> = {}): Attachment {
@@ -115,6 +119,17 @@ describe('reconcileDraftAttachments', () => {
   })
 })
 
+describe('restoredDraftAttachment', () => {
+  it('forgets the released copy, and only when it can be stored again', () => {
+    const shot = picked('shot', { attachmentId: 'a_shot' })
+    const back = restoredDraftAttachment(shot)
+    expect(back).toEqual(picked('shot', { file: shot.file }))
+    expect(hasUnstoredDraftAttachments([back])).toBe(true)
+    const bare = chip('old', { attachmentId: 'a_old' })
+    expect(restoredDraftAttachment(bare)).toBe(bare)
+  })
+})
+
 describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
   const stored = chip('shot', { attachmentId: 'a_shot' })
   const pending = picked('doc')
@@ -159,7 +174,6 @@ describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
         remove,
       ),
     ).resolves.toEqual([])
-    await releaseRemovedDraftAttachments('s-1', [stored], [], 'edit', remove)
     await releaseRemovedDraftAttachments(
       's-1',
       [stored],
@@ -199,14 +213,60 @@ describe('mergeSyncedAttachments', () => {
     const current = [picked('shot'), chip('a_2', { attachmentId: 'a_2' })]
     const file = new File(['x'], 'a_2.png', { type: 'image/png' })
     const next = mergeSyncedAttachments(current, [
-      chip('shot', { attachmentId: 'a_1' }),
+      chip('shot', { attachmentId: 'a_1', name: 'shot-2.png' }),
       chip('a_2', { attachmentId: 'a_2', file, dataUrl: 'data:thumb' }),
       picked('never-attached'),
     ])
     expect(next).toHaveLength(2)
-    expect(next[0]).toMatchObject({ id: 'shot', attachmentId: 'a_1' })
+    expect(next[0]).toMatchObject({
+      id: 'shot',
+      attachmentId: 'a_1',
+      name: 'shot-2.png',
+    })
     expect(next[0].file).toBe(current[0].file)
     expect(next[1]).toMatchObject({ id: 'a_2', file, dataUrl: 'data:thumb' })
+  })
+
+  it('lets go of the id of a lost copy, for the new one or for none', () => {
+    const composer = [picked('shot', { attachmentId: 'a_1' })]
+    const lost = { lostAttachmentId: 'a_1' }
+    const [none] = mergeSyncedAttachments(composer, [picked('shot', lost)])
+    expect(none.attachmentId).toBeUndefined()
+    const [again] = mergeSyncedAttachments(composer, [
+      picked('shot', { ...lost, attachmentId: 'a_2' }),
+    ])
+    expect(again.attachmentId).toBe('a_2')
+    // Known already: nothing to draw again.
+    const known = [again]
+    expect(
+      mergeSyncedAttachments(known, [
+        picked('shot', { ...lost, attachmentId: 'a_2' }),
+      ]),
+    ).toBe(known)
+  })
+
+  it('takes over that a file is not in the draft, and that it is again', () => {
+    const lost = picked('shot', { notInDraft: 'gone' })
+    const [marked] = mergeSyncedAttachments([picked('shot')], [lost])
+    expect(marked.notInDraft).toBe('gone')
+    const [again] = mergeSyncedAttachments(
+      [marked],
+      [picked('shot', { attachmentId: 'a_2' })],
+    )
+    expect(again).toMatchObject({ attachmentId: 'a_2', notInDraft: undefined })
+  })
+
+  it('keeps an id the store has not heard of', () => {
+    const composer = [picked('shot', { attachmentId: 'a_1' })]
+    expect(mergeSyncedAttachments(composer, [picked('shot')])).toBe(composer)
+  })
+
+  // Prevents: a sent message that names a copy the undo let go.
+  it('gives a chip an undo brought back no old copy', () => {
+    const undone = [picked('a_1')]
+    expect(
+      mergeSyncedAttachments(undone, [chip('a_1', { attachmentId: 'a_1' })]),
+    ).toBe(undone)
   })
 
   it('returns the same list when nothing is new', () => {
@@ -216,5 +276,53 @@ describe('mergeSyncedAttachments', () => {
     ).toBe(current)
     expect(mergeSyncedAttachments(current, [])).toBe(current)
     expect(mergeSyncedAttachments([], [chip('a')])).toEqual([])
+  })
+})
+
+it('takes only the new file from a composer that was replaced', () => {
+  const theirs = chip('theirs', { attachmentId: 'att_1' })
+  const old = chip('old', { attachmentId: 'att_0' })
+  const late = picked('late')
+  expect(withLateFiles([theirs], [old, late])).toEqual([theirs, late])
+  expect(withLateFiles([theirs, late], [old, late])).toBeUndefined()
+  expect(withLateFiles([theirs], [old])).toBeUndefined()
+})
+
+describe('createReplacedCopies', () => {
+  const old = picked('old', { attachmentId: 'a_old' })
+  const stays = chip('stays', { attachmentId: 'a_stays' })
+  const painted = picked('painted')
+  const stored = { ...painted, attachmentId: 'a_painted' }
+
+  it('names the copy until the file in its place is stored', () => {
+    const copies = createReplacedCopies()
+    copies.replace('c', [old, stays], [painted, stays])
+    expect(copies.named('c', [painted, stays])).toEqual(['a_stays', 'a_old'])
+    expect(copies.free('c', [painted, stays])).toEqual([])
+    expect(copies.named('c', [stored, stays])).toEqual(['a_painted', 'a_stays'])
+    expect(copies.free('c', [stored, stays])).toEqual(['a_old'])
+    copies.forget('c', ['a_old'])
+    expect(copies.has('c')).toBe(false)
+  })
+
+  // Prevents: the picture without marks coming back beside the painted one.
+  it('waits for the file in its place, not for another one', () => {
+    const copies = createReplacedCopies()
+    copies.replace('c', [old], [painted])
+    expect(copies.named('c', [stored, picked('other')])).toEqual(['a_painted'])
+    // The person removed the painted one, or sent it.
+    expect(copies.named('c', [picked('other')])).toEqual([])
+    expect(copies.free('c', [])).toEqual(['a_old'])
+  })
+
+  it('goes on waiting when the file in its place gives way itself', () => {
+    const copies = createReplacedCopies()
+    copies.replace('c', [old], [painted])
+    const again = picked('again')
+    copies.replace('c', [painted], [again])
+    expect(copies.named('c', [again])).toEqual(['a_old'])
+    expect(copies.free('c', [{ ...again, attachmentId: 'a_2' }])).toEqual([
+      'a_old',
+    ])
   })
 })

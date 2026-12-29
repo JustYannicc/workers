@@ -41,7 +41,13 @@ describe('parseConversationListView', () => {
     )
     expect(
       parseConversationListView({ kinds: ['e2e', 'nope'], sort: 'sideways' }),
-    ).toEqual({ kinds: ['e2e'], grouping: 'recent', sort: 'activity' })
+    ).toEqual({
+      kinds: ['e2e'],
+      grouping: 'recent',
+      sort: 'activity',
+      rows: 'detailed',
+      workingSection: false,
+    })
   })
 
   it('honours the older grouping-only key only when the record has none', () => {
@@ -54,6 +60,20 @@ describe('parseConversationListView', () => {
     expect(parseConversationListView(undefined, 'bogus').grouping).toBe(
       'recent',
     )
+  })
+
+  it('gives a record from before the row setting detailed rows, and keeps the rest', () => {
+    const old = { kinds: ['user', 'e2e'], grouping: 'project', sort: 'title' }
+    expect(parseConversationListView(old)).toEqual({
+      ...old,
+      rows: 'detailed',
+      workingSection: false,
+    })
+    expect(parseConversationListView({ ...old, rows: 'compact' }).rows).toBe(
+      'compact',
+    )
+    for (const rows of ['huge', 3, null, {}])
+      expect(parseConversationListView({ ...old, rows }).rows).toBe('detailed')
   })
 
   it('canonicalises kind order and drops duplicates', () => {
@@ -78,6 +98,12 @@ describe('defaults and toggling', () => {
         grouping: 'none',
       }),
     ).toBe(false)
+    expect(
+      isDefaultConversationListView({
+        ...DEFAULT_CONVERSATION_LIST_VIEW,
+        rows: 'compact',
+      }),
+    ).toBe(false)
   })
 
   it('toggles a kind in and out, allowing an empty selection', () => {
@@ -96,15 +122,17 @@ describe('defaults and toggling', () => {
 
   it('describes every setting for the trigger tooltip', () => {
     expect(describeConversationListView(DEFAULT_CONVERSATION_LIST_VIEW)).toBe(
-      'User · Date · Last activity',
+      'User · Date · Last activity · Detailed rows',
     )
     expect(
       describeConversationListView({
         kinds: ['e2e'],
         grouping: 'project',
         sort: 'title',
+        rows: 'compact',
+        workingSection: true,
       }),
-    ).toBe('E2E · Project · Title')
+    ).toBe('E2E · Project · Title · Compact rows · Working section')
   })
 })
 
@@ -151,6 +179,25 @@ describe('filterConversationsByKind', () => {
 
   it('shows only user roots by default, hiding an e2e subtree whole', () => {
     expect(ids(filterConversationsByKind(list, ['user']))).toEqual(['chat'])
+  })
+
+  it('lists a schedule’s own chat with the person’s, its sub-agents too', () => {
+    const digest = conv('digest', {
+      kind: 'automation',
+      sessionMetadata: { cron_schedule: 'a1' },
+    })
+    const all = [...list, digest, conv('digest-worker', { parentId: 'digest' })]
+    expect(ids(filterConversationsByKind(all, ['user']))).toEqual([
+      'chat',
+      'digest',
+      'digest-worker',
+    ])
+    expect(ids(filterConversationsByKind(all, ['automation']))).toEqual([
+      'nightly',
+      'digest',
+      'digest-worker',
+    ])
+    expect(ids(filterConversationsByKind(all, ['e2e']))).not.toContain('digest')
   })
 
   it('keeps a sub-agent with its root when the root is shown', () => {

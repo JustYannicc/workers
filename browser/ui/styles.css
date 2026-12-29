@@ -39,7 +39,8 @@
   min-width: 0;
 }
 
-[data-iii-ui="browser"] .br-ui-handoff {
+[data-iii-ui="browser"] .br-ui-handoff,
+[data-iii-ui="browser"] .br-ui-server {
   overflow-wrap: anywhere;
 }
 /* the words on the button are the caller's: long ones wrap */
@@ -176,12 +177,26 @@
 [data-iii-ui="browser"] .br-ui-tab.is-waiting .br-ui-tab-icon {
   color: var(--color-warn);
 }
+[data-iii-ui="browser"] .br-ui-tab-part {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
 [data-iii-ui="browser"] .br-ui-tab-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+}
+/* the word that tells a private tab from the signed-in ones beside it */
+[data-iii-ui="browser"] .br-ui-tab.is-incognito {
+  min-width: 132px;
+}
+[data-iii-ui="browser"] .br-ui-tab-private {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--color-ink-faint);
 }
 /* the close ✕ shows on hover and on the active tab */
 [data-iii-ui="browser"] .br-ui-tab-close {
@@ -213,6 +228,20 @@
 [data-iii-ui="browser"] .br-ui-tab.is-asleep .br-ui-tab-icon,
 [data-iii-ui="browser"] .br-ui-tab.is-asleep .br-ui-tab-title {
   opacity: 0.55;
+}
+/* the tab on screen is not this chat's */
+[data-iii-ui="browser"] .br-ui-elsewhere {
+  flex-shrink: 0;
+  padding: 8px 12px;
+}
+/* where "All tabs" leaves the chat's own tabs */
+[data-iii-ui="browser"] .br-ui-tab:not(.is-elsewhere) + .br-ui-tab.is-elsewhere {
+  margin-left: 16px;
+}
+[data-iii-ui="browser"] .br-ui-all-tabs {
+  flex-shrink: 0;
+  height: 28px;
+  margin: 0 0 3px 6px;
 }
 [data-iii-ui="browser"] .br-ui-tab-new {
   flex-shrink: 0;
@@ -603,11 +632,26 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 20px;
   padding: 24px;
   background: var(--color-panel);
   text-align: center;
+}
+/* a machine with many servers scrolls, from the top */
+[data-iii-ui="browser"] .br-ui-ntp,
+[data-iii-ui="browser"] .br-ui-hero {
+  justify-content: safe center;
+  min-height: 0;
+  overflow-y: auto;
+}
+[data-iii-ui="browser"] .br-ui-ntp > *,
+[data-iii-ui="browser"] .br-ui-hero > * {
+  flex-shrink: 0;
+}
+/* the servers that run, on an empty tab */
+[data-iii-ui="browser"] .br-ui-servers {
+  width: min(640px, 100%);
+  text-align: left;
 }
 [data-iii-ui="browser"] .br-ui-ntp-title {
   margin: 0;
@@ -912,7 +956,6 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   padding: 48px 24px;
   text-align: center;
@@ -1032,6 +1075,17 @@
 }
 [data-iii-ui="browser"] .br-ui-menu-zoom-level.is-set {
   color: var(--color-ink);
+}
+[data-iii-ui="browser"] .br-ui-submenu {
+  max-width: 260px;
+}
+[data-iii-ui="browser"] .br-ui-menu-note {
+  margin: 0;
+  padding: 4px 8px 6px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-ink-faint);
 }
 
 /* downloads panel */
@@ -1273,6 +1327,52 @@
     width: 100%;
     max-height: 160px;
   }
+}
+
+/* ── sites of a cookie file ────────────────────────────────────────── */
+
+[data-iii-ui="browser"] .br-ui-cookie-file {
+  max-width: 520px;
+  width: 92vw;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  min-height: 0;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-sites {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(320px, 40vh);
+  overflow: auto;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-sites li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-site {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-count,
+[data-iii-ui="browser"] .br-ui-cookie-file-note {
+  margin: 0;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 /* ── configuration workbench ───────────────────────────────────────── */
@@ -2005,6 +2105,13 @@
 }
 [data-iii-ui="browser"] .br-ui-pip-card[data-ready="true"] .br-ui-pip-surface img {
   opacity: 1;
+}
+/* a card of another chat says so, over its page */
+[data-iii-ui="browser"] .br-ui-pip-chat {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  pointer-events: none;
 }
 [data-iii-ui="browser"] .br-ui-pip-controls {
   position: absolute;

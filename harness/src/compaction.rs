@@ -31,6 +31,8 @@
 //! unanswered call away from its result, and runs under the session's
 //! context-manager lease, so it is safe beside a running turn.
 
+pub mod ahead;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -63,6 +65,10 @@ const LEASE_BUSY: &str = "compaction skipped — another compaction of this conv
 const NOTHING_TO_COMPACT: &str =
     "nothing to compact yet — the conversation still fits word for word.";
 const AUTO_FAILED_TAIL: &str = "The conversation goes on and compacts at the model's limit.";
+/// A hook is asked again once the context grew; a compaction inside a turn
+/// (autocompact's higher budget there, or the model's limit) does not ask it.
+const AUTO_REFUSED_TAIL: &str =
+    "The conversation goes on and may still compact during a later turn.";
 /// A usage limit starts no back-off: the next turn's end tries again (D162).
 const AUTO_FAILED_LIMIT_TAIL: &str =
     "The conversation goes on and compacts again after its next turn.";
@@ -72,6 +78,7 @@ const AUTO_FAILED_LIMIT_TAIL: &str =
 /// busy. A later turn's end compacts at the threshold again.
 const AUTO_STOPPED: &str =
     "Auto-compact stopped. The conversation goes on and compacts again after a later turn.";
+const STOPPED: &str = "Compacting stopped. The conversation stays as it was.";
 /// How often an automatic compaction checks for a Stop that landed on
 /// another harness instance (the in-process signal covers this one).
 const STOP_POLL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -116,28 +123,73 @@ pub fn parse_message(message: &AgentMessage) -> Option<Command> {
 /// session from "compacting context" back to `done` mid-run.
 #[derive(Clone, Default)]
 pub struct Compactions {
-    running: Arc<Mutex<HashMap<String, String>>>,
+    running: Arc<Mutex<HashMap<String, Claim>>>,
+}
+
+struct Claim {
+    id: String,
+    /// Ends it. `None` for one that no Stop is about.
+    stop: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Compactions {
     /// Claim `session_id` for compaction `id`; `None` when one already runs.
     pub fn begin(&self, session_id: &str, id: &str) -> Option<Running> {
+        self.claim(session_id, id, None)
+    }
+
+    /// [`Self::begin`] for a person's `/compact`, which [`Self::stop`] ends.
+    pub fn begin_stoppable(&self, session_id: &str, id: &str) -> Option<Running> {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        self.claim(session_id, id, Some((stop, stopped)))
+    }
+
+    fn claim(
+        &self,
+        session_id: &str,
+        id: &str,
+        stop: Option<(
+            tokio::sync::watch::Sender<bool>,
+            tokio::sync::watch::Receiver<bool>,
+        )>,
+    ) -> Option<Running> {
         let mut running = self.lock();
-        if running.contains_key(session_id) {
+        if let Some(other) = running.get(session_id) {
+            tracing::debug!(session_id, id, running = %other.id, "another compaction runs");
             return None;
         }
-        running.insert(session_id.to_string(), id.to_string());
+        let (stop, stopped) = stop.unzip();
+        let id = id.to_string();
+        running.insert(session_id.to_string(), Claim { id, stop });
         Some(Running {
             compactions: self.clone(),
             session_id: session_id.to_string(),
+            stopped,
         })
+    }
+
+    /// Ends the person's `/compact` that runs in `session_id`. False when none does.
+    pub fn stop(&self, session_id: &str) -> bool {
+        let running = self.lock();
+        let stop = running
+            .get(session_id)
+            .and_then(|claim| claim.stop.as_ref());
+        stop.is_some_and(|stop| stop.send(true).is_ok())
+    }
+
+    /// Whether it is a person's `/compact` that runs: the queue waits for that one.
+    pub fn holds_the_queue(&self, session_id: &str) -> bool {
+        let running = self.lock();
+        running
+            .get(session_id)
+            .is_some_and(|claim| claim.stop.is_some())
     }
 
     pub fn is_running(&self, session_id: &str) -> bool {
         self.lock().contains_key(session_id)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Claim>> {
         self.running.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -146,6 +198,22 @@ impl Compactions {
 pub struct Running {
     compactions: Compactions,
     session_id: String,
+    stopped: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl Running {
+    /// Resolves once a Stop ends it: never for one that no Stop is about.
+    fn stopped(&self) -> impl Future<Output = ()> + use<> {
+        let stopped = self.stopped.clone();
+        async move {
+            if let Some(mut stopped) = stopped
+                && stopped.wait_for(|stopped| *stopped).await.is_ok()
+            {
+                return;
+            }
+            std::future::pending().await
+        }
+    }
 }
 
 impl Drop for Running {
@@ -166,6 +234,9 @@ pub enum Trigger {
     Inline,
     /// A turn's assembly, at the model's own limit (as before autocompact).
     Limit,
+    /// Before the first message after a pause, whose sender asked for it
+    /// (`options.compact_first`).
+    Return,
 }
 
 impl Trigger {
@@ -176,6 +247,7 @@ impl Trigger {
             Trigger::Auto => "auto",
             Trigger::Inline => "auto_inline",
             Trigger::Limit => "limit",
+            Trigger::Return => "return",
         }
     }
 }
@@ -276,8 +348,10 @@ pub enum Status {
     Empty,
     /// The summariser failed or the result could not be saved.
     Failed,
-    /// A Stop abandoned an automatic compaction: no record was written.
+    /// A Stop ended it: no record was written.
     Cancelled,
+    /// A `pre_compact` hook refused it: nothing was summarised.
+    Refused,
 }
 
 /// How a compaction ended — also what `harness::on-compaction` carries on
@@ -341,6 +415,8 @@ enum Summarised {
     Empty,
     /// Why, as a reason; and context-manager's failure when it gave one.
     Failed(String, Option<CompactFailure>),
+    /// A hook refused it, with its reason.
+    Refused(String),
     Cancelled,
 }
 
@@ -381,7 +457,7 @@ pub async fn run_busy(deps: &Deps, req: Request, compaction_id: String) -> Outco
         context_before: context_before(deps, &req, cfg.session_timeout_ms).await,
         ..outcome(&req, &compaction_id, Status::Busy, ALREADY_RUNNING.into())
     };
-    finish(deps, &session, outcome, Vec::new(), entry).await
+    finish(deps, &session, outcome, Vec::new(), entry, None).await
 }
 
 /// [`run`] for a caller that claimed the session already
@@ -431,20 +507,20 @@ pub async fn run_claimed(
 
     // Whether a turn is live decides which unanswered calls must stay in the
     // tail; without knowing, a cut could orphan a result.
-    let live_turn =
+    let latest_turn =
         match crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
             .await
         {
-            Ok(record) => record
-                .filter(|record| !record.status.is_terminal())
-                .map(|record| record.turn_id),
+            Ok(record) => record,
             Err(error) => {
-                drop(running);
                 let message = failed(&format!("could not read the session's turn: {error}"));
                 let outcome = outcome(Status::Failed, message);
-                return finish(deps, &session, outcome, vec![started_entry], outcome_entry).await;
+                let written = vec![started_entry];
+                let running = Some((running, false));
+                return finish(deps, &session, outcome, written, outcome_entry, running).await;
             }
         };
+    let live_turn = live(latest_turn.as_ref());
     // A live turn owns the status line (its own phases); the notice and the
     // event still reach every client.
     let owns_status = req.mark_working
@@ -458,13 +534,49 @@ pub async fn run_claimed(
         .emit_compaction(&req.session_id, event_payload("started", &started))
         .await;
 
-    let summarise = summarise(deps, &session, &req, live_turn.as_deref());
-    let summarised = match &req.stop_turn {
-        Some(turn_id) => tokio::select! {
-            summarised = summarise => summarised,
-            () = stopped(deps, &req.session_id, turn_id) => Summarised::Cancelled,
-        },
-        None => summarise.await,
+    // The hook runs inside the wait a Stop ends.
+    let summarise = async {
+        let compact = crate::hooks::CompactInput {
+            compaction_id: compaction_id.clone(),
+            trigger: req.trigger,
+            model: req.model.clone(),
+            provider: req.provider.clone(),
+            instructions: req.instructions.clone(),
+            threshold_tokens: req.threshold_tokens,
+            context_before,
+        };
+        let hooks = &deps.hooks;
+        let asked = hooks.run_pre_compact(&req.session_id, latest_turn.as_ref(), &compact);
+        let mut req = req.clone();
+        match asked.await {
+            Err(reason) => return Summarised::Refused(reason),
+            Ok(Some(instructions)) => req.instructions = Some(instructions),
+            Ok(None) => {}
+        }
+        // A turn can have started, and wait on a call, while the hook ran.
+        let mut live_turn = live_turn.clone();
+        if deps.iii.is_observed(crate::hooks::ON_PRE_COMPACT_FN) {
+            let timeout = cfg.session_timeout_ms;
+            match crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, timeout).await {
+                Ok(record) => live_turn = live(record.as_ref()),
+                Err(error) => {
+                    let reason = format!("could not read the session's turn: {error}");
+                    return Summarised::Failed(reason, None);
+                }
+            }
+        }
+        summarise(deps, &session, &req, live_turn.as_deref()).await
+    };
+    let its_turn_stops = async {
+        match &req.stop_turn {
+            Some(turn_id) => stopped(deps, &req.session_id, turn_id).await,
+            None => std::future::pending().await,
+        }
+    };
+    let summarised = tokio::select! {
+        summarised = summarise => summarised,
+        () = its_turn_stops => Summarised::Cancelled,
+        () = running.stopped() => Summarised::Cancelled,
     };
     let outcome = persist(
         deps,
@@ -476,13 +588,12 @@ pub async fn run_claimed(
         context_before,
     )
     .await;
-    drop(running);
-    if owns_status && let Err(error) = crate::session_status::repair(deps, &req.session_id).await {
-        tracing::warn!(session_id = %req.session_id, %error, "session status restore after compaction failed");
-    }
     if outcome.status != Status::Ok {
-        return finish(deps, &session, outcome, vec![started_entry], outcome_entry).await;
+        let written = vec![started_entry];
+        let running = Some((running, owns_status));
+        return finish(deps, &session, outcome, written, outcome_entry, running).await;
     }
+    let_go(deps, &req.session_id, running, owns_status).await;
     let outcome = Outcome {
         entry_ids: vec![started_entry, outcome_entry],
         ..outcome
@@ -519,14 +630,23 @@ async fn stopped(deps: &Deps, session_id: &str, turn_id: &str) {
     }
 }
 
-/// Write the notice for an outcome that has no `compaction` record, then
-/// tell the live subscribers.
+/// The compaction is over, and what it had to say is in the chat: what waited for it goes on.
+async fn let_go(deps: &Deps, session_id: &str, running: Running, owns_status: bool) {
+    drop(running);
+    if owns_status && let Err(error) = crate::session_status::repair(deps, session_id).await {
+        tracing::warn!(session_id, %error, "session status restore after compaction failed");
+    }
+}
+
+/// Write the notice for an outcome that has no `compaction` record, let go of the session
+/// when it was `running` (and whether it owns the status), then tell the live subscribers.
 async fn finish(
     deps: &Deps,
     session: &SessionClient,
     mut outcome: Outcome,
     mut written: Vec<String>,
     entry: String,
+    running: Option<(Running, bool)>,
 ) -> Outcome {
     let tone = if matches!(outcome.status, Status::Empty | Status::Cancelled) {
         "info"
@@ -539,6 +659,7 @@ async fn finish(
         Status::Empty => "compaction_empty",
         Status::Failed => "compaction_failed",
         Status::Cancelled => "compaction_cancelled",
+        Status::Refused => "compaction_refused",
     };
     let mut data = notice_data(&outcome.compaction_id, reason, &outcome.message, tone);
     data["status"] = json!(outcome.status);
@@ -574,6 +695,9 @@ async fn finish(
             tracing::warn!(session_id = %outcome.session_id, %error, "compaction outcome notice not written")
         }
     }
+    if let Some((running, owns_status)) = running {
+        let_go(deps, &outcome.session_id, running, owns_status).await;
+    }
     outcome.entry_ids = written;
     deps.events
         .emit_compaction(&outcome.session_id, event_payload("completed", &outcome))
@@ -581,31 +705,54 @@ async fn finish(
     outcome
 }
 
-/// Summarise the head of the window the next turn would assemble.
+/// Summarise the head of the window the next turn would assemble, or take the
+/// summary [`ahead`] wrote of it.
 async fn summarise(
     deps: &Deps,
     session: &SessionClient,
     req: &Request,
     live_turn: Option<&str>,
 ) -> Summarised {
+    ahead::settled(deps, req).await;
     let entries = match session.messages(&req.session_id, true).await {
-        Ok(entries) => entries,
+        Ok(entries) => crate::shown_reply::as_written(entries),
         Err(error) => {
             return Summarised::Failed(format!("could not read the conversation: {error}"), None);
         }
     };
-    let anchor = crate::turn_loop::compaction_anchor(&req.session_id, &entries);
-    let candidate = crate::window::build(
+    if let Some(summary) = ahead::for_command(deps, req, &entries).await {
+        return Summarised::Done(summary);
+    }
+    summarise_entries(deps, req, live_turn, &entries, req.session_id.clone(), None).await
+}
+
+/// Summarise the head of the window `entries` open, under `lease_key`; with
+/// `chat_request`, the conversation's last request, asked for inside it.
+async fn summarise_entries(
+    deps: &Deps,
+    req: &Request,
+    live_turn: Option<&str>,
+    entries: &[LoadedEntry],
+    lease_key: String,
+    chat_request: Option<Value>,
+) -> Summarised {
+    let anchor = crate::turn_loop::compaction_anchor(&req.session_id, entries);
+    let mut window = crate::window::build(
         &req.session_id,
-        &entries,
+        entries,
         anchor.window_start,
         &anchor.files,
         None,
         None,
-    )
-    .candidate;
+    );
+    crate::recordings::Recordings::stored(entries).add_transcripts(
+        &req.session_id,
+        entries,
+        &mut window,
+    );
+    let candidate = window.candidate;
     let settled = settled_prefix(&candidate, live_turn);
-    let notice_indices = crate::window::notice_indices(&entries, &candidate[..settled]);
+    let notice_indices = crate::window::notice_indices(entries, &candidate[..settled]);
     let one_exchange = || last_exchange_start(&candidate[..settled], &notice_indices).is_none();
     if settled == 0 || (req.force && one_exchange()) {
         return Summarised::Empty;
@@ -614,37 +761,41 @@ async fn summarise(
         .iter()
         .map(|(_, message)| serde_json::to_value(message).unwrap_or(Value::Null))
         .collect();
-    let response = deps
-        .context()
-        .await
-        .compact(CompactParams {
-            messages,
-            model_id: req.model.clone(),
-            provider: req.provider.clone(),
-            previous_summary: anchor.summary.clone(),
-            instructions: req.instructions.clone(),
-            lease_key: req.session_id.clone(),
-            provider_options: req.provider_options.clone(),
-            // Forced: no verbatim budget and one turn, so context-manager
-            // keeps the last exchange whole and summarises the rest.
-            preserve_recent_tokens: req.force.then_some(0),
-            tail_turns: req.force.then_some(1),
-            notice_indices,
-        })
-        .await;
-    match response {
+    let asked_inside = chat_request.is_some();
+    let params = CompactParams {
+        messages,
+        model_id: req.model.clone(),
+        provider: req.provider.clone(),
+        previous_summary: anchor.summary.clone(),
+        instructions: req.instructions.clone(),
+        lease_key,
+        provider_options: req.provider_options.clone(),
+        // Forced: no verbatim budget and one turn, so context-manager
+        // keeps the last exchange whole and summarises the rest.
+        preserve_recent_tokens: req.force.then_some(0),
+        tail_turns: req.force.then_some(1),
+        notice_indices,
+        chat_request,
+    };
+    match compact_and_count(deps, req, params).await {
         Ok(CompactOutput::Ok {
             summary,
             tail_start_index,
             tokens_before,
             tokens_after,
+            calls: _,
+            used_chat_request,
         }) => {
+            if asked_inside {
+                // Never true: the model doesn't keep to it, and each summary costs two requests.
+                tracing::info!(session_id = %req.session_id, used_chat_request, "the summary was asked for in the conversation's request");
+            }
             let tail = tail_entry(&candidate, settled, tail_start_index);
             Summarised::Done(Summary {
                 text: summary,
                 files: crate::window::files_before(
                     tail.as_deref(),
-                    &entries,
+                    entries,
                     &candidate,
                     &anchor.files,
                 ),
@@ -657,7 +808,7 @@ async fn summarise(
         }
         Ok(CompactOutput::Busy) => Summarised::Busy,
         Ok(CompactOutput::Empty) => Summarised::Empty,
-        Ok(CompactOutput::Overflow { failure }) => {
+        Ok(CompactOutput::Overflow { failure, .. }) => {
             Summarised::Failed(failure_reason(deps, req, failure.as_ref()).await, failure)
         }
         Err(error) => {
@@ -669,6 +820,36 @@ async fn summarise(
             Summarised::Failed(reason, failure)
         }
     }
+}
+
+/// `context::compact`; what it took goes to the daily ledger behind the answer.
+/// On its own task: a Stop gives up the summary, context-manager finishes it
+/// all the same, and it is paid for.
+async fn compact_and_count(
+    deps: &Deps,
+    req: &Request,
+    params: CompactParams,
+) -> Result<CompactOutput, String> {
+    use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    let (deps, session_id) = (deps.clone(), req.session_id.clone());
+    let (provider, model) = (req.provider.clone(), req.model.clone());
+    let (answered, answer) = tokio::sync::oneshot::channel();
+    let work = async move {
+        let output = deps.context().await.compact(params).await;
+        let (calls, written) = match &output {
+            Ok(CompactOutput::Ok { calls, .. }) => (calls.clone(), true),
+            Ok(CompactOutput::Overflow { calls, .. }) => (calls.clone(), false),
+            _ => (Vec::new(), false),
+        };
+        let _ = answered.send(output);
+        let asked = (provider.as_deref(), model.as_str());
+        crate::usage_daily::summaries::record(&deps, &session_id, asked, &calls, written).await;
+    };
+    // In the turn's trace, as before.
+    tokio::spawn(work.with_context(Context::current()));
+    answer
+        .await
+        .unwrap_or_else(|_| Err("the compaction's task ended without an answer".into()))
 }
 
 /// Why the summariser failed, in words (D162), with the account's name
@@ -760,12 +941,16 @@ async fn persist(
                 ..with_before(outcome(req, compaction_id, Status::Failed, message))
             };
         }
+        Summarised::Refused(reason) => {
+            let message = refused_message(req, &reason);
+            return with_before(outcome(req, compaction_id, Status::Refused, message));
+        }
         Summarised::Cancelled => {
             return with_before(outcome(
                 req,
                 compaction_id,
                 Status::Cancelled,
-                AUTO_STOPPED.into(),
+                stopped_message(req).into(),
             ));
         }
     };
@@ -778,7 +963,7 @@ async fn persist(
         ))
     };
     let entries = match session.messages(&req.session_id, true).await {
-        Ok(entries) => entries,
+        Ok(entries) => crate::shown_reply::as_written(entries),
         Err(error) => return failure(format!("could not read the conversation: {error}")),
     };
     // Everything read was summarised: a turn that appended meanwhile must
@@ -842,6 +1027,8 @@ async fn persist(
     {
         return failure(format!("the summary could not be saved: {error}"));
     }
+    // One written ahead of this record no longer fits; its waiters go on.
+    deps.ahead.forget(&req.session_id);
     if let Some(next) = &snapshot {
         let timeout = deps.cfg().await.session_timeout_ms;
         if let Err(error) = context_snapshot::put(&deps.iii, next, timeout).await {
@@ -919,6 +1106,11 @@ async fn refreshed_snapshot(
         None,
         None,
     );
+    crate::recordings::Recordings::stored(entries).add_transcripts(
+        session_id,
+        entries,
+        &mut window,
+    );
     // Count what the next step sends: it strips thinking logged before the
     // record, and every entry read here was logged before it.
     if crate::window::strips_thinking_at_compaction(&last.model) {
@@ -962,6 +1154,13 @@ async fn refreshed_snapshot(
         summary.tokens_before,
         AgentMessage::now_ms(),
     )))
+}
+
+/// The turn that still runs, or waits on a call, if there is one.
+fn live(latest: Option<&crate::types::turn::TurnRecord>) -> Option<String> {
+    latest
+        .filter(|record| !record.status.is_terminal())
+        .map(|record| record.turn_id.clone())
 }
 
 /// How much of the window is settled: everything before the first reply of
@@ -1118,11 +1317,20 @@ pub fn inline_outcome(
     }
 }
 
+fn stopped_message(req: &Request) -> &'static str {
+    match req.trigger {
+        Trigger::Command => STOPPED,
+        Trigger::Return => "Compacting before sending stopped.",
+        _ => AUTO_STOPPED,
+    }
+}
+
 /// The start notice: "compacting the conversation…", or for an automatic
 /// compaction "Auto-compacting at 160k…" (D163).
 fn started_message(req: &Request) -> String {
     match (req.trigger, req.threshold_tokens) {
         (Trigger::Command, _) => STARTED.into(),
+        (Trigger::Return, _) => "Compacting before sending…".into(),
         (_, Some(threshold)) => format!(
             "Auto-compacting at {}…",
             crate::autocompact::short_tokens(threshold)
@@ -1132,16 +1340,36 @@ fn started_message(req: &Request) -> String {
 }
 
 fn busy_message(req: &Request) -> String {
-    if req.is_auto() {
+    if req.trigger == Trigger::Return {
+        "Another compaction of this conversation is in progress. Your message runs beside it."
+            .into()
+    } else if req.is_auto() {
         "Auto-compact skipped: another compaction of this conversation is in progress.".into()
     } else {
         LEASE_BUSY.into()
     }
 }
 
+fn refused_message(req: &Request, reason: &str) -> String {
+    let reason = match reason.trim().trim_end_matches('.') {
+        "" => "it gave no reason",
+        reason => reason,
+    };
+    if req.is_auto() {
+        format!("A hook stopped auto-compact: {reason}. {AUTO_REFUSED_TAIL}")
+    } else {
+        format!("A hook stopped the compaction: {reason}.")
+    }
+}
+
 fn failed_message(req: &Request, reason: &str, failure: Option<&CompactFailure>) -> String {
     if !req.is_auto() {
         return failed(reason);
+    }
+    if req.trigger == Trigger::Return {
+        return format!(
+            "Compacting before sending failed: {reason}. Your message runs on the whole conversation."
+        );
     }
     let tail = if failure.is_some_and(CompactFailure::is_usage_limit) {
         AUTO_FAILED_LIMIT_TAIL
@@ -1183,6 +1411,7 @@ pub fn marker(
         Trigger::Inline => format!("Auto-compacted during the turn{at}{sizes}{rule}"),
         Trigger::Auto => format!("Auto-compacted{at}{sizes}{rule}"),
         Trigger::Command => format!("Compacted{sizes}"),
+        Trigger::Return => format!("Compacted before sending{sizes}"),
     }
 }
 
@@ -1408,6 +1637,8 @@ mod tests {
                 data: Value::Null,
             }),
             origin: None,
+            sender: None,
+            from: None,
         };
         let entries = vec![entry("a"), entry("b"), entry("c")];
         assert_eq!(first_after(&entries, Some("a")).as_deref(), Some("b"));

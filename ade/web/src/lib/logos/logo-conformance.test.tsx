@@ -55,7 +55,13 @@ describe('one set of logos', () => {
         'components/chat/ChatGlyphs.tsx',
         'components/chat/RingGauge.tsx',
         'components/chat/UsageRing.tsx',
+        'components/chat/model-picker/EffortGlyph.tsx',
+        'components/chat/waiting/UserExclamationIcon.tsx',
+        // The padlock's shackle on the send button.
+        'components/chat/composer/send-lock/SendLockLatch.tsx',
         'components/projects/ProjectDot.tsx',
+        'components/projects/ProjectMonogram.tsx',
+        'components/sidebar/thread-row/UserAlertFilledIcon.tsx',
         'components/ui/Annotations.tsx',
         'components/ui/BrandLogo.tsx',
         'components/ui/ObserverIcon.tsx',
@@ -93,7 +99,12 @@ describe('every logo in every spot', () => {
   unpin()
   /** What a reader sees of each logo: which one, its drawing and colours. */
   const looks = (root: Element) =>
-    [...root.querySelectorAll('[data-logo]')].map((mark) =>
+    [
+      // The model's own logo on the picker's button shows in a narrow row only.
+      ...root.querySelectorAll(
+        '[data-logo]:not([data-model-picker-name-logo] *)',
+      ),
+    ].map((mark) =>
       [
         mark.getAttribute('data-logo'),
         mark.getAttribute('style'),
@@ -105,7 +116,7 @@ describe('every logo in every spot', () => {
   it.each([
     ...HARNESSES.map(({ id }) => [`harness:${id}`, 3] as const),
     ...PROVIDERS.map(
-      ({ id, icon_svg }) => [`provider:${id}`, icon_svg ? 3 : 4] as const,
+      ({ id, icon_svg }) => [`provider:${id}`, icon_svg ? 2 : 3] as const,
     ),
   ])('%s looks the same in each', (row, spots) => {
     const cells = page.querySelector(`[data-logo-row="${row}"]`)
@@ -130,7 +141,7 @@ describe('every logo in every spot', () => {
       ).toMatch(/^(?!initial$)./)
   })
 
-  it('shows the same ones in Settings and in the picker’s list', () => {
+  it('shows the same ones in Settings and in the picker’s rail', () => {
     const inRows = new Set(
       [...page.querySelectorAll('[data-logo-row]')].flatMap(looks),
     )
@@ -138,7 +149,7 @@ describe('every logo in every spot', () => {
       const seen = looks(
         page.querySelector(`[data-logo-list="${list}"]`) as Element,
       )
-      expect(seen.length).toBeGreaterThan(PROVIDERS.length)
+      expect(seen.length).toBeGreaterThanOrEqual(HARNESSES.length)
       for (const look of seen) expect(inRows).toContain(look)
     }
   })
@@ -189,7 +200,9 @@ describe('which logo', () => {
       join(repoRoot, 'acp-client/src/builtin.rs'),
       'utf8',
     ).split('pub const BUILTINS')[1]
-    const keys = [...table.matchAll(/\brow\(\s*"([a-z-]+)"/g)].map((m) => m[1])
+    const keys = [...table.matchAll(/\b(?:row|shared)\(\s*"([a-z-]+)"/g)].map(
+      (m) => m[1],
+    )
     expect(keys.length).toBeGreaterThan(30)
     const shown = new Set(HARNESSES.map(({ id }) => id))
     for (const key of keys) {

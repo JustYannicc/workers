@@ -127,7 +127,9 @@ Load-bearing details:
    compaction is additionally gated on `allow_compaction` and is the expensive
    one of the two (an LLM call). Each step re-counts. When a compaction was
    tried, the response's `compaction {trigger, status, failure?}` says which
-   threshold fired and how it ended.
+   threshold fired and how it ended. With `defer_compaction` the call stops
+   there instead (`status: "deferred"`), before the summary and before
+   emergency reduction, for a caller that decides first.
    A request with no media-normalization replacements, nothing large enough to
    cap, nothing aged enough to prune, and nothing to compact passes through
    byte-identical —
@@ -501,7 +503,7 @@ I/O is synchronous and never crosses an `.await` while the guard is held.
      `thinking_budgets`.
    - `Ok(None)` (unknown) or `Err` (router down/absent) → the budget the
      router last gave this worker for the model (`adapters/cache.rs`), as
-     `"remembered"`; none → fall through. An `Ok(None)` for a plain id sent
+     `"fallback"` with `limits_remembered: true`; none → fall through. An `Ok(None)` for a plain id sent
      without a provider always falls through: two providers may list the id by
      now, and the turn may run on the other one. Such a conversation can still be
      shortened to the guessed window while its provider restarts.

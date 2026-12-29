@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
 import { directPageOrNoOrigin } from './dev-origin'
+import { mathFonts } from './math-fonts'
 import { notice } from './notice'
 
 // Engine WebSocket URL, same knob as the `ade` binary's `--url`
@@ -67,7 +68,13 @@ export default defineConfig({
   // Relative asset paths so the embedded SPA works behind a reverse
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
-  plugins: [react(), tailwindcss(), workerUiOverrides(), notice()],
+  plugins: [
+    react({ compiler: true }),
+    tailwindcss(),
+    workerUiOverrides(),
+    mathFonts(),
+    notice(),
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -76,7 +83,30 @@ export default defineConfig({
     // QueryClient context) for the whole page whatever versions it pins.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        // What every visit starts with stays one script and one stylesheet.
+        // Without this, code a late screen shares with the chat is cut into
+        // files of its own, and each new screen cuts it smaller.
+        codeSplitting: { groups: [{ name: 'app', tags: ['$initial'] }] },
+      },
+    },
+  },
   test: {
+    alias: [
+      {
+        // Node would get the library's server half, which can't change the
+        // language: the tests run what the browser runs.
+        find: /^gt-react$/,
+        replacement: fileURLToPath(
+          new URL(
+            './node_modules/gt-react/dist/index.client.mjs',
+            import.meta.url,
+          ),
+        ),
+      },
+    ],
     exclude: [...configDefaults.exclude, 'e2e/**'],
     // Node 25+ defines its own global localStorage/sessionStorage (undefined
     // without --localstorage-file); vitest only copies window keys the global

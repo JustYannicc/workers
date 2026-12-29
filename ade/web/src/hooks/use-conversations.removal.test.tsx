@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
+
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
+import { forgetSavedChats } from '@/lib/saved-copy/current'
+import {
+  chatMentionViews,
+  publishLiveMentionViews,
+} from '@/lib/mentions/live-views'
+import { getMentionViewState } from '@/lib/mentions/views'
 import {
   fetchTranscriptTail,
   getSession,
@@ -33,6 +40,7 @@ vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(),
   subscribeSessionTranscript: vi.fn(),
 }))
+vi.mock('@/lib/saved-copy/current', () => ({ forgetSavedChats: vi.fn() }))
 vi.mock('@/lib/worktree-claims', () => ({ releaseConsoleClaimIfAny: vi.fn() }))
 
 const meta = (id: string, parentId?: string): SessionMeta => ({
@@ -150,6 +158,45 @@ describe('useConversations.remove', () => {
     expect(
       vi.mocked(releaseConsoleClaimIfAny).mock.calls.map(([id]) => id),
     ).toEqual(completed.deleted_session_ids)
+  })
+
+  it.each(['here', 'elsewhere'])(
+    'leaves a chat removed %s known as deleted, under the title it had last',
+    async (where) => {
+      publishLiveMentionViews(
+        'session',
+        chatMentionViews([{ id: 'child2', title: 'Name on screen' }]),
+      )
+      await act(async () => {
+        // Nothing is drawn between the rename and the delete.
+        handlers.onMetaUpdated?.({
+          session_id: 'child2',
+          title: 'Newest name',
+          description: '',
+          metadata: { parent_session_id: 'parent' },
+          timestamp: Date.now(),
+        } as never)
+        if (where === 'here') await api.remove('child2')
+        else handlers.onDeleted?.({ session_id: 'child2' } as never)
+      })
+      publishLiveMentionViews('session', new Map())
+      expect(getMentionViewState('session', 'child2')).toEqual({
+        status: 'missing',
+        label: 'Newest name',
+      })
+    },
+  )
+  it('takes what is gone out of the saved copy, whoever deleted it', async () => {
+    await act(() => api.remove('child2'))
+    expect(forgetSavedChats).toHaveBeenLastCalledWith([
+      'child2',
+      'grandchild1',
+      'unlisted-descendant',
+    ])
+    await act(async () =>
+      handlers.onDeleted?.({ session_id: 'child1' } as never),
+    )
+    expect(forgetSavedChats).toHaveBeenLastCalledWith(['child1'])
   })
 
   it('exposes failures without losing rows, watches or claims and allows retry', async () => {

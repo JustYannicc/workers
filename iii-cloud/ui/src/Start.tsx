@@ -17,6 +17,7 @@ import {
   SearchField,
   Skeleton,
 } from '@iii-dev/console-ui'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import { ChevronDown, Cloud, Ellipsis, ExternalLink, FolderOpen, Plus } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useCloud } from './api'
@@ -999,6 +1000,7 @@ function PlaceRow({
               {folderMenu}
               {canRemove ? (
                 <DropdownMenuItem
+                  risky={false}
                   disabled={!!switching || !!removing.busy}
                   aria-label={`Remove ${name} in ${tilde(place.path)} from this machine`}
                   onSelect={async () => {
@@ -1104,6 +1106,7 @@ function PlaceRow({
             ) : null}
             {canRemove ? (
               <Button
+                risky={false}
                 size="sm"
                 variant="secondary"
                 disabled={!!switching || !!removing.busy}
@@ -1180,7 +1183,7 @@ function Account({ host, status, acct, projects }: { host: Host; status: Status;
     </Button>
   )
   const leaveButton = (
-    <Button size="sm" variant="secondary" disabled={!!busy} onClick={acct.signOut}>
+    <Button risky={false} size="sm" variant="secondary" disabled={!!busy} onClick={acct.signOut}>
       Sign out
     </Button>
   )
@@ -1212,10 +1215,9 @@ function Account({ host, status, acct, projects }: { host: Host; status: Status;
     return (
       <>
         <div className="iii-cloud-start-account">
-          <span
-            className="iii-cloud-grow"
-            title={`Signed in as ${whoIs(status)}`}
-          >{`Signed in as ${whoIs(status)}`}</span>
+          <span className="iii-cloud-grow">
+            <PrivateEmails text={`Signed in as ${whoIs(status)}`} />
+          </span>
           {leaveButton}
           <Button size="sm" variant="secondary" disabled={!!busy} onClick={acct.switchAccount}>
             Switch account

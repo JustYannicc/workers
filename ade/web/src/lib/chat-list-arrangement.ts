@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { savedState, useSavedState } from '@/hooks/use-saved-state'
 
 /**
  * How the reader arranged the chat list, beyond pins: what they archived and
@@ -51,27 +52,24 @@ export function parseArrangement(value: unknown): ChatListArrangement {
   }
 }
 
-function load(): ChatListArrangement {
-  if (typeof window === 'undefined') return EMPTY_ARRANGEMENT
-  try {
-    const raw = window.localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)
-    return raw ? parseArrangement(JSON.parse(raw)) : EMPTY_ARRANGEMENT
-  } catch {
-    return EMPTY_ARRANGEMENT
-  }
-}
+const SAVED_ARRANGEMENT = savedState<ChatListArrangement>({
+  key: CHAT_LIST_ARRANGEMENT_KEY,
+  parse(raw) {
+    try {
+      return raw ? parseArrangement(JSON.parse(raw)) : EMPTY_ARRANGEMENT
+    } catch {
+      return EMPTY_ARRANGEMENT
+    }
+  },
+  format: (arrangement) => JSON.stringify(arrangement),
+})
 
-function save(arrangement: ChatListArrangement): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(
-      CHAT_LIST_ARRANGEMENT_KEY,
-      JSON.stringify(arrangement),
-    )
-  } catch {
-    /* Private mode or a full store: the arrangement lasts this visit. */
-  }
+/** The archived projects' group keys, for a reader outside the list. */
+export function loadArchivedGroups(): ReadonlySet<string> {
+  return new Set(SAVED_ARRANGEMENT.get().archivedGroups)
 }
+export const loadArrangement = (): ChatListArrangement =>
+  SAVED_ARRANGEMENT.get()
 
 /**
  * `items` in the saved order: anything the saved list does not name yet (a
@@ -110,88 +108,56 @@ export function moveBeside(
   return next.every((x, i) => x === current[i]) ? current : next
 }
 
-const toggled = (list: readonly string[], id: string): string[] =>
-  list.includes(id) ? list.filter((x) => x !== id) : [id, ...list]
+const withOrWithout = (
+  list: readonly string[],
+  id: string,
+  listed: boolean,
+): readonly string[] => {
+  if (list.includes(id) === listed) return list
+  return listed ? [id, ...list] : list.filter((x) => x !== id)
+}
 
-export function useChatListArrangement(): {
-  arrangement: ChatListArrangement
-  archivedChats: ReadonlySet<string>
-  archivedGroups: ReadonlySet<string>
-  toggleArchiveChat: (id: string) => void
-  toggleArchiveGroup: (key: string) => void
-  /** Move a root chat within its group; `onScreen` is the group's order now. */
-  moveRow: (
-    groupKey: string,
-    onScreen: readonly string[],
-    id: string,
-    targetId: string,
-    place: 'before' | 'after',
-  ) => void
-  /** Move a project group; `onScreen` is the projects' order now. */
-  moveGroup: (
-    onScreen: readonly string[],
-    key: string,
-    targetKey: string,
-    place: 'before' | 'after',
-  ) => void
-} {
-  const [arrangement, setArrangement] = useState(load)
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === CHAT_LIST_ARRANGEMENT_KEY) setArrangement(load())
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-  const update = useCallback(
-    (change: (current: ChatListArrangement) => ChatListArrangement) => {
-      setArrangement((current) => {
-        const next = change(current)
-        if (next !== current) save(next)
-        return next
-      })
-    },
-    [],
-  )
-  const toggleArchiveChat = useCallback(
-    (id: string) =>
-      update((a) => ({ ...a, archivedChats: toggled(a.archivedChats, id) })),
-    [update],
-  )
-  const toggleArchiveGroup = useCallback(
-    (key: string) =>
-      update((a) => ({ ...a, archivedGroups: toggled(a.archivedGroups, key) })),
-    [update],
-  )
-  const moveRow = useCallback(
-    (
-      groupKey: string,
-      onScreen: readonly string[],
-      id: string,
-      targetId: string,
-      place: 'before' | 'after',
-    ) =>
-      update((a) => {
-        const next = moveBeside(onScreen, id, targetId, place)
-        return next === onScreen
-          ? a
-          : { ...a, rowOrder: { ...a.rowOrder, [groupKey]: next } }
-      }),
-    [update],
-  )
-  const moveGroup = useCallback(
-    (
-      onScreen: readonly string[],
-      key: string,
-      targetKey: string,
-      place: 'before' | 'after',
-    ) =>
-      update((a) => {
-        const next = moveBeside(onScreen, key, targetKey, place)
-        return next === onScreen ? a : { ...a, groupOrder: next }
-      }),
-    [update],
-  )
+const archiveChat = (id: string, archived: boolean) =>
+  SAVED_ARRANGEMENT.set((a) => ({
+    ...a,
+    archivedChats: withOrWithout(a.archivedChats, id, archived),
+  }))
+
+const archiveGroup = (key: string, archived: boolean) =>
+  SAVED_ARRANGEMENT.set((a) => ({
+    ...a,
+    archivedGroups: withOrWithout(a.archivedGroups, key, archived),
+  }))
+
+/** Move a root chat within its group; `onScreen` is the group's order now. */
+const moveRow = (
+  groupKey: string,
+  onScreen: readonly string[],
+  id: string,
+  targetId: string,
+  place: 'before' | 'after',
+) =>
+  SAVED_ARRANGEMENT.set((a) => {
+    const next = moveBeside(onScreen, id, targetId, place)
+    return next === onScreen
+      ? a
+      : { ...a, rowOrder: { ...a.rowOrder, [groupKey]: next } }
+  })
+
+/** Move a project group; `onScreen` is the projects' order now. */
+const moveGroup = (
+  onScreen: readonly string[],
+  key: string,
+  targetKey: string,
+  place: 'before' | 'after',
+) =>
+  SAVED_ARRANGEMENT.set((a) => {
+    const next = moveBeside(onScreen, key, targetKey, place)
+    return next === onScreen ? a : { ...a, groupOrder: next }
+  })
+
+export function useChatListArrangement() {
+  const [arrangement] = useSavedState(SAVED_ARRANGEMENT)
   const archivedChats = useMemo(
     () => new Set(arrangement.archivedChats),
     [arrangement.archivedChats],
@@ -204,8 +170,8 @@ export function useChatListArrangement(): {
     arrangement,
     archivedChats,
     archivedGroups,
-    toggleArchiveChat,
-    toggleArchiveGroup,
+    archiveChat,
+    archiveGroup,
     moveRow,
     moveGroup,
   }

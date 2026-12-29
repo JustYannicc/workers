@@ -70,7 +70,7 @@ The checked-in injectable UI packages (`ls -d */ui/package.json`) are
 listed; every one builds with strict lint since 2026-09-17. "Domain adapter" means a local component still adds information
 architecture or semantics; it must compose shared controls/tokens and is not
 permission to fork base hover, selection, tooltip, or selector behavior.
-"Strict" is `lint: { strict: true }` in the worker's `build.mjs`.
+"Strict" is `lint: { strict: true }` in the worker's `build.mjs`; a new page starts with `strict: 'all'`.
 
 | Worker UI | Strict | Shared/conformance result | Retained domain surface |
 |---|---|---|---|
@@ -87,7 +87,7 @@ permission to fork base hover, selection, tooltip, or selector behavior.
 | `github` | yes | Migrated: hooks/format subpaths, `lucide-react`, `Toolbar`, `IconButton`, `EmptyState`, `Skeleton`, `Eyebrow`; lane palette on `--color-glyph-*`; commit DAG `<svg>` and the GitHub mark allowlisted | Commit graph and repository status semantics |
 | `harness` | yes | Migrated: context-chip popover → `Dialog` (desktop) / `BottomSheet` (phone), `useCopyFlash`, `MetaRow`/`Badge`/`Table` family in the metrics card, `unwrapEnvelope` | Harness run/approval payloads |
 | `ios-simulator` | yes | Shared page chrome with `PageSidebar` drill-in, `List`/`ListItem`, `Selector` (tenant), `Toolbar`/`StatusBar`, `Tabs`, `DropdownMenu`, `useConfirm`, `ImageViewer`, `Dialog`, `LiveRegion`, `SettingsField` config form, `host.overlays` live preview (the browser's deck); `useWorkerLive` for device/media events, `usePaneState`, `useContainerNarrow`, format subpath, `lucide-react` | The live iPhone: bezel, side keys and pointer→multi-touch mapping; frame-event-fed frames and the serial input queue stay local |
-| `ide` (scope `ide`) | yes | Migrated: shared tooltips, `CodeEditor`/`FileDiff`, terminal atoms, `DirectoryPicker`, shared hooks/format/icons; `.xterm` vendor CSS allowlisted via `allowUnscopedSelectors`; neutral editor/terminal tabs | Terminal, filesystem, source control, timeline |
+| `ide` (scope `ide`) | yes | Migrated: shared tooltips, `CodeEditor`/`FileDiff`, terminal atoms, `SharedTerminal` (its own lazy xterm only on a console without it), `DirectoryPicker`, shared hooks/format/icons; `.xterm` vendor CSS allowlisted via `allowUnscopedSelectors`; neutral editor/terminal tabs | Terminal, filesystem, source control, timeline |
 | `iii-directory` | yes | Migrated: `SearchField`, `MetaRow`/`ActionLine`, `Kbd`/`KeyCombo`, `CollapsibleCard`, shared hooks/format/icons; neutral navigation selection | Registry/document editing workflows |
 | `image-resize` | yes | Shared page chrome (`PageShell`/`PageHeader`), `Settings*` fields with `Input`/`Select` for the options and the `configForms` form, `ImageThumbnailButton` + `ImageViewer`, `MetaRow`, `Eyebrow`, `StatusPanel`, `EmptyState`, `Skeleton`, `LiveRegion`, `Button`/`IconButton`; `errorMessage`/`formatBytes`, `lucide-react` | Drop zone and the original/resized comparison |
 | `kanban` | yes | Shared page chrome, `List`/`ListItem`, `Card`, `Tabs`, `Selector`/`Select`, `ConfirmDialog`, `CodeEditor`, `Markdown`, `SettingsDeck` form; imports `usePaneState`/`useContainerNarrow`/`errorMessage`/`formatRelative`/`unwrapEnvelope` from the package, `lucide-react` | Board columns, ticket detail, function-call and observer-activity renderers |
@@ -103,14 +103,17 @@ permission to fork base hover, selection, tooltip, or selector behavior.
 | `sentinel` | yes | Built on the shared surface throughout: `useWorkerLive` (two of the worker's event functions), `useContainerNarrow`, `PageShell`/`PageHeader`/`PageMain`, `Toolbar`, `SegmentedControl`, `SearchField`, `Select`, `Table` family, `Badge`/`Chip`/`StatusDot`, `Tabs`, `Card`, `MetaRow`, `Eyebrow`, `EmptyState`/`Skeleton`/`StatusPanel`, `DropdownMenu`, `Settings*` + `DirectoryPicker` for the config form, `CodeHighlight`/`Markdown`, `lucide-react`, `errorMessage`/`formatRelative`; the 24-hour sparkline is CSS bars, not inline `<svg>` | Error groups, frozen evidence, and the investigation session beside the page |
 | `state` | yes | Migrated: `useContainerNarrow`, `StatusDot`, `IconButton`, `lucide-react`, `Skeleton`, `List`/`ListItem`, `EmptyState` + `KeyCombo`, `StatusPanel`, `StatusBar`, `MetaRow`/`Eyebrow`, `formatBytes`/`errorMessage`/`unwrapEnvelope` | Progressive scope/key/value browser |
 | `storage` | yes | Migrated: `useContainerNarrow`, format subpath, `lucide-react`, `PageBody`/`PageMain`, `List`/`ListItem`, `IconButton`, `Eyebrow`, `Toolbar`/`StatusBar`, `Skeleton`, `StatusPanel`, `EmptyState`, `Checkbox`, `Select`, `Chip` | Bucket/object browser |
-| `tailscale` | yes | Shared page chrome with `PageSidebar`, `ListItem`, `IconButton`, `Input`/`Select`/`SegmentedControl`, `Table` family, `Badge`/`Chip`/`StatusDot`, `EmptyState`/`Skeleton`, `ConfirmDialog`; `lucide-react`, `useCopyFlash`, `errorMessage`/`formatBytes`, `uiClasses.spin` | Tailnet device table with ping paths, QR link card, netcheck and DNS facts, preference rows |
+| `system` | yes | Context section on `uiClasses.tree*`, feature-detected `chat.registerContextSection` with `offAtFirst`; `@iii-workers/icons` | The machine's processor, memory and disks in a chat's side panel |
+| `tailscale` | yes | Shared page chrome with `PageSidebar`, `ListItem`, `IconButton`, `Input`/`Select`/`SegmentedControl`, `Table` family, `Badge`/`Chip`/`StatusDot`, `EmptyState`/`Skeleton`, `ConfirmDialog`; `lucide-react`, `useCopyFlash`, `usePaneState`, `errorMessage`/`formatBytes`, `uiClasses.spin` | Tailnet device table with ping paths, QR link card, netcheck and DNS facts, preference rows |
 | `tmux` | yes | Shared page chrome with `PageSidebar` (drawer when narrow), `uiClasses.tree*` session tree, `Tabs` (`forceMount` keeps the terminal alive), `Toolbar`/`Breadcrumb`/`StatusBar`, `Card`/`MetaRow`/`Table` family, `Chip`/`StatusDot`, `EmptyState`/`StatusPanel`, `Dialog` + field recipes + `Selector` (recent directories), `useConfirm`, `LiveRegion`, `SettingsDeck` config form; `usePaneState`, `useContainerNarrow`, format subpath, `lucide-react`, `@iii-workers/terminal-font`; xterm as a lazy `module` asset, `.xterm` vendor CSS allowlisted | A live tmux client (xterm) synced with every other client of the session; agent state and compose/port badges per window; listening-ports view |
+| `usage` | yes | Shared page chrome, `SegmentedControl`, `Table` family, `StatusPanel`/`EmptyState`/`Skeleton`, `IconButton`, `useConfirm`, `uiClasses.spin`, `errorMessage`; tokens only | Bars per day, stacked by agent, as CSS bars |
 | `voice` | yes | Shared page chrome, `IconButton`, `Button`, `Badge`, `StatusPanel`, `Input`, `Table` family; chat-slot registrations; `lucide-react`, format subpath (`formatBytes`, `errorMessage`), `useCopyFlash`/`copyText`, `StatusDot pulse`, `uiClasses.spin`/`motionPanel` | Microphone capture, live partial transcript pill, segment timestamps |
 | `vscode` | yes | Shared page chrome, `List`/`ListItem`, `IconButton`, `StatusPanel`; `lucide-react` | Embedded VS Code workbench frame |
 | `web` | yes | Minimal shared renderer; container query | HTTP response payload |
 | `whatsapp` | yes | Shared page chrome, session list, controls, configuration fields, overlays, live hooks and pane navigation; instance configuration identity | Separate linked-phone and Meta Cloud API setup, local QR pairing, text/template/attachment tests, message/group archives and bounded activity feed |
 | `workflow` | yes | Chat cards on `MetaRow`/`Badge`/`Chip`/`Eyebrow`/`ActionLine`, `uiClasses.pulse`, `unwrapEnvelope`; Context section on `uiClasses.tree*` + `StatusDot`, feature-detected `chat.registerContextSection`; `lucide-react` | DAG summary, run progress board, per-node rows |
 | `worktree` | yes | Migrated: `useWorkerLive`, `useContainerNarrow`, `lucide-react`, `useCopyFlash`, `IconButton`, `Skeleton`, `uiClasses.spin`, `Eyebrow`, `--color-*-strong`; graph `<svg>` and 10px edge labels allowlisted | Worktree ownership and graph semantics |
+| `writing` | yes | Settings form only: `SettingsSection`/`SettingsList`/`SettingsField`, `ModelPicker` with an automatic row, `CollapsibleCard`, `Select`/`Selector`/`Input`/`ShadcnTextarea`, `Badge`, `IconButton`, `StatusPanel`, `Skeleton`; `useWorkerLive`, format subpath, `@iii-workers/icons` | The order models are tried in; the text that counts while a field is empty |
 
 ## Native Console sweep
 
@@ -170,7 +173,7 @@ Every page names its `data-autofocus` target. Shared `TableRow interactive` and 
 
 - `DirectoryPicker` and model/provider navigation use hierarchical drill-in
   and mobile sheet flows rather than a flat searchable selector.
-- `SessionAddonsPicker` and evaluation comparison own multi-selection.
+- Evaluation comparison owns multi-selection.
 - `ReviewScopePicker` owns hierarchical submenu selection.
 - `EmptyPane` is a persistent, always-open command palette; it uses shared
   list/panel recipes without adopting popover lifecycle.

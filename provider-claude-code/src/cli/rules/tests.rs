@@ -833,6 +833,7 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         mode_reset: false,
         waits_ms: None,
         own_settings: true,
+        options: Default::default(),
         limited: false,
     };
     w.record_rule(
@@ -1452,11 +1453,12 @@ async fn the_gate_answers_from_its_file_for_a_session_it_does_not_know() {
     let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(kept["u9"], lost["u9"]);
     assert_eq!(kept["u1"][0]["text"], "Bash(make *)");
+    w.known.set("c9", false);
     let event = |command: &str| {
         json!({
             "hook_event_name": "PreToolUse", "session_id": "u9", "cwd": "/",
             "tool_name": "Bash", "tool_input": { "command": command },
-            crate::cli::hooks::GATE: true,
+            crate::cli::hooks::GATE: true, crate::cli::iii_hooks::CHAT: "c9",
         })
     };
     let asked = w
@@ -1621,6 +1623,7 @@ async fn a_copy_on_its_way_does_not_take_a_session_the_gate_file_names() {
     std::fs::write(&file, saved.to_string()).unwrap();
     // Prevents: any other hook (a prompt) adopting it for the copy, whose
     // ledger the gate then read (PR #2225 review).
+    w.known.set("c9", false);
     let prompt = json!({
         "hook_event_name": "UserPromptSubmit", "session_id": "u9", "cwd": cwd, "prompt": "hi",
     });
@@ -1635,7 +1638,7 @@ async fn a_copy_on_its_way_does_not_take_a_session_the_gate_file_names() {
     let event = json!({
         "hook_event_name": "PreToolUse", "session_id": "u9", "cwd": cwd,
         "tool_name": "Bash", "tool_input": { "command": "make all" },
-        crate::cli::hooks::GATE: true,
+        crate::cli::hooks::GATE: true, crate::cli::iii_hooks::CHAT: "c9",
     });
     let asked = w
         .on_hook(event, crate::cli::hooks::Abort::default())
@@ -1705,6 +1708,7 @@ async fn an_unreadable_gate_file_lets_no_copy_take_a_session() {
     let mut copy = Sess::new("c2", &cwd);
     copy.copy_pending = true;
     w.world().sessions.insert("c2".into(), copy);
+    w.known.set("c9", false);
     let file = gate_file(&w.config.hook_socket());
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     // One it cannot parse, then one it cannot read (a folder in its place).
@@ -1728,7 +1732,7 @@ async fn an_unreadable_gate_file_lets_no_copy_take_a_session() {
         let event = json!({
             "hook_event_name": "PreToolUse", "session_id": "u9", "cwd": cwd,
             "tool_name": "Bash", "tool_input": { "command": "npm test" },
-            crate::cli::hooks::GATE: true,
+            crate::cli::hooks::GATE: true, crate::cli::iii_hooks::CHAT: "c9",
         });
         let asked = w
             .on_hook(event, crate::cli::hooks::Abort::default())
@@ -1757,6 +1761,7 @@ fn launched() -> crate::cli::sess::Launch {
         mode_reset: false,
         waits_ms: None,
         own_settings: true,
+        options: Default::default(),
         limited: false,
     }
 }

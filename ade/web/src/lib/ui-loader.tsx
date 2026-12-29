@@ -10,9 +10,12 @@
  * loaded state — new/changed
  * hash ⇒ cache-busted import + `setup(host)` + atomic swap; missing path ⇒
  * dispose. Styles are `<link>` swaps; scripts are ES modules; modules are
- * only recorded, and imported when a script calls `host.importModule`.
+ * only recorded, and imported when a script calls `host.importModule`. A form
+ * is a script that waits until someone opens the settings it draws.
  */
 
+import { useContext } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
@@ -24,17 +27,26 @@ import {
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
+import { holdComposerPlace } from '@/lib/composer-place'
+import { ComposerSendingContext } from '@/lib/composer-send'
+import { hasUnsavedWork, onEngineReturned } from '@/lib/engine-return'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
-import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import {
+  forgetPanelContexts,
+  requestPanelOpen,
+  requestScreenOpen,
+} from '@/lib/panel-context'
+import { answersQuestions } from '@/lib/question-hosts'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
+  getExtConfigForm,
   getExtPage,
   registerExtComposerAction,
   registerExtComposerControl,
@@ -47,10 +59,13 @@ import {
   registerExtPage,
   registerExtProviderConfigForm,
   registerExtRenderer,
+  registerExtSelectionAction,
+  registerExtReplyAction,
   registerExtSessionChip,
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
 } from '@/lib/ui-slots'
+import { windowIdentity } from '@/lib/window-id'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
 import { CHAT_SCREEN, isValidScreen } from '@/lib/workspace-tabs'
 import type {
@@ -63,6 +78,7 @@ import type {
   Host,
   MessageBlockProps,
   ProviderConfigFormProps,
+  ReplyActionProps,
   SessionChipProps,
   SessionTurnSummaryProps,
   SetupFn,
@@ -74,6 +90,8 @@ import type {
 /** The per-tab push handler id; `client.on` namespaces it `::<browserId>`.
  *  The `iii::` prefix keeps rebuild-loop pushes span-suppressed. */
 export const UI_ASSETS_FN = 'iii::console::ui-assets'
+/** The first wait before a page whose setup failed after a break tries again. */
+const SETUP_AGAIN_MS = 5_000
 /** The console worker's feed of asset changes this tab observes. */
 export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
 
@@ -89,6 +107,8 @@ interface LoadedScript {
   kind: 'script'
   path: string
   hash: string
+  /** The script's own, to run again after a break in the connection. */
+  setup: SetupFn
   /** Set before any teardown, so callbacks cannot reacquire a screen lease. */
   screenDisposed: boolean
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
@@ -103,6 +123,24 @@ interface LoadedStyle {
 }
 
 type Loaded = LoadedScript | LoadedStyle
+
+/** A `form` asset. Its script is in `loaded` once somebody opened it. */
+interface FormAsset {
+  hash: string
+  /** Somebody opened its settings: from then on it is kept up to date. */
+  opened: boolean
+  /** The import under way or done; unset before the first and after a failed one. */
+  loading?: Promise<boolean>
+  /** Removes the entry that stands for the form until its script has run. */
+  unregister: () => void
+}
+
+interface LoadOptions {
+  /** Turns false when the asset went away while its script loaded. */
+  wanted?: () => boolean
+  /** How often this path failed to load before: each try gets its own address. */
+  retries?: number
+}
 
 interface UiLoaderOptions {
   /** Test seam; production resolves assets against the document base. */
@@ -155,20 +193,34 @@ export interface ConversationAdapter {
  * selector-scoped under it); `display: contents` keeps it out of layout.
  * Render-time crashes degrade to a chip naming the script, never a white
  * screen.
+ *
+ * Leaving a workspace runs effect cleanups and keeps what is mounted. A
+ * worker's code starts over on return, unless it says it can be `resumable`:
+ * the cleanup here gives it a new key.
  */
 export function ScopedExtension({
   scope,
   path,
+  resumable = false,
   children,
 }: {
   scope: string
   path: string
+  resumable?: boolean
   children: React.ReactNode
 }) {
+  const [visit, setVisit] = useState(0)
+  useLayoutEffect(
+    () => () => {
+      if (!resumable) setVisit((count) => count + 1)
+    },
+    [resumable],
+  )
   return (
     <ExtensionScopeProvider scope={scope}>
       <div data-iii-ui={scope} style={{ display: 'contents' }}>
         <ErrorBoundary
+          key={visit}
           fallback={(error) => <ExtErrorChip path={path} error={error} />}
         >
           {children}
@@ -176,6 +228,30 @@ export function ScopedExtension({
       </div>
     </ExtensionScopeProvider>
   )
+}
+
+/**
+ * A worker's Context section in its scope. When it goes, a crash included, what
+ * it had reported goes with it: observers it drew are listed by the panel again.
+ */
+export function scopedContextSection(
+  scope: string,
+  path: string,
+  Body: React.ComponentType<ContextSectionProps>,
+): React.ComponentType<ContextSectionProps> {
+  return (props) => (
+    <ScopedExtension scope={scope} path={path}>
+      <ForgetsSummary setSummary={props.setSummary} />
+      <Body {...props} />
+    </ScopedExtension>
+  )
+}
+
+function ForgetsSummary({
+  setSummary,
+}: Pick<ContextSectionProps, 'setSummary'>) {
+  useLayoutEffect(() => () => setSummary({}), [setSummary])
+  return null
 }
 
 export function ExtErrorChip({ path, error }: { path: string; error: Error }) {
@@ -227,6 +303,9 @@ function makeHost(
     components: api.components,
     useTheme: api.useTheme,
     uiClasses: api.uiClasses,
+    get windowId() {
+      return windowIdentity().id
+    },
     path,
     importModule<T>(modulePath: string) {
       return importModule(modulePath) as Promise<T>
@@ -241,7 +320,11 @@ function makeHost(
             path,
             render: (renderProps) => (
               <PaneConfigurationProvider configurationId={page.configurationId}>
-                <ScopedExtension scope={scope} path={path}>
+                <ScopedExtension
+                  scope={scope}
+                  path={path}
+                  resumable={page.resumable}
+                >
                   <Body {...renderProps} />
                 </ScopedExtension>
               </PaneConfigurationProvider>
@@ -465,17 +548,12 @@ function makeHost(
         )
       },
       registerContextSection(section) {
-        const Body = section.render
         return track(
           registerExtContextSection({
             ...section,
             scope,
             path,
-            render: (props: ContextSectionProps) => (
-              <ScopedExtension scope={scope} path={path}>
-                <Body {...props} />
-              </ScopedExtension>
-            ),
+            render: scopedContextSection(scope, path, section.render),
           }),
         )
       },
@@ -503,6 +581,32 @@ function makeHost(
           }),
         )
       },
+      registerSelectionAction(action) {
+        return track(
+          registerExtSelectionAction({
+            ...action,
+            // A script without types may leave it out; the chat sorts by it.
+            id: String(action.id),
+            scope,
+            path,
+            icon: (
+              <ScopedExtension scope={scope} path={path}>
+                {action.icon}
+              </ScopedExtension>
+            ),
+            async run(props) {
+              try {
+                await action.run(props)
+              } catch (error) {
+                console.error(
+                  `[iii-ui] selection action ${action.id} of ${path} threw`,
+                  error,
+                )
+              }
+            },
+          }),
+        )
+      },
       registerComposerAction(action) {
         const Action = action.render
         return track(
@@ -510,7 +614,25 @@ function makeHost(
             ...action,
             scope,
             path,
-            render: (props: ComposerActionProps) => (
+            render: function ComposerAction(props: ComposerActionProps) {
+              const sending = useContext(ComposerSendingContext)
+              return (
+                <ScopedExtension scope={scope} path={path}>
+                  <Action {...props} sending={sending} />
+                </ScopedExtension>
+              )
+            },
+          }),
+        )
+      },
+      registerReplyAction(action) {
+        const Action = action.render
+        return track(
+          registerExtReplyAction({
+            ...action,
+            scope,
+            path,
+            render: (props: ReplyActionProps) => (
               <ScopedExtension scope={scope} path={path}>
                 <Action {...props} />
               </ScopedExtension>
@@ -533,14 +655,17 @@ function makeHost(
           }),
         )
       },
+      holdPlace: (at) => holdComposerPlace(at?.near),
       compose(draft) {
+        // Under the page's own name: it can only replace what it added.
+        const sources = draft.sources?.map((source) => `${scope}:${source}`)
         // Addressed to one chat (a card inside it): that chat's composer or
         // nothing. Never the chat used last, which may be another session.
         if (draft.sessionId !== undefined) {
           const target = composerForSession(draft.sessionId)
           if (target === null) return 'unavailable'
           if (draft.files && draft.files.length > 0)
-            attachToComposer(draft.files, target)
+            attachToComposer(draft.files, target, sources)
           if (draft.text) {
             insertIntoComposer(draft.text, {
               inline: draft.inline === true,
@@ -551,6 +676,8 @@ function makeHost(
           requestComposerFocus(target)
           return 'composed'
         }
+        // The console picks the chat here, so nothing is sent (`submit`): the
+        // text waits in the composer for the person, who sees which chat it is.
         const open = mountedComposerCount()
         // Several chats and a caller that must not guess: nothing lands.
         if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
@@ -570,12 +697,10 @@ function makeHost(
             sizes: [2, 1],
           })
         }
-        if (draft.files && draft.files.length > 0) attachToComposer(draft.files)
+        if (draft.files && draft.files.length > 0)
+          attachToComposer(draft.files, undefined, sources)
         if (draft.text) {
-          insertIntoComposer(draft.text, {
-            inline: draft.inline === true,
-            submit: draft.submit === true,
-          })
+          insertIntoComposer(draft.text, { inline: draft.inline === true })
         }
         requestComposerFocus()
         return 'composed'
@@ -598,6 +723,7 @@ function makeHost(
       startChat(request) {
         return conversationAdapter.startChat(request)
       },
+      answersQuestions,
     },
   }
 }
@@ -616,6 +742,15 @@ export function startUiLoader(
   const loaded = new Map<string, Loaded>()
   /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
+  /** `form` assets by path; imported when their settings are opened. */
+  const forms = new Map<string, FormAsset>()
+  /**
+   * Imports that failed, by path. A module that threw stays failed at its
+   * address, and before Chrome 156 and Firefox 155 so does one that could not
+   * be fetched, so the next try needs an address of its own. Kept when the
+   * asset goes away: a restarted worker comes back with the same bytes.
+   */
+  const failures = new Map<string, number>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
@@ -672,12 +807,12 @@ export function startUiLoader(
   }
 
   /** Where to load `path` from: this origin's `/ui`, or a blob of what the engine serves. */
-  async function assetHref(path: string, hash?: string): Promise<string> {
-    if (!viaEngine) {
-      return hash === undefined
-        ? new URL(`ui/${path}`, base).href
-        : assetUrl(path, hash)
-    }
+  async function assetHref(
+    path: string,
+    hash?: string,
+    { wanted, retries }: LoadOptions = {},
+  ): Promise<string> {
+    if (!viaEngine) return assetUrl(path, hash, retries)
     const served = await client.call<ServedAsset>(
       SERVE_ASSET_FN,
       { path },
@@ -687,7 +822,7 @@ export function startUiLoader(
       served.content_type ??
       (path.endsWith('.css') ? 'text/css' : 'text/javascript')
     // Stopped while the engine answered: nothing to allocate, nothing left.
-    if (!active) throw new Error('ui loader stopped')
+    if (!active || wanted?.() === false) throw new Error('ui loader stopped')
     const url = URL.createObjectURL(new Blob([served.content], { type }))
     releaseBlob(path)
     blobs.set(path, url)
@@ -697,48 +832,149 @@ export function startUiLoader(
   function dispose(path: string) {
     releaseBlob(path)
     modules.delete(path)
+    forms.get(path)?.unregister()
+    forms.delete(path)
     const entry = loaded.get(path)
     if (!entry) return
     loaded.delete(path)
     disposeEntry(entry)
   }
 
-  function assetUrl(path: string, hash: string): string {
-    return new URL(`ui/${path}?v=${hash}`, base).href
+  /** `retries` gives each try after a failed one an address of its own. */
+  function assetUrl(path: string, hash?: string, retries = 0): string {
+    const url = new URL(`ui/${path}`, base)
+    if (hash !== undefined) url.searchParams.set('v', hash)
+    if (retries > 0) url.searchParams.set('retry', String(retries))
+    return url.href
   }
 
   /** A module whose push has not arrived yet still resolves unversioned;
    *  the server 404s an unregistered path, so the import rejects. */
-  function importAsset(path: string): Promise<unknown> {
-    return assetHref(path, modules.get(path)).then(importModule)
+  async function importAsset(path: string): Promise<unknown> {
+    try {
+      return await importModule(
+        await assetHref(path, modules.get(path), {
+          retries: failures.get(path),
+        }),
+      )
+    } catch (err) {
+      failures.set(path, (failures.get(path) ?? 0) + 1)
+      throw err
+    }
   }
 
-  async function applyScript(path: string, hash: string) {
+  async function applyScript(
+    path: string,
+    hash: string,
+    options: LoadOptions = {},
+  ) {
+    let setup: SetupFn
+    try {
+      const mod = await importModule(await assetHref(path, hash, options))
+      if (options.wanted?.() === false) return
+      if (typeof mod.default !== 'function') {
+        throw new Error('no default setup() export')
+      }
+      setup = mod.default
+    } catch (err) {
+      if (options.wanted?.() === false) return
+      console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return
+    }
+    await setUp(path, hash, setup, options)
+  }
+
+  /** Whether the script is set up; the one before it stays when not. */
+  async function setUp(
+    path: string,
+    hash: string,
+    setup: SetupFn,
+    options: LoadOptions = {},
+  ): Promise<boolean> {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
     const entry: LoadedScript = {
       kind: 'script',
       path,
       hash,
+      setup,
       cleanups,
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(await assetHref(path, hash))
-      if (typeof mod.default !== 'function') {
-        throw new Error('no default setup() export')
-      }
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
-      const teardown = await mod.default(host)
+      const teardown = await setup(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
+      if (options.wanted?.() === false) {
+        disposeEntry(entry)
+        return false
+      }
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
+      return true
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
       // good version stays registered until a replacement finishes setup.
       disposeEntry(entry)
+      if (options.wanted?.() === false) return false
       console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return false
     }
+  }
+
+  /** Import a form's script; true when its settings now have a form to draw. */
+  async function importForm(path: string, form: FormAsset): Promise<boolean> {
+    const { hash } = form
+    await applyScript(path, hash, {
+      wanted: () => forms.get(path) === form,
+      retries: failures.get(path),
+    })
+    return (
+      loaded.get(path)?.hash === hash &&
+      getExtConfigForm(path.split('/')[0])?.load === undefined
+    )
+  }
+
+  function loadForm(path: string, form: FormAsset): Promise<boolean> {
+    form.opened = true
+    form.loading ??= importForm(path, form).then((done) => {
+      if (!done) {
+        form.loading = undefined
+        failures.set(path, (failures.get(path) ?? 0) + 1)
+      }
+      return done
+    })
+    return form.loading
+  }
+
+  async function applyForm(path: string, hash: string) {
+    const known = forms.get(path)
+    if (known) {
+      known.hash = hash
+      if (!known.opened) return
+      // Swap it in place, or replace one that failed, as any script is.
+      await known.loading
+      if (forms.get(path) !== known) return
+      if (loaded.get(path)?.hash === hash) return
+      known.loading = undefined
+      await loadForm(path, known)
+      return
+    }
+    dispose(path)
+    const scope = path.split('/')[0]
+    const form: FormAsset = {
+      hash,
+      opened: false,
+      unregister: registerExtConfigForm({
+        configurationId: scope,
+        component: () => null,
+        layout: 'contained',
+        scope,
+        path,
+        load: () => loadForm(path, form),
+      }),
+    }
+    forms.set(path, form)
   }
 
   async function applyStyle(path: string, hash: string) {
@@ -778,8 +1014,13 @@ export function startUiLoader(
   }
 
   async function applySet(path: string, kind: UiAssetKind, hash: string) {
-    // A path that changes kind (script ⇄ module) gets only a `set`: drop
-    // what it was first.
+    // A path that changes kind (script ⇄ module ⇄ form) gets only a `set`:
+    // drop what it was first.
+    if (kind === 'form') {
+      await applyForm(path, hash)
+      return
+    }
+    if (forms.has(path)) dispose(path)
     if (kind === 'module') {
       dispose(path)
       modules.set(path, hash)
@@ -826,15 +1067,17 @@ export function startUiLoader(
 
   async function applySync(assets: UiAssetRef[]) {
     const advertised = new Set(assets.map((a) => a.path))
-    for (const path of [...loaded.keys(), ...modules.keys()]) {
+    for (const path of [...loaded.keys(), ...modules.keys(), ...forms.keys()]) {
       if (!advertised.has(path)) dispose(path)
     }
     // Modules first, so a script's setup can import them; styles before
-    // scripts, so a script's first paint has its sheet.
+    // scripts, so a script's first paint has its sheet. Forms before both:
+    // one that nobody opened is only recorded, and waits behind no script.
     const order: Record<UiAssetKind, number> = {
       module: 0,
-      style: 1,
-      script: 2,
+      form: 1,
+      style: 2,
+      script: 3,
     }
     const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
     const firstScript = ordered.findIndex((asset) => asset.kind === 'script')
@@ -881,6 +1124,46 @@ export function startUiLoader(
     })
   })
 
+  let againTimer: ReturnType<typeof setTimeout> | undefined
+  // A setup may ask its worker, which can be slow right after a break. The
+  // page from before it stays until then, so it has to be tried again.
+  const setUpAgain = async (entries: Loaded[], wait: number) => {
+    const failed: Loaded[] = []
+    for (const entry of entries) {
+      if (!active) return
+      if (entry.kind !== 'script' || loaded.get(entry.path) !== entry) continue
+      if (!(await setUp(entry.path, entry.hash, entry.setup))) {
+        failed.push(entry)
+      }
+    }
+    if (!active || failed.length === 0) return
+    clearTimeout(againTimer)
+    const tryAgain = () => {
+      // The page from before works meanwhile: nothing begun in it is lost.
+      if (hasUnsavedWork()) {
+        againTimer = setTimeout(tryAgain, wait)
+        return
+      }
+      enqueue(() => setUpAgain(failed, Math.min(wait * 2, 60_000)))
+    }
+    againTimer = setTimeout(tryAgain, wait)
+  }
+  // What the workers' pages, chips and overlays know may be old after a
+  // break. Set up anew they read it again, as they do after a reload, and none
+  // of them has to notice the break itself.
+  const offReturned = onEngineReturned((briefly) => {
+    // Set up anew a page loses what was typed into it and not saved, and a
+    // dictation ends: too much for a blink of the connection.
+    if (briefly) return
+    forgetPanelContexts()
+    enqueue(() => {
+      // Also a try that the run before this one still ordered: this one
+      // covers every page.
+      clearTimeout(againTimer)
+      return setUpAgain([...loaded.values()], SETUP_AGAIN_MS)
+    })
+  })
+
   // One event at a time, in the order the ADE's asset queue sends them: a
   // `sync` applied after a newer `set` would dispose that asset.
   const offObserver = client.observe(
@@ -915,9 +1198,11 @@ export function startUiLoader(
 
   return () => {
     active = false
+    clearTimeout(againTimer)
+    offReturned()
     offObserver()
     offHandler()
-    for (const path of [...loaded.keys()]) dispose(path)
+    for (const path of [...loaded.keys(), ...forms.keys()]) dispose(path)
     for (const path of [...blobs.keys()]) releaseBlob(path)
     setUiAssetsStatus('unavailable')
   }

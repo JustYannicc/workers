@@ -7,16 +7,28 @@
 //! `github::on-called`'s feed.
 
 pub mod artifacts;
+pub mod code;
 pub mod facts;
+pub mod failed_log;
 pub mod files;
+pub mod found;
 pub mod gh;
 pub mod item;
-mod kept;
+pub(crate) mod kept;
+pub(crate) mod limit;
+pub mod linked;
 pub mod media;
+pub(crate) mod merge_base;
 pub mod overview;
+mod part;
 pub mod pending;
+pub mod reactions;
 mod small;
+pub mod stacks;
+pub mod templates;
 pub(crate) mod who;
+mod work;
+mod yaml;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -40,9 +52,11 @@ pub(crate) fn forget() {
     overview::KEPT_CHOICES.forget();
     item::KEPT.forget();
     files::KEPT.forget();
+    work::forget();
+    crate::items::forget();
 }
 
-fn register<Req, Resp, F, Fut>(
+pub(crate) fn register<Req, Resp, F, Fut>(
     iii: &IIIClient,
     cell: &ConfigCell,
     id: &'static str,
@@ -123,9 +137,9 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
     register(
         iii,
         cell,
-        files::FAILED_LOG_ID,
-        files::FAILED_LOG_DESC,
-        |c, r| async move { files::failed_log(&c, &r).await },
+        failed_log::FAILED_LOG_ID,
+        failed_log::FAILED_LOG_DESC,
+        |c, r| async move { failed_log::failed_log(&c, &r).await },
     );
     register(
         iii,
@@ -148,11 +162,26 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         media::MEDIA_DESC,
         |c, r| async move { media::media(&c, &r).await },
     );
+    register(
+        iii,
+        cell,
+        linked::LINKED_ID,
+        linked::LINKED_DESC,
+        |c, r| async move { linked::read(&c, &r).await },
+    );
+    register(
+        iii,
+        cell,
+        found::FIND_ID,
+        found::FIND_DESC,
+        |c, r| async move { found::find(&c, &r).await },
+    );
+    work::register_all(iii, cell);
 }
 
 /// The wire surface of the reads, in registration order.
 pub fn catalog() -> Vec<FunctionSpec> {
-    vec![
+    let mut all = vec![
         spec::<pending::PendingRequest, pending::PendingResponse>(
             pending::PENDING_ID,
             pending::PENDING_DESC,
@@ -175,9 +204,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<item::ItemRequest, item::ItemResponse>(item::ITEM_ID, item::ITEM_DESC),
         spec::<files::FilesRequest, files::FilesResponse>(files::FILES_ID, files::FILES_DESC),
-        spec::<files::FailedLogRequest, files::FailedLogResponse>(
-            files::FAILED_LOG_ID,
-            files::FAILED_LOG_DESC,
+        spec::<failed_log::FailedLogRequest, failed_log::FailedLogResponse>(
+            failed_log::FAILED_LOG_ID,
+            failed_log::FAILED_LOG_DESC,
         ),
         spec::<artifacts::ArtifactsRequest, artifacts::ArtifactsResponse>(
             artifacts::ARTIFACTS_ID,
@@ -188,13 +217,21 @@ pub fn catalog() -> Vec<FunctionSpec> {
             artifacts::ARTIFACT_DESC,
         ),
         spec::<media::MediaRequest, media::MediaResponse>(media::MEDIA_ID, media::MEDIA_DESC),
-    ]
+        spec::<linked::LinkedRequest, linked::LinkedResponse>(
+            linked::LINKED_ID,
+            linked::LINKED_DESC,
+        ),
+        spec::<found::FindRequest, found::FindResponse>(found::FIND_ID, found::FIND_DESC),
+    ];
+    all.extend(work::catalog());
+    all
 }
 
 /// The GraphQL documents, for a test against GitHub's schema.
 #[doc(hidden)]
 pub fn documents() -> Vec<(&'static str, String)> {
-    vec![
+    use crate::webhooks::Topic;
+    let mut all = vec![
         ("pending", pending::about_query(2, false)),
         ("pending, nothing chosen", pending::about_query(0, true)),
         ("pending, a later page", pending::about_query(0, false)),
@@ -229,6 +266,26 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "not viewed",
             crate::functions::writes::viewed_mutation(false),
         ),
+        (
+            "watched",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest; 2], true),
+        ),
+        (
+            "watched, checks",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest], false),
+        ),
+        (
+            "watched, with an issue",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest, Topic::Issue], true),
+        ),
+        (
+            "watched, issue",
+            crate::webhooks::poll::read::query(&[Topic::Issue], true),
+        ),
+        (
+            "watched, more checks",
+            crate::webhooks::poll::read::more_checks_query(),
+        ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
         (
             "branch start",
@@ -243,13 +300,26 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "commit create",
             crate::functions::commits::COMMIT_MUTATION.into(),
         ),
-    ]
+        ("linked items", linked::query(2, "github.com")),
+        ("linked items, elsewhere", linked::query(1, "ghe.example")),
+        ("linked chains", stacks::chains_query(2, "github.com")),
+        (
+            "linked chains, elsewhere",
+            stacks::chains_query(1, "ghe.example"),
+        ),
+        ("linked find", found::find_query("github.com")),
+        ("own host", who::HOST_QUERY.into()),
+    ];
+    all.extend(crate::functions::work::documents());
+    all.extend(work::documents());
+    all.extend(crate::items::documents());
+    all
 }
 
 /// The reads and the writes against `tests/fixtures/demo-gh.py`, a gh that
 /// carries out the queries over one day of a company that does not exist.
 #[cfg(all(test, unix))]
-mod demo {
+pub(crate) mod demo {
     use std::path::PathBuf;
 
     use serde_json::{Map, Value, json};
@@ -261,16 +331,18 @@ mod demo {
     /// several.
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    struct Day {
-        cfg: Config,
+    pub(crate) struct Day {
+        pub cfg: Config,
         state: PathBuf,
         _dir: tempfile::TempDir,
         _one: tokio::sync::MutexGuard<'static, ()>,
     }
 
     impl Day {
-        async fn new() -> Self {
+        pub async fn new() -> Self {
             let one = ONE.lock().await;
+            crate::items::given::clear();
+            crate::items::shown::clear();
             let dir = tempfile::tempdir().unwrap();
             let state = dir.path().join("state.json");
             std::fs::write(&state, r#"{"now":"2026-12-18T17:26:00Z"}"#).unwrap();
@@ -289,16 +361,19 @@ mod demo {
             }
         }
 
+        pub fn state(&self) -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&self.state).unwrap()).unwrap()
+        }
+
         /// Change the state by hand.
-        fn change(&self, with: impl FnOnce(&mut Value)) {
-            let mut state: Value =
-                serde_json::from_str(&std::fs::read_to_string(&self.state).unwrap()).unwrap();
+        pub fn change(&self, with: impl FnOnce(&mut Value)) {
+            let mut state = self.state();
             with(&mut state);
             std::fs::write(&self.state, state.to_string()).unwrap();
         }
 
         /// What it warned about, if it did.
-        async fn gh(&self, args: Vec<String>) -> String {
+        pub async fn gh(&self, args: Vec<String>) -> String {
             let out = gh::run(&self.cfg, &args, None).await.unwrap();
             assert_eq!(out.exit_code, Some(0), "{args:?}: {}", out.stderr);
             out.stderr.trim().to_string()
@@ -324,7 +399,7 @@ mod demo {
         }
     }
 
-    fn asked<T: DeserializeOwned>(v: Value) -> T {
+    pub(crate) fn asked<T: DeserializeOwned>(v: Value) -> T {
         serde_json::from_value(v).unwrap()
     }
 
@@ -402,8 +477,14 @@ mod demo {
             add(files::FILES_ID, r, whole(serde_json::to_value(got)));
         }
         let r = json!({ "repo": "acme/shop", "run_id": 482001 });
-        let got = files::failed_log(cfg, &asked(r.clone())).await.unwrap();
-        add(files::FAILED_LOG_ID, r, whole(serde_json::to_value(got)));
+        let got = failed_log::failed_log(cfg, &asked(r.clone()))
+            .await
+            .unwrap();
+        add(
+            failed_log::FAILED_LOG_ID,
+            r,
+            whole(serde_json::to_value(got)),
+        );
         let r = json!({ "number": 482, "repo": "acme/shop" });
         let got = artifacts::artifacts(cfg, &asked(r.clone())).await.unwrap();
         add(artifacts::ARTIFACTS_ID, r, whole(serde_json::to_value(got)));
@@ -797,6 +878,157 @@ mod demo {
         let got = list(482).await.unwrap();
         assert!(!got.available && got.why.is_some() && got.artifacts.is_empty());
         assert!(!got.head_sha.is_empty());
+    }
+
+    #[tokio::test]
+    async fn linked_items_answer_together() {
+        let mut day = Day::new().await;
+        let of = |kind: &str, host: &str, scope: &str, key: &str| json!({ "id": format!("{scope}#{key}"), "kind": kind, "host": host, "scope": scope, "key": key });
+        let ask = |items: Vec<Value>| asked::<linked::LinkedRequest>(json!({ "items": items }));
+        // Those that go to GitHub: gh says whose token it has by itself.
+        let calls = |day: &Day| {
+            let state = std::fs::read_to_string(&day.state).unwrap();
+            let state: Value = serde_json::from_str(&state).unwrap();
+            let calls = state["calls"].as_array().unwrap();
+            calls.iter().filter(|call| call[0] != "auth").count()
+        };
+        let shop = |kind, key| of(kind, "github.com", "acme/shop", key);
+        let items = vec![
+            shop("pull_request", "482"),
+            shop("issue", "478"),
+            // A pull request at the address of an issue.
+            shop("issue", "475"),
+            shop("issue", "9999"),
+            of("issue", "github.com", "acme/gone", "1"),
+            of("issue", "github.com", "acme/shop\") { id } }", "1"),
+            shop("discussion", "3"),
+            shop("issue", "#478"),
+        ];
+        let got = linked::read(&day.cfg, &ask(items.clone())).await.unwrap();
+        let got = serde_json::to_value(got).unwrap();
+        let items_read = got["items"].as_array().unwrap();
+        let ids: Vec<_> = items_read.iter().map(|i| &i["id"]).collect();
+        assert_eq!(ids, ["acme/shop#482", "acme/shop#478", "acme/shop#475"]);
+        assert_eq!(
+            got["items"][0]["checks"],
+            json!({ "total": 5, "passed": 4, "failed": 1, "running": 0 })
+        );
+        assert_eq!(got["items"][1]["state"], json!({ "category": "open" }));
+        assert!(got["items"][1].get("checks").is_none());
+        assert_eq!(got["items"][2]["state"], json!({ "category": "merged" }));
+        // What is gone is in no list, what could not be asked for has its reason.
+        assert_eq!(got["unread"], json!([]));
+        let reasons: Vec<_> = got["refused"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (&r["id"], &r["reason"]))
+            .collect();
+        assert_eq!(
+            json!(reasons),
+            json!([
+                ["acme/shop\") { id } }#1", "invalid_scope"],
+                ["acme/shop#3", "invalid_kind"],
+                ["acme/shop##478", "invalid_key"],
+            ])
+        );
+        // In none, which is said. One that isn't known has no `stack` at all.
+        assert_eq!(got["items"][0].get("stack"), Some(&json!(null)));
+        assert_eq!(got["items"][1].get("stack"), Some(&json!(null)));
+        assert_eq!(calls(&day), 3, "the host, all of them, and who builds on");
+        // Of another host nothing is asked, and its own is remembered.
+        let other = of("issue", "ghe.example.com", "acme/shop", "478");
+        let got = linked::read(&day.cfg, &ask(vec![other.clone()])).await;
+        let got = got.unwrap();
+        assert!(got.items.is_empty());
+        assert_eq!(got.refused[0].reason, linked::LinkedReason::OtherHost);
+        assert_eq!(calls(&day), 3);
+        let both = ask(vec![other, shop("issue", "478")]);
+        let got = linked::read(&day.cfg, &both).await.unwrap();
+        assert_eq!(got.items.len(), 1);
+        assert_eq!(calls(&day), 4);
+        // Twenty with each query, in the order they were asked for.
+        let many: Vec<_> = (0..45)
+            .map(|n| {
+                let mut one = shop("issue", "478");
+                one["id"] = json!(n.to_string());
+                one
+            })
+            .collect();
+        let got = linked::read(&day.cfg, &ask(many)).await.unwrap();
+        let ids: Vec<u32> = got.items.iter().map(|i| i.id.parse().unwrap()).collect();
+        assert_eq!(ids, Vec::from_iter(0..45));
+        assert_eq!(calls(&day), 7);
+        // Too many, and nobody signed in.
+        let many = ask(vec![shop("issue", "478"); 51]);
+        assert!(linked::read(&day.cfg, &many).await.is_err());
+        day.cfg.token = "nobody".into();
+        match linked::read(&day.cfg, &ask(items)).await.unwrap_err() {
+            Error::Remote { code, .. } => assert_eq!(code, "not_signed_in"),
+            other => panic!("{other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_branch_finds_its_pull_requests_and_their_stack() {
+        let day = Day::new().await;
+        let find = async |host: &str, scope: &str, branch: &str| {
+            let r = asked(json!({ "host": host, "scope": scope, "branch": branch }));
+            found::find(&day.cfg, &r).await
+        };
+        let shop = async |branch: &str| {
+            let got = find("github.com", "acme/shop", branch).await.unwrap();
+            serde_json::to_value(got).unwrap()["items"].take()
+        };
+        let base = |number: u64, base: &str| {
+            day.change(|s| {
+                let items = s["items"].as_array_mut().unwrap();
+                let it = items.iter_mut().find(|i| i["number"] == number);
+                it.unwrap()["base"] = json!(base);
+            })
+        };
+        let got = shop("warehouse-backoff").await;
+        assert_eq!(got.as_array().unwrap().len(), 1);
+        assert_eq!(got[0]["url"], "https://github.com/acme/shop/pull/482");
+        assert_eq!(got[0]["checks"]["failed"], 1);
+        assert_eq!(got[0].get("stack"), Some(&json!(null)));
+        assert!(got[0]["head"].is_string());
+        let merged = shop("leo/475").await;
+        assert_eq!(merged[0]["state"]["category"], "merged");
+        assert!(merged[0]["head"].is_string());
+        for branch in ["main", "nobody/1"] {
+            assert_eq!(shop(branch).await, json!([]), "{branch}");
+        }
+        // One on it, and one on that one.
+        base(481, "warehouse-backoff");
+        base(477, "leo/481");
+        for (branch, position) in [("warehouse-backoff", 1), ("leo/481", 2), ("mira/477", 3)] {
+            let wants = json!({ "id": "acme/shop#482", "size": 3, "position": position });
+            assert_eq!(shop(branch).await[0]["stack"], wants, "{branch}");
+        }
+        // Two on one are no line.
+        base(477, "warehouse-backoff");
+        assert!(shop("leo/481").await[0].get("stack").is_none());
+        // The search takes this one for one into `main`, and leaves it out.
+        base(477, "main-next");
+        assert!(shop("leo/481").await[0].get("stack").is_none());
+        // Elsewhere there is nothing to say, and of one that is gone no answer.
+        let got = find("ghe.example.com", "acme/shop", "leo/481").await;
+        assert!(got.unwrap().items.is_empty());
+        let got = find("gitlab.com", "acme/tools/shop", "leo/481").await;
+        assert!(got.unwrap().items.is_empty());
+        for (scope, branch, wants) in [
+            ("acme/gone", "x", "not_found"),
+            ("acme", "x", "invalid_scope"),
+            ("https://github.com/acme/shop", "x", "invalid_scope"),
+            ("acme/shop", "a..b", "invalid_branch"),
+            ("acme/shop", "refs/heads/leo/481", "invalid_branch"),
+        ] {
+            match find("github.com", scope, branch).await.unwrap_err() {
+                Error::Remote { code, .. } => assert_eq!(code, wants, "{scope} {branch}"),
+                other => panic!("{other}"),
+            }
+        }
     }
 
     #[tokio::test]

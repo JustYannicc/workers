@@ -10,8 +10,8 @@ use serde_json::json;
 
 use super::paste::{is_image_paste, waits_here};
 use super::{
-    App, ComposerOwner, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup,
-    Purpose, View, alt, approval_key, card_choices, ctrl,
+    App, ComposerOwner, ConfirmAction, Decision, Focus, Mode, PERMISSION_MODES, Popup, Purpose,
+    View, alt, approval_key, card_choices, ctrl,
 };
 use crate::composer::Composer;
 use crate::images;
@@ -1175,10 +1175,7 @@ impl App {
                 self.open_models();
                 self.prefill_picker(rest);
             }
-            "effort" => match EFFORTS.iter().find(|e| **e == rest) {
-                Some(effort) => self.choose(Purpose::Effort, (*effort).to_string()),
-                None => self.open_efforts(),
-            },
+            "effort" => self.name_effort(rest),
             "agent" => {
                 if self.agents.iter().any(|a| a.id == rest) {
                     self.choose(Purpose::Agent, rest.to_string());
@@ -1221,20 +1218,15 @@ impl App {
             self.notify("No conversation to rename", Tone::Warn);
             return;
         };
-        if let Some(meta) = self
-            .sessions
-            .rows_mut()
-            .iter_mut()
-            .find(|s| s.session_id == session_id)
-        {
-            meta.title = title.to_string();
+        self.rename(session_id, title.to_string());
+    }
+
+    fn rename(&mut self, session_id: String, title: String) {
+        self.persist_rename(session_id.clone(), title.clone());
+        let rows = self.sessions.rows_mut();
+        if let Some(meta) = rows.iter_mut().find(|s| s.session_id == session_id) {
+            meta.title = title;
         }
-        self.act(
-            "session::set-meta",
-            json!({ "session_id": session_id, "title": title }),
-            "Conversation renamed",
-            None,
-        );
     }
 
     // ------------------------------------------------------ transcript
@@ -1737,21 +1729,9 @@ impl App {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
                     let title = input.text().trim().to_string();
-                    if !title.is_empty() {
-                        if let Some(meta) = self
-                            .sessions
-                            .rows_mut()
-                            .iter_mut()
-                            .find(|s| s.session_id == session_id)
-                        {
-                            meta.title = title.clone();
-                        }
-                        self.act(
-                            "session::set-meta",
-                            json!({ "session_id": session_id, "title": title }),
-                            "Conversation renamed",
-                            None,
-                        );
+                    // The name it opened with, left as it was, was not typed.
+                    if !title.is_empty() && title != self.session_title(&session_id).trim() {
+                        self.rename(session_id, title);
                     }
                 }
                 code => {

@@ -161,6 +161,34 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           ),
         ],
       },
+      {
+        title: 'SnapShots',
+        fields: [
+          toggle(
+            'snapshots',
+            'SnapShots',
+            'A shortcut in any Mac app puts a picture of its front window into your chat’s draft. macOS asks for Screen Recording, which it needs to see the window.',
+          ),
+          select(
+            'snapshots_shortcut',
+            'Shortcut',
+            [
+              choice('shift', 'Both Shift keys'),
+              choice('control', 'Both Control keys'),
+              choice('option', 'Both Option keys'),
+              choice('command', 'Both Command keys'),
+            ],
+            'Press the left and the right one together.',
+            { placeholder: 'Both Shift keys' },
+          ),
+          toggle(
+            'snapshots_text',
+            'With the window’s text',
+            'Adds what the window says as a text file, without its password fields. Needs Accessibility in macOS’s settings.',
+          ),
+          stringList('snapshots_never', 'Never capture', 'More apps, by name. Known password managers never are.'),
+        ],
+      },
     ],
     expectedFields: [
       'default_endpoint',
@@ -181,6 +209,10 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'sandbox_idle_timeout_secs',
       'screen_capture_preflight',
       'judge_provider',
+      'snapshots',
+      'snapshots_shortcut',
+      'snapshots_text',
+      'snapshots_never[]',
     ],
   },
   {
@@ -515,6 +547,11 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('inject_rules', 'Inject rules', undefined, { defaultValue: true }),
           toggle('inject_memories', 'Inject memories', undefined, { defaultValue: true }),
           toggle(
+            'other_agents',
+            'Memory for other agents',
+            "Sends rules and memories to the model of Claude Code, Codex and other agents, which can be another company's. Not while Local only is on.",
+          ),
+          toggle(
             'recall_in_automation',
             'Recall in automation sessions',
             'Automated runs, like workflows, recall memories too.',
@@ -552,6 +589,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'default_bank',
       'inject_rules',
       'inject_memories',
+      'other_agents',
       'recall_in_automation',
       'agent_notes_in_captured',
       'recall_limit',
@@ -652,7 +690,10 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           text('tailscale_binary', 'Tailscale executable'),
           text('console_url', 'ADE URL', "Empty uses this project's ADE. Otherwise a loopback HTTP(S) URL."),
-          number('default_https_port', 'Default HTTPS port', undefined, { min: 1, max: 65535 }),
+          number('default_https_port', 'Default HTTPS port', 'Zero means a share request must name its port.', {
+            min: 0,
+            max: 65535,
+          }),
           number('command_timeout_ms', 'Command timeout (ms)', undefined, { min: 1 }),
         ],
       },
@@ -769,6 +810,17 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('inject_guidance', 'Inject guidance', guidanceDescription, { defaultValue: true }),
         ],
       },
+      {
+        title: 'Other harnesses',
+        fields: [
+          stringList(
+            'harness_callers',
+            'Harness callers',
+            'Workers that may start a run with a step in Claude Code, Codex or another harness, which works with your own permissions there. Empty: nobody. cron is your schedules.',
+            { itemLabel: 'Worker' },
+          ),
+        ],
+      },
     ],
     expectedFields: [
       'default_pending_timeout_ms',
@@ -776,6 +828,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'dispatch_timeout_ms',
       'max_node_retries',
       'inject_guidance',
+      'harness_callers[]',
     ],
   },
 ]

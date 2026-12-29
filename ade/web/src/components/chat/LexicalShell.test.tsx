@@ -24,6 +24,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { allowsWhileTyping } from '@/hooks/use-keybindings'
+import { requestComposerFocus } from '@/lib/composer-insert'
 import type { FunctionEntry } from '@/lib/functions'
 import { saveSendKey } from '@/lib/send-key'
 import {
@@ -45,11 +46,19 @@ vi.mock('@/lib/slash-commands', async (importOriginal) => ({
   fetchHarnessCommands: harnessCommands,
 }))
 
+const functionsLoading = vi.hoisted(() => vi.fn(() => false))
+vi.mock('@/hooks/use-functions-catalog', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useFunctionsLoading: functionsLoading,
+}))
+
 let container: HTMLDivElement
 let root: Root
 
 const MAC_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
+const ANDROID_UA =
+  'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36'
 const WINDOWS_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 
@@ -97,7 +106,10 @@ async function renderComposer({
   functionEntries,
   slashCompact,
   slashHarness,
+  onSubmitOpposite,
 }: {
+  /** There is a turn the message could join. */
+  onSubmitOpposite?: () => void
   disabled?: boolean
   /** Offer `/compact` in the `/` menu; the shell's default (yes) when absent. */
   slashCompact?: boolean
@@ -120,6 +132,7 @@ async function renderComposer({
         disabled={disabled}
         onChange={onChange}
         onSubmit={onSubmit}
+        onSubmitOpposite={onSubmitOpposite}
         onHistoryNav={onHistoryNav}
         functionEntries={functionEntries}
         slashCompact={slashCompact}
@@ -176,6 +189,17 @@ async function settle() {
   }
 }
 
+/** A bullet list with these items. */
+function $bulletList(...items: string[]) {
+  const list = $createListNode('bullet')
+  for (const text of items) {
+    const item = $createListItemNode()
+    if (text.length > 0) item.append($createTextNode(text))
+    list.append(item)
+  }
+  $getRoot().append(list)
+}
+
 /** What a submit would send: the editor as composer markdown. */
 function markdown(editor: LexicalEditor): string {
   return editor.getEditorState().read(() => $exportComposerMarkdown())
@@ -199,6 +223,16 @@ describe('workspace chords through the composer', () => {
 })
 
 describe('composer keyboard submission', () => {
+  it('Cmd+Enter does the opposite while a turn runs, and only sends otherwise', async () => {
+    const onSubmitOpposite = vi.fn()
+    const running = await renderComposer({ onSubmitOpposite })
+    await pressEnter(running.editable, { metaKey: true })
+    expect(onSubmitOpposite).toHaveBeenCalledOnce()
+    expect(running.onSubmit).not.toHaveBeenCalled()
+    await pressEnter(running.editable, {})
+    expect(running.onSubmit).toHaveBeenCalledOnce()
+  })
+
   it('Enter submits once without inserting a newline', async () => {
     const { editor, editable, onSubmit } = await renderComposer()
     const event = await pressEnter(editable, {})
@@ -295,18 +329,99 @@ describe('composer keyboard submission', () => {
   )
 })
 
+// An on-screen keyboard's Shift is for capitals, so its Return is the new line
+// under every send key; only the button sends.
+describe('an on-screen keyboard', () => {
+  /** Touch is the main pointer, as on a phone or tablet. */
+  function touchFirst() {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+  }
+
+  /** iOS: the keyboard covers the page and shrinks the visual viewport only. */
+  function coveredBy(keyboard: number, scale = 1) {
+    vi.stubGlobal('innerHeight', 800)
+    vi.stubGlobal('visualViewport', {
+      height: (800 - keyboard) / scale,
+      scale,
+    })
+  }
+
+  it.each(['enter', 'mod-enter', 'alt-enter', 'shift-enter'] as const)(
+    'breaks the line on Android while %s sends',
+    async (sendKey) => {
+      touchFirst()
+      setUserAgent(ANDROID_UA)
+      saveSendKey(sendKey)
+      const { editor, editable, onSubmit } = await renderComposer()
+      await pressEnter(editable, { code: '' })
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(markdown(editor)).toBe('hello\n')
+    },
+  )
+
+  it.each([
+    ['at rest', {}],
+    ['with its Shift on', { shiftKey: true }],
+  ] as const)('breaks the line on iOS (%s)', async (_, modifiers) => {
+    touchFirst()
+    coveredBy(336)
+    const { editor, editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, modifiers)
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(markdown(editor)).toBe('hello\n')
+  })
+
+  it('starts the next item of a list', async () => {
+    touchFirst()
+    const { editor, editable, onSubmit } = await renderComposer({
+      content: () => $bulletList('one'),
+    })
+    await pressEnter(editable, { code: '' })
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    editor.getEditorState().read(() => {
+      const list = $getRoot().getFirstChild()
+      expect($isListNode(list) && list.getChildrenSize()).toBe(2)
+    })
+  })
+
+  it('leaves Enter to send from a keyboard attached to a tablet', async () => {
+    touchFirst()
+    // Its shortcut bar still covers a strip of the page.
+    coveredBy(55)
+    const { editor, editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, {})
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(markdown(editor)).toBe('hello')
+  })
+
+  it('leaves Enter to send from dictation and macro tools on a computer', async () => {
+    const { editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, { code: '' })
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves Enter to send on a page zoomed in with two fingers', async () => {
+    coveredBy(0, 2)
+    const { editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, {})
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+})
+
 // The Settings send key: with ⌘↵ or Shift+Enter chosen, a bare Enter breaks
 // the line (structure included) and only the chosen chord sends; ⌘↵ sends
 // under every choice.
 describe('composer send key preference', () => {
-  function $bulletList(text: string) {
-    const list = $createListNode('bullet')
-    const item = $createListItemNode()
-    item.append($createTextNode(text))
-    list.append(item)
-    $getRoot().append(list)
-  }
-
   describe('Cmd/Ctrl + Enter', () => {
     beforeEach(() => saveSendKey('mod-enter'))
 
@@ -513,6 +628,36 @@ describe('composer keyboard submission with a typeahead', () => {
     expect(markdown(editor)).toContain('shell::exec')
   })
 
+  it('Enter waits for the functions while the id of one is being typed', async () => {
+    functionsLoading.mockReturnValue(true)
+    try {
+      const typed = await renderComposer({
+        content: () => $paragraph('@shell::ex'),
+      })
+      await settle()
+      expect(document.body.textContent).toContain('loading functions')
+      await pressEnter(typed.editable, {})
+      expect(typed.onSubmit).not.toHaveBeenCalled()
+
+      // Loaded, and nothing is called that: it is text like any other.
+      functionsLoading.mockReturnValue(false)
+      await act(async () => {
+        typed.editor.update(
+          () => {
+            $getRoot().getAllTextNodes()[0].setTextContent('@shell::exe')
+            $getRoot().selectEnd()
+          },
+          { discrete: true },
+        )
+      })
+      await settle()
+      await pressEnter(typed.editable, {})
+      expect(typed.onSubmit).toHaveBeenCalledTimes(1)
+    } finally {
+      functionsLoading.mockReturnValue(false)
+    }
+  })
+
   it('Enter still picks when the caret moves from an open / menu to an @ query', async () => {
     const { editor, editable, onSubmit } = await renderComposer({
       functionEntries,
@@ -532,6 +677,58 @@ describe('composer keyboard submission with a typeahead', () => {
     expect(onSubmit).not.toHaveBeenCalled()
     expect(markdown(editor)).toContain('shell::exec')
   })
+
+  // Prevents: "/side why" typed fast, and Enter does nothing at all.
+  it('Enter sends when the text went on before the / menu was drawn', async () => {
+    const { editor, editable, onSubmit } = await renderComposer({
+      content: () => $paragraph('x'),
+    })
+    await settle()
+    const write = (text: string) =>
+      editor.update(
+        () => {
+          $getRoot().clear()
+          $paragraph(text)
+          $getRoot().selectEnd()
+        },
+        { discrete: true },
+      )
+    // One act: React draws nothing in between.
+    await act(async () => {
+      write('/co')
+      write('/co why')
+    })
+    await settle()
+    await pressEnter(editable, {})
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+  it.each(['/co', '@sh'])(
+    'Enter sends when the text went on before the %s menu was drawn',
+    async (query) => {
+      const { editor, editable, onSubmit } = await renderComposer({
+        functionEntries,
+        content: () => $paragraph('x'),
+      })
+      await settle()
+      const write = (text: string) =>
+        editor.update(
+          () => {
+            $getRoot().clear()
+            $paragraph(text)
+            $getRoot().selectEnd()
+          },
+          { discrete: true },
+        )
+      // One act: React draws nothing in between.
+      await act(async () => {
+        write(query)
+        write(`${query} why`)
+      })
+      await settle()
+      await pressEnter(editable, {})
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    },
+  )
 
   it('the / menu offers /compact, and Enter picks it', async () => {
     const { editor, editable, onSubmit } = await renderComposer({
@@ -731,16 +928,6 @@ describe('arrow down out of a trailing code block', () => {
 // The WYSIWYG blocks: what the editor holds is what the message will render.
 // Shift+Enter inside them is structure; Enter sends from them too.
 describe('composer markdown blocks', () => {
-  function $bulletList(...items: string[]) {
-    const list = $createListNode('bullet')
-    for (const text of items) {
-      const item = $createListItemNode()
-      if (text.length > 0) item.append($createTextNode(text))
-      list.append(item)
-    }
-    $getRoot().append(list)
-  }
-
   it('reports the draft as composer markdown on change', async () => {
     const { onChange } = await renderComposer({
       content: () => {
@@ -980,4 +1167,20 @@ describe('composer markdown blocks', () => {
     })
     expect(markdown(editor)).toBe('1. one\n   - detail')
   })
+})
+
+it('takes the caret when asked, also before anybody wrote in it', async () => {
+  await act(async () =>
+    root.render(
+      <LexicalShell clearToken={0} onChange={vi.fn()} onSubmit={vi.fn()} />,
+    ),
+  )
+  const editable = container.querySelector('[aria-label="message composer"]')
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => {
+    requestComposerFocus()
+    // At once: a phone shows its keyboard only for a focus inside the tap.
+    expect(document.activeElement).toBe(editable)
+  })
+  expect(document.activeElement).toBe(editable)
 })

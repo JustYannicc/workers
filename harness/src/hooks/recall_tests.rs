@@ -99,7 +99,7 @@ impl Data {
             "session::ensure" => {
                 Ok(json!({"created":false,"meta":{"session_id":session,"metadata":{}}}))
             }
-            "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::patch-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
@@ -552,6 +552,7 @@ async fn a_delivered_row_left_queued_cannot_rewrite_its_recall_receipt() {
             session_id: id.into(),
             entry_id: rows[0].entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Replacement".into()),
+            from: None,
         },
     )
     .await
@@ -642,6 +643,7 @@ async fn recall_authorized_direct_edit_preserves_channel_without_promoting_other
             session_id: "direct-edit".into(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Edited direct query".into()),
+            from: None,
         },
     )
     .await
@@ -658,6 +660,7 @@ async fn recall_authorized_direct_edit_preserves_channel_without_promoting_other
             session_id: "different-session".into(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Cross edit".into()),
+            from: None,
         },
     )
     .await
@@ -750,6 +753,7 @@ async fn edit_text(stack: &Stack, row: &crate::state::QueuedMessage, text: &str)
             session_id: row.session_id.clone(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text(text.into()),
+            from: None,
         },
     )
     .await
@@ -887,6 +891,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
                     request(session, "Ledgerly PostgreSQL", None),
                     "caller",
                     false,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1012,7 +1017,8 @@ async fn recall_delivery_explicit_continuation_uses_active_path_same_channel_onl
             &stack.deps,
             request("continuation", "Continue.", Some(&prior)),
             "caller",
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -1289,6 +1295,7 @@ async fn recall_delivery_queue_drain_recovery_retains_internal_notification_chan
             message: crate::functions::send::MessageInput::Text(
                 "Ledgerly PostgreSQL edited".into(),
             ),
+            from: None,
         },
     )
     .await
@@ -1324,6 +1331,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
         }),
         display_parent_session_id: None,
         dispatch_only_functions: Vec::new(),
+        tools_off: None,
     };
     crate::functions::send::deliver(
         &stack.deps,
@@ -1336,14 +1344,20 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             message: &AgentMessage::user_text("Ledgerly PostgreSQL"),
             entry_id: Some("child-entry"),
             origin: Some(&json!({"kind":"direct"})),
+            sender: None,
+            from: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: Default::default(),
             budget_ledger: None,
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -1476,6 +1490,11 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
     crate::functions::send::handle(&stack.deps, request(victim, "Original direct query", None))
         .await
         .unwrap();
+    // The send names the conversation in the background; the calls counted
+    // below are the guard's alone.
+    while stack.deps.titling.contains(victim) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let rows = crate::state::list_queued(&stack.deps.iii, victim, 1000)
         .await
         .unwrap();
@@ -1591,6 +1610,7 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
             session_id: victim.into(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Operator replacement".into()),
+            from: None,
         },
     )
     .await
@@ -1770,7 +1790,12 @@ async fn pre_generate_input_carries_the_turns_parent() {
     assert_eq!(input["parent_session_id"], json!("s_root"));
 
     for point in HookPoint::all() {
-        if point == HookPoint::PreGenerate {
+        if matches!(
+            point,
+            HookPoint::PostSessionStart | HookPoint::PreGenerate | HookPoint::PostTurn
+        ) {
+            let input = stack.deps.hooks.envelope(point, &child, 0);
+            assert_eq!(input["parent_session_id"], json!("s_root"), "{point:?}");
             continue;
         }
         let input = stack.deps.hooks.envelope(point, &child, 0);

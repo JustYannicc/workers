@@ -70,7 +70,8 @@ is optional; without it no call is held and every allowed call runs un-gated.
   progress, so calling them out of band corrupts the turn record.
 - An in-run agent cannot start turns: `send` / `run` / `turn` / `stop` are denied
   to the model by policy. `harness::spawn` is the only turn-starter an agent calls,
-  and it self-enforces depth, fan-out, and policy subsetting. An observer never
+  and it self-enforces depth, fan-out, and policy subsetting; past
+  `max_children_per_day` in a chat it waits for the person. An observer never
   starts an agent: an agent observes with `harness::observe` to be notified (or
   to have a plain function called), and spawns from the turn the notification
   starts.
@@ -82,7 +83,10 @@ Consumer-facing:
 - `harness::send` — ensure the session, persist the incoming message, and kick
   off a turn; returns fast or merges into a running turn (steering).
 - `harness::stop` — request cancellation of an in-flight turn. What already
-  waited in its queue goes to the transcript unanswered; a person's message
+  waited in its queue goes to the transcript unanswered; a message whose client
+  asks for it (`hold_on_restart`), and all of them in a chat another harness
+  runs except what that harness's own worker queued, are held until the person's
+  next message. A person's message
   (sent with an `idempotency_key`) that comes after the stop gets the next turn,
   and one that came just before it, with its turn not started yet, is stopped
   too. The stop cascades to spawned children and kills the
@@ -121,16 +125,20 @@ Consumer-facing:
   through `agent_call`) and answered by the turn loop itself: the turn ends
   on the question and the answer arrives as the user's next message, one
   `Header: answer` line per question (`(skipped)` for a question the user
-  passed on; a dismissed card sends a notice instead). Refused in
+  passed on; a dismissed card sends a notice instead). With `keep_working:
+  true` the turn goes on, and the answer joins it or starts a new one. Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
-- `harness::set-description` — keep the conversation's one-line description
-  (and, once, its name) up to date. Offered as a function of its own in every turn
-  while the Chat setting `descriptions.agent_writes` is on; answered by the
-  turn loop for the turn's own session, so a direct call fails. Call it with
-  other calls or beside the reply text. `work_remains: false` beside your
-  final reply ends the turn on that reply with no extra step; when more work
-  follows, pass true. A description the
-  user wrote is never replaced (`The user wrote this description; leave it.`).
+- `harness::settle` — say that this conversation is done, when the person asked
+  for it ("and then settle this"), as the last thing you do; it always means the
+  calling conversation. For "once X happens, settle", make it the `target` of a
+  `harness::observe` with `once: true`: no turn starts for it. Never on your own
+  idea.
+- `harness::ask::secret` — ask the user for a password, a key or a token that
+  one `shell::exec` call needs, instead of asking in the chat.
+- `harness::message { message }` — show the user a Markdown message (up to 4000
+  characters) in full and exactly as written, before your turn ends: a draft, a
+  code block, what a question refers to. Offered as a function of its own; it
+  always lands in your own chat. Don't repeat it in your reply.
 - `harness::agent::extend { profile }` — add another directory agent profile's
   prompt (with the contracts it preloads) to this session's system prompt,
   from the next reply on. Model-facing and answered by the turn loop for the
@@ -153,7 +161,8 @@ Consumer-facing:
   `harness::accounts::pins` — the accounts the harnesses run on, by family
   (`claude-code`, `codex`): which one is the default, each one's state and
   plan usage (`windows: [{ kind: five_hour | week, used_percent,
-  resets_at_ms }]`), and the projects and tmux windows pinned to one. A
+  resets_at_ms }]`), and the projects and tmux windows pinned to one.
+  `list` with a `session_id` says which account that chat runs on (`chat`). A
   sign-in shows in `sign_ins`, without its link. Signing in, the default
   account, pins and edits (`sign_in::*`, `set_default`, `pin`, `update`,
   `remove`, `rules`; internal) each need the person's approval.
@@ -161,13 +170,17 @@ Consumer-facing:
 Console and app control-plane (internal, list them with
 `engine::functions::list { include_internal: true }`): `harness::folders::list`
 / `upsert` / `delete` (the saved-folder catalogue, formerly
-`harness::projects::*`), `harness::projects::create` / `update` / `delete` /
-`assign` (refusals are one JSON object in the error: `{code, message}` with
+`harness::projects::*`), `harness::projects::create` / `update` / `icon` /
+`delete` / `assign` (refusals are one JSON object in the error: `{code, message}` with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
-`too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
+`too_many_folders`, `folder_not_absolute`, `bad_icon`, `not_found`), `harness::projects::clone`
+/ `create-new` / `stop-clone` / `retry-clone` (a project from a repository's address
+or from nothing; until its clone is done, a turn in it fails `clone_unfinished`),
+`harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
 chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
-and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
+`harness::new-chat-model` (the model a send without one starts a chat on), and
+the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options
 fails `side_chat_locked`), `harness::side-chat::close { session_id }`
@@ -176,7 +189,8 @@ fails `side_chat_locked`), `harness::side-chat::close { session_id }`
 `harness::side-chat::summarize { session_id }` (a fixed summary prompt; the
 reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
-`not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
+`not_side_chat`, `not_found`, `side_chat_unsupported` (a conversation in
+another harness that has none). Agents are denied the writes and the side-chat
 functions.
 
 Internal — the harness drives these; never call them directly:
@@ -305,6 +319,10 @@ them (see [Agent observers](#agent-observers)).
   `harness::projects::list { version: 2 }`.
 - `harness::chat-settings::on-changed` — the Chat settings changed
   (`{ settings }`).
+- `harness::usage-limits::on-changed` — a chat hit its provider's usage limit, waits
+  for it, tries again or is past it (`{ session_id, wait }`). `wait: null` with a
+  `provider_wait` is no end: the chat waits for its provider, or for a new sign-in
+  (`reason`), and is tried again while its `state` is `waiting`.
 
 None takes args: filter on `input.session_id`, or on
 `input.parent_session_id` / `input.parent.session_id` to watch the children a
@@ -374,9 +392,11 @@ waits on an observer of its own, or one a queued message's turn follows at once,
 not the last. Otherwise observe again, then read it once more. When a read
 right after observing is final, that observer stays active with nothing to wait
 for (it counts toward your 64 and sends an expiry notice later): remove it
-with `harness::unobserve { "id": "<its observer_id>" }`. A session
-another harness runs has no `result` there. A direct call (outside a turn)
-adds your `session_id`:
+with `harness::unobserve { "id": "<its observer_id>" }`. In a session
+another harness runs, `result` is the last reply its agent wrote in the
+completed turn, and an agent gets it only of a sub-agent it started;
+`observing` is also true there while Claude Code's own sub-agents work. A
+direct call (outside a turn) adds your `session_id`:
 
 ```json
 harness::observe {
@@ -392,10 +412,10 @@ harness::observe {
 Or watch what the work writes. A sub-agent reports back by itself: when a
 child spawned in your turn ends, its final reply notifies you as
 `[notification] child <name> finished: …`. If you created another observer that notifies you in that
-turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed` or `max_turns` end notifies you, as
-`[notification] child ended: …`. A cancelled child never does. Each report ends with
-the other children still running and, once none is, any observer of yours still active. A report that would
-bring the final reply notifies you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
+turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed`, `max_turns` or stopped end notifies you, as
+`[notification] child ended: …`. One you stop or delete yourself sends none. Each report ends with
+the other children still running and, once none is, any observer of yours still active. A child may take longer
+than 6 h: its report still comes. When the result must land in shared state,
 name a state key in its brief, have it write its result there, and observe that
 key with a deadline before you `harness::spawn` it, so a fast child cannot
 finish unobserved:
@@ -429,17 +449,23 @@ See `architecture/reactive-observers.md` for the full payload.
 
 ## Hooks (policy siblings only)
 
-The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
-observer may answer):
-`harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
-`harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
-`harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling
-observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
+The harness hosts synchronous, in-path hook functions, `harness::hook::on-*`;
+`harness::hooks::list` (internal, but may be called by id) names each in the order
+a turn reaches them, with what an observer may answer (`on-pre-prompt` only in
+other harnesses' chats), and in `events` what is
+announced once it has happened (settings, skills, files, worktrees, a turn's
+end), which may only be watched. A sibling
+observes one with args `{ functions?, sessions?, harnesses?, priority?, timeout_ms?,
 on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
-where the harness acts on their answers (veto / hold / mutate).
-`on-pre-call` / `on-post-call` observers take a `functions` glob list to scope
-which calls they gate. Each hook function's `request_format` and
+where the harness acts on their answers (veto / hold / mutate). A point that
+lists no answers only observes, and the turn does not wait for
+`on-post-model-switch`, `on-post-folder-change`, `on-post-call-refused` and
+`on-post-turn-failed`.
+`on-pre-call` / `on-post-call` / `on-post-call-batch` / `on-post-call-refused` observers take a `functions` glob list to scope
+which calls they gate, and an `on-pre-call` one a `harnesses` list to be asked
+for other harnesses' chats too (`harness::harnesses::list` says under `hooks`
+what it can do in each). Each hook function's `request_format` and
 `response_format` (`engine::functions::info`) are the input its observers'
 targets receive; the harness gets back the chain's merged outcome. These are for operator-trusted policy siblings
 (`approval-gate` observes `on-pre-call`); ordinary consumers do not observe

@@ -9,7 +9,7 @@ use crate::agreed::Agreed;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::cleanup::{by_a_step, told_before_it_leaves};
 use crate::engine::Segment;
-use crate::problem::{Problem, Side};
+use crate::problem::{Part, Problem, Side};
 use crate::session::{SessionSummary, Written};
 
 pub const START_ID: &str = "voice::dictation::start";
@@ -63,6 +63,9 @@ pub struct StartRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StartResponse {
     pub session_id: String,
+    /// The live model and, after `+`, the second-pass model this session
+    /// asks for (`router` when the router picks). `stop` returns what the
+    /// router answered with.
     pub model: String,
     pub sample_rate: u32,
     /// `false`: no partial events, only a final one per sentence, once its
@@ -83,10 +86,14 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
     }
     let language = crate::language_choice::tag(req.language.as_deref())?;
     let cfg = state.sessions.config().await;
+    if !cfg.parts.dictation {
+        return Err(Problem::switched_off(Part::Dictation).into());
+    }
     state
         .refuse_paid_step(START_ID, &cfg, Side::Listening)
         .await?;
     let agreed = Agreed::from(req.agreed);
+    let cfg = crate::session::listening_route(cfg, language.as_deref(), &agreed);
     let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
     let step = by_a_step(&state.steps);
     let output = req.output_function_id;
@@ -98,6 +105,11 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
         Ok(())
     };
     let (handle, ()) = tokio::try_join!(opened, told)?;
+    if let Some(refusal) = state.off_by_now(Part::Dictation).await {
+        let id = handle.lock().await.id.clone();
+        let _ = state.sessions.stop(&id, true, "switched_off").await;
+        return Err(refusal);
+    }
     let session = handle.lock().await;
     Ok(StartResponse {
         session_id: session.id.clone(),
@@ -168,8 +180,12 @@ pub struct StopResponse {
     pub text: String,
     pub segments: Vec<Segment>,
     pub duration_secs: f32,
-    /// The recognizer's text before the clean-up pass; absent when the pass
-    /// did not run or did not change anything.
+    /// On the `router` backend, each `provider::model` the router reported
+    /// for this session's second passes. Absent when none answered with text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_models: Vec<String>,
+    /// The recognizer's text, with the dictionary's replacements, before the
+    /// clean-up pass; absent when the pass did not run or changed nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_text: Option<String>,
     /// The `provider::model` that cleaned the text up, when one did.
@@ -198,6 +214,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     let reason = if req.discard { "discarded" } else { "stopped" };
     let Written {
         transcript,
+        final_models,
         error,
         problem,
         mut leave,
@@ -220,6 +237,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         text: cleaned.text,
         segments: transcript.segments,
         duration_secs: transcript.duration_secs,
+        final_models,
         raw_text: cleaned.raw_text,
         cleanup_model: cleaned.cleanup_model,
         cleanup_error: cleaned.cleanup_error,

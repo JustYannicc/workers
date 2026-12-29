@@ -15,6 +15,14 @@ fn project(id: &str, name: &str, autocompact: Value) -> Project {
         accounts: Value::Null,
         autocompact,
         skip_permissions: crate::skip_permissions::default_project_setting(),
+        tools: Value::Null,
+        worktree: crate::project_worktrees::default_worktree(),
+        scripts: Vec::new(),
+        new_chats: crate::new_chats::setting::default_project_setting(),
+        repository: Value::Null,
+        clone: Value::Null,
+        icon: Value::Null,
+        repositories: serde_json::Value::Null,
         created_at_ms: 1,
         updated_at_ms: 1,
         extra: Map::new(),
@@ -376,6 +384,7 @@ fn the_back_off_follows_the_outcome() {
     assert_eq!(set(Status::Empty, false, None), backoff("empty"));
     assert_eq!(set(Status::Busy, false, None), None);
     assert_eq!(set(Status::Cancelled, false, None), None);
+    assert_eq!(set(Status::Refused, false, None), backoff("refused"));
     let held = Backoff {
         at_tokens: 200_000,
         reason: "failed".into(),

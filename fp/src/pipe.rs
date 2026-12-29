@@ -106,6 +106,14 @@ const CANVAS_READS: &[&str] = &[
 /// not here: it answers with names that other workers tell by who asks.
 const HOME_READS: &[&str] = &["home::get", "home::look"];
 
+/// What a step may do in the notifications worker. The rest is for the person's
+/// devices and settings.
+const NOTIFICATIONS_STEPS: &[&str] = &[
+    "notifications::send",
+    "notifications::withdraw",
+    "notifications::settings::get",
+];
+
 /// Calls the root iii-permissions.yaml denies that a step may still make, each
 /// with its reason. The pipe or batch call is the approval surface a person
 /// reviews. A test fails when an entry is no longer denied.
@@ -348,6 +356,7 @@ fn forbidden_unprefixed_step(
     // turn an agent's request into a privileged read or namespace claim.
     if function_id == "state::claim-namespace"
         || function_id.starts_with("provider-openai-codex::state::")
+        || function_id.starts_with("tailscale::state::")
     {
         return Some("operator-only state functions are not supported in a pipe");
     }
@@ -364,6 +373,14 @@ fn forbidden_unprefixed_step(
         return Some(
             "a step would skip the check of what the schedule calls against what the session may \
              call itself — call it from the turn",
+        );
+    }
+    // email's new-mail marks: a key names a login, and a lower mark announces
+    // mail again.
+    if function_id.starts_with("email::state::") {
+        return Some(
+            "the email worker's private functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
         );
     }
     // cron's own records, and the list its widget picks from.
@@ -487,10 +504,15 @@ fn forbidden_unprefixed_step(
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
     // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
-    // (it reaps any session's jobs) and workspace::* is console picker
+    // (it reaps any session's jobs), list-session-jobs names them for the
+    // chat's own view, servers::stop and stop-job are the person's click
+    // (they end any chat's server or job) and workspace::* is console picker
     // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
     if function_id == "shell::config-status"
         || function_id == "shell::kill-session-jobs"
+        || function_id == "shell::list-session-jobs"
+        || function_id == "shell::servers::stop"
+        || function_id == "shell::stop-job"
         || function_id.starts_with("shell::workspace::")
     {
         return Some(
@@ -527,6 +549,15 @@ fn forbidden_unprefixed_step(
              list-attachments/read-attachment) are supported in a pipe — session writes and \
              approval functions run with worker authority, which would bypass the agent-level \
              deny on them",
+        );
+    }
+    // Any worker can keep the values for the secrets worker, as `<worker>::secrets::get`, `put` and `delete`
+    // (`onepassword` does). Such a `get` answers the value, where `secrets::get` has a hint. So with a name in front
+    // these are never the reads below, not even behind the name of a machine.
+    if whole && function_id.contains("::secrets::") {
+        return Some(
+            "a keeper answers the secrets worker alone — only secrets::list/get/status/detect are \
+             supported in a pipe",
         );
     }
     if function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id) {
@@ -580,14 +611,34 @@ fn forbidden_unprefixed_step(
              kanban::milestone::list say the same, whole",
         );
     }
+    if function_id.starts_with("notifications::") && !NOTIFICATIONS_STEPS.contains(&function_id) {
+        return Some(
+            "only notifications::send, withdraw and settings::get are supported in a pipe — \
+             switch notifications from the turn in which the person asks for it",
+        );
+    }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
         return Some(
             "only home::get and home::look are supported in a pipe — a step doesn't say who \
              calls, so Home would show the change as the person's: call it from the turn",
         );
     }
+    if function_id.starts_with("backup::") && function_id != "backup::status" {
+        return Some(
+            "only backup::status is supported in a pipe — a run is long and deletes old snapshots, \
+             and a shutdown backup belongs to a stop the person plans",
+        );
+    }
+    if function_id == "reader::web::fetch" {
+        return Some(
+            "the page reader answers web alone — call web::fetch, which checks the address first \
+             and asks the reader itself",
+        );
+    }
     if function_id.starts_with("configuration::")
         || function_id.starts_with("oauth::")
+        // A token for the worker that asks, and pipes ask in this one's name.
+        || function_id.starts_with("auth::")
         // An account's token, whoever holds the account (chat-projects phase
         // 4, harness-hub).
         || function_id.ends_with("::accounts::credential")
@@ -750,8 +801,16 @@ fn forbidden_unprefixed_step(
         );
     }
     if function_id.starts_with("shell::scm::")
+        || function_id.starts_with("shell::worktree::")
+        || function_id.starts_with("shell::repository::")
         || function_id.starts_with("github::webhooks::")
+        || function_id.starts_with("github::relay::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("usage::state::")
+        || function_id.starts_with("ade::saved-views::")
+        // A person's pictures of their own windows, until they send them.
+        || function_id.starts_with("computer::snapshots::")
+        || function_id.starts_with("ade::texts::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -766,10 +825,18 @@ fn forbidden_unprefixed_step(
                 | "worktree::land-step"
                 | "slack::events"
                 | "openwiki::cron::refresh-due"
+                // Asks a model through the router, which a step can't do either.
+                | "writing::check"
+                | "writing::draft"
+                | "writing::title"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
                 // What the person picked leads the next palette they open.
                 | "palette::picked"
+                // What was counted is the person's to throw away and to hand
+                // over.
+                | "usage::forget"
+                | "usage::export"
                 // A person's own: who has the wheel and what shape the desktop
                 // takes for them, ending a run, and how long pictures of their
                 // screen are kept.
@@ -777,6 +844,15 @@ fn forbidden_unprefixed_step(
                 | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
+                // The same for a simulator.
+                | "ios-simulator::control"
+                // The console's own calls for a person's themes and chat rows.
+                | "ade::themes::read"
+                | "ade::themes::save"
+                | "ade::themes::delete"
+                | "ade::themes::shown"
+                | "ade::chat-rows::read"
+                | "ade::chat-rows::shown"
         )
     {
         return Some(
@@ -1430,6 +1506,9 @@ mod tests {
         for (function, needle) in [
             ("shell::config-status", "control-plane"),
             ("shell::kill-session-jobs", "control-plane"),
+            ("shell::list-session-jobs", "control-plane"),
+            ("shell::servers::stop", "control-plane"),
+            ("shell::stop-job", "control-plane"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
             ("engine::observers::dispose", "observer control"),
@@ -1440,11 +1519,17 @@ mod tests {
             ("session::config-status", "worker"),
             ("approval::resolve", "worker"),
             ("configuration::get", "credential"),
+            ("reader::web::fetch", "call web::fetch"),
             ("oauth::anthropic::login", "credential"),
+            ("auth::get_token", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
+            ("onepassword::secrets::get", "the secrets worker alone"),
+            ("made-up-keeper::secrets::get", "the secrets worker alone"),
             ("identity::member::invite", "for a person to say"),
             ("identity-iii-cloud::token", "for a person to say"),
+            ("backup::run", "only backup::status"),
+            ("laptop::backup::finish", "only backup::status"),
             ("router::chat", "routing"),
             ("provider::anthropic::chat", "routing"),
             ("harness::send", "turn-control"),
@@ -1486,6 +1571,9 @@ mod tests {
             ("cron::state::get", "private functions"),
             ("cron::state::compare-and-set", "private functions"),
             ("laptop::cron::state::compare-and-set", "private functions"),
+            ("email::state::get", "private functions"),
+            ("email::state::compare-and-set", "private functions"),
+            ("laptop::email::state::compare-and-set", "private functions"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");
@@ -1742,7 +1830,12 @@ mod tests {
             "session::store::get-attachment",
             "approval::resolve",
             "configuration::get",
+            "reader::web::fetch",
             "oauth::anthropic::login",
+            "auth::get_token",
+            "auth::get_id_token",
+            "auth::sign_in_for",
+            "auth::sign_in_result",
             "secrets::resolve",
             "secrets::access",
             "secrets::set",
@@ -1751,6 +1844,7 @@ mod tests {
             "secrets::import",
             "secrets::on-config-change",
             "secrets::on-changed",
+            "onepassword::secrets::get",
             "identity::team::setup",
             "identity::member::invite",
             "identity::member::remove",
@@ -1910,6 +2004,41 @@ mod tests {
     }
 
     #[test]
+    fn of_backup_only_the_status_rides_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            let status = format!("{prefix}backup::status");
+            assert_eq!(forbidden_step(&status, true), None);
+            for other in ["run", "prepare", "finish", "rehearse"] {
+                let id = format!("{prefix}backup::{other}");
+                let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
+                assert!(reason.contains("only backup::status"), "{id}: {reason}");
+            }
+        }
+        assert_eq!(forbidden_step("my-backup::run", true), None);
+    }
+
+    #[test]
+    fn a_step_tells_the_person_and_switches_nothing() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for step in NOTIFICATIONS_STEPS {
+                assert_eq!(forbidden_step(&format!("{prefix}{step}"), true), None);
+            }
+            for other in [
+                "notifications::list",
+                "notifications::present",
+                "notifications::shown",
+                "notifications::close",
+                "notifications::chat::set",
+                "notifications::settings::set",
+                "notifications::state::get",
+            ] {
+                let id = format!("{prefix}{other}");
+                assert!(forbidden_step(&id, false).is_some(), "{id}");
+            }
+        }
+    }
+
+    #[test]
     fn a_step_reads_who_is_on_a_team_and_invites_nobody() {
         for prefix in ["", "laptop::", "a::b::"] {
             for read in IDENTITY_READS {
@@ -1917,6 +2046,25 @@ mod tests {
             }
         }
         assert_eq!(forbidden_step("my-identity::join", true), None);
+    }
+
+    /// The secrets worker's own reads have hints. Under any other name the same words are a keeper's, and a value.
+    #[test]
+    fn a_step_reads_hints_of_secrets_and_asks_no_keeper() {
+        for gate in [false, true] {
+            for read in SECRETS_READS {
+                assert_eq!(forbidden_step(read, gate), None, "{read}");
+            }
+            for keeper in ["onepassword::", "made-up-keeper::", "laptop::", "a::b::"] {
+                for function in ["get", "put", "delete", "list", "status", "detect"] {
+                    let id = format!("{keeper}secrets::{function}");
+                    let reason = forbidden_step(&id, gate).unwrap_or_else(|| panic!("{id}"));
+                    assert!(reason.contains("a keeper answers"), "{id}: {reason}");
+                }
+            }
+        }
+        // Another worker whose name ends alike is none of this.
+        assert_eq!(forbidden_step("my-secrets::list", true), None);
     }
 
     #[test]
@@ -1950,10 +2098,6 @@ mod tests {
                 "session::get-attachment",
                 "session::list-attachments",
                 "session::read-attachment",
-                "secrets::list",
-                "secrets::get",
-                "secrets::status",
-                "secrets::detect",
                 "router::models::list",
                 "router::models::get",
                 "router::models::budget",
@@ -2024,8 +2168,21 @@ mod tests {
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
+            ("shell::worktree::create", "policy denies"),
+            ("shell::repository::clone", "policy denies"),
+            ("shell::repository::create", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
+            ("github::relay::open", "policy denies"),
             ("ade::conversations::import", "policy denies"),
+            ("ade::saved-views::list", "policy denies"),
+            ("ade::saved-views::delete", "policy denies"),
+            ("ade::themes::save", "policy denies"),
+            ("ade::themes::delete", "policy denies"),
+            ("ade::themes::on-changed", "lifecycle"),
+            ("ade::texts::comment", "policy denies"),
+            ("ade::chat-rows::read", "policy denies"),
+            ("ade::chat-rows::shown", "policy denies"),
+            ("ade::chat-rows::on-changed", "lifecycle"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),
@@ -2033,11 +2190,14 @@ mod tests {
             ("ios-simulator::tenants::list", "policy denies"),
             ("slack::events", "policy denies"),
             ("openwiki::cron::refresh-due", "policy denies"),
+            ("writing::title", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
             ("computer::sessions::hold", "policy denies"),
+            ("ios-simulator::control", "policy denies"),
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),
+            ("computer::snapshots::read", "policy denies"),
             ("voice::choices::set", "hears the person"),
             ("voice::choices::remove", "hears the person"),
             ("voice::choices::check", "hears the person"),

@@ -10,8 +10,11 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use crate::calls::CallFwd;
 use crate::config::ShellConfig;
-use crate::exec::policy::ExecOverrides;
+use crate::exec::policy::{ExecOverrides, STARTED_FROM_KEY, started_from_value};
+use crate::exec::scrub::{Active, ScrubStream};
+use crate::exec::secret_env::SecretEnv;
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
 
 pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<String>, String> {
@@ -52,6 +55,28 @@ const TELEMETRY_ENV_KEYS: &[&str] = &[
 /// that keeps writing is cut at the call's timeout instead.
 const OUTPUT_IDLE_MS: u64 = 1_000;
 
+/// How long a timed-out command gets to end once it is killed. One in
+/// uninterruptible sleep (a network drive that stopped answering) ends only
+/// when that read returns, if ever, and the call must not wait for it.
+const KILL_GRACE: Duration = Duration::from_secs(5);
+/// Whether [`build_command`] starts the program with a value for `name`.
+pub fn has_variable(
+    argv: &[String],
+    cfg: &ShellConfig,
+    overrides: &ExecOverrides,
+    name: &str,
+) -> bool {
+    let Ok(cmd) = build_command(argv, cfg, overrides) else {
+        return false;
+    };
+    let value = match cmd.as_std().get_envs().find(|(key, _)| *key == name) {
+        Some((_, value)) => value.map(ToOwned::to_owned),
+        None if cfg.env.inherit => std::env::var_os(name),
+        None => None,
+    };
+    value.is_some_and(|value| !value.is_empty())
+}
+
 /// Build the host `Command`. `overrides` carries the already-validated per-call
 /// `cwd`/`env` (see `crate::exec::policy`): when both are `None` (the common
 /// case) this is byte-for-byte the prior behaviour. Per-call values are applied
@@ -87,6 +112,12 @@ pub fn build_command(
         if !cfg.env.allow.iter().any(|a| a.eq_ignore_ascii_case(k)) {
             cmd.env_remove(k);
         }
+    }
+    for k in crate::exec::policy::CHAT_ENV_KEYS {
+        cmd.env_remove(k);
+    }
+    if let Some(session) = started_from_value(overrides.started_from.as_deref()) {
+        cmd.env(STARTED_FROM_KEY, session);
     }
     // Per-call env overrides are applied LAST so a permitted key's per-call
     // value wins over the config-forwarded value. Keys were already gated
@@ -161,13 +192,42 @@ pub fn build_command(
 /// a vanished process (ESRCH) is ignored.
 #[cfg(unix)]
 pub(crate) fn kill_process_group(pid: Option<u32>) {
+    signal_process_group(pid, libc::SIGKILL);
+}
+
+/// [`kill_process_group`], but SIGTERM: the group may end by itself.
+#[cfg(unix)]
+pub(crate) fn end_process_group(pid: Option<u32>) {
+    signal_process_group(pid, libc::SIGTERM);
+}
+
+#[cfg(unix)]
+fn signal_process_group(pid: Option<u32>, signal: libc::c_int) {
     if let Some(pid) = pid {
-        // SAFETY: see the doc above — `pid` is an un-reaped child we own, and the
-        // negative value signals its process group.
+        // SAFETY: see `kill_process_group` — `pid` is an un-reaped child we own,
+        // and the negative value signals its process group.
         unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            libc::kill(-(pid as libc::pid_t), signal);
         }
     }
+}
+
+/// Whether anything of process group `group` is there. Its number may have been given
+/// to another group since.
+#[cfg(unix)]
+pub(crate) fn group_exists(group: u32) -> bool {
+    let Ok(group) = libc::pid_t::try_from(group) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks. A group of 1 or less would mean every process.
+    group > 1
+        && (unsafe { libc::kill(-group, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn group_exists(_group: u32) -> bool {
+    false
 }
 
 #[cfg(not(unix))]
@@ -235,8 +295,77 @@ async fn run_with_idle(
     overrides: &ExecOverrides,
     idle: Duration,
 ) -> Result<ExecOutcome, String> {
+    let cmd = build_command(argv, cfg, overrides)?;
+    run_command(cmd, argv, cfg, timeout_ms, overrides, idle, None).await
+}
+
+/// [`run_to_completion`] with the values of `secret_env` in the program's
+/// environment and out of its output. They are read last, once the command is
+/// ready to start, so a call refused before that reads nothing.
+pub async fn run_with_secret_env(
+    argv: &[String],
+    cfg: &ShellConfig,
+    timeout_ms: u64,
+    overrides: &ExecOverrides,
+    secret_env: &SecretEnv,
+    secrets: &dyn CallFwd,
+) -> ExecCallResult<ExecOutcome> {
+    let mut cmd = build_command(argv, cfg, overrides).map_err(host_exec_error)?;
+    let values = secret_env.resolve(secrets, &|| false).await?;
+    let active = Some(values.give_to(&mut cmd));
+    let idle = Duration::from_millis(OUTPUT_IDLE_MS);
+    run_command(cmd, argv, cfg, timeout_ms, overrides, idle, active)
+        .await
+        .map_err(host_exec_error)
+}
+
+/// How often a group is looked at that outlives its command, and how long the
+/// values in its environment stay out of the output after it: another command
+/// may have read them, and its output may still be on the way.
+const GROUP_POLL: Duration = Duration::from_secs(1);
+
+/// Drop `active` once the process group that `pid` led is gone.
+pub(crate) fn release_after_group(active: Option<Active>, pid: Option<u32>) {
+    let Some(active) = active else {
+        return;
+    };
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(GROUP_POLL).await;
+            if !group_lives(pid) {
+                break;
+            }
+        }
+        drop(active);
+    });
+}
+
+#[cfg(unix)]
+fn group_lives(pid: Option<u32>) -> bool {
+    pid.is_some_and(|pid| {
+        // SAFETY: signal 0 sends nothing, it only asks whether the group exists.
+        let answer = unsafe { libc::kill(-(pid as libc::pid_t), 0) };
+        // A group of another user's processes exists as well.
+        answer == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    })
+}
+
+#[cfg(not(unix))]
+fn group_lives(_pid: Option<u32>) -> bool {
+    false
+}
+
+/// Start the command [`build_command`] made of `argv` and collect its output.
+async fn run_command(
+    mut cmd: Command,
+    argv: &[String],
+    cfg: &ShellConfig,
+    timeout_ms: u64,
+    overrides: &ExecOverrides,
+    idle: Duration,
+    active: Option<Active>,
+) -> Result<ExecOutcome, String> {
     let started = std::time::Instant::now();
-    let mut cmd = build_command(argv, cfg, overrides)?;
     let mut child = cmd.spawn().map_err(|e| {
         // Name the program: a bare "spawn: No such file or directory" hides
         // WHAT was missing (verify-wake-fix-3: a reviewer probing `python`).
@@ -247,12 +376,14 @@ async fn run_with_idle(
             format!("spawn {program:?}: {e}")
         }
     })?;
+    let pid = child.id();
     pump_stdin(&mut child, &overrides.stdin);
 
     let stdout_reader = child.stdout.take().ok_or("no stdout pipe")?;
     let stderr_reader = child.stderr.take().ok_or("no stderr pipe")?;
 
-    let limit = cfg.max_output_bytes;
+    let own = active.as_ref().map(Active::own);
+    let kept = || Kept::new(cfg.max_output_bytes, ScrubStream::new(own.clone()));
     let timeout = Duration::from_millis(timeout_ms);
 
     // Dropping `exited_tx` tells the readers the direct child is gone.
@@ -260,15 +391,17 @@ async fn run_with_idle(
     let deadline = tokio::time::Instant::from_std(started) + timeout;
     let stdout_task = tokio::spawn(read_bounded(
         stdout_reader,
-        limit,
+        kept(),
         exited.clone(),
         deadline,
         idle,
     ));
-    let stderr_task = tokio::spawn(read_bounded(stderr_reader, limit, exited, deadline, idle));
+    let stderr_task = tokio::spawn(read_bounded(stderr_reader, kept(), exited, deadline, idle));
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
 
+    // A command that was killed and has not ended.
+    let mut survivor = None;
     let (exit_code, timed_out) = match wait_res {
         Ok(Ok(status)) => (status.code(), false),
         Ok(Err(e)) => return Err(format!("wait: {}", e)),
@@ -276,9 +409,12 @@ async fn run_with_idle(
             // Hard timeout: kill the whole process group (grandchildren too) while
             // we still own the un-reaped child, then reap. start_kill is the
             // non-unix fallback (kill_process_group is a no-op there).
-            kill_process_group(child.id());
+            let pid = child.id();
+            kill_process_group(pid);
             let _ = child.start_kill();
-            let _ = child.wait().await;
+            if !ends_within(KILL_GRACE, async move { child.wait().await }).await {
+                survivor = pid;
+            }
             (None, true)
         }
     };
@@ -288,10 +424,19 @@ async fn run_with_idle(
         stdout_task.await.map_err(|e| format!("stdout: {}", e))?;
     let (stderr_bytes, stderr_truncated, stderr_open) =
         stderr_task.await.map_err(|e| format!("stderr: {}", e))?;
+    release_after_group(active, pid);
+
+    let mut stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+    if let Some(pid) = survivor {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(&still_running_note(pid));
+    }
 
     Ok(ExecOutcome {
         stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        stderr,
         exit_code,
         duration_ms: started.elapsed().as_millis() as u64,
         timed_out,
@@ -301,21 +446,82 @@ async fn run_with_idle(
     })
 }
 
-/// Read one stream to its end and keep its first `limit` bytes. Returns them,
+/// Whether `end` comes within `grace`. When it does not, it is awaited on in
+/// the background, so that a child that ends later is still reaped.
+async fn ends_within<F>(grace: Duration, end: F) -> bool
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    // Dropping the handle at the time-out leaves the task running.
+    tokio::time::timeout(grace, tokio::spawn(end)).await.is_ok()
+}
+
+fn still_running_note(pid: u32) -> String {
+    format!(
+        "Process {pid} was killed but has not ended after {}s: it is probably stuck in the \
+         system, for example on a drive that no longer answers, and still runs. Starting the \
+         command again may get stuck the same way.",
+        KILL_GRACE.as_secs()
+    )
+}
+
+/// The first `limit` bytes of one stream, without the values of `secret_env`.
+struct Kept {
+    bytes: Vec<u8>,
+    limit: usize,
+    truncated: bool,
+    scrub: ScrubStream,
+}
+
+impl Kept {
+    fn new(limit: usize, scrub: ScrubStream) -> Self {
+        Self {
+            bytes: Vec::with_capacity(limit.min(8192)),
+            limit,
+            truncated: false,
+            scrub,
+        }
+    }
+
+    /// Scrubs before it cuts: a cut could leave the beginning of a value that
+    /// no longer matches. Everything past `limit` is dropped.
+    fn push(&mut self, bytes: &[u8]) {
+        if !self.truncated {
+            let clean = self.scrub.push(bytes);
+            self.keep(&clean);
+        }
+    }
+
+    fn keep(&mut self, bytes: &[u8]) {
+        let take = bytes.len().min(self.limit.saturating_sub(self.bytes.len()));
+        self.bytes.extend_from_slice(&bytes[..take]);
+        self.truncated |= take < bytes.len();
+    }
+
+    /// The kept bytes and whether output was cut.
+    fn finish(mut self) -> (Vec<u8>, bool) {
+        if !self.truncated {
+            let rest = self.scrub.finish();
+            self.keep(&rest);
+        }
+        (self.bytes, self.truncated)
+    }
+}
+
+/// Read one stream to its end and keep its first bytes in `kept`. Returns them,
 /// whether output was cut, and whether the pipe was still open when reading
 /// stopped: once `exited` closes, a read that waits `idle` for
 /// nothing ends it, and so does `deadline` (or the idle time after the exit,
 /// whichever is later).
 async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
     mut reader: R,
-    limit: usize,
+    mut kept: Kept,
     mut exited: tokio::sync::watch::Receiver<()>,
     deadline: tokio::time::Instant,
     idle: Duration,
 ) -> (Vec<u8>, bool, bool) {
-    let mut buf = Vec::with_capacity(limit.min(8192));
     let mut chunk = [0u8; 8192];
-    let mut truncated = false;
     let mut cut_off = None;
     loop {
         // `read` is cancel-safe: a read that loses the race has taken no bytes.
@@ -337,7 +543,8 @@ async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
                 tokio::spawn(async move {
                     let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
                 });
-                return (buf, truncated, true);
+                let (bytes, truncated) = kept.finish();
+                return (bytes, truncated, true);
             };
             read
         } else {
@@ -351,27 +558,16 @@ async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
         };
         match read {
             Ok(0) => break,
-            Ok(n) => {
-                if !truncated {
-                    if buf.len() + n > limit {
-                        let take = limit.saturating_sub(buf.len());
-                        buf.extend_from_slice(&chunk[..take]);
-                        truncated = true;
-                        // Fall through and continue draining; do NOT break.
-                        // Dropping the reader here closes the pipe, and the
-                        // child's next write() raises SIGPIPE — making
-                        // ExitStatus::code() report None on what should have
-                        // been a normal-exit-with-truncated-output run.
-                    } else {
-                        buf.extend_from_slice(&chunk[..n]);
-                    }
-                }
-                // truncated == true: discard everything past `limit`.
-            }
+            // Past the limit, continue draining; do NOT break. Dropping the
+            // reader here closes the pipe, and the child's next write() raises
+            // SIGPIPE — making ExitStatus::code() report None on what should
+            // have been a normal-exit-with-truncated-output run.
+            Ok(n) => kept.push(&chunk[..n]),
             Err(_) => break,
         }
     }
-    (buf, truncated, false)
+    let (bytes, truncated) = kept.finish();
+    (bytes, truncated, false)
 }
 
 pub struct HostExecBackend {
@@ -422,6 +618,30 @@ fn host_exec_error(e: String) -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_variable_is_what_the_program_gets() {
+        let argv = ["true".to_string()];
+        let has = |inherit: bool, value: Option<&str>, name: &str| {
+            let mut cfg = ShellConfig::default();
+            cfg.env.inherit = inherit;
+            cfg.env.allow.clear();
+            let overrides = ExecOverrides {
+                env: value.map(|value| {
+                    std::collections::BTreeMap::from([("SHOP_TOKEN".into(), value.into())])
+                }),
+                ..Default::default()
+            };
+            has_variable(&argv, &cfg, &overrides, name)
+        };
+        assert!(has(false, Some("x"), "SHOP_TOKEN"));
+        assert!(!has(false, Some(""), "SHOP_TOKEN"));
+        assert!(!has(false, None, "SHOP_TOKEN"));
+        assert!(!has(true, None, "SHOP_TOKEN"));
+        // Set for the worker: the program has it only where it inherits.
+        assert!(has(true, None, "PATH"));
+        assert!(!has(false, None, "PATH"));
+    }
 
     fn test_cfg() -> ShellConfig {
         let mut c = ShellConfig {
@@ -495,6 +715,26 @@ mod tests {
         assert!(out.timed_out);
         assert_eq!(out.exit_code, None);
         assert!(!out.output_open, "the group kill closes the pipes");
+    }
+
+    /// No test can make a process that survives SIGKILL, so this stands for
+    /// the wait on one: it is given up after the grace, and still finished.
+    #[tokio::test]
+    async fn a_wait_that_does_not_end_is_given_up_and_goes_on_behind() {
+        let (stuck, released) = tokio::sync::oneshot::channel::<()>();
+        let (reaped, was_reaped) = tokio::sync::oneshot::channel::<()>();
+        let wait = async move {
+            let _ = released.await;
+            let _ = reaped.send(());
+        };
+        assert!(!ends_within(Duration::from_millis(50), wait).await);
+        stuck.send(()).unwrap();
+        was_reaped
+            .await
+            .expect("the wait goes on after it is given up");
+
+        assert!(ends_within(Duration::from_secs(5), async {}).await);
+        assert!(still_running_note(42).contains("Process 42 was killed but has not ended"));
     }
 
     /// A process the command leaves in the background inherits the pipes and
@@ -806,6 +1046,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.stdout.trim(), "explicit", "explicit override lands");
+    }
+
+    /// A command knows the chat it was started from, and so does what it
+    /// leaves running. The worker's own mark is not the command's.
+    #[tokio::test]
+    async fn a_command_carries_the_chat_it_came_from() {
+        let _guard = EnvVarGuard::new(&[STARTED_FROM_KEY]);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(STARTED_FROM_KEY, "the-workers-own") };
+        let printenv = ["printenv".to_string(), STARTED_FROM_KEY.to_string()];
+        let mut cfg = test_cfg();
+        for inherit in [true, false] {
+            cfg.env.inherit = inherit;
+            cfg.env.allow = vec!["PATH".into(), STARTED_FROM_KEY.into()];
+            for (session, printed) in [(Some("chat-1"), "chat-1"), (None, "")] {
+                let overrides = ExecOverrides {
+                    started_from: session.map(str::to_string),
+                    ..Default::default()
+                };
+                let out = run_to_completion(&printenv, &cfg, 5000, &overrides)
+                    .await
+                    .unwrap();
+                assert_eq!(out.stdout.trim(), printed, "inherit: {inherit}");
+            }
+        }
     }
 
     /// The engine address and Compose project keys the worker got from

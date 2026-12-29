@@ -145,9 +145,6 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === 'string'))] : []
 }
 
-/** The server compares labels with ASCII case ignored; so do the suggestions. */
-const asciiLower = (text: string) => text.replace(/[A-Z]/g, (char) => char.toLowerCase())
-
 /** A response the screen must not show: another ticket's, or older than what it shows (a live event can land first). */
 function isStale(shown: Ticket | null, next: Ticket): boolean {
   if (!shown) return false
@@ -500,7 +497,7 @@ export function TicketScreen({
   const [parentView, setParentView] = useState<Ticket | null>(null)
   const [links, setLinks] = useState<LinkRow[]>([])
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all')
-  const { narrow, props: shell } = useShell()
+  const { props: shell } = useShell()
   const requestRef = useRef(0)
   // The ticket on screen, for the callbacks that outlive a render. Callers key this screen by ticket id,
   // so one instance only ever shows one ticket.
@@ -1109,6 +1106,7 @@ export function TicketScreen({
                 </ShadcnDropdownMenuGroup>
                 <ShadcnDropdownMenuSeparator />
                 <ShadcnDropdownMenuItem
+                  risky={false}
                   onClick={() => setConfirming(true)}
                   variant={deleted ? 'default' : 'destructive'}
                 >
@@ -1563,6 +1561,7 @@ export function TicketScreen({
                     <span className="tw:group/label tw:relative tw:inline-flex" key={label}>
                       <LabelBadge label={label} />
                       {deleted ? null : (
+                        // lint-allow risky-control: a label can be put back
                         <button
                           aria-label={`Remove label ${label}`}
                           className="tw:absolute tw:-top-1.5 tw:-right-1.5 tw:hidden tw:size-4 tw:items-center tw:justify-center tw:rounded-full tw:border tw:border-neutral-100 tw:bg-white tw:text-neutral-500 tw:group-hover/label:flex tw:focus-visible:flex tw:dark:border-neutral-700 tw:dark:bg-neutral-900 tw:dark:text-neutral-300 tw:[&>svg]:size-[10px]"

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -49,8 +51,6 @@ const list: Conversation[] = [
   conversation('Webhook retries', 50, {
     projectId: 'prj_acme',
     workingDir: '/home/u/work/acme/web',
-    description: 'Backoff with jitter for failed deliveries, then a PR',
-    descriptionBy: 'agent',
   }),
   conversation('Flaky e2e on CI', 40, {
     projectId: 'prj_acme',
@@ -73,7 +73,7 @@ function render(
         onRename={vi.fn()}
         onRemove={vi.fn()}
         chatProjects={[acme, mobile]}
-        onNewProject={vi.fn()}
+        onAddProject={vi.fn()}
         {...props}
       />
     </TooltipProvider>,
@@ -92,51 +92,85 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
-  it('heads a project with its coloured folder and name; the folders are in its hover card', () => {
+  it('heads a project with its letters and name; the folders are in its hover card', () => {
     const html = render()
-    expect(html).toContain('data-project-color="teal"')
-    expect(html).toContain('--folder-top:var(--color-project-teal-top)')
+    expect(html).toContain('data-project-icon="letters"')
+    expect(html).toContain('--project-letters:var(--color-project-teal-bottom)')
+    expect(html).toContain('>AW</text>')
     // The name gets the row's width: no "3 folders" beside it.
     expect(html).not.toContain('3 folders')
     // The folders show on hover, in a card, not in the list.
     expect(html).not.toContain('~/work/acme/web')
   })
 
-  it('shows the 3 newest roots, then "1 more"', () => {
-    const html = render()
+  it('shows the 3 newest roots, then "2 more", but no "1 more" for a single one', () => {
+    const html = render({
+      conversations: [
+        ...list,
+        conversation('Fifth', 15, { projectId: 'prj_acme' }),
+      ],
+    })
     expect(html).toContain('aria-label="open Checkout copy pass"')
     expect(html).not.toContain('aria-label="open Fourth"')
-    expect(html).toContain('1 more')
+    expect(html).toContain('2 more')
+    expect(render()).toContain('aria-label="open Fourth"')
+    expect(render()).not.toContain('1 more')
+  })
+
+  it('offers "Show less" only where folding hides something', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const five = [...list, conversation('Fifth', 15, { projectId: 'prj_acme' })]
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const open = (activeId: string) =>
+      act(() =>
+        root.render(
+          <TooltipProvider>
+            <ConversationSidebar
+              conversations={five}
+              activeId={activeId}
+              onSelect={vi.fn()}
+              onRename={vi.fn()}
+              onRemove={vi.fn()}
+              chatProjects={[acme]}
+            />
+          </TooltipProvider>,
+        ),
+      )
+    const line = (text: string) =>
+      [...host.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes(text),
+      )
+    open('Webhook retries')
+    act(() => line('2 more')?.click())
+    expect(host.innerHTML).toContain('aria-label="open Fifth"')
+    expect(line('Show less')).toBeDefined()
+    // The open chat always shows, so only one would be left to hide.
+    open('Fifth')
+    expect(line('Show less')).toBeUndefined()
+    act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
   })
 
   it('keeps an empty project with "No conversations yet"', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('keeps every chat row to one line: no description or status', () => {
+  it('leaves the description out of a chat’s row', () => {
     const html = render()
     expect(html).toContain('Webhook retries')
-    expect(html).not.toContain(
-      'Backoff with jitter for failed deliveries, then a PR',
-    )
     expect(html).not.toContain('data-kind=')
   })
 
-  it('shows folders on hover, never as a line in the list', () => {
+  it('names the folder of a chat without a project, but not the launch folder', () => {
     const html = render({ defaultFolder: '/home/u/stack' })
     expect(html).not.toContain('data-project-folders')
-    // Under No project, only a chat with a folder of its own gets a card.
-    expect(html.match(/data-chat-folder=""/g)).toHaveLength(1)
+    expect(html).toContain('in scratch"')
+    // The whole path is for the hover card.
     expect(html).not.toContain('~/scratch')
-    // The launch folder is no folder of its own.
-    const atLaunch = render({ defaultFolder: '/home/u/scratch' })
-    expect(atLaunch).not.toContain('data-chat-folder')
-  })
-
-  it('puts New project next to New chat', () => {
-    const html = render({ onCreate: vi.fn() })
-    expect(html.indexOf('New project')).toBeGreaterThan(
-      html.indexOf('New chat'),
+    expect(render({ defaultFolder: '/home/u/scratch' })).not.toContain(
+      'in scratch"',
     )
   })
 
@@ -151,9 +185,88 @@ describe('the list grouped by project (§1.3.1)', () => {
       }),
     )
     const html = render({ chatProjects: undefined })
-    expect(html).not.toContain('New project')
     expect(html).not.toContain('No conversations yet')
     expect(html).toContain('No project')
     expect(html).not.toContain('data-kind="folder"')
+  })
+})
+
+describe('Turn into project (a chat without a project)', () => {
+  /** The items in the menu of the chat `title`. */
+  async function menuOf(
+    title: string,
+    props: Partial<Parameters<typeof ConversationSidebar>[0]> = {},
+  ) {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const onTurnIntoProject = vi.fn()
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ConversationSidebar
+            conversations={list}
+            activeId={null}
+            onSelect={vi.fn()}
+            onRename={vi.fn()}
+            onRemove={vi.fn()}
+            chatProjects={[acme, mobile]}
+            sharedFolders={['/home/u/stack']}
+            onTurnIntoProject={onTurnIntoProject}
+            {...props}
+          />
+        </TooltipProvider>,
+      ),
+    )
+    const trigger = container.querySelector<HTMLElement>(
+      `[aria-label="more actions for ${title}"]`,
+    )
+    await act(async () => trigger?.click())
+    const item = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-slot="dropdown-menu-item"]',
+      ),
+    ].find((el) => el.textContent?.trim() === 'Turn into project')
+    await act(async () => item?.click())
+    await act(async () => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+    return { found: trigger !== null, clicked: onTurnIntoProject.mock.calls }
+  }
+  const view = (grouping: string) =>
+    window.localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['user'], grouping, sort: 'activity' }),
+    )
+
+  it('is in the menu however the list is grouped', async () => {
+    window.localStorage.setItem('iii-chat-grouping-chosen', '1')
+    for (const grouping of ['project', 'date', 'none']) {
+      view(grouping)
+      expect(await menuOf('Regex for log lines'), grouping).toEqual({
+        found: true,
+        clicked: [['Regex for log lines']],
+      })
+    }
+  })
+
+  it('makes the first project as well', async () => {
+    const { clicked } = await menuOf('Regex for log lines', {
+      chatProjects: [],
+    })
+    expect(clicked).toEqual([['Regex for log lines']])
+  })
+
+  it('is not there for a chat in a project, nor in the shared folder', async () => {
+    const none = { found: true, clicked: [] }
+    expect(await menuOf('Flaky e2e on CI')).toEqual(none)
+    expect(
+      await menuOf('Regex for log lines', {
+        sharedFolders: ['/home/u/scratch'],
+      }),
+    ).toEqual(none)
+    expect(
+      await menuOf('Regex for log lines', { sharedFolders: null }),
+    ).toEqual(none)
   })
 })

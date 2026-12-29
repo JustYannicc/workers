@@ -13,13 +13,12 @@
 use serde_json::{Value, json};
 
 use super::ScenarioDriver;
-use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};
+use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send, TODO};
 use crate::evidence_data::RunEvidence;
 use crate::fixtures::{SIDE_CHAT_ACTION, ScenarioFixture};
 
 // Shared with UI-007 (`console_side_chat`), whose side chat the Console
 // opens and sends in instead of the probe.
-pub(super) const SET_DESCRIPTION: &str = "harness::set-description";
 pub(super) const MESSAGE: &str = "The webhook retries five times before it gives up; explain why.";
 pub(super) const REPLY: &str = "Five attempts cover the provider's usual outage window.";
 pub(super) const SIDE_MESSAGE: &str = "Why five attempts and not eight?";
@@ -112,15 +111,23 @@ pub(super) fn verify_side_chat(run: &RunEvidence) -> anyhow::Result<()> {
         side["model"],
         side["provider"]
     );
-    let texts = |request: &Value| -> Vec<String> {
-        request["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
+    // Notices for the model, the day above all, stand between the messages: the
+    // side chat carries them along, or its request would not start the same.
+    let messages = |request: &Value| request["messages"].as_array().cloned().unwrap_or_default();
+    let texts = |messages: &[Value]| -> Vec<String> {
+        messages
+            .iter()
             .map(crate::evidence_data::message_text)
             .collect()
     };
-    let side_texts = texts(side);
+    let (main_texts, mut side_messages) = (texts(&messages(main)), messages(side));
+    anyhow::ensure!(
+        texts(&side_messages).starts_with(&main_texts),
+        "the side chat's request does not start with the conversation's: {main_texts:?} / {:?}",
+        texts(&side_messages)
+    );
+    side_messages.retain(|message| !crate::scripted_router::is_advisory_message(message));
+    let side_texts = texts(&side_messages);
     anyhow::ensure!(
         side_texts.first().map(String::as_str) == Some(MESSAGE)
             && side_texts.get(1).map(String::as_str) == Some(REPLY)
@@ -156,7 +163,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .send(
         Send::message(MESSAGE)
             .idempotency_key("{{run_id}}:integration-046")
-            .allow_id(SET_DESCRIPTION),
+            .allow_id(TODO),
     )
     .generation(conversation_generation())
     .probe_after(1, SIDE_CHAT_ACTION, json!({ "message": SIDE_MESSAGE }))

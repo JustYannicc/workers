@@ -44,6 +44,11 @@ pub trait Host: Send + Sync + 'static {
         timeout_ms: u64,
     ) -> Result<Value, String>;
 
+    /// The namespace this worker calls from, the harness's too.
+    fn namespace(&self) -> String {
+        "default".into()
+    }
+
     /// Calls the worker's own event function `function_id`, which observers
     /// watch, without waiting for it. The engine skips it while nothing
     /// observes it; a failure is only logged.
@@ -113,6 +118,10 @@ impl Host for EngineHost {
             .map_err(|e| e.to_string())
     }
 
+    fn namespace(&self) -> String {
+        self.iii.namespace().unwrap_or_else(|| "default".into())
+    }
+
     async fn wait_observed(&self, function_id: &str, wait: Duration) {
         let deadline = tokio::time::Instant::now() + wait;
         while !self.iii.is_observed(function_id) && tokio::time::Instant::now() < deadline {
@@ -169,14 +178,15 @@ pub async fn state_delete(host: &dyn Host, scope: &str, key: &str) -> Result<(),
         .map(drop)
 }
 
-/// Reserves the chats' options for this worker: the record decides a chat's
-/// mode and whether it asks, so nobody with the public `state::*` functions
+/// Reserves the chats' options and the installed agents for this worker: the
+/// one decides a chat's mode and whether it asks, the other which program
+/// starts, so nobody with the public `state::*` functions
 /// may write it. Claiming again is a no-op. One at a time: the state worker
 /// answers a second claim before the accessors of the first exist.
 pub async fn claim_private_scope(host: &dyn Host) -> Result<(), String> {
     static CLAIMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = CLAIMING.lock().await;
-    let payload = json!({"functions_prefix": "acp-client", "scopes": [crate::options::SCOPE]});
+    let payload = json!({"functions_prefix": "acp-client", "scopes": [crate::options::SCOPE, crate::registry::record::SCOPE]});
     host.call("state::claim-namespace", payload, STATE_TIMEOUT_MS)
         .await
         .map(drop)
