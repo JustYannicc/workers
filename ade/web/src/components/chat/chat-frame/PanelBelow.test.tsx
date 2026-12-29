@@ -45,6 +45,7 @@ it('folds to its header, keeps what is typed in it, and remembers', () => {
   field.value = 'half a thought'
   act(() => button('Hide context pane')?.click())
   expect(folded()).toBe(true)
+  expect(field.closest('[hidden]')).not.toBeNull()
   expect(host.textContent).toContain('Context')
   act(() => button('Show context pane')?.click())
   expect(folded()).toBe(false)
@@ -56,10 +57,16 @@ it('folds to its header, keeps what is typed in it, and remembers', () => {
   expect(folded()).toBe(true)
 })
 
-it('follows the header’s button and what asks for a section', () => {
+it('follows the header’s button, remembers that too, and hands on the caret', () => {
   draw()
+  host.querySelector('input')?.focus()
   draw({ collapseRequest: 1 })
   expect(folded()).toBe(true)
-  draw({ collapseRequest: 1, expandRequest: 1 })
+  expect(document.activeElement).toBe(button('Show context pane'))
+  act(() => root.unmount())
+  root = createRoot(host)
+  draw()
+  expect(folded()).toBe(true)
+  draw({ expandRequest: 1 })
   expect(folded()).toBe(false)
 })

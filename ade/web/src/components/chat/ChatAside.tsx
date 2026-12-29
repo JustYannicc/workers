@@ -188,13 +188,18 @@ function storeTab(tab: AsideTab) {
   }
 }
 
+/** A side chat's strip, a few of its lines and its message box. */
+const SIDE_CHAT_LEAST = 300
+/** The panel's own header row. */
+const PANEL_HEADER_PX = 44
+
 const BESIDE: PanelPlace = { at: 'beside', box: 0 }
 
 interface ChatAsideProps {
   /** Where the chat's frame puts it; beside the chat when left out. */
   place?: PanelPlace
-  /** Something in the chat waits for the person: a panel over it closes. */
-  waiting?: boolean
+  /** Counts what starts to wait for the person: each closes a panel over it. */
+  newWaits?: number
   conversation: Conversation
   /** The pane edge it hugs: opposite the conversation list. */
   side: 'left' | 'right'
@@ -276,7 +281,7 @@ export function ChatAside({
   engineSideChats = false,
   onSideChatsChanged,
   place = BESIDE,
-  waiting = false,
+  newWaits = 0,
 }: ChatAsideProps) {
   useDateTimeFormat()
   const ctx = useConversationsCtx()
@@ -363,6 +368,12 @@ export function ChatAside({
   const forkRef = useRef(fork)
   forkRef.current = fork
   const [focusSide, setFocusSide] = useState(false)
+  // In another place the panel is drawn anew: that is no wish to write in it.
+  const [focusedAt, setFocusedAt] = useState(place.at)
+  if (focusedAt !== place.at) {
+    setFocusedAt(place.at)
+    setFocusSide(false)
+  }
   const [actionError, setActionError] = useState<{
     headline: string
     detail: string
@@ -1426,7 +1437,17 @@ export function ChatAside({
     return (
       <>
         <PanelBelow
-          height={place.height}
+          // A side chat needs more than a list; it gets what there is, and
+          // scrolls to its message box where that isn't enough.
+          height={
+            sideOpen
+              ? Math.min(
+                  place.most,
+                  Math.max(place.height, SIDE_CHAT_LEAST + PANEL_HEADER_PX),
+                )
+              : place.height
+          }
+          least={sideOpen ? SIDE_CHAT_LEAST : 0}
           header={header}
           expandRequest={expandSeq}
           collapseRequest={hideRequest}
@@ -1468,7 +1489,7 @@ export function ChatAside({
         drawerOffsetTop={CHAT_HEADER_PX}
         // Stop and the message box stay in reach, and so does what waits.
         drawerOffsetBottom={place.box}
-        drawerYields={waiting}
+        drawerYieldRequest={newWaits}
         header={header}
         collapsedActions={
           <>

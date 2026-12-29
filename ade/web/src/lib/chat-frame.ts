@@ -29,10 +29,18 @@ const WIDTHS = ['comfortable', 'wide', 'full'] as const
 const FIELDS = ['id', 'title', 'description', 'panel', 'conversation']
 
 /** What the conversation keeps of the chat's height, whatever stands below
- *  it, and in lines, so that large text keeps as many. */
+ *  it, and in lines of its text, so that large text keeps as many. */
 const CONVERSATION_MIN_SHARE = 0.4
-const CONVERSATION_MIN_EM = 10
+const CONVERSATION_MIN_LINES = 10
+/** Of the conversation's text (conversation-design.css). */
+const LINE = 1.7
 const PANEL_BELOW = { least: 160, share: 0.35, most: 320 }
+/** So much more room brings a panel back that had to give way. The message
+ *  box is a little lower beside it: without this the two could take turns. */
+const COME_BACK = 48
+
+/** The ADE's own frames; no script's path has a colon in it. */
+const OWN = 'ade:'
 
 function oneOf<T extends string>(
   value: unknown,
@@ -53,12 +61,18 @@ export function readChatFrame(
   scope: string,
   path: string,
 ): OfferedFrame {
-  const raw = registration as unknown as Record<string, unknown>
-  const unknown = Object.keys(raw).filter((field) => !FIELDS.includes(field))
-  if (unknown.length > 0)
-    throw new Error(
-      `chat.registerFrame: ${unknown[0]} is no field; there are ${FIELDS.join(', ')}`,
-    )
+  // Each field once, as it stands: its own, a plain value, none unknown.
+  const raw: Partial<Record<string, unknown>> = Object.create(null)
+  for (const field of Reflect.ownKeys(registration)) {
+    if (typeof field !== 'string' || !FIELDS.includes(field))
+      throw new Error(
+        `chat.registerFrame: ${String(field)} is no field; there are ${FIELDS.join(', ')}`,
+      )
+    const own = Object.getOwnPropertyDescriptor(registration, field)
+    if (!own || !('value' in own))
+      throw new Error(`chat.registerFrame: ${field} is a plain value`)
+    raw[field] = own.value
+  }
   if (typeof raw.id !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(raw.id))
     throw new Error('chat.registerFrame: a kebab-case id is required')
   const title = typeof raw.title === 'string' ? plainWords(raw.title, 60) : ''
@@ -82,7 +96,7 @@ export function readChatFrame(
 
 /** The chat as it was. */
 export const OWN_FRAME: OfferedFrame = {
-  key: 'own/beside',
+  key: `${OWN}beside`,
   title: "The ADE's own",
   panel: 'beside',
 }
@@ -91,14 +105,14 @@ export const OWN_FRAME: OfferedFrame = {
 export const OWN_FRAMES: readonly OfferedFrame[] = [
   OWN_FRAME,
   {
-    key: 'own/below',
+    key: `${OWN}below`,
     title: 'Panel below',
     description: 'The conversation over the full width, the panel under it.',
     panel: 'below',
     conversation: 'full',
   },
   {
-    key: 'own/reading',
+    key: `${OWN}reading`,
     title: 'Only the conversation',
     description: 'The panel opens over the chat when you ask for it.',
     panel: 'over',
@@ -114,23 +128,35 @@ export interface Room {
   em: number
 }
 
+export interface PanelBelowRoom {
+  height: number
+  /** What it may take when its content needs more, as a side chat does. */
+  most: number
+}
+
 /**
  * How high a panel below the conversation may be just now, or null when the
  * conversation needs the room: then it opens over the chat. Asked again for
- * every size of the window, of the text and of the message box.
+ * every size of the window, of the text, of the header and of the message box.
  */
-export function panelBelowHeight({ height, taken, em }: Room): number | null {
+export function panelBelowRoom(
+  { height, taken, em }: Room,
+  stands = true,
+): PanelBelowRoom | null {
   const conversation = Math.max(
     height * CONVERSATION_MIN_SHARE,
-    CONVERSATION_MIN_EM * em,
+    CONVERSATION_MIN_LINES * LINE * em,
   )
-  const left = Math.floor(height - taken - conversation)
-  if (left < PANEL_BELOW.least) return null
+  const most = Math.floor(height - taken - conversation)
+  if (most < PANEL_BELOW.least + (stands ? 0 : COME_BACK)) return null
   const wanted = Math.round(height * PANEL_BELOW.share)
-  return Math.min(
-    left,
-    Math.max(PANEL_BELOW.least, Math.min(PANEL_BELOW.most, wanted)),
-  )
+  return {
+    height: Math.min(
+      most,
+      Math.max(PANEL_BELOW.least, Math.min(PANEL_BELOW.most, wanted)),
+    ),
+    most,
+  }
 }
 
 const KEY = 'iii-chat-frame'
@@ -157,9 +183,12 @@ export function offerChatFrame(frame: OfferedFrame): () => void {
   return () => set(registrations.filter((entry) => entry !== frame))
 }
 
-function subscribe(listener: () => void): () => void {
+export function watchChatFrame(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (event.key === KEY || event.key === null) listener()
+    if (event.key !== KEY && event.key !== null) return
+    // Another tab could write: what it chose counts.
+    unsaved = null
+    listener()
   }
   listeners.add(listener)
   window.addEventListener('storage', onStorage)
@@ -188,16 +217,24 @@ export function chooseChatFrame(key: string): void {
   emit()
 }
 
+export function offeredChatFrames(): readonly OfferedFrame[] {
+  return offered
+}
+
 export function useChatFrames(): readonly OfferedFrame[] {
   return useSyncExternalStore(
-    subscribe,
+    watchChatFrame,
     () => offered,
     () => OWN_FRAMES,
   )
 }
 
 export function useChosenChatFrame(): string {
-  return useSyncExternalStore(subscribe, chosenChatFrame, () => OWN_FRAME.key)
+  return useSyncExternalStore(
+    watchChatFrame,
+    chosenChatFrame,
+    () => OWN_FRAME.key,
+  )
 }
 
 /** The chosen frame, or the ADE's own while that one isn't there. */

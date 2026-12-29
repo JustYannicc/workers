@@ -124,9 +124,9 @@ export interface PageSidebarProps
   /** How far above its container's bottom the drawer ends, so that what
    *  stands there (the chat's message box) stays in reach. 0 by default. */
   drawerOffsetBottom?: number
-  /** While true, something under the drawer needs to be seen: turning true
-   *  closes an open drawer. The person can open it again. */
-  drawerYields?: boolean
+  /** Each new value closes an open drawer, because something under it needs
+   *  to be seen; a column beside the content stays. The first is the baseline. */
+  drawerYieldRequest?: number
   /**
    * Whether picking a button, link or tab inside the open drawer closes it
    * (default). Turn it off for a panel people keep working in.
@@ -245,7 +245,7 @@ export function PageSidebar({
   collapseRequest,
   drawerOffsetTop = 0,
   drawerOffsetBottom = 0,
-  drawerYields = false,
+  drawerYieldRequest,
   closeDrawerOnSelect = true,
   className,
   style,
@@ -590,12 +590,12 @@ export function PageSidebar({
     else if (effectiveCollapsed) toggle()
   }, [expandRequest, hostDrawer, effectiveCollapsed, setDrawer, toggle])
 
-  const yieldedRef = React.useRef(drawerYields)
+  const yieldRequestRef = React.useRef(drawerYieldRequest)
   React.useEffect(() => {
-    const before = yieldedRef.current
-    yieldedRef.current = drawerYields
-    if (drawerYields && !before) setDrawerOpen(false)
-  }, [drawerYields])
+    if (yieldRequestRef.current === drawerYieldRequest) return
+    yieldRequestRef.current = drawerYieldRequest
+    setDrawerOpen(false)
+  }, [drawerYieldRequest])
   const collapseRequestRef = React.useRef(collapseRequest)
   React.useEffect(() => {
     if (collapseRequestRef.current === collapseRequest) return

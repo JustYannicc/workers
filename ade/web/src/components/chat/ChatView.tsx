@@ -291,7 +291,7 @@ import {
   ConversationDetailsDialog,
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
-import { usePanelPlace } from './chat-frame/use-panel-place'
+import { useNewWaits, usePanelPlace } from './chat-frame/use-panel-place'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
@@ -3913,19 +3913,24 @@ export function ChatView({
   // Once every question is answered or dismissed there is nothing to wait
   // on, whatever a status not yet re-projected says.
   const showWaitingOnAnswer = waitingOnAnswer && awaitingQuestions.length > 0
-  const callHeld = useMemo(
-    () =>
-      shownMessages.some(
-        (message) =>
-          message.role === 'function-call' && message.pendingApproval === true,
-      ),
-    [shownMessages],
+  const waitingIds = useMemo(
+    () => [
+      ...awaitingQuestions.map((question) => question.messageId),
+      ...shownMessages
+        .filter(
+          (message) =>
+            message.role === 'function-call' &&
+            message.pendingApproval === true,
+        )
+        .map((message) => message.id),
+    ],
+    [awaitingQuestions, shownMessages],
   )
-  const waitsForPerson = callHeld || awaitingQuestions.length > 0
+  const newWaits = useNewWaits(waitingIds)
   // On a phone the panel is a sheet over the whole chat: it goes too.
   useEffect(() => {
-    if (waitsForPerson) setAsideSheetOpen(false)
-  }, [waitsForPerson])
+    if (newWaits > 0) setAsideSheetOpen(false)
+  }, [newWaits])
   const awaitingQuestionIds = useMemo(
     () => awaitingQuestions.map((question) => question.messageId),
     [awaitingQuestions],
@@ -4565,7 +4570,10 @@ export function ChatView({
 
   const conversationBodyRef = useRef<HTMLDivElement>(null)
   const frame = useChatFrame()
-  const panelPlace = usePanelPlace(frame, conversationBodyRef, phoneViewport)
+  const panelPlace = usePanelPlace(frame, conversationBodyRef, {
+    phone: phoneViewport,
+    framed: asideAvailable,
+  })
   // The welcome is for a chat that has nothing in it yet: a draft, or a
   // session the person opened that never started. A sub-agent's session
   // is never that, and neither is one whose transcript failed to load
@@ -5521,7 +5529,7 @@ export function ChatView({
               conversation={conversation}
               side={asideSide}
               place={panelPlace}
-              waiting={waitsForPerson}
+              newWaits={newWaits}
               phone={phoneViewport}
               sheetOpen={asideSheetOpen}
               onSheetOpenChange={setAsideSheetOpen}

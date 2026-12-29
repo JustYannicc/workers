@@ -1,10 +1,20 @@
-import { type RefObject, useLayoutEffect, useState } from 'react'
-import { type ChatFrame, panelBelowHeight } from '@/lib/chat-frame'
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
+import {
+  type ChatFrame,
+  type PanelBelowRoom,
+  panelBelowRoom,
+} from '@/lib/chat-frame'
 
 export type PanelPlace = (
   | { at: 'beside' }
   | { at: 'over' }
-  | { at: 'below'; height: number }
+  | ({ at: 'below' } & PanelBelowRoom)
 ) & {
   /** The height of the message box: a panel over the chat ends above it. */
   box: number
@@ -13,42 +23,71 @@ export type PanelPlace = (
 /**
  * Where the panel stands just now: where the frame says, unless a panel below
  * would take the room the conversation needs. `body` holds the conversation
- * and, last, the message box.
+ * and, last, the message box; `framed` says whether the chat has a frame, so
+ * that one drawn later is measured too.
  */
 export function usePanelPlace(
   frame: ChatFrame,
   body: RefObject<HTMLElement | null>,
-  phone: boolean,
+  { phone, framed }: { phone: boolean; framed: boolean },
 ): PanelPlace {
-  const [height, setHeight] = useState<number | null>(null)
+  const [room, setRoom] = useState<PanelBelowRoom | null>(null)
   const [box, setBox] = useState(0)
   useLayoutEffect(() => {
     const element = body.current
     const whole = element?.closest<HTMLElement>('.chat-frame')
-    if (phone || !element || !whole) return
+    if (phone || !framed || !element || !whole) return
+    let footer: HTMLElement | null = null
     const read = () => {
-      const footer = element.querySelector<HTMLElement>(':scope > footer')
-      setBox(footer?.offsetHeight ?? 0)
-      const above =
+      const now = element.querySelector<HTMLElement>(':scope > footer')
+      if (now !== footer) {
+        if (footer) observer?.unobserve(footer)
+        if (now) observer?.observe(now)
+        footer = now
+      }
+      const taken =
         element.getBoundingClientRect().top - whole.getBoundingClientRect().top
-      setHeight(
-        panelBelowHeight({
-          height: whole.clientHeight,
-          taken: above + (footer?.offsetHeight ?? 0),
-          em: Number.parseFloat(getComputedStyle(element).fontSize) || 16,
-        }),
-      )
+      setBox(footer?.offsetHeight ?? 0)
+      setRoom((before) => {
+        const next = panelBelowRoom(
+          {
+            height: whole.clientHeight,
+            taken: taken + (footer?.offsetHeight ?? 0),
+            em: Number.parseFloat(getComputedStyle(element).fontSize) || 16,
+          },
+          before !== null,
+        )
+        return next &&
+          before &&
+          next.height === before.height &&
+          next.most === before.most
+          ? before
+          : next
+      })
     }
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
+    observer?.observe(whole)
+    // The header above it grows (a chip, a second line): then this shrinks.
+    observer?.observe(element)
     read()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(read)
-    observer.observe(whole)
-    const footer = element.querySelector(':scope > footer')
-    if (footer) observer.observe(footer)
-    return () => observer.disconnect()
-  }, [phone, body])
+    return () => observer?.disconnect()
+  }, [phone, framed, body])
   if (frame.panel !== 'below') return { at: frame.panel, box }
-  return !phone && height !== null
-    ? { at: 'below', height, box }
-    : { at: 'over', box }
+  return !phone && room ? { at: 'below', ...room, box } : { at: 'over', box }
+}
+
+/** Counts what starts to wait for the person: each new id is one more, one
+ *  that is answered, or the same ones drawn again, are not. */
+export function useNewWaits(ids: readonly string[]): number {
+  const [count, setCount] = useState(0)
+  const known = useRef<ReadonlySet<string>>(new Set())
+  const key = ids.join('\n')
+  useEffect(() => {
+    const now = new Set(key === '' ? [] : key.split('\n'))
+    const isNew = [...now].some((id) => !known.current.has(id))
+    known.current = now
+    if (isNew) setCount((n) => n + 1)
+  }, [key])
+  return count
 }

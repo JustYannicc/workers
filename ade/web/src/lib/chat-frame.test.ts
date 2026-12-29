@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatFrameRegistration } from '@/types/injectable-ui'
 import {
   chatFrameCommands,
@@ -8,8 +8,10 @@ import {
   OWN_FRAME,
   OWN_FRAMES,
   offerChatFrame,
-  panelBelowHeight,
+  offeredChatFrames,
+  panelBelowRoom,
   readChatFrame,
+  watchChatFrame,
 } from './chat-frame'
 
 const read = (more: object = {}) =>
@@ -46,6 +48,37 @@ describe('a frame a worker offers', () => {
     expect(() => read(wrong)).toThrow(why)
   })
 
+  it('is read once and from its own plain fields', () => {
+    let asked = 0
+    const sly = {
+      title: 'Mine',
+      get id() {
+        asked += 1
+        return asked > 1 ? 'other' : 'mine'
+      },
+    }
+    const offer = (frame: object) => () =>
+      readChatFrame(frame as ChatFrameRegistration, 'worker', 'worker/page.js')
+    expect(offer(sly)).toThrow('plain value')
+    expect(asked).toBe(0)
+    expect(offer(Object.create({ id: 'mine', title: 'Mine' }))).toThrow('id')
+    const hidden = { id: 'mine', title: 'Mine' }
+    Object.defineProperty(hidden, 'css', { value: 'x', enumerable: false })
+    expect(offer(hidden)).toThrow('css is no field')
+    expect(offer({ id: 'mine', title: 'Mine', [Symbol('s')]: 1 })).toThrow(
+      'no field',
+    )
+  })
+
+  it('never takes the place of one of ours', () => {
+    const { key } = readChatFrame(
+      { id: 'below', title: 'Below' },
+      'ade',
+      'ade/page.js',
+    )
+    expect(OWN_FRAMES.map((frame) => frame.key)).not.toContain(key)
+  })
+
   it('has one short line of words with nothing hidden in it', () => {
     const { title, description } = read({
       title: `A\n\u202E${'x'.repeat(90)}`,
@@ -58,38 +91,64 @@ describe('a frame a worker offers', () => {
 })
 
 describe('a panel below the conversation', () => {
-  it('leaves the conversation its height, with large text and a tall box too', () => {
+  it('leaves the conversation its height and ten lines, with large text and a tall box too', () => {
     for (const height of [320, 420, 600, 800, 1200, 2000])
       for (const taken of [120, 200, 420])
         for (const em of [14, 16, 24, 32]) {
-          const panel = panelBelowHeight({ height, taken, em })
-          if (panel === null) continue
-          const left = height - taken - panel
+          const room = panelBelowRoom({ height, taken, em })
+          if (room === null) continue
+          // Also when a side chat takes the most there is.
+          const left = height - taken - room.most
           expect(left).toBeGreaterThanOrEqual(Math.floor(height * 0.4))
-          expect(left).toBeGreaterThanOrEqual(10 * em)
-          expect(panel).toBeGreaterThanOrEqual(160)
-          expect(panel).toBeLessThanOrEqual(320)
+          expect(left).toBeGreaterThanOrEqual(10 * 1.7 * em)
+          expect(room.height).toBeLessThanOrEqual(room.most)
+          expect(room.height).toBeGreaterThanOrEqual(160)
+          expect(room.height).toBeLessThanOrEqual(320)
         }
   })
 
   it('is there on a usual screen, and gives way on a small one', () => {
-    expect(panelBelowHeight({ height: 800, taken: 200, em: 16 })).toBe(280)
-    expect(panelBelowHeight({ height: 420, taken: 160, em: 16 })).toBeNull()
-    // Large text: ten of its lines come first, the panel gets what is left.
-    expect(panelBelowHeight({ height: 700, taken: 200, em: 32 })).toBe(180)
-    expect(panelBelowHeight({ height: 700, taken: 240, em: 32 })).toBeNull()
+    const height = (room: [number, number, number]) =>
+      panelBelowRoom({ height: room[0], taken: room[1], em: room[2] })?.height
+    expect(height([800, 200, 16])).toBe(280)
+    expect(height([420, 160, 16])).toBeUndefined()
+    // Large text: ten of its lines come first.
+    expect(height([700, 200, 20])).toBe(160)
+    expect(height([700, 200, 32])).toBeUndefined()
+  })
+
+  it('comes back only with some room to spare, so that the two never take turns', () => {
+    const room = { height: 800, taken: 310, em: 16 }
+    expect(panelBelowRoom(room, true)).not.toBeNull()
+    expect(panelBelowRoom(room, false)).toBeNull()
+    expect(panelBelowRoom({ ...room, taken: 270 }, false)).not.toBeNull()
   })
 })
 
 describe('the choice', () => {
   afterEach(() => localStorage.clear())
 
+  it('follows another tab, also after a choice this one could not keep', () => {
+    const off = vi.spyOn(Storage.prototype, 'setItem')
+    off.mockImplementation(() => {
+      throw new Error('full')
+    })
+    chooseChatFrame(OWN_FRAMES[1].key)
+    expect(chosenChatFrame()).toBe(OWN_FRAMES[1].key)
+    off.mockRestore()
+    const heard = vi.fn()
+    const stop = watchChatFrame(heard)
+    localStorage.setItem('iii-chat-frame', OWN_FRAMES[2].key)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'iii-chat-frame' }))
+    expect(heard).toHaveBeenCalled()
+    expect(chosenChatFrame()).toBe(OWN_FRAMES[2].key)
+    stop()
+  })
+
   it("goes to every frame and back to the ADE's own from the palette", () => {
     const off = offerChatFrame(read({ panel: 'over' }))
     const rows = () =>
-      chatFrameCommands([...OWN_FRAMES, read()]).filter((row) =>
-        row.enabled?.(),
-      )
+      chatFrameCommands(offeredChatFrames()).filter((row) => row.enabled?.())
     expect(rows().map((row) => row.title)).not.toContain(
       `Chat layout: ${OWN_FRAME.title}`,
     )
@@ -102,6 +161,7 @@ describe('the choice', () => {
     expect(chosenChatFrame()).toBe(OWN_FRAME.key)
     chooseChatFrame('worker/mine')
     off()
+    expect(offeredChatFrames()).toEqual(OWN_FRAMES)
     // The choice stays for when the worker is back.
     expect(chosenChatFrame()).toBe('worker/mine')
   })
