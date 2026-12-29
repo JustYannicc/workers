@@ -72,6 +72,8 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { SentByChatMessage } from './chat-name/SentByChatMessage'
+import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -165,6 +167,12 @@ interface MessageProps {
    * (showcase, fixtures), where the chips stay display-only.
    */
   sessionId?: string
+  /** What the reader opened of the messages other chats sent, by id. */
+  messageFolds?: Map<string, boolean>
+  /** The reader is about to open or fold one of them. */
+  onMessageFold?: () => void
+  /** A jump is landing on this message: one that is folded opens. */
+  revealed?: boolean
 }
 
 export interface SpawnTaskContext {
@@ -203,6 +211,9 @@ function MessageBody({
   revealOnMount,
   turnDurationMs,
   changedFiles,
+  messageFolds,
+  onMessageFold,
+  revealed,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
@@ -222,7 +233,21 @@ function MessageBody({
         // Always there, so a mark that comes later mounts nothing again.
         <div className="flex flex-col gap-1">
           <SteerMark messageId={message.id} />
-          <UserMessage message={message} sessionId={sessionId} />
+          {message.sender ? (
+            <>
+              <SentByChatMessage
+                message={message}
+                sender={message.sender}
+                sessionId={sessionId}
+                folds={messageFolds}
+                onFold={onMessageFold}
+                revealed={revealed}
+              />
+              <ForkMarks messageId={message.id} />
+            </>
+          ) : (
+            <UserMessage message={message} sessionId={sessionId} />
+          )}
         </div>
       )
     case 'assistant':
@@ -308,6 +333,8 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.turnStopped ? (
+        <TurnStoppedRow by={message.turnStopped.by} sessionId={sessionId} />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (

@@ -186,6 +186,7 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { useSendKey } from '@/lib/send-key'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -4751,7 +4752,11 @@ export function ChatView({
         ? null
         : chatFocus.entryId
           ? entryAnchorMessageId(conversation.messages, chatFocus.entryId)
-          : turnAnchorMessageId(conversation.messages, chatFocus.turnId),
+          : turnAnchorMessageId(
+              // What the list shows: a jump to a row it leaves out never lands.
+              withoutRepeatedStops(conversation.messages),
+              chatFocus.turnId,
+            ),
     [chatFocus, conversation.messages],
   )
   /* The transcript is paged: the turn may be above the loaded window. When

@@ -1,6 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
+import type { ChatSender } from '@/lib/sessions/sender'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
@@ -340,6 +341,8 @@ export interface QueuedMessagePreview {
   /** Held because the agent did not say whether it took it: only the person sends it
    *  again. */
   unconfirmed?: boolean
+  /** The chat that queued it: the row waits here, but is not the person's. */
+  sender?: ChatSender
 }
 
 /** What became of a queued message that was sent at once (`harness::send_queued`). */
