@@ -1166,6 +1166,7 @@ async fn an_accept_with_may_answer_runs_the_call() {
     host.set_function(MAIL, Some(allows()));
     let done = host.call(SEND, arguments()).await.unwrap();
     assert_eq!(done["content"][0]["text"], "sent");
+    assert_eq!(done["answered_by"], MAIL);
     let sent = calls(&mock).await;
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1]["arguments"], arguments());

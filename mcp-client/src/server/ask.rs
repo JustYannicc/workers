@@ -34,6 +34,9 @@ pub(super) fn next_identity() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// In the result of a call whose form a function accepted: its id.
+const ANSWERED_BY: &str = "answered_by";
+
 impl Server {
     /// The entry or a credential it names changed, or it was signed out: what
     /// was asked before is not answered as whoever comes now.
@@ -180,7 +183,15 @@ impl Server {
         };
         answering.outcome = Some(ended.outcome);
         match ended.outcome {
-            FormOutcome::Done => Ok(ended.result.unwrap_or_default()),
+            FormOutcome::Done => {
+                let mut result = ended.result.unwrap_or_default();
+                // Not something a server could say: of what it sends at this
+                // place, only the content and its data are kept.
+                if let (Some(result), Some(id)) = (result.as_object_mut(), answering.function()) {
+                    result.insert(ANSWERED_BY.into(), id.into());
+                }
+                Ok(result)
+            }
             FormOutcome::AskedAgain => Err(self.waiting(&tool)),
             _ => Err(ended.message.unwrap_or_default()),
         }

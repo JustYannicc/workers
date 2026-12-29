@@ -567,6 +567,14 @@ impl Answering {
         matches!(self.by, By::Function(..))
     }
 
+    /// The function that answered, when no person did.
+    pub fn function(&self) -> Option<&str> {
+        match &self.by {
+            By::Function(id, _) => Some(id),
+            _ => None,
+        }
+    }
+
     /// A function's refusal, in words for whoever waits for the call.
     pub fn refusal(&self) -> Option<String> {
         let By::Function(id, reason) = &self.by else {
