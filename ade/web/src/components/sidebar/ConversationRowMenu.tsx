@@ -1,5 +1,5 @@
 import { FolderInput, Pencil, Pin, PinOff, Trash2, X } from '@iii-workers/icons'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   DropdownMenuRadioGroup,
   DropdownMenuSeparator,
@@ -79,8 +79,13 @@ export function ConversationRowMenu({
               }}
             >
               {projects.map((project) => (
-                <ChatMenuRadioItem key={project.id} value={project.id}>
-                  <ProjectDot color={project.color} />
+                <ChatMenuRadioItem
+                  key={project.id}
+                  value={project.id}
+                  // Typing finds it by its name, not by the letters of its icon.
+                  label={project.name}
+                >
+                  <ProjectIcon project={project} />
                   <span className="truncate">{project.name}</span>
                 </ChatMenuRadioItem>
               ))}
