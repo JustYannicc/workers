@@ -81,11 +81,11 @@ export interface WorkerLiveOptions<T> {
   /**
    * Pass `host.copy` to keep the answer in this browser too, so that it is
    * there right after a reload (`fresh: false`, `readAt` says from when).
-   * Needs `remember`. For lists and overviews a person may see again: what
-   * must not go into the tab's memory must not go here either, nor what other
-   * people wrote in confidence. Gone after a week, when a read is refused, and
-   * when the person turns the copy off. Older consoles have no `host.copy`:
-   * then only the tab remembers.
+   * Needs `remember`. Would it be all right if somebody else opened this
+   * browser and saw the list from last week? If not, or if somebody decides by
+   * it, leave it out. Gone after a week, when a read is refused, and when the
+   * person turns the copy off. Older consoles have no `host.copy`: then only
+   * the tab remembers.
    */
   keep?: PageCopy
   /**

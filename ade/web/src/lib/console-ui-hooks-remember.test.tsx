@@ -168,6 +168,23 @@ describe('useWorkerLive with keep', () => {
     expect(keep.values.size).toBe(0)
   })
 
+  it('shows no copy that arrives after the read was refused', async () => {
+    let give = () => {}
+    const keep = {
+      ...browserCopy(),
+      read: () =>
+        new Promise<{ value: unknown; savedAt: number }>((resolve) => {
+          give = () => resolve({ value: 'old orders', savedAt: START - HOUR })
+        }),
+    }
+    const page = await open(keep)
+    await page.fail({ code: 'forbidden', message: 'not yours' })
+    await act(async () => give())
+    expect(page.now.data).toBeNull()
+    page.close()
+    expect((await open(browserCopy())).now.data).toBeNull()
+  })
+
   it('leaves the copy on screen when nobody answers', async () => {
     const keep = browserCopy({ [key]: 'two orders' })
     const page = await open(keep)

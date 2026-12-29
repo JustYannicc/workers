@@ -358,11 +358,19 @@ keep: host.copy,
 ```
 
 It comes back like a remembered answer (`fresh: false`, `readAt` says from
-when) and never over one that was read. Secrets with a known shape are masked,
-but don't rely on it: keep only what may lie on this person's disk. An answer
-stays a week at most and up to 64 kB; the newest 40 of all pages are kept. It
-goes when a read is refused and when the person turns the copy off. A console
-without `host.copy` keeps nothing: pass it on as it is.
+when) and never over one that was read.
+
+**Would it be all right if somebody else opened this browser and saw the list
+from last week? If not, or if somebody decides by it, don't keep it.** Good for
+names of workers, functions, schedules, projects and repositories. Not for what
+is allowed or on, open approvals, who may get in, messages and their subjects,
+output, logs or full web addresses. Secrets with a known shape or in a field
+named after one are masked, but don't rely on it.
+
+An answer stays a week at most and up to 64 kB; the newest 40 of all pages are
+kept. It goes when a read is refused and when the person turns the copy off. A
+console without `host.copy`, or one opened over plain http from another
+machine, keeps nothing: pass it on as it is.
 
 Full authoring guide: `workers/docs/sops/injectable-console-ui.md`.
 

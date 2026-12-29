@@ -12,23 +12,44 @@ vi.mock('./current', () => ({
     page.copy ? write(page.copy) : false,
 }))
 
+vi.mock('./mask', async (original) => {
+  const mask = await original<typeof import('./mask')>()
+  return { ...mask, maskedOrNothing: vi.fn(mask.maskedOrNothing) }
+})
+
 import { pageCopyOf, resetPageCopyForTests } from './page'
 
 const NOW = 1_800_000_000_000
+/** Hashes on their way: they take real time. */
+const hashing = new Set<Promise<ArrayBuffer>>()
+const { subtle } = globalThis.crypto
 /** What is in the browser once every write is through. */
 const kept = async (key: string) => {
   await vi.advanceTimersByTimeAsync(1_000)
+  while (hashing.size > 0) await Promise.all(hashing)
+  await new Promise((resolve) => setImmediate(resolve))
   resetPageCopyForTests()
   return (await pageCopyOf('cron/page.js').read(key))?.value
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ now: NOW })
+  vi.useFakeTimers({
+    now: NOW,
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
+  })
+  const digest = subtle.digest.bind(subtle)
+  vi.spyOn(subtle, 'digest').mockImplementation((...given) => {
+    const hash = digest(...given)
+    hashing.add(hash)
+    void hash.finally(() => hashing.delete(hash))
+    return hash
+  })
   resetPageCopyForTests()
   page.asked = 0
   page.copy = openSavedCopy('garden', memoryIndexedDb().factory)
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -70,6 +91,63 @@ it('masks secrets, by their shape and by the name of their field', async () => {
     { id: 'daily', count: 3, off: null },
     { id: 'weekly' },
   ])
+})
+
+it('keeps no short secret in a field that is named after one', async () => {
+  const copy = pageCopyOf('cron/page.js')
+  copy.write('text', [{ id: 'door', pin: '4711', code: '123456' }], NOW)
+  expect(await kept('text')).toEqual([
+    { id: 'door', pin: '[masked]', code: '[masked]' },
+  ])
+  for (const field of [{ pin: 4711 }, { code: 123456 }, { accessToken: 7 }]) {
+    copy.write('number', [{ id: 'door', ...field }], NOW)
+    expect(await kept('number')).toBeUndefined()
+  }
+  // Counts and statuses are none.
+  const usage = { total_tokens: 4711, exit_code: 1234, code: 404 }
+  copy.write('usage', usage, NOW)
+  expect(await kept('usage')).toEqual(usage)
+})
+
+it('keeps nothing of a list whose names are secrets', async () => {
+  const key = `sk-${'a1B2'.repeat(12)}`
+  pageCopyOf('cron/page.js').write('list', { [key]: { used: 3 } }, NOW)
+  expect(await kept('list')).toBeUndefined()
+})
+
+it('takes a field called __proto__ for a field', async () => {
+  const list = JSON.parse('{"__proto__": {"id": "daily"}}')
+  pageCopyOf('cron/page.js').write('list', list, NOW)
+  const saved = await kept('list')
+  expect(Object.getPrototypeOf(saved)).toBe(Object.prototype)
+  expect(JSON.stringify(saved)).toBe(JSON.stringify(list))
+})
+
+it('does not even search a list that is too long', async () => {
+  const write = vi.spyOn(page.copy as SavedCopy, 'writePage')
+  const copy = pageCopyOf('cron/page.js')
+  copy.write('list', 'short', NOW - 1)
+  expect(await kept('list')).toBe('short')
+  const { maskedOrNothing } = await import('./mask')
+  vi.mocked(maskedOrNothing).mockClear()
+  copy.write('list', 'x '.repeat(5_000_000), NOW)
+  expect(await kept('list')).toBeUndefined()
+  expect(maskedOrNothing).not.toHaveBeenCalled()
+  expect(write).toHaveBeenCalledOnce()
+})
+
+it('stores nothing of what an answer depends on, only its hash', async () => {
+  const read = vi.spyOn(page.copy as SavedCopy, 'writePage')
+  pageCopyOf('cron/page.js').write('["list","my search"]', 1, NOW)
+  expect(await kept('["list","my search"]')).toBe(1)
+  expect(read.mock.calls[0]?.[0]).toMatch(/^[0-9a-f]{64}$/)
+})
+
+it('keeps nothing where the browser makes no hash', async () => {
+  vi.stubGlobal('crypto', {})
+  pageCopyOf('cron/page.js').write('list', 1, NOW)
+  expect(await kept('list')).toBeUndefined()
+  vi.unstubAllGlobals()
 })
 
 it('asks once whose copy it is for the lists of one page', async () => {
