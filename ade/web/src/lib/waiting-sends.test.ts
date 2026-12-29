@@ -10,7 +10,9 @@ import {
   removeWaitingSend,
   resetWaitingSendsForTests,
   type SendOutcome,
+  sendStarts,
   sendWaitingAnyway,
+  stopWaitingSends,
   waitForConnection,
   waitingSends,
 } from './waiting-sends'
@@ -22,9 +24,12 @@ let sent: string[]
 let outcomes: Record<string, SendOutcome>
 
 function write(id: string, more: Partial<NewWaitingSend> = {}) {
+  const conversationId = more.conversationId ?? 's'
+  const { place, settled } = sendStarts(conversationId)
   waitForConnection({
     id,
-    conversationId: 's',
+    conversationId,
+    place,
     text: id,
     attachments: [],
     seen: 'e_last',
@@ -36,6 +41,7 @@ function write(id: string, more: Partial<NewWaitingSend> = {}) {
     },
     ...more,
   })
+  settled('notConnected')
 }
 async function comeBack() {
   setConnectionGone(false)
@@ -264,4 +270,108 @@ it('is gone when it is taken out, or its chat deleted', async () => {
   expect(onRemove).toHaveBeenCalledTimes(3)
   await comeBack()
   expect(sent).toEqual([])
+})
+
+describe('beside what went out without waiting', () => {
+  it('waits for one whose answer was lost, and stays when that one comes back', async () => {
+    setConnectionGone(false)
+    engineReturned()
+    const first = sendStarts('s')
+    const second = sendStarts('s')
+    setConnectionGone(true)
+    write('pears')
+    await comeBack()
+    expect(sent).toEqual([])
+    expect(waitingSends('s')[0].waitsForOther).toBe(true)
+    first.settled('sent')
+    await settle()
+    expect(sent).toEqual([])
+    second.settled('back')
+    await settle()
+    expect(sent).toEqual([])
+    expect(rows()).toEqual([['pears', 'behind']])
+  })
+
+  it('takes the place of its send when it turns out late that it never left', async () => {
+    const upload = sendStarts('s')
+    write('pears')
+    waitForConnection({
+      id: 'plums',
+      conversationId: 's',
+      place: upload.place,
+      text: 'plums',
+      attachments: [],
+      seen: 'e_last',
+      known: [],
+      newChat: false,
+      send: async () => {
+        sent.push('plums')
+        return 'sent'
+      },
+    })
+    upload.settled('notConnected')
+    await comeBack()
+    expect(sent).toEqual(['plums', 'pears'])
+  })
+})
+
+it('forgets "Send it" when the connection goes again before it left', async () => {
+  vi.mocked(chatWentOn).mockResolvedValue('yes')
+  outcomes.plums = 'notConnected'
+  write('plums', {
+    send: async () => {
+      sent.push('tried')
+      setConnectionGone(true)
+      return 'notConnected'
+    },
+  })
+  await comeBack()
+  sendWaitingAnyway('s', 'plums')
+  await settle()
+  expect(sent).toEqual(['tried'])
+  await comeBack()
+  expect(sent).toEqual(['tried'])
+  expect(rows()).toEqual([['plums', 'wentOn']])
+})
+
+it('sends nothing by itself after a Stop', async () => {
+  vi.mocked(chatWentOn).mockImplementationOnce(async () => {
+    stopWaitingSends('s')
+    return 'no'
+  })
+  write('plums')
+  write('pears')
+  await comeBack()
+  expect(sent).toEqual([])
+  expect(rows()).toEqual([
+    ['plums', 'stopped'],
+    ['pears', 'stopped'],
+  ])
+})
+
+it('sends nothing by itself to an engine that was started anew', async () => {
+  write('plums')
+  write('pears')
+  editWaitingSend('s', 'plums', true)
+  // The page is about to reload: nobody says that the same engine is back.
+  setConnectionGone(false)
+  editWaitingSend('s', 'plums', false)
+  await settle()
+  expect(sent).toEqual([])
+  // They kept it from that, and send it themselves.
+  expect(rows()[0]).toEqual(['plums', 'unknown'])
+  sendWaitingAnyway('s', 'plums')
+  await settle()
+  expect(sent).toEqual(['plums'])
+  expect(rows()).toEqual([['pears', 'unknown']])
+})
+
+it('one that was left half-changed goes on once it is finished', async () => {
+  write('plums')
+  changeWaitingSend('s', 'plums', { text: 'two pl', attachments: [] }, true)
+  await comeBack()
+  editWaitingSend('s', 'plums', true)
+  changeWaitingSend('s', 'plums', { text: 'two plums', attachments: [] })
+  await settle()
+  expect(sent).toEqual(['two plums'])
 })

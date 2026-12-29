@@ -148,7 +148,7 @@ import {
   saveLastThinkingLevel,
   saveNewChatDraft,
 } from '@/lib/storage'
-import { forgetWaitingSends } from '@/lib/waiting-sends'
+import { forgetWaitingSends, waitingSends } from '@/lib/waiting-sends'
 import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
@@ -359,8 +359,12 @@ export function emptyConversation(
 }
 
 /** Nothing was said in it yet. A notice, of a send that failed say, is nothing said. */
-export const nothingSaid = (c: Pick<Conversation, 'messages'>): boolean =>
-  c.messages.every((m) => m.role === 'system')
+export const nothingSaid = (
+  c: Pick<Conversation, 'id' | 'messages'>,
+): boolean =>
+  c.messages.every((m) => m.role === 'system') &&
+  // Sent, and only the connection is missing.
+  waitingSends(c.id).length === 0
 
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the

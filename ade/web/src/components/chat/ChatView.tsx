@@ -227,10 +227,13 @@ import {
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
+  goesBehindWaiting,
   noteWaitingEdit,
   removeWaitingSend,
   type SendOutcome,
+  sendStarts,
   sendWaitingAnyway,
+  stopWaitingSends,
   type WaitingContent,
   waitForConnection,
   waitingSends,
@@ -435,11 +438,29 @@ function lastEntryId(messages: readonly Message[]): string | null {
   return last ? entryIdOf(last.id) : null
 }
 
+/** What a send that waited goes by: this chat may not be on screen any more. */
+interface WaitedSend {
+  /** The agent works right now. */
+  working: boolean
+  /** The chat has had a turn. */
+  established: boolean
+  /** One that waited before it made the session of a new chat. */
+  follows: boolean
+  /** The harness and what its model can see, as they were at Send. */
+  harness: { current: { harness?: string; compact: boolean } }
+  vision: { current: { supports?: boolean; model: string | null } }
+}
+
 /** `undefined` when nobody answers. */
-async function isAgentWorking(sessionId: string): Promise<boolean | undefined> {
+async function readAgentNow(
+  sessionId: string,
+): Promise<Pick<WaitedSend, 'working' | 'established'> | undefined> {
   try {
     const report = await getTurnStatus(await getIiiClient(), sessionId)
-    return !!report && isTurnActive(report.status)
+    return {
+      working: !!report && isTurnActive(report.status),
+      established: !!report?.turn_id,
+    }
   } catch {
     return undefined
   }
@@ -3230,8 +3251,10 @@ export function ChatView({
       /** It never left this page for want of a connection, and waits for it. */
       waitsAgain: (() => void) | undefined,
       /** It has waited: what is so by now, whether this chat is still on screen or not. */
-      now?: { working: boolean; follows: boolean },
+      now?: WaitedSend,
     ) => {
+      const harnessRef = now?.harness ?? harnessSendRef
+      const sightRef = now?.vision ?? visionRef
       const restoreDraft = (back: ComposerSubmitPayload) => {
         const copy = putDraftBack(back)
         isBack()
@@ -3254,7 +3277,7 @@ export function ChatView({
       }
       const conversationId = conversation.id
       // A message never runs in a mode other than the one just picked.
-      const harnessBefore = harnessSendRef.current.harness
+      const harnessBefore = harnessRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
       // Stop gives back what waits, as it does with the queue.
       const stopped = () => {
@@ -3280,7 +3303,7 @@ export function ChatView({
         }
         if (stopped()) return
         // The rest of this send has the model of the harness it started in.
-        if (harnessSendRef.current.harness !== harnessBefore) {
+        if (harnessRef.current.harness !== harnessBefore) {
           restoreDraft(payload)
           onAppendMessage(
             conversationId,
@@ -3301,7 +3324,7 @@ export function ChatView({
       // assistant text: a turn ran, and a first turn that ends on
       // harness::ask produces only calls (see turnEstablishedFrom).
       let turnEstablished =
-        now?.follows || turnEstablishedFrom(messagesRef.current)
+        now?.established || turnEstablishedFrom(messagesRef.current)
       if (imported) {
         const preparing = !isStreaming && !serverWorking
         if (preparing && importStatusPendingRef.current) {
@@ -3406,7 +3429,7 @@ export function ChatView({
       // Text after the command is one-shot guidance for the summariser.
       // `/compact` is a command only in iii; another harness that takes it
       // gets it as its turn's message, like any prompt (H21).
-      const compact = harnessSendRef.current.compact
+      const compact = harnessRef.current.compact
         ? parseCompactCommand(trimmed)
         : null
       const isCompact = compact !== null
@@ -3434,7 +3457,10 @@ export function ChatView({
       // there already.
       const notSent = async (notice: string, neverLeft = false) => {
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
-        if (arrived) return false
+        if (arrived) {
+          kept.done()
+          return false
+        }
         if (backInComposer.has(userMsg.id)) {
           isBack()
           return true
@@ -3756,8 +3782,8 @@ export function ChatView({
           const expanded = await expandAttachments(
             linkStoredAttachments(payload.attachments, stored.uploaded),
             {
-              vision: visionRef.current.supports,
-              model: visionRef.current.model,
+              vision: sightRef.current.supports,
+              model: sightRef.current.model,
             },
           )
           if (expanded.blocks.length > 0) {
@@ -3862,8 +3888,8 @@ export function ChatView({
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
-            ...(harnessSendRef.current.harness
-              ? { harness: harnessSendRef.current.harness }
+            ...(harnessRef.current.harness
+              ? { harness: harnessRef.current.harness }
               : {}),
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
@@ -3921,8 +3947,8 @@ export function ChatView({
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
-            ...(harnessSendRef.current.harness
-              ? { harness: harnessSendRef.current.harness }
+            ...(harnessRef.current.harness
+              ? { harness: harnessRef.current.harness }
               : {}),
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
@@ -4334,7 +4360,7 @@ export function ChatView({
       const attempt = async (
         content: WaitingContent,
         clear: (outcome: SendOutcome) => void,
-        now?: { working: boolean; follows: boolean },
+        now?: WaitedSend,
       ) => {
         let waitsAgain = false
         const copy: Kept = {
@@ -4372,10 +4398,14 @@ export function ChatView({
         }
       }
       const attemptLater = withScreenWakeLock(attempt)
+      const { place, settled } = sendStarts(conversationId)
+      const harness = { current: harnessSendRef.current }
+      const vision = { current: visionRef.current }
       const wait = () =>
         waitForConnection({
           id,
           conversationId,
+          place,
           text: payload.text,
           attachments: payload.attachments,
           seen: lastEntryId(messagesRef.current),
@@ -4388,23 +4418,31 @@ export function ChatView({
           onChange: kept.waits,
           onRemove: kept.done,
           send: async (content, follows) => {
-            const working =
-              (!isNewChat || follows) && (await isAgentWorking(conversationId))
+            const agent =
+              isNewChat && !follows
+                ? { working: false, established: false }
+                : await readAgentNow(conversationId)
             // Nobody answers: it has not left this page.
-            if (working === undefined) return 'notConnected'
+            if (!agent) return 'notConnected'
+            const now = { ...agent, follows, harness, vision }
             return new Promise((clear) => {
-              attemptLater(content, clear, { working, follows }).catch(
-                (error) => console.warn('[chat] a send that waited', error),
+              attemptLater(content, clear, now).catch((error) =>
+                console.warn('[chat] a send that waited', error),
               )
             })
           },
         })
-      if (isConnectionGone() && mayWaitRef.current) {
+      if (
+        mayWaitRef.current &&
+        (isConnectionGone() || goesBehindWaiting(conversationId))
+      ) {
         wait()
+        settled('notConnected')
         return
       }
       await attempt(payload, (outcome) => {
         if (outcome === 'notConnected') wait()
+        settled(outcome)
       })
     },
     [sendKept, conversation.id, isNewChat, backend, saveDraftWhole],
@@ -4567,6 +4605,7 @@ export function ChatView({
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
+    stopWaitingSends(conversation.id)
     setStopping(true)
     setStopRequested(true)
     setStopHolds(!!stopAndHold)

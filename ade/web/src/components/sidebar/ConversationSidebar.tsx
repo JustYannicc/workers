@@ -72,6 +72,7 @@ import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { cn } from '@/lib/utils'
+import { useWaitingChats } from '@/lib/waiting-sends'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
@@ -582,11 +583,16 @@ export function ConversationSidebar({
  local draft with nothing to show yet. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
+  const waitingChats = useWaitingChats()
   const started = useMemo(
     // A side chat (and what it spawned) lives in its conversation's side
     // panel until it is kept.
-    () => hideSideChats(conversations.filter((c) => !c.draft)),
-    [conversations],
+    () =>
+      hideSideChats(
+        // A new one in which a message waits for the connection can be found again.
+        conversations.filter((c) => !c.draft || waitingChats.has(c.id)),
+      ),
+    [conversations, waitingChats],
   )
   const visible = useMemo(
     () => filterConversationsByKind(started, view.kinds),
