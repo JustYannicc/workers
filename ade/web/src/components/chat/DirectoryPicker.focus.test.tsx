@@ -54,3 +54,33 @@ it('gives the focus back to its button once a folder is picked', async () => {
   await act(async () => root.unmount())
   host.remove()
 })
+
+it('leads a new chat to "Add project" in place of the folder dialog', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const onAddProject = vi.fn()
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <DirectoryPicker
+          value={null}
+          onChange={vi.fn()}
+          triggerAppearance="inline"
+          noProject={{ selected: false, onSelect: vi.fn(), onAddProject }}
+        />
+      </TooltipProvider>,
+    ),
+  )
+  await act(async () => host.querySelector('button')?.click())
+  const add = Array.from(document.querySelectorAll('button')).filter((button) =>
+    /^Add (project|folder)$/.test(button.textContent?.trim() ?? ''),
+  )
+  expect(add.map((button) => button.textContent?.trim())).toEqual([
+    'Add project',
+  ])
+  await act(async () => add[0].click())
+  expect(onAddProject).toHaveBeenCalledOnce()
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await act(async () => root.unmount())
+  host.remove()
+})

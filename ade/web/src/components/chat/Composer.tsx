@@ -333,7 +333,7 @@ interface ComposerProps {
   workingDirPending?: boolean
   workingDir?: string | null
   /** A new chat's "No project" choice in the folder picker; absent hides it. */
-  workingDirNoProject?: { selected: boolean; onSelect: () => void }
+  workingDirNoProject?: FolderPickerProps['noProject']
   /** Show the memory bank picker (memory worker present, real backend). */
   showMemoryBank?: boolean
   /** This chat's memory bank; null = the worker's default bank. */

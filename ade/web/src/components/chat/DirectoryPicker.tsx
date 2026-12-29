@@ -126,9 +126,14 @@ export interface DirectoryPickerProps {
   /**
    * A "No project" row at the head of the list, for a chat that should
    * start without a folder. `selected` when that is the current choice;
-   * the trigger then reads the row's label.
+   * the trigger then reads the row's label. With `onAddProject` the last row
+   * is "Add project" and leads there, in place of "Add folder".
    */
-  noProject?: { selected: boolean; onSelect: () => void }
+  noProject?: {
+    selected: boolean
+    onSelect: () => void
+    onAddProject?: () => void
+  }
   /** Increment to open the picker from outside (the palette). */
   openRequest?: number
 }
@@ -460,14 +465,18 @@ export function DirectoryPicker({
     setError(externalError)
   }, [externalError, locked, disabled])
 
+  const onAddProject = noProject?.onAddProject
   const addProject = useCallback(() => {
     setError(null)
     setQuery('')
-    if (browseInDialog) {
+    if (onAddProject) {
+      setOpen(false)
+      onAddProject()
+    } else if (browseInDialog) {
       setOpen(false)
       setBrowseOpen(true)
     } else setView('browse')
-  }, [browseInDialog])
+  }, [browseInDialog, onAddProject])
 
   const select = useCallback(
     (dir: string) => {
@@ -1092,7 +1101,7 @@ export function DirectoryPicker({
                 className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left font-inter text-base font-medium text-ink hover:bg-surface-hover md:min-h-8 md:gap-2 md:px-2 md:py-1 md:text-sm"
               >
                 <Plus className="size-4 shrink-0 text-ink-faint" aria-hidden />
-                Add folder
+                {onAddProject ? 'Add project' : 'Add folder'}
               </Pressable>
             </div>
           )}
