@@ -2668,6 +2668,11 @@ impl Turn {
         }
         self.said_before_prompt = self.mapper.said();
         self.sent = true;
+        // There was no history to read. Say so on the first progress report,
+        // but keep the session's note owed until the prompt reaches it.
+        if nothing {
+            self.earlier = Some(Earlier::Taken);
+        }
         self.spend.prompted();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
@@ -3053,7 +3058,14 @@ impl Turn {
             Err(error)
                 if self.mapper.wrote_nothing() && crate::quota::exceeded(error, None).is_some() =>
             {
-                false
+                // A steer the agent took also settles a prompt with no history,
+                // even if it hit its limit before writing a word.
+                nothing
+                    && self
+                        .row
+                        .last_message
+                        .as_ref()
+                        .is_some_and(|last| last.taken)
             }
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
@@ -4129,11 +4141,12 @@ impl Turn {
         self.writer
             .closing_with(usage.as_ref().and_then(Usage::counters));
         self.writer.apply(writes).await;
+        // It ended at the person's no, `completed`: what waits is held all the same.
+        let mut by = (status == Completed && self.ended_at_no()).then_some("person");
         // Set only when the agent ended its prompt with no stop sent to it.
         let mut early_stop = self.early_stop.take();
         // Codex ends its turn for a no as for a cancel, and its adapter names both the
         // same: after a no the person decides how to go on.
-        let mut by = None;
         if let Some(notice) = early_stop.as_mut().filter(|_| status == Cancelled) {
             by = Some(if self.said_no { "person" } else { "agent" });
             if self.said_no {

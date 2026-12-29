@@ -117,8 +117,8 @@ pub struct Report {
     /// Absent when the agent was owed nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier: Option<Earlier>,
-    /// For a `cancelled` end the harness did not ask for: `agent` when the agent ended
-    /// its turn by itself, so that the queue goes on, `person` when that followed a
+    /// For an end the harness did not ask for: `agent` when the agent cancelled its turn
+    /// by itself, so that the queue goes on, `person` when it ended the turn after a
     /// person's no, so that it is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<String>,

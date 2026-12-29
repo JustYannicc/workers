@@ -356,7 +356,7 @@ async fn a_switch_waits_while_codex_works_by_itself() {
         json!({"threadId": THREAD, "turn": own}),
     ));
     after.push(says("o", "by itself"));
-    codex["answers"]["turn/steer"] = json!({"result": {}});
+    codex["answers"]["turn/steer"] = json!({"result": {}, "record": true});
     let done = json!({"threadId": THREAD, "turn": {"id": "own", "status": "completed"}});
     codex["after"]["turn/steer"] = json!([says("p", "direct"), told("turn/completed", done)]);
     let lab = Lab::new(Some(codex)).await;

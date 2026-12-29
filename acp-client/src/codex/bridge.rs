@@ -2731,6 +2731,9 @@ mod tests {
                 Lab::answer_after(codex, &[], "skills/list", json!({"result": on})).await;
                 let stop = json!({"sessionId": THREAD});
                 lab.rpc.notify("session/cancel", stop).unwrap();
+                // What earlier turns left running ends with it.
+                let clean = [("thread/backgroundTerminals/clean", json!({}))];
+                Lab::answers(codex, &clean).await;
             }
         );
         assert!(matches!(
@@ -2749,7 +2752,7 @@ mod tests {
                 ..
             })
         ));
-        // The next one is the first Codex hears of.
+        // The next one is the first message Codex hears of.
         let begun = json!({"turn": {"id": "a"}});
         let (taken, told) = lab.prompt("next", &[("turn/start", begun)]).await;
         taken.unwrap();

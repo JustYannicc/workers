@@ -146,6 +146,7 @@ async fn an_agent_that_had_begun_is_asked_to_go_on() {
 
     let go_on = json!([text("continue")]);
     assert_eq!(prompts(&s), [json!([text("hi")]), go_on.clone(), go_on]);
+    assert_eq!(rendered_before(&s), [json!("e_t1_user")]);
     let read = s.host.calls().iter().any(|(id, _)| id == GET_MESSAGE);
     assert!(!read, "nothing to hand over");
 

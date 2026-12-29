@@ -234,6 +234,7 @@ async fn a_turn_the_agent_ends_at_a_no_is_no_stopped_turn() {
     let call = json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Look"});
     let over = json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed"});
     let itself = json!({"reason": "cancelled", "message": "The agent stopped the turn itself.", "tone": "warn"});
+    let after_no = json!({"reason": "cancelled", "message": "The agent ended the turn after your no.", "tone": "warn"});
     let declined = json!({"reason": "declined",
         "message": "The agent stopped when its request was declined. Tell it what to do instead."});
     // The declined call, told only now.
@@ -261,8 +262,9 @@ async fn a_turn_the_agent_ends_at_a_no_is_no_stopped_turn() {
             "e_t1_stopped_early",
             &declined,
         ),
-        // It went on after the no, or had a yes: it stopped for its own reasons.
-        (no, call, "cancelled", "e_t1_stopped", &itself),
+        // It went on after the no: the no counts to the end of the turn.
+        (no, call, "cancelled", "e_t1_stopped", &after_no),
+        // It had a yes: it stopped for its own reasons.
         (json!({}), json!(null), "cancelled", "e_t1_stopped", &itself),
     ];
     for (choice, then, status, id, data) in cases {
@@ -274,7 +276,11 @@ async fn a_turn_the_agent_ends_at_a_no_is_no_stopped_turn() {
         carded(&s).await;
         let label = format!("{choice} {then}");
         assert_eq!(answer(&s, choice).await, json!({"delivered": true}));
-        assert_eq!(s.completed("s1", "t1").await["status"], status, "{label}");
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], status, "{label}");
+        // After any no what waits is held.
+        let by = if data == &itself { "agent" } else { "person" };
+        assert_eq!(completed["stopped_by"], by, "{label}");
         let notices: Vec<Value> = s
             .host
             .transcript("s1")
@@ -327,13 +333,22 @@ async fn an_agent_that_stops_after_a_no_was_stopped_by_the_person() {
         assert_eq!(answer(&s, said.clone()).await, json!({"delivered": true}));
 
         let completed = s.completed("s1", "t1").await;
-        assert_eq!(completed["status"], "cancelled");
         assert_eq!(completed["stopped_by"], by, "{said}");
-        let notice = entry(&s, "e_t1_stopped").expect("the stopped notice");
-        let says = match by {
-            "person" => "The agent ended the turn after your no.",
-            _ => "The agent stopped the turn itself.",
+        // At a no the turn ends as any other, with a line on what now.
+        let (status, id, says) = match by {
+            "person" => (
+                "completed",
+                "e_t1_stopped_early",
+                "The agent stopped when its request was declined. Tell it what to do instead.",
+            ),
+            _ => (
+                "cancelled",
+                "e_t1_stopped",
+                "The agent stopped the turn itself.",
+            ),
         };
+        assert_eq!(completed["status"], status, "{said}");
+        let notice = entry(&s, id).expect("the notice of its end");
         assert_eq!(notice["custom"]["data"]["message"], says, "{said}");
     }
 }
@@ -368,7 +383,9 @@ async fn a_no_counts_to_the_end_of_the_turn() {
         }
 
         let completed = s.completed("s1", "t1").await;
-        assert_eq!(completed["status"], "cancelled");
+        // With a yes after it, the agent did not end at the no.
+        let status = if opens { "cancelled" } else { "completed" };
+        assert_eq!(completed["status"], status, "opens: {opens}");
         assert_eq!(completed["stopped_by"], "person", "opens: {opens}");
     }
 }

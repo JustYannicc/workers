@@ -3813,7 +3813,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revert_skips_a_folder_a_call_removed_in_a_full_record() {
+    async fn revert_reports_a_folder_whose_contents_are_missing_from_a_full_record() {
         let dir = tempfile::tempdir().unwrap();
         let Some((log, root)) = full_turn(dir.path()).await else {
             return;
@@ -3826,7 +3826,19 @@ mod tests {
 
         let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
         assert_eq!(out.results.len(), MAX_FILES_PER_TURN + 1);
-        assert_eq!(out.failed, 0);
+        // The call saw the folder, but the full record has no entry for old/b.js.
+        // Undo must say it could not bring that folder back.
+        assert_eq!(out.failed, 1);
+        let failed = out.results.iter().find(|r| !r.success).unwrap();
+        assert_eq!(failed.path, root.join("old").to_string_lossy());
+        assert_eq!(failed.action, "unavailable");
+        assert!(!root.join("old").exists());
+        assert!(
+            out.results
+                .iter()
+                .filter(|r| r.success)
+                .all(|r| r.action == "skipped")
+        );
     }
 
     #[tokio::test]

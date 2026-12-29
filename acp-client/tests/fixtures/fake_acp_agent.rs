@@ -19,7 +19,8 @@
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
 //!   never answers, `exit` exits with that code without answering. A list of
 //!   them serves one per request of that method in this process, and the last
-//!   repeats.
+//!   repeats. On `turn/steer`, `"record": true` echoes the message as a Codex
+//!   item with its client id before the scripted `after` frames.
 //! - `ask_before`: `{"<method>": <permission>}`: before it answers that
 //!   request, the agent sends `<permission>` as a prompt's `permission` is sent
 //!   and waits for its answer, on a thread of its own. It does not apply to
@@ -427,6 +428,15 @@ impl Agent {
             self.state(&params["sessionId"], json!({"state": "idle"}));
         }
         self.answer(id, &answer);
+        if method == "turn/steer" && answer["record"] == true {
+            let item = json!({"type": "userMessage", "id": "u",
+                "clientId": params["clientUserMessageId"], "content": params["input"]});
+            let recorded = json!({"threadId": params["threadId"],
+                "turnId": params["expectedTurnId"], "item": item});
+            for event in ["item/started", "item/completed"] {
+                self.send(json!({"jsonrpc": "2.0", "method": event, "params": recorded}));
+            }
+        }
         let session = match &answer["result"]["sessionId"] {
             Value::Null => &params["sessionId"],
             new => new,

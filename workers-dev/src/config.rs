@@ -828,7 +828,7 @@ mod tests {
                 "harness"
             ]
         );
-        assert_eq!(config.worker("harness").unwrap().deps.len(), 14);
+        assert_eq!(config.worker("harness").unwrap().deps.len(), 15);
         // The rest of the repo is what the dashboard can start on demand.
         let offered = discover_workers(&config.repo_root, &config.worker_dirs, &config.workers);
         assert!(offered.len() > 40, "{}", offered.len());

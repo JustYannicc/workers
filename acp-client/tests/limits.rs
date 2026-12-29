@@ -483,7 +483,7 @@ async fn access_for_a_whole_turn_is_not_offered() {
             assert_eq!(lab.got(1).await, outcome, "{limited}");
             assert_eq!(lab.ends("t1").await, "completed");
             assert!(lab.calls("harness::ask::open").is_empty());
-            let told = "Held may not have “Additional sandbox permissions” here. In this conversation a yes holds for one command.";
+            let told = "Held may not have “Additional sandbox permissions (folder: /work)” here. In this conversation a yes holds for one command.";
             assert_eq!(lab.transcript().contains(told), limited);
         }
     }
@@ -740,7 +740,8 @@ async fn a_hook_refuses_a_request_before_anything_allows_it() {
         assert_eq!(lab.got(1).await, "cancel");
         assert_ne!(lab.got(2).await, "cancel");
         assert_eq!(lab.ends("t1").await, "completed");
-        let refused = "Held may not run “git push” here. Run the tests before you push.";
+        let refused =
+            "Held may not run “git push (folder: /work)” here. Run the tests before you push.";
         assert!(lab.transcript().contains(refused), "{}", lab.transcript());
         let call = &lab.calls(REPORT)[0]["call"];
         assert_eq!(call["function_id"], "agent::execute");
