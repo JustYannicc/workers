@@ -127,28 +127,24 @@ impl Sessions {
         Ok(session.start_work().await)
     }
 
+    /// Close a page that could still replay its storage. Nobody has seen it, so
+    /// it goes from under a hold too, and doesn't wait for that to end: every
+    /// call to the tab waits for `opening`, the person's own as well. The hold
+    /// stays, and the next call opens the tab again.
     async fn discard_target(self: &Arc<Self>, session: &Arc<Session>, saved: Option<SavedPage>) {
-        let current = || {
-            self.get(&session.id)
-                .is_some_and(|live| Arc::ptr_eq(&live, session))
-        };
-        // A clear during the wait must reach the failed restore's copy too.
-        {
-            let _guard = self.activate_lock.lock().await;
-            if !current() {
-                return;
-            }
-            session.tab.remember(saved);
-        }
-        // Keep opening locked: nobody may use a page that could still
-        // replay its storage. A hold must end before the page can close.
-        let closing = session.tab.control.close_when_free().await;
         let _guard = self.activate_lock.lock().await;
-        if current() {
-            self.sleep_with(closing, &session.tab, "stopped").await;
-            self.close_browser_if_idle(session.tab.profile_id(), None)
-                .await;
+        let current = self
+            .get(&session.id)
+            .is_some_and(|live| Arc::ptr_eq(&live, session));
+        if !current {
+            return;
         }
+        // A clear during the wait must reach the failed restore's copy too.
+        session.tab.remember(saved);
+        let _closing = session.tab.control.close(None).ok();
+        self.sleep_inner(&session.id, "stopped").await;
+        self.close_browser_if_idle(session.tab.profile_id(), None)
+            .await;
     }
 }
 

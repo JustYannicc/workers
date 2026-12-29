@@ -31,7 +31,7 @@ impl Control {
         Ok(Closing(self.clone()))
     }
 
-    /// For expiry and a failed restore. Wait without holding the browser lock.
+    /// For expiry: once the person gave the tab back.
     pub(crate) async fn close_when_free(self: &Arc<Self>) -> Closing {
         loop {
             self.free().await;
