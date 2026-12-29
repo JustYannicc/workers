@@ -259,6 +259,18 @@ pub trait SessionStore: Send + Sync {
         entry_id: &str,
     ) -> Result<Option<SessionEntry>, StoreError>;
     async fn put_entry(&self, session_id: &str, entry: &SessionEntry) -> Result<(), StoreError>;
+    /// Write a fork chunk in order, without moving the leaf or publishing metadata.
+    /// A failed write may leave a prefix, just like individual puts.
+    async fn put_entries(
+        &self,
+        session_id: &str,
+        entries: Vec<SessionEntry>,
+    ) -> Result<(), StoreError> {
+        for entry in entries {
+            self.put_entry(session_id, &entry).await?;
+        }
+        Ok(())
+    }
     /// Atomically persist an append's entry, active leaf and updated metadata.
     /// Returns the stored entry and whether this call completed the append.
     async fn commit_append(

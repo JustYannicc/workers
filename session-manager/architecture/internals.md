@@ -163,6 +163,7 @@ counting rules:
 ```text
 get_meta / put_meta / delete_meta / list_metas
 get_entry / put_entry / list_entries / delete_entries
+put_entries              (default: put_entry for each entry, including over a bridge)
 get_active_leaf / set_active_leaf / delete_active_leaf
 put_attachment / get_attachment / list_attachments / delete_attachment / delete_attachments
 attachment_owners        (default: walk every session's attachments)
@@ -190,8 +191,10 @@ Record per line, discriminated by `type`:
 {"type":"leaf","entry_id":"e_..."}
 ```
 
-- **Append-only writes.** Every mutation appends one line — meta rewrites,
+- **Append-only writes.** Each record occupies one line — meta rewrites,
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
+  A fork opens the destination log once per chunk, indexing each complete
+  line as it goes. It writes the leaf and then the metadata after all chunks.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
   update; there is **no compaction** today (see §11).

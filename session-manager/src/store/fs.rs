@@ -85,6 +85,30 @@ struct Loc {
     len: u64,
 }
 
+/// An open session log, positioned after the last complete line.
+struct LogWriter {
+    file: std::fs::File,
+    path: PathBuf,
+    offset: u64,
+}
+
+impl LogWriter {
+    fn append(&mut self, record: &Record) -> Result<Loc, StoreError> {
+        let mut line = serde_json::to_string(record)
+            .map_err(|e| StoreError(format!("serialize session record: {e}")))?;
+        line.push('\n');
+        self.file
+            .write_all(line.as_bytes())
+            .map_err(|e| StoreError(format!("append to {}: {e}", self.path.display())))?;
+        let loc = Loc {
+            offset: self.offset,
+            len: line.len() as u64 - 1,
+        };
+        self.offset += line.len() as u64;
+        Ok(loc)
+    }
+}
+
 /// One entry of the index: where to read it, what it costs the cache, and
 /// what readers need of it without reading it.
 #[derive(Debug, Clone)]
@@ -429,6 +453,8 @@ const READ_ATTEMPTS: usize = 3;
 /// while another caller gets there first.
 #[cfg(test)]
 type ReplayHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+#[cfg(test)]
+type WriteHook = std::sync::Arc<dyn Fn(&mut LogWriter) + Send + Sync>;
 
 /// How much session state the cache keeps loaded by default, in bytes of
 /// heap: each entry's [`index_cost`] plus the JSONL size of each meta (a
@@ -742,7 +768,7 @@ pub struct FsStore {
     #[cfg(test)]
     before_commit: Option<ReplayHook>,
     #[cfg(test)]
-    after_mutation_write: Option<ReplayHook>,
+    after_mutation_write: Option<WriteHook>,
     #[cfg(test)]
     after_snapshot_write: Option<ReplayHook>,
 }
@@ -1046,10 +1072,8 @@ impl FsStore {
         }
     }
 
-    /// Append one record to the session's file. A failed prior write may have
-    /// left a partial final line; remove only that invalid tail before retrying.
-    /// Returns where the record's line landed and the number of bytes written.
-    fn append_record(&self, session_id: &str, record: &Record) -> Result<(Loc, u64), StoreError> {
+    /// Repair a partial final line once, before the first write under the cache lock.
+    fn open_log(&self, session_id: &str) -> Result<LogWriter, StoreError> {
         let path = self.file_path(session_id);
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -1106,31 +1130,35 @@ impl FsStore {
         } else {
             false
         };
-        let mut line = serde_json::to_string(record)
-            .map_err(|e| StoreError(format!("serialize session record: {e}")))?;
-        line.push('\n');
         if needs_separator {
             file.write_all(b"\n")
                 .map_err(|e| StoreError(format!("append to {}: {e}", path.display())))?;
+            start += 1;
         }
-        file.write_all(line.as_bytes())
-            .map_err(|e| StoreError(format!("append to {}: {e}", path.display())))?;
-        let loc = Loc {
-            offset: start + u64::from(needs_separator),
-            len: line.len() as u64 - 1,
-        };
-        Ok((loc, line.len() as u64 + u64::from(needs_separator)))
+        Ok(LogWriter {
+            file,
+            path,
+            offset: start,
+        })
     }
 
-    async fn append_and_apply(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
+    async fn append_and_apply(
+        &self,
+        session_id: &str,
+        records: impl IntoIterator<Item = Record>,
+    ) -> Result<(), StoreError> {
         let mut cache = self.loaded(session_id).await?;
-        let (loc, _) = self.append_record(session_id, &record)?;
-        #[cfg(test)]
-        if let Some(hook) = &self.after_mutation_write {
-            hook(session_id);
+        let mut log = self.open_log(session_id)?;
+        for record in records {
+            let loc = log.append(&record)?;
+            #[cfg(test)]
+            if let Some(hook) = &self.after_mutation_write {
+                hook(&mut log);
+            }
+            // A later line can fail. Keep the complete prefix readable.
+            cache.session(session_id).apply(record, loc);
+            cache.wrote(session_id);
         }
-        cache.session(session_id).apply(record, loc);
-        cache.wrote(session_id);
         Ok(())
     }
 
@@ -1485,7 +1513,7 @@ impl SessionStore for FsStore {
 
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError> {
         let record = Record::Meta { meta: meta.clone() };
-        self.append_and_apply(&meta.session_id, record).await
+        self.append_and_apply(&meta.session_id, [record]).await
     }
 
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError> {
@@ -1536,7 +1564,22 @@ impl SessionStore for FsStore {
         let record = Record::Entry {
             entry: entry.clone(),
         };
-        self.append_and_apply(session_id, record).await
+        self.append_and_apply(session_id, [record]).await
+    }
+
+    async fn put_entries(
+        &self,
+        session_id: &str,
+        entries: Vec<SessionEntry>,
+    ) -> Result<(), StoreError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.append_and_apply(
+            session_id,
+            entries.into_iter().map(|entry| Record::Entry { entry }),
+        )
+        .await
     }
 
     async fn commit_append(
@@ -1597,7 +1640,7 @@ impl SessionStore for FsStore {
             entry: entry.clone(),
             meta: meta.clone(),
         };
-        let (loc, _) = self.append_record(session_id, &record)?;
+        let loc = self.open_log(session_id)?.append(&record)?;
         cache.session(session_id).apply(record, loc);
         cache.wrote(session_id);
         Ok(CommitAppendResult {
@@ -1696,7 +1739,7 @@ impl SessionStore for FsStore {
         let record = Record::Leaf {
             entry_id: Some(entry_id.to_string()),
         };
-        self.append_and_apply(session_id, record).await
+        self.append_and_apply(session_id, [record]).await
     }
 
     /// Appends a `leaf` record clearing the pointer instead of rewriting
@@ -1710,7 +1753,7 @@ impl SessionStore for FsStore {
             return Ok(());
         }
         let record = Record::Leaf { entry_id: None };
-        let (loc, _) = self.append_record(session_id, &record)?;
+        let loc = self.open_log(session_id)?.append(&record)?;
         cache.session(session_id).apply(record, loc);
         cache.wrote(session_id);
         Ok(())
@@ -4104,6 +4147,157 @@ mod tests {
                 .join(format!("{}.jsonl", encode_session_id("s_unknown")))
                 .exists()
         );
+    }
+
+    async fn fork_source(
+        store: &FsStore,
+        count: usize,
+        text: &str,
+    ) -> crate::functions::fork::ForkRequest {
+        store.put_meta(&meta("source", "session")).await.unwrap();
+        for i in 0..count {
+            let row = entry(&format!("e_{i}"), None, text, 0);
+            store.commit_append("source", &row, false).await.unwrap();
+        }
+        crate::functions::fork::ForkRequest {
+            session_id: "source".into(),
+            entry_id: format!("e_{}", count - 1),
+            title: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn fork_writes_one_batch_per_read_chunk() {
+        use crate::store::counting::CountingStore;
+        use std::sync::Arc;
+
+        // A single chunk, then two chunks split by the 4 MiB budget.
+        for (count, text, chunks) in [
+            (2000, "hi".to_string(), vec![2000]),
+            (5, "x".repeat(1 << 20), vec![3, 2]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let fs = FsStore::new(dir.path()).unwrap();
+            let req = fork_source(&fs, count, &text).await;
+            if chunks.len() > 1 {
+                // Fork from the middle of a longer branch.
+                for i in 0..count {
+                    fs.commit_append(
+                        "source",
+                        &entry(&format!("later_{i}"), None, "later", 0),
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            let store = Arc::new(CountingStore::new(fs));
+            let service = crate::service::SessionService::new(store.clone(), &Default::default());
+            let start = std::time::Instant::now();
+            let (fork, events) = service.fork(req).await.unwrap();
+            let elapsed = start.elapsed();
+            let calls = store.fork_calls();
+            eprintln!(
+                "fork {count} messages: {} calls in {elapsed:?}",
+                calls.len()
+            );
+            let mut expected = vec![("get_meta", 0), ("summaries", 0)];
+            for n in chunks {
+                expected.extend([("get_entries", n), ("put_entries", n)]);
+            }
+            expected.extend([("set_active_leaf", 0), ("put_meta", 0)]);
+            assert_eq!(calls.len(), expected.len());
+            assert_eq!(calls, expected);
+            assert_eq!(events, [crate::service::created_event(&fork.meta)]);
+            assert_eq!(fork.meta.message_count, count as u64);
+            let reopened = FsStore::new(dir.path()).unwrap();
+            let rows = reopened.list_entries(&fork.session_id).await.unwrap();
+            assert_eq!(rows.len(), count);
+            let leaf = reopened
+                .get_active_leaf(&fork.session_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let by_id: HashMap<_, _> = rows.iter().map(|row| (row.id(), row)).collect();
+            let mut cursor = Some(leaf.as_str());
+            for _ in 0..count {
+                let row = by_id[cursor.unwrap()];
+                let SessionEntry::Message { message, .. } = row else {
+                    panic!("expected a message")
+                };
+                assert!(
+                    matches!(message.content(), [ContentBlock::Text { text: body }] if body == &text)
+                );
+                cursor = row.parent_id();
+            }
+            assert_eq!(cursor, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_fork_batch_never_publishes_the_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fs = FsStore::new(dir.path()).unwrap();
+        let req = fork_source(&fs, 4, "hi").await;
+        let writes = std::sync::atomic::AtomicUsize::new(0);
+        fs.after_mutation_write = Some(std::sync::Arc::new(move |log| {
+            // Make the third write on this handle fail.
+            if writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                log.file = std::fs::File::open(&log.path).unwrap();
+            }
+        }));
+        let store = std::sync::Arc::new(fs);
+        let service = crate::service::SessionService::new(store.clone(), &Default::default());
+        assert!(matches!(
+            service.fork(req).await,
+            Err(crate::error::SessionError::Storage(_))
+        ));
+        let id = store
+            .session_ids_on_disk()
+            .unwrap()
+            .into_iter()
+            .find(|id| id != "source")
+            .unwrap();
+        let reopened = FsStore::new(dir.path()).unwrap();
+        for fs in [store.as_ref(), &reopened] {
+            assert_eq!(fs.list_entries(&id).await.unwrap().len(), 2);
+            assert!(fs.get_meta(&id).await.unwrap().is_none());
+            assert!(fs.get_active_leaf(&id).await.unwrap().is_none());
+            assert_eq!(fs.list_metas().await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_recovers_a_cut_off_last_line_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = entry("a", None, "one", 0);
+        let two = entry("b", Some("a"), "two", 0);
+        let three = entry("c", Some("b"), "three", 0);
+        {
+            let store = FsStore::new(dir.path()).unwrap();
+            store
+                .put_entries("s", vec![one.clone(), two.clone()])
+                .await
+                .unwrap();
+            let file = std::fs::File::options()
+                .write(true)
+                .open(store.file_path("s"))
+                .unwrap();
+            file.set_len(file.metadata().unwrap().len() - 5).unwrap();
+        }
+        let store = FsStore::new(dir.path()).unwrap();
+        assert_eq!(
+            store.list_entries("s").await.unwrap(),
+            std::slice::from_ref(&one)
+        );
+        store
+            .put_entries("s", vec![two.clone(), three.clone()])
+            .await
+            .unwrap();
+        let expected = [one, two, three];
+        assert_eq!(store.list_entries("s").await.unwrap(), expected);
+        let reopened = FsStore::new(dir.path()).unwrap();
+        assert_eq!(reopened.list_entries("s").await.unwrap(), expected);
     }
 
     /// A fork reads the source a chunk at a time and writes each copy to

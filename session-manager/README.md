@@ -505,6 +505,9 @@ a round trip to the main. On a 925-session data dir (`fs`) this cut
 the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 
+A fork opens the new log once per chunk and writes one line per entry with
+the `fs` adapter. The `bridge` adapter still sends entries one at a time.
+
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
 `session::search` keeps for per-session text; past it the least recently
 searched sessions are dropped and rebuilt from their transcripts on the next

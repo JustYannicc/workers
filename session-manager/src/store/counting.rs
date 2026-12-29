@@ -6,13 +6,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 
-use super::{CommitAppendResult, FsStore, SessionStore, StoreError, StoredSize};
+use super::{CommitAppendResult, EntrySummary, FsStore, SessionStore, StoreError, StoredSize};
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 /// An [`FsStore`] that counts the listings a resync makes and the sessions
 /// a size read stats, and notes the attachment reads.
 pub(crate) struct CountingStore {
     inner: FsStore,
+    fork_calls: Mutex<Vec<(&'static str, usize)>>,
     list_metas: AtomicUsize,
     list_entries: AtomicUsize,
     sized: AtomicUsize,
@@ -23,11 +24,21 @@ impl CountingStore {
     pub(crate) fn new(inner: FsStore) -> Self {
         Self {
             inner,
+            fork_calls: Mutex::default(),
             list_metas: AtomicUsize::new(0),
             list_entries: AtomicUsize::new(0),
             sized: AtomicUsize::new(0),
             attachment_reads: Mutex::default(),
         }
+    }
+
+    /// Calls made by a fork, with the number of entries in each read or write.
+    pub(crate) fn fork_calls(&self) -> Vec<(&'static str, usize)> {
+        std::mem::take(&mut *self.fork_calls.lock().unwrap())
+    }
+
+    fn count(&self, call: &'static str, entries: usize) {
+        self.fork_calls.lock().unwrap().push((call, entries));
     }
 
     /// The attachment reads since the last time, by the name of each call.
@@ -56,9 +67,11 @@ impl CountingStore {
 #[async_trait]
 impl SessionStore for CountingStore {
     async fn get_meta(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
+        self.count("get_meta", 0);
         self.inner.get_meta(session_id).await
     }
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError> {
+        self.count("put_meta", 0);
         self.inner.put_meta(meta).await
     }
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError> {
@@ -76,7 +89,34 @@ impl SessionStore for CountingStore {
         self.inner.get_entry(session_id, entry_id).await
     }
     async fn put_entry(&self, session_id: &str, entry: &SessionEntry) -> Result<(), StoreError> {
+        self.count("put_entry", 1);
         self.inner.put_entry(session_id, entry).await
+    }
+    async fn list_entry_summaries(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<EntrySummary>, StoreError> {
+        self.count("summaries", 0);
+        self.inner.list_entry_summaries(session_id).await
+    }
+    fn entry_read_chunk_bytes(&self) -> u64 {
+        self.inner.entry_read_chunk_bytes()
+    }
+    async fn get_entries(
+        &self,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<SessionEntry>, StoreError> {
+        self.count("get_entries", ids.len());
+        self.inner.get_entries(session_id, ids).await
+    }
+    async fn put_entries(
+        &self,
+        session_id: &str,
+        entries: Vec<SessionEntry>,
+    ) -> Result<(), StoreError> {
+        self.count("put_entries", entries.len());
+        self.inner.put_entries(session_id, entries).await
     }
     async fn commit_append(
         &self,
@@ -99,6 +139,7 @@ impl SessionStore for CountingStore {
         self.inner.get_active_leaf(session_id).await
     }
     async fn set_active_leaf(&self, session_id: &str, entry_id: &str) -> Result<(), StoreError> {
+        self.count("set_active_leaf", 0);
         self.inner.set_active_leaf(session_id, entry_id).await
     }
     async fn delete_active_leaf(&self, session_id: &str) -> Result<(), StoreError> {

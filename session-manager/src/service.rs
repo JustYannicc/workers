@@ -2306,19 +2306,19 @@ impl SessionService {
         // large session never holds all of its bodies at once.
         let mut attachment_ids: Vec<String> = Vec::new();
         for chunk in size_chunks(&path_ids, self.store.entry_read_chunk_bytes()) {
-            let entries = self.store.get_entries(&req.session_id, &chunk).await?;
+            let mut entries = self.store.get_entries(&req.session_id, &chunk).await?;
             if entries.len() != chunk.len() {
                 return Err(page_raced(&req.session_id));
             }
-            for entry in &entries {
+            for entry in &mut entries {
                 for id in referenced_attachment_ids(&[entry]) {
                     if !attachment_ids.contains(&id) {
                         attachment_ids.push(id);
                     }
                 }
-                let copy = fork_copy(entry, &id_map)?;
-                self.store.put_entry(&new_session_id, &copy).await?;
+                *entry = fork_copy(entry, &id_map)?;
             }
+            self.store.put_entries(&new_session_id, entries).await?;
         }
         crate::memory::release_free_memory();
 
