@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{
-    AsleepBecause, Backing, CLOSE_GRACE, Session, SessionKind, Sessions, SharedBrowser, Tab,
+    Backing, CLOSE_GRACE, LAUNCH_PATIENCE, Session, SessionKind, Sessions, SharedBrowser, Tab,
     lock_if_no_tabs,
 };
 use crate::config::BrowserEngine;
@@ -111,6 +111,22 @@ impl Sessions {
             .any(|s| s.kind == SessionKind::Launched && s.tab.profile_id() == profile)
     }
 
+    /// [`Self::shutdown_browser_if_idle`] for a caller that waits for the
+    /// answer: behind somebody else's launch it is done later.
+    pub(super) async fn shutdown_browser_soon(self: &Arc<Self>, profile: &str) {
+        let idle = lock_if_no_tabs(&self.activate_lock, || self.has_live_tab(profile));
+        match tokio::time::timeout(LAUNCH_PATIENCE, idle).await {
+            Ok(Some(_activation)) => self.close_browser_if_idle(profile, None).await,
+            Ok(None) => {}
+            Err(_) => {
+                let (sessions, profile) = (self.clone(), profile.to_string());
+                tokio::spawn(
+                    async move { sessions.shutdown_browser_if_idle(&profile, None).await },
+                );
+            }
+        }
+    }
+
     /// Close the profile's browser once none of its tabs has a page open,
     /// which also flushes the profile (cookies, storage) to disk.
     pub(super) async fn shutdown_browser_if_idle(&self, profile: &str, deadline: Option<&Arc<()>>) {
@@ -180,27 +196,29 @@ impl Sessions {
             }
             let mut idle = Vec::new();
             for (id, shared) in running {
-                idle.extend(self.sleep_candidate(id, &shared).await);
+                idle.extend(self.sleep_candidate(id, &shared));
             }
-            let Some(victim) = idle.into_iter().min() else {
+            idle.sort();
+            let mut made_room = false;
+            for candidate in idle {
+                if self.sleep_profile(&candidate.profile).await {
+                    made_room = true;
+                    break;
+                }
+            }
+            if !made_room {
                 return Err(format!(
                     "{cap} browser profiles are in use, which is the most at once \
                      (`max_browsers`), and somebody is busy in each; close the tabs of one, or \
                      raise max_browsers"
                 ));
-            };
-            tracing::info!(profile = %victim.profile, "sleeping a profile's tabs to make room");
-            self.sleep_profile(&victim.profile).await;
+            }
         }
     }
 
     /// The profile as one that may go to sleep; None while somebody needs its
     /// browser.
-    async fn sleep_candidate(
-        &self,
-        profile: String,
-        shared: &Arc<SharedBrowser>,
-    ) -> Option<Candidate> {
+    fn sleep_candidate(&self, profile: String, shared: &Arc<SharedBrowser>) -> Option<Candidate> {
         let free = shared
             .renders
             .lock()
@@ -214,7 +232,7 @@ impl Sessions {
             |s| matches!(&s.backing, Backing::Shared(browser) if Arc::ptr_eq(browser, shared)),
         );
         for tab in &tabs {
-            if self.is_held(tab).await {
+            if self.held(tab) {
                 return None;
             }
         }
@@ -223,13 +241,6 @@ impl Sessions {
             last_used_ms: tabs.iter().map(|s| s.last_used_ms()).max().unwrap_or(0),
             profile,
         })
-    }
-
-    async fn is_held(&self, session: &Session) -> bool {
-        // The one that waits comes first: the others are as of now.
-        session.records().await
-            || session.watched()
-            || !self.waiting_handoffs(&session.id).is_empty()
     }
 
     /// Begin to close every tab of the profile, whatever kind it is; refused when
@@ -249,23 +260,25 @@ impl Sessions {
         Ok(closing)
     }
 
-    /// Only the tabs that run in the profile's browser: closing an attached one,
-    /// which runs in somebody else's, would make no room. Incognito tabs cannot
-    /// sleep and close. It ends at one that somebody needs by now.
-    async fn sleep_profile(self: &Arc<Self>, profile: &str) {
+    /// Check the whole profile first. One busy tab means sleeping its
+    /// neighbours would free no browser. Attached tabs run elsewhere.
+    async fn sleep_profile(self: &Arc<Self>, profile: &str) -> bool {
         let mut live = self.live_sessions_of(profile);
         live.retain(|session| session.kind == SessionKind::Launched);
-        for session in live {
-            let Ok(_closing) = session.tab.control.close(None) else {
-                return;
-            };
-            if self.is_held(&session).await {
-                return;
+        let answers = futures::future::join_all(live.iter().map(|s| self.prepare_sleep(s))).await;
+        let Some(ready) = answers.into_iter().collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        if !ready.iter().all(|page| page.current(self)) {
+            return false;
+        }
+        for page in ready {
+            if !page.sleep(self, "make_room").await {
+                return false;
             }
-            session.tab.slept_because(Some(AsleepBecause::MakeRoom));
-            self.sleep_inner(&session.id, "make_room", false).await;
         }
         self.close_browser(profile).await;
+        true
     }
 
     fn live_sessions_of(&self, profile: &str) -> Vec<Arc<Session>> {
@@ -294,9 +307,12 @@ impl Sessions {
         }
         let live = self.live_sessions_of(profile);
         for session in &live {
-            self.sleep_inner(&session.id, "stopped", false).await;
+            self.sleep_inner(&session.id, "stopped").await;
         }
         self.close_browser(profile).await;
+        for tab in self.tabs_of(profile) {
+            tab.remember(None);
+        }
         if profile == DEFAULT_ID {
             for dir in [
                 self.profile_dir(),
@@ -341,7 +357,7 @@ impl Sessions {
             return Err("that browser profile is gone".to_string());
         };
         for (tab, _) in &closing {
-            self.stop_inner(&tab.id, "stopped", false).await;
+            self.stop_inner(&tab.id, "stopped").await;
         }
         self.close_browser(profile).await;
         remove_dir(&self.own_dir(profile)).await.map_err(|e| {
@@ -464,7 +480,10 @@ mod tests {
         };
         let stop = sessions.stop_for(&person, "b1");
         let closing = sleeps.control.close(None).unwrap();
-        let sleep = sessions.sleep_with(closing, &sleeps, "idle");
+        let sleep = async {
+            sessions.sleep_with(closing, &sleeps, "idle").await;
+            sessions.shutdown_browser_soon(sleeps.profile_id()).await;
+        };
         tokio::pin!(stop, sleep);
         // The page is gone, and only the browser waits for its turn.
         assert!(futures::poll!(&mut stop).is_pending());

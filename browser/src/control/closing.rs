@@ -31,6 +31,16 @@ impl Control {
         Ok(Closing(self.clone()))
     }
 
+    /// For expiry and a failed restore. Wait without holding the browser lock.
+    pub(crate) async fn close_when_free(self: &Arc<Self>) -> Closing {
+        loop {
+            self.free().await;
+            if let Ok(closing) = self.close(None) {
+                return closing;
+            }
+        }
+    }
+
     /// Returns once nobody is closing the tab.
     pub async fn closed(&self) {
         loop {

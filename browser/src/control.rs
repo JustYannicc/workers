@@ -156,6 +156,7 @@ pub enum Taken {
 struct UnderWay {
     function: &'static str,
     agent: bool,
+    person: bool,
     /// The word of the person whose step it is.
     holder: Option<String>,
     /// Somebody else took the tab since it began.
@@ -234,6 +235,16 @@ impl Control {
         self.state().hold().is_some()
     }
 
+    /// A person's call may finish after they give the tab back.
+    pub(crate) fn person_working(&self) -> bool {
+        self.state().steps.values().any(|step| step.person)
+    }
+
+    /// Listen before checking the hold, so a change cannot be missed.
+    pub(crate) fn changed(&self) -> impl Future<Output = ()> + '_ {
+        self.changed.notified()
+    }
+
     /// The hold as `caller` is told of it.
     pub fn told(&self, caller: &Caller) -> Option<HoldTold> {
         let state = self.state();
@@ -302,6 +313,7 @@ impl Control {
             UnderWay {
                 function,
                 agent: caller.is_agent(),
+                person: caller.is_person(),
                 holder: caller.holder.clone(),
                 overtaken: false,
                 outlived: false,
