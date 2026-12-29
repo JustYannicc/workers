@@ -409,6 +409,24 @@ describe('board 11: chat cards', () => {
     expect(text()).toContain('Signed in')
   })
 
+  it('a delayed sign-in cannot undo a sign-out after a status refresh', async () => {
+    let status = base
+    const { h, renderer } = await registered(() => status)
+    await show(renderer.tryRender(env(wrap(cardRecords.connect), 'iii-cloud::connect')))
+    const send = h.handlers.get('iii::iii-cloud-ui::events::console-test')!
+    const connection = (rev: number, record: Status['connection']) =>
+      act(() => send({ kind: 'connection', id: 'current', rev, record }))
+    expect(text()).toContain('Signed in')
+    status = { ...base, connection: cardRecords.signedOut }
+    connection(10, cardRecords.signedOut)
+    await act(async () => hubOf(h.host).refresh())
+    connection(9, cardRecords.connect)
+    expect(text()).toContain('Signed out')
+    expect(hubOf(h.host).get().status?.connection).toEqual(cardRecords.signedOut)
+    connection(11, cardRecords.connect)
+    expect(text()).toContain('Signed in')
+  })
+
   it('a connect card checks again after reconnecting or reopening', async () => {
     let status = base
     const { h, renderer } = await registered(() => status)

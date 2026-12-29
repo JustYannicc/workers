@@ -98,25 +98,44 @@ describe('an environment', () => {
 })
 
 describe('the bell and the account', () => {
-  it('the mounted bell reads again after a missed push and ignores an older reply', async () => {
+  it('the mounted bell catches up after a missed push and keeps the latest list on failure', async () => {
     const status = (await import('../fixtures/index')).boards['manage-home'].status
     let answer: unknown = { alerts }
-    const h = await mount(status, ctx({ at: 'env', env: '' }), { 'iii-cloud::alerts': () => answer })
+    const h = await mount(status, ctx({ at: 'env', env: '' }), {
+      'iii-cloud::alerts': () => {
+        if (answer instanceof Error) throw answer
+        return answer
+      },
+    })
     await settle()
     const bell = el.querySelector('.cl-head button[aria-label^="Alerts"]')
     expect(bell?.textContent).toBe(String(alerts.length))
-    let finish: () => void = () => undefined
-    answer = new Promise((resolve) => {
-      finish = () => resolve({ alerts })
-    })
-    await act(async () => h.handlers.get('iii::iii-cloud-ui::alerts::bell::console-test')?.({}))
-    h.connection('disconnected')
+    const reconnect = async () => {
+      h.connection('disconnected')
+      await act(async () => h.connection('connected'))
+    }
     answer = { alerts: [] }
-    await act(async () => h.connection('connected'))
-    await act(async () => finish())
+    await reconnect()
     expect(el.contains(bell)).toBe(true)
     expect(bell?.getAttribute('aria-label')).toBe('Alerts: none')
-    expect(h.calls.filter((c) => c.id === 'iii-cloud::alerts')).toHaveLength(3)
+
+    let finish: () => void = () => undefined
+    answer = new Promise((resolve) => {
+      finish = () => resolve({ alerts: [] })
+    })
+    await reconnect()
+    const handler = [...h.handlers.keys()].find((id) => id.includes('::alerts::bell::'))!
+    act(() => {
+      void h.handlers.get(handler)?.({ kind: 'alerts', id: 'current', record: { alerts } })
+    })
+    expect(bell?.textContent).toBe(String(alerts.length))
+    await act(async () => finish())
+    expect(bell?.textContent).toBe(String(alerts.length))
+
+    answer = new Error('Offline')
+    await reconnect()
+    expect(bell?.textContent).toBe(String(alerts.length))
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::alerts')).toHaveLength(4)
   })
 
   it('the bell counts the alerts of the worker and lists them; the account menu has Sign out and Switch account', async () => {

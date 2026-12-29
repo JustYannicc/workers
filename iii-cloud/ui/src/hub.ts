@@ -203,6 +203,7 @@ export function hubOf(host: Host): Hub {
     records.set(`${kind}:${id}`, record)
     version += 1
   }
+  let connectionRev = 0
   const revs = new Map<string, number>()
   const account = (c: Connection) => JSON.stringify([c.cloud_url, c.user?.id, c.api_key])
   const forget = () => {
@@ -225,8 +226,11 @@ export function hubOf(host: Host): Hub {
     // carries its run too: a run older than the last check's is dropped, and a check older than the last run keeps
     // its own fields (ready, problems) with the newer run. ponytail: a status read still replaces what events brought
     // since it was read.
-    if (typeof ev.rev === 'number' && ev.rev <= newest('connection:current')) return
-    if (ev.kind === 'connection') forget()
+    if (typeof ev.rev === 'number' && ev.rev <= connectionRev) return
+    if (ev.kind === 'connection') {
+      connectionRev = ev.rev ?? connectionRev
+      forget()
+    }
     if (typeof ev.rev === 'number') {
       if (ev.kind === 'run') {
         // By the run's own id: the check that carries it may be an earlier one's (a quick check carries the newest run).

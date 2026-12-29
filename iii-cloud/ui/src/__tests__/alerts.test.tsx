@@ -44,7 +44,7 @@ const opens = () => [...el.querySelectorAll('.iii-cloud-alert-actions > button:f
 const click = (n: Element | null | undefined) => act(async () => void (n as HTMLElement).click())
 /** What the worker's `on-change` of kind alerts reaches the page as. */
 const push = (h: ReturnType<typeof fakeHost>, list: CloudAlert[]) =>
-  act(async () =>
+  act(() =>
     h.handlers.get('iii::iii-cloud-ui::alerts::console-test')?.({
       kind: 'alerts',
       id: 'current',
@@ -146,18 +146,15 @@ describe('the alerts overlay', () => {
   })
 
   it('the × asks the worker, and the push of the book is what redraws', async () => {
-    const book = { alerts: [alerts[0], alerts[2]] }
-    const h = mount([], { 'iii-cloud::alerts': book })
+    const h = mount([alerts[0], alerts[2]])
     await flush()
     await click(button('1 more'))
     expect(button('Dismiss all')).toBeUndefined()
     await click(el.querySelectorAll('[aria-label="Dismiss"]')[1])
     expect(h.calls.at(-1)).toEqual({ id: 'iii-cloud::alerts::dismiss', payload: { id: alerts[2].id } })
-    book.alerts = [alerts[2]]
-    await push(h, [])
+    await push(h, [alerts[2]])
     expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
-    book.alerts = []
-    await push(h, alerts)
+    await push(h, [])
     expect(el.innerHTML).toBe('')
   })
 
