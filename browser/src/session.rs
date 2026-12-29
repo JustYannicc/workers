@@ -3808,13 +3808,14 @@ impl Sessions {
         });
         let missing = tokio::select! {
             biased;
-            () = step::until_overtaken() => TAKEN_BEFORE,
+            () = step::until_overtaken() => Some(TAKEN_BEFORE),
             found = tokio::time::timeout(FIRST_FRAME_LIMIT, current) => {
-                if found.is_ok_and(|found| found.is_ok()) {
-                    return Ok(frames);
-                }
-                "no picture of the page came; is it still loading?"
+                (!found.is_ok_and(|found| found.is_ok()))
+                    .then_some("no picture of the page came; is it still loading?")
             }
+        };
+        let Some(missing) = missing else {
+            return Ok(frames);
         };
         self.let_frames_go(session).await;
         Err(missing.to_string())
