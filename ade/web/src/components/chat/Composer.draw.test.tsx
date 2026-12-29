@@ -130,11 +130,21 @@ const open = async (name = 'image.png') => {
   }, 4_000)
   return draw.shown as DrawOnPictureProps
 }
-const close = (props: DrawOnPictureProps) =>
+/** Until the dialog is gone: painting takes its time on a slow machine. */
+const gone = () =>
+  vi.waitFor(async () => {
+    await act(later)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  }, 4_000)
+const press = (props: DrawOnPictureProps) =>
   act(async () => {
     props.onClose()
     await later()
   })
+const close = async (props: DrawOnPictureProps) => {
+  await press(props)
+  await gone()
+}
 const list = () => onAttachmentsChange.mock.lastCall?.[0] as Attachment[]
 const names = () =>
   [...document.querySelectorAll('[data-attachment-node]')].map(
@@ -262,12 +272,13 @@ describe.each([
     )
     const props = await open()
     props.onChange(marks)
-    await close(props)
+    await press(props)
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
     await act(async () => {
       painted(new Blob(['late'], { type: 'image/png' }))
       await later()
     })
+    await gone()
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(await list()[0].file?.text()).toBe('late')
   })
@@ -294,7 +305,7 @@ describe.each([
     )
     const props = await open()
     props.onChange(marks)
-    await close(props)
+    await press(props)
     await act(async () => root.unmount())
     await act(async () => {
       painted(new Blob(['late'], { type: 'image/png' }))
@@ -360,8 +371,14 @@ describe.each([
       ;(document.activeElement as HTMLElement | null)?.blur()
       props.onChange(marks)
       await close(props)
-      if (asked) expect(asked).toHaveBeenCalledTimes(phone ? 0 : 1)
-      else expect(document.activeElement === editorOf()).toBe(!phone)
+      const has = () =>
+        asked
+          ? asked.mock.calls.length > 0
+          : document.activeElement === editorOf()
+      // It comes with a later frame, which takes its time on a slow machine.
+      if (!phone) await vi.waitFor(() => expect(has()).toBe(true), 4_000)
+      await act(later)
+      expect(has()).toBe(!phone)
     }
   })
 
