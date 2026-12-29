@@ -134,6 +134,7 @@ export function DiscoverCard({ capabilities, view }: { capabilities: string[]; v
   const empty =
     view.workers.length === 0 &&
     view.installable.length === 0 &&
+    view.events.length === 0 &&
     view.skills.length === 0 &&
     view.observers.length === 0
   return (
@@ -143,6 +144,7 @@ export function DiscoverCard({ capabilities, view }: { capabilities: string[]; v
           ['workers', view.workers.length],
           ['functions', functionCount(view)],
           ['installable', view.installable.length > 0 && view.installable.length],
+          ['events', view.events.length > 0 && view.events.length],
           ['skills', view.skills.length > 0 && view.skills.length],
           ['observers', view.observers.length > 0 && view.observers.length],
           ['latency', `${Math.round(view.latency_ms)}ms`],
@@ -175,6 +177,14 @@ export function DiscoverCard({ capabilities, view }: { capabilities: string[]; v
           {view.installable.map((worker) => (
             <InstallableSection key={worker.name} worker={worker} />
           ))}
+          {view.events.length > 0 ? (
+            <section aria-label="events">
+              <SectionHead count={view.events.length}>events to observe</SectionHead>
+              {view.events.map((candidate) => (
+                <CandidateBlock candidate={candidate} key={candidate.function_id} />
+              ))}
+            </section>
+          ) : null}
           {view.skills.length > 0 ? (
             <section aria-label="skills">
               <SectionHead count={view.skills.length}>installed skills</SectionHead>

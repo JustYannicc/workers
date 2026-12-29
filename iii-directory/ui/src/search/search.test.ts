@@ -44,7 +44,7 @@ describe('parseDiscoverResponse', () => {
   })
 
   it('parses a flat response and an enveloped one identically', () => {
-    const parsed = { ...response, installable: [], skills: [], observers: [] }
+    const parsed = { ...response, installable: [], events: [], skills: [], observers: [] }
     expect(parseDiscoverResponse(response)).toEqual(parsed)
     expect(
       parseDiscoverResponse({ content: [{ type: 'text', text: 'x' }], details: response }),
@@ -53,7 +53,7 @@ describe('parseDiscoverResponse', () => {
 
   it('keeps empty worker lists (the refine-guidance card)', () => {
     const empty = { guidance: 'No functions matched…', workers: [], latency_ms: 3 }
-    expect(parseDiscoverResponse(empty)).toEqual({ ...empty, installable: [], skills: [], observers: [] })
+    expect(parseDiscoverResponse(empty)).toEqual({ ...empty, installable: [], events: [], skills: [], observers: [] })
   })
 
   it('parses the search mode when present and ignores an unknown one', () => {
@@ -82,6 +82,14 @@ describe('parseDiscoverResponse', () => {
       { id: 'cron', title: 'cron', description: 'Schedule any registered function on a cron expression.' },
     ])
     expect(parsed?.workers).toEqual([])
+  })
+
+  it('parses the events section when present, and refuses a malformed one', () => {
+    const answer = { guidance: 'g', workers: [], latency_ms: 7 }
+    const events = [{ function_id: 'parcels::depot::on-notice', description: 'A depot put up a notice.' }]
+    expect(parseDiscoverResponse({ ...answer, events })?.events).toEqual(events)
+    expect(parseDiscoverResponse(answer)?.events).toEqual([])
+    expect(parseDiscoverResponse({ ...answer, events: [{ description: 'no id' }] })).toBeNull()
   })
 
   it('parses the observers section when present', () => {
@@ -241,6 +249,7 @@ describe('functionCount', () => {
         guidance: 'g',
         latency_ms: 1,
         installable: [],
+        events: [],
         skills: [],
         observers: [],
         workers: [

@@ -209,6 +209,13 @@
       }
     },
     "properties": {
+      "events": {
+        "description": "Events matching the capabilities. They can be observed, not called.",
+        "items": {
+          "$ref": "#/definitions/FunctionCandidate"
+        },
+        "type": "array"
+      },
       "guidance": {
         "type": "string"
       },

@@ -156,11 +156,15 @@ pub struct CatalogCell {
     /// The rows are what a round read before the engine stopped answering:
     /// no round has read them all yet. Read it together with the rows.
     partial: Arc<AtomicBool>,
+    /// The events: private functions, which can be observed and which no
+    /// search may offer as something to call. Set together with the rows.
+    events: Arc<std::sync::Mutex<Arc<Vec<ToolSchema>>>>,
 }
 
 /// What a round read.
 pub struct FetchedCatalog {
     tools: Vec<ToolSchema>,
+    events: Vec<ToolSchema>,
     /// Whether it asked about every listed function. False when the engine
     /// stopped answering before that.
     complete: bool,
@@ -172,7 +176,16 @@ impl CatalogCell {
             tools: Arc::new(RwLock::new(Arc::new(tools))),
             failed: Arc::default(),
             partial: Arc::default(),
+            events: Arc::default(),
         }
+    }
+
+    fn events(&self) -> Arc<Vec<ToolSchema>> {
+        self.events.lock().expect("catalog events").clone()
+    }
+
+    fn set_events(&self, events: Vec<ToolSchema>) {
+        *self.events.lock().expect("catalog events") = Arc::new(events);
     }
 }
 
@@ -418,6 +431,17 @@ directory::skills::get { id: \"<id>\" }. Do not search for intrinsic reasoning, 
 summarization, planning, or formatting. Always write every `capabilities` entry in English, \
 even when the user writes in another language; preserve proper names, URLs, and function IDs.";
 
+/// Instead of [`SEARCH_REFINE_GUIDANCE`] when only events matched: that text
+/// says how to build a function, which leads away from observing.
+const SEARCH_EVENTS_ONLY_GUIDANCE: &str = "No function to call matched these capabilities, but \
+events did.";
+
+const SEARCH_EVENTS_NOTE: &str = "The `events` entries CANNOT be called: their worker calls them \
+when something happens. To be told of it, once or every time, read the contract with \
+engine::functions::info { \"function_id\": \"<id>\" } and observe the event (in an iii session \
+with harness::observe). Some events come only while a `watch` function of the same worker runs; \
+their contract says so.";
+
 const SEARCH_SKILLS_NOTE: &str = "The `skills` entries are installed how-to documents whose \
 content matches the requested capabilities: before acting on such a capability, read the \
 relevant one with directory::skills::get { \"id\": \"<id>\" } and follow it.";
@@ -591,6 +615,9 @@ pub struct SearchFunctionsResponse {
     // empty, so they must not be `required`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub installable: Vec<InstallableWorker>,
+    /// Events matching the capabilities. They can be observed, not called.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<FunctionCandidate>,
     /// Installed skill documents matching the capabilities. Read one with
     /// `directory::skills::get { id }` before acting on it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1002,15 +1029,7 @@ fn assemble_workers(
         let Some(tool) = tools.iter().find(|tool| &tool.name == function_id) else {
             continue;
         };
-        let candidate = FunctionCandidate {
-            function_id: tool.name.clone(),
-            description: crate::functions::search_index::slim_description(&tool.description),
-            namespaces: if show_namespaces {
-                tool.namespaces.clone()
-            } else {
-                Vec::new()
-            },
-        };
+        let candidate = function_candidate(tool, show_namespaces);
         match workers
             .iter()
             .position(|worker| worker.worker == worker_name)
@@ -1023,6 +1042,18 @@ fn assemble_workers(
         }
     }
     workers
+}
+
+fn function_candidate(tool: &ToolSchema, show_namespaces: bool) -> FunctionCandidate {
+    FunctionCandidate {
+        function_id: tool.name.clone(),
+        description: crate::functions::search_index::slim_description(&tool.description),
+        namespaces: if show_namespaces {
+            tool.namespaces.clone()
+        } else {
+            Vec::new()
+        },
+    }
 }
 
 /// A registry candidate distilled from a `worker_list` row.
@@ -1465,6 +1496,7 @@ pub async fn search_functions(
             },
             workers: Vec::new(),
             installable: Vec::new(),
+            events: Vec::new(),
             skills: Vec::new(),
             observers: Vec::new(),
             search_mode: FunctionSearchMode::Lexical,
@@ -1566,11 +1598,27 @@ pub async fn search_functions(
         )
         .await
     };
+    // Ranked here in every mode, never by the judge: a third list for it would
+    // make each search slower and dearer.
+    let event_search = async {
+        let events = search_copies(
+            &deps.catalog.events(),
+            filter.as_deref(),
+            &deps.own_namespace(),
+        );
+        local_rank_documents(deps, &cfg, &request.capabilities, &events)
+            .await
+            .iter()
+            .filter_map(|id| events.iter().find(|event| &event.name == id))
+            .map(|event| function_candidate(event, own.is_some()))
+            .collect::<Vec<_>>()
+    };
     let (
         (mut selected, installable, search_mode),
         (skills, skills_judged),
         (mut observers, observers_judged),
-    ) = tokio::join!(function_search, skill_search, observer_search);
+        events,
+    ) = tokio::join!(function_search, skill_search, observer_search, event_search);
     if own.is_none() {
         for observer in &mut observers {
             observer.namespace = None;
@@ -1631,6 +1679,9 @@ Search again without `namespace` to search every namespace."
                     format!("{filtered} {SEARCH_INSTALL_NOTE}")
                 }
             }
+            _ if installable.is_empty() && !events.is_empty() => {
+                SEARCH_EVENTS_ONLY_GUIDANCE.to_string()
+            }
             _ if installable.is_empty() => SEARCH_REFINE_GUIDANCE.to_string(),
             _ => SEARCH_INSTALL_GUIDANCE.to_string(),
         }
@@ -1672,6 +1723,11 @@ unchanged — reuse the earlier result): {}.",
         _ => guidance,
     };
     let guidance = format!("{guidance} {SEARCH_LANGUAGE_GUIDANCE}");
+    let guidance = if events.is_empty() {
+        guidance
+    } else {
+        format!("{guidance} {SEARCH_EVENTS_NOTE}")
+    };
     let guidance = if skills.is_empty() {
         guidance
     } else {
@@ -1700,6 +1756,7 @@ search again for: {}.",
         guidance,
         workers,
         installable,
+        events,
         skills,
         observers,
         search_mode,
@@ -1955,6 +2012,28 @@ fn observer_docs(listed: &Value) -> Vec<(ToolSchema, ObserverCandidate)> {
         .collect()
 }
 
+/// Mirrors the harness rule: no `harness::*` source but the timer and the
+/// post-turn hook.
+fn agent_may_not_observe(function_id: &str) -> bool {
+    function_id.starts_with("harness::")
+        && !matches!(
+            function_id,
+            "harness::on-timer" | "harness::hook::on-post-turn"
+        )
+}
+
+/// Whether a search names this private function as an event. What only runs
+/// inside another call (a hook, a provider's stream), feeds the console's
+/// pages or reports what happens in chats is no event a person asks about.
+fn offered_as_event(function_id: &str) -> bool {
+    !(agent_may_not_observe(function_id)
+        || function_id.starts_with("session::")
+        || function_id.contains("::hook::")
+        || function_id.starts_with("provider::")
+        || function_id.starts_with(EPHEMERAL_OBSERVED_FUNCTION_PREFIX)
+        || function_id.starts_with(EPHEMERAL_OBSERVER_TARGET_PREFIX))
+}
+
 /// One `observers[]` row as a candidate; `None` for malformed rows, for
 /// ephemeral console observers, for sources agents may not observe, and for
 /// session-private observers that notify a session (harness or MCP) that no other agent can reuse.
@@ -1962,13 +2041,7 @@ fn observer_candidate(row: &Value) -> Option<ObserverCandidate> {
     let id = row.get("id")?.as_str()?.to_string();
     let function_id = row.get("function_id")?.as_str()?.to_string();
     let target = row.get("target")?.get("function_id")?.as_str()?.to_string();
-    // Mirrors the harness rule: no harness::* source but the timer and post-turn hook.
-    let agent_forbidden = function_id.starts_with("harness::")
-        && !matches!(
-            function_id.as_str(),
-            "harness::on-timer" | "harness::hook::on-post-turn"
-        );
-    if agent_forbidden
+    if agent_may_not_observe(&function_id)
         || matches!(
             target.as_str(),
             "harness::observer::deliver" | "mcp-server::observed"
@@ -2533,6 +2606,25 @@ fn catalog_from_entries(
     listed: &[(String, String)],
     entries: &HashMap<(String, String), Value>,
 ) -> Vec<ToolSchema> {
+    rows_from_entries(listed, entries, false)
+}
+
+/// The private functions among the entries, as [`catalog_from_entries`]
+/// builds the public ones.
+fn events_from_entries(
+    listed: &[(String, String)],
+    entries: &HashMap<(String, String), Value>,
+) -> Vec<ToolSchema> {
+    let mut events = rows_from_entries(listed, entries, true);
+    events.retain(|event| offered_as_event(&event.name));
+    events
+}
+
+fn rows_from_entries(
+    listed: &[(String, String)],
+    entries: &HashMap<(String, String), Value>,
+    private: bool,
+) -> Vec<ToolSchema> {
     let mut copies: HashMap<&str, BTreeMap<&str, &Value>> = HashMap::new();
     for pair in listed {
         let Some(entry) = entries.get(pair) else {
@@ -2557,7 +2649,11 @@ fn catalog_from_entries(
         }
         // A private function (an event source) answers only its own
         // worker's calls: observable, never callable by an agent.
-        if entry.get("private").and_then(Value::as_bool) == Some(true) {
+        if (entry.get("private").and_then(Value::as_bool) == Some(true)) != private {
+            continue;
+        }
+        // Observing it fails, so it is no event either.
+        if private && entry.get("observable").and_then(Value::as_bool) == Some(false) {
             continue;
         }
         copies
@@ -2687,6 +2783,7 @@ where
     }
     Ok(FetchedCatalog {
         tools: catalog,
+        events: events_from_entries(&listed, &entries),
         complete: waiting.len() == 0,
     })
 }
@@ -2725,12 +2822,14 @@ async fn settle_catalog(
     let failed = || "catalog_fetch_failed".to_string();
     let whole = matches!(&fetched, Ok(catalog) if catalog.complete);
     cell.failed.store(!whole, Ordering::Relaxed);
-    let tools = fetched.map_err(|_| failed())?.tools;
+    let FetchedCatalog { tools, events, .. } = fetched.map_err(|_| failed())?;
     if whole {
+        cell.set_events(events);
         return Ok(activate_catalog(cell, semantic, tools, false).await);
     }
     let rows = cell.read().await.len();
     if rows == 0 || (cell.partial.load(Ordering::Relaxed) && tools.len() > rows) {
+        cell.set_events(events);
         activate_catalog(cell, semantic, tools, true).await;
     }
     Err(failed())
@@ -3519,6 +3618,7 @@ mod tests {
         }];
         let whole = FetchedCatalog {
             tools,
+            events: Vec::new(),
             complete: true,
         };
         assert_eq!(settle(Ok(whole)).await, Ok(true));
@@ -3541,7 +3641,11 @@ mod tests {
                     ..namespaced(id, &["default"])
                 })
                 .collect();
-            let fetched = Ok(FetchedCatalog { tools, complete });
+            let fetched = Ok(FetchedCatalog {
+                tools,
+                events: Vec::new(),
+                complete,
+            });
             settle_catalog(&deps.catalog, &deps.semantic, fetched)
         };
         let rows = || async { deps.catalog.read().await.len() };
@@ -5210,6 +5314,7 @@ mod tests {
             "email::send",
             "hooks::internal",
             "state::on-changed",
+            "state::sealed",
         ]
         .into_iter()
         .map(|id| ("default".to_string(), id.to_string()))
@@ -5227,6 +5332,8 @@ mod tests {
                   "metadata": { "internal": true } },
                 { "function_id": "state::on-changed", "description": "an event source",
                   "private": true },
+                { "function_id": "state::sealed", "description": "nobody can observe it",
+                  "private": true, "observable": false },
                 { "description": "no id, skipped" },
             ]}),
             &mut batch_pool,
@@ -5236,9 +5343,89 @@ mod tests {
         let names: Vec<&str> = catalog.iter().map(|tool| tool.name.as_str()).collect();
         // Listed order, minus the errored, internal, private and id-less entries.
         assert_eq!(names, ["state::set", "email::send"]);
+        // The private one is an event: a list of its own.
+        let events = events_from_entries(&ids, &entries);
+        let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+        assert_eq!(names, ["state::on-changed"]);
         assert_eq!(catalog[1].parameters, json!({ "type": "object" }));
         // A schema-less entry falls back to the open object schema.
         assert_eq!(catalog[0].parameters, json!({ "type": "object" }));
+    }
+
+    #[test]
+    fn only_events_an_agent_may_observe_are_offered() {
+        for id in [
+            "parcels::depot::on-notice",
+            "harness::on-timer",
+            "state::on-changed",
+        ] {
+            assert!(offered_as_event(id), "{id}");
+        }
+        for id in [
+            "harness::on-turn-completed",
+            "harness::hook::on-post-turn",
+            "session::on-message",
+            "provider::anthropic::stream",
+            "ade::ui::on-asset",
+            "iii::listener",
+        ] {
+            assert!(!offered_as_event(id), "{id}");
+        }
+    }
+
+    /// Two workers' worth of a depot: something to call and something to observe.
+    async fn depot_search(capability: &str) -> SearchFunctionsResponse {
+        let row = |id: &str, description: &str| ToolSchema {
+            description: description.into(),
+            ..namespaced(id, &["default"])
+        };
+        let deps = search_deps(vec![
+            row(
+                "parcels::depot::view",
+                "One depot as it is now, with its notices.",
+            ),
+            row("state::get", "Read a stored value"),
+        ]);
+        deps.catalog.set_events(vec![
+            row("parcels::depot::on-notice", "A depot put up a notice."),
+            row("cron::on-tick", "Runs on a schedule."),
+        ]);
+        let request = SearchFunctionsRequest {
+            capabilities: vec![capability.into()],
+            namespace: None,
+        };
+        search_functions(&deps, request).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_search_names_the_event_beside_what_can_be_called() {
+        let found = depot_search("new depot notice").await;
+        let ids = |rows: &[FunctionCandidate]| -> Vec<String> {
+            rows.iter().map(|row| row.function_id.clone()).collect()
+        };
+        assert_eq!(ids(&found.events), ["parcels::depot::on-notice"]);
+        assert_eq!(ids(&found.workers[0].functions), ["parcels::depot::view"]);
+        assert!(found.guidance.contains(SEARCH_EVENTS_NOTE));
+        assert!(found.events[0].namespaces.is_empty());
+    }
+
+    #[tokio::test]
+    async fn when_only_an_event_matches_the_hint_is_not_to_build_a_function() {
+        let found = depot_search("run on a schedule").await;
+        assert!(found.workers.is_empty(), "{:?}", found.workers);
+        assert_eq!(found.events[0].function_id, "cron::on-tick");
+        assert!(found.guidance.starts_with(SEARCH_EVENTS_ONLY_GUIDANCE));
+        assert!(!found.guidance.contains("BUILD"));
+        // Nothing at all still gets the old hint, and no empty list.
+        let nothing = depot_search("translate a poem").await;
+        assert!(nothing.events.is_empty());
+        assert!(nothing.guidance.starts_with(SEARCH_REFINE_GUIDANCE));
+        assert!(
+            serde_json::to_value(&nothing)
+                .unwrap()
+                .get("events")
+                .is_none()
+        );
     }
 
     #[test]

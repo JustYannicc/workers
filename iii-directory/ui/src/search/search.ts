@@ -52,6 +52,8 @@ export interface DiscoverView {
   guidance: string
   workers: DiscoverWorkerView[]
   installable: DiscoverInstallableView[]
+  /** Events that match: they can be observed, not called. */
+  events: DiscoverCandidateView[]
   skills: DiscoverSkillView[]
   observers: DiscoverObserverView[]
   searchMode?: DiscoverSearchMode
@@ -159,6 +161,8 @@ export function parseDiscoverResponse(output: unknown): DiscoverView | null {
       })
     }
   }
+  const events = value.events === undefined ? [] : parseCandidates(value.events)
+  if (!events) return null
   const skills: DiscoverSkillView[] = []
   if ('skills' in value && value.skills !== undefined) {
     if (!Array.isArray(value.skills)) return null
@@ -197,6 +201,7 @@ export function parseDiscoverResponse(output: unknown): DiscoverView | null {
     guidance: value.guidance,
     workers,
     installable,
+    events,
     skills,
     observers,
     ...(searchMode ? { searchMode } : {}),
