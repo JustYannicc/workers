@@ -105,6 +105,9 @@ pub struct Want {
     /// The turn's `auto_compact` (`window.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<crate::cli::window::AutoCompact>,
+    /// The turn's `tools_off` (`off.rs`); None from an older harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_off: Option<crate::cli::off::ToolsOff>,
 }
 
 #[derive(Debug, Clone)]
@@ -621,6 +624,9 @@ pub struct Sess {
     /// The project's MCP servers that stay off in what runs over the stream,
     /// for nobody has allowed them (`link/servers.rs`).
     pub servers_off: Vec<String>,
+    /// The skills and MCP servers the person switched off, as its Claude Code
+    /// last started (`off.rs`).
+    pub tools_off: crate::cli::off::ToolsOff,
     /// A move to another account waits (D392), and the Chat was told so:
     /// the account in use it was to move to (`in_use.rs`). Told again for
     /// another account.
@@ -753,6 +759,7 @@ impl Sess {
             behind_blind: None,
             restart_held_told: false,
             servers_off: Vec::new(),
+            tools_off: Default::default(),
             move_held_told: None,
             in_use: Default::default(),
             switching: 0,
@@ -891,6 +898,9 @@ pub struct SavedSession {
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
+    /// [`Sess::tools_off`].
+    #[serde(default, skip_serializing_if = "crate::cli::off::ToolsOff::is_empty")]
+    pub tools_off: crate::cli::off::ToolsOff,
     /// A conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,

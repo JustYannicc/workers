@@ -42,6 +42,37 @@ fn is_the_persons(folder: &Path) -> bool {
     git::lists(folder, &["ls-files", "-z", "--", &spec]).is_some_and(|names| names.is_empty())
 }
 
+/// The servers a file, or a part of one, defines.
+fn defined(file: &Value) -> impl Iterator<Item = String> {
+    let servers = file["mcpServers"].as_object().into_iter().flatten();
+    servers.map(|(name, _)| name.clone())
+}
+
+/// The servers of every `.mcp.json` from `folder` up.
+fn brought(folder: &Path) -> BTreeSet<String> {
+    let files = folder.ancestors().map(|dir| read(&dir.join(".mcp.json")));
+    files
+        .flatten()
+        .flat_map(|file| defined(&file).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The servers `folder` has by name: the project's, and the person's own in
+/// `state`, for every project and for this one. A plugin's and claude.ai's
+/// stand elsewhere.
+pub(crate) fn named(folder: &Path, state: &Path) -> BTreeSet<String> {
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    let mut names = brought(&folder);
+    if let Some(state) = read(state) {
+        names.extend(defined(&state));
+        let projects = state["projects"].as_object().into_iter().flatten();
+        for (_, project) in projects.filter(|(path, _)| folder.starts_with(path)) {
+            names.extend(defined(project));
+        }
+    }
+    names
+}
+
 /// What of a project stays off.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unanswered {
@@ -57,13 +88,7 @@ pub(crate) struct Unanswered {
 /// is the folder's [`LOCAL`].
 pub(crate) fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unanswered {
     let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
-    let mut names = BTreeSet::new();
-    for dir in folder.ancestors() {
-        let file = read(&dir.join(".mcp.json"));
-        if let Some(servers) = file.as_ref().and_then(|f| f["mcpServers"].as_object()) {
-            names.extend(servers.keys().cloned());
-        }
-    }
+    let mut names = brought(&folder);
     if names.is_empty() {
         return Unanswered::default();
     }

@@ -72,6 +72,10 @@
           },
           "stop": {
             "type": "boolean"
+          },
+          "tools_off": {
+            "description": "The skills and MCP servers a turn names in `tools_off` are off in it.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -90,7 +94,8 @@
           "said",
           "side_chats",
           "steer",
-          "stop"
+          "stop",
+          "tools_off"
         ],
         "type": "object"
       }

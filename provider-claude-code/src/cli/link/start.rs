@@ -15,7 +15,7 @@ use crate::cli::in_use::{Ended, Holds, ended_words, moved};
 use crate::cli::sess::{LAUNCH_VERSION, Launch, Want};
 use crate::cli::turns::{EnsureError, Held, Owner, SignInRestart};
 use crate::cli::worker::Worker;
-use crate::cli::{bg, delegated, limited, skip, window};
+use crate::cli::{bg, delegated, limited, off, skip, window};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -180,13 +180,14 @@ impl Worker {
         id: &str,
         start: Start<'_>,
     ) -> Result<bool, EnsureError> {
-        let Some((session, launch, cwd, old_folder, delegated, limits)) = self.with(id, |s| {
+        let Some((session, launch, cwd, old_folder, delegated, off, limits)) = self.with(id, |s| {
             (
                 s.claude_session_id.clone().filter(|_| s.started),
                 s.launch.clone(),
                 PathBuf::from(&s.cwd),
                 s.config_dir.clone(),
                 s.delegated,
+                s.tools_off.clone(),
                 s.limited,
             )
         }) else {
@@ -233,6 +234,7 @@ impl Worker {
                         asks,
                         &self.config.claude_args,
                     )
+                    && off::fits(start.want.tools_off.as_ref(), &off)
             });
             let fits = match runs {
                 Some(l) if l.model == model && l.effort == effort => true,
@@ -309,9 +311,9 @@ impl Worker {
         });
         let state = target.claude_state();
         let yes = target.config_dir.join("settings.json");
-        let off = servers::unanswered(&cwd, &state, &yes);
+        let unanswered = servers::unanswered(&cwd, &state, &yes);
         let said = self.with(id, |s| {
-            std::mem::replace(&mut s.servers_off, off.names.clone())
+            std::mem::replace(&mut s.servers_off, unanswered.names.clone())
         });
         // What `iii call` in its shell sends with each call.
         let defaults = self.call_defaults(id, &target, &cwd);
@@ -319,6 +321,7 @@ impl Worker {
         if ended {
             return Err(EnsureError::Stopped);
         }
+        self.now_off(id, start.want);
         let auto_compact = start
             .want
             .auto_compact
@@ -384,9 +387,9 @@ impl Worker {
             .await;
         self.end_children_stopped_before(id, launched_at, "Claude Code started again")
             .await;
-        tracing::info!(session = %id, ?model, ?effort, skips, servers_off = off.names.len(), "Claude Code runs over the stream");
-        if !off.names.is_empty() && said.as_ref() != Some(&off.names) {
-            self.notice(id, &servers::left_out(&off)).await;
+        tracing::info!(session = %id, ?model, ?effort, skips, servers_off = unanswered.names.len(), "Claude Code runs over the stream");
+        if !unanswered.names.is_empty() && said.as_ref() != Some(&unanswered.names) {
+            self.notice(id, &servers::left_out(&unanswered)).await;
         }
         let ended = Ended {
             commands: if open.is_some() { commands } else { Vec::new() },

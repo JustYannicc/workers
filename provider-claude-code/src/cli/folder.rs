@@ -1471,6 +1471,7 @@ mod tests {
             effort: None,
             skip_permissions: None,
             auto_compact: None,
+            tools_off: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

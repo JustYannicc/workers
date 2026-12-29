@@ -382,6 +382,20 @@ fn skill_meta(dir: &Path, name: &str) -> FrontMatter {
     front_matter(&inside(&dir.join("skills"), name).join("SKILL.md"))
 }
 
+/// The skills in `dir`, laid out as a config dir: the name in each one's file
+/// (its folder's without one), and its folder's.
+pub(crate) fn skill_names(dir: &Path) -> Vec<(String, String)> {
+    let folders = fs::read_dir(dir.join("skills")).into_iter().flatten();
+    let skills = folders.flatten().filter_map(|folder| {
+        let file = folder.path().join("SKILL.md");
+        let own = folder.file_name().into_string().ok()?;
+        let name = file.is_file().then(|| front_matter(&file).name)?;
+        let name = name.filter(|name| !name.is_empty());
+        Some((name.unwrap_or_else(|| own.clone()), own))
+    });
+    skills.collect()
+}
+
 /// Claude Code names a command in a subfolder `git:push`, as it does one whose
 /// file is called that.
 fn command_meta(dir: &Path, name: &str) -> FrontMatter {

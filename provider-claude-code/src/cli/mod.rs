@@ -35,6 +35,7 @@ pub mod message;
 pub mod mirror;
 pub mod named;
 pub mod needs;
+pub mod off;
 pub mod owner;
 pub mod pane;
 pub mod peer;

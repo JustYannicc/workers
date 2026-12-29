@@ -224,6 +224,7 @@ impl Worker {
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.tools_off = saved.tools_off;
             s.limited = saved.limited;
             s.instructions = saved.instructions;
             s.said = saved.said;
@@ -452,6 +453,7 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                tools_off: s.tools_off.clone(),
                 limited: s.limited,
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
@@ -549,6 +551,9 @@ impl Worker {
                 // An iii side chat of the conversation may do what it may:
                 // `claude-code::permissions::check` (`check.rs`, H38).
                 side_chats: true,
+                // What the person switched off for a project is off in
+                // Claude Code (`off.rs`).
+                tools_off: true,
                 // Given in its system prompt, after the iii note.
                 instructions: !crate::cli::turns::has_prompt_file(&self.config.claude_args),
                 // Its gate asks `harness::limits::check` (`limited.rs`).

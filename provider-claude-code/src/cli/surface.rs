@@ -508,6 +508,8 @@ pub struct Capabilities {
     /// conversation may (`claude-code::permissions::check`, chat-harnesses
     /// H34, H38).
     pub side_chats: bool,
+    /// The skills and MCP servers a turn names in `tools_off` are off in it.
+    pub tools_off: bool,
     /// Claude Code is told a turn's `instructions` (chat-harnesses Part 9,
     /// H47).
     pub instructions: bool,
@@ -554,6 +556,10 @@ pub struct TurnRequest {
     /// person answers its cards (`delegated.rs`).
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// The skills and MCP servers that are off for the conversation, by name;
+    /// capitals don't count. Absent: they stay as they were.
+    #[serde(default)]
+    pub tools_off: Option<crate::cli::off::ToolsOff>,
     /// What the conversation's client tells the agent about it, for the
     /// system prompt; on every turn of it.
     #[serde(default)]

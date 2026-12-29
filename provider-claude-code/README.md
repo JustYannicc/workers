@@ -810,6 +810,33 @@ What it does not do yet:
   the next message works.
 - Messages from other Claude Code sessions have not been looked at in this way.
 
+### What is off for a project
+
+A turn names the skills and MCP servers the person switched off for the chat's
+project, or in general (`tools_off { skills, servers }`). They are off in Claude
+Code too, whichever way the conversation runs; the description declares
+`capabilities.tools_off`. A turn without the field changes nothing.
+
+- **It stands in the conversation's own settings file**, never in one of yours or
+  of the repository: `skillOverrides`, `deniedMcpServers` and
+  `disabledMcpjsonServers`. What your settings turn off stays off, and a project
+  that turns the same thing on does not win.
+- **Claude Code reads that file when it starts.** A change restarts it with the
+  next message that finds it idle, in the same conversation, as another model
+  does.
+- **Capitals don't count for you, but they do for Claude Code**, and it calls a
+  skill by its folder. The worker looks names up in your skills and the
+  project's, in `.mcp.json` and in your `.claude.json`. One it doesn't find goes
+  as it was written and in small letters.
+- **A plugin's skill** (`plugin:name`) is refused when Claude calls it, but Claude
+  still sees its name.
+- **A plugin's MCP server and a claude.ai connector** go off only by the full name
+  Claude Code has for them (`plugin:tools:notes`, `claude.ai Slack`).
+- A skill you pick yourself still arrives: the message carries its text.
+- **Only the MCP servers that Claude Code starts itself.** Those connected in iii
+  have their own switch in iii.
+- A message whose list the worker can't read isn't sent on: the chat says so.
+
 ### Skipping permission prompts
 
 The Chat can run Claude Code with `--dangerously-skip-permissions`, as many

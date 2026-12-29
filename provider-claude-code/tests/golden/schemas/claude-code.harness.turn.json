@@ -21,6 +21,26 @@
           "source"
         ],
         "type": "object"
+      },
+      "ToolsOff": {
+        "description": "What the harness sends with a turn: names, whose capitals don't count.",
+        "properties": {
+          "servers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       }
     },
     "description": "One Chat turn, as the harness hands it over.",
@@ -115,6 +135,18 @@
           "string",
           "null"
         ]
+      },
+      "tools_off": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolsOff"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The skills and MCP servers that are off for the conversation, by name; capitals don't count. Absent: they stay as they were."
       },
       "turn_id": {
         "type": "string"

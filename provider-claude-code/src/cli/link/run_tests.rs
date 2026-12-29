@@ -159,16 +159,19 @@ async fn worker_again(root: &Path) -> Arc<Worker> {
 }
 
 async fn send(w: &Arc<Worker>, turn: &str, text: &str) {
+    send_with(w, turn, text, Want::default()).await;
+}
+
+async fn send_with(w: &Arc<Worker>, turn: &str, text: &str, want: Want) {
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
     let mut own = Turn::new(turn, 0);
-    own.want = Some(Want::default());
+    own.want = Some(want.clone());
     own.untyped = true;
     w.with("c1", |s| {
         s.turn = Some(own);
         s.unsent = Some(message.clone());
     });
-    w.run_turn("c1", turn, &message, None, Want::default(), None)
-        .await;
+    w.run_turn("c1", turn, &message, None, want, None).await;
 }
 
 /// How the turn ended, as the harness is told.
@@ -256,6 +259,64 @@ async fn a_projects_new_mcp_server_stays_off_and_the_chat_says_so() {
     w.stop();
 }
 
+// Prevents: a skill or server the person switched off still on over the
+// stream, one nobody allowed on because of the switch, and a Claude Code ended
+// for a list that says the same or while it works.
+#[tokio::test]
+async fn what_is_switched_off_is_off_over_the_stream_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    let servers = json!({ "mcpServers": { "acme-db": {}, "Notes": {} } });
+    std::fs::write(root.join("app/.mcp.json"), servers.to_string()).unwrap();
+    let yes = json!({ "enabledMcpjsonServers": ["Notes"] });
+    std::fs::write(root.join("slot/settings.json"), yes.to_string()).unwrap();
+    let off = |skills: &[&str]| Want {
+        tools_off: crate::cli::off::from_turn(&json!({
+            "tools_off": { "skills": skills, "servers": ["notes"] },
+        }))
+        .unwrap(),
+        ..Default::default()
+    };
+    let settings = || -> Value {
+        let file = w.config.conversation_settings_file("c1");
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    };
+    // The same names in other letters, and a harness that names none.
+    let wants = [off(&["rye", "oat"]), off(&["Oat", "RYE"]), Want::default()];
+    for (turn, want) in ["t1", "t2", "t3"].into_iter().zip(wants) {
+        send_with(&w, turn, "bake", want).await;
+        assert_eq!(end_of(&w, turn).await["status"], "completed");
+        free(&w).await;
+    }
+    assert_eq!(starts(&root).len(), 1);
+    let both = json!(["Notes", "acme-db"]);
+    assert_eq!(settings()["disabledMcpjsonServers"], both);
+    let denied = json!([{ "serverName": "Notes" }]);
+    assert_eq!(settings()["deniedMcpServers"], denied);
+    let skills = json!({ "oat": "off", "rye": "off" });
+    assert_eq!(settings()["skillOverrides"], skills);
+
+    // At work: the switch waits.
+    send_with(&w, "t4", "wait", off(&["rye", "oat"])).await;
+    let started = w.ensure_claude("c1", &off(&["rye"])).await;
+    assert!(matches!(started, Ok(false)));
+    assert_eq!(
+        (starts(&root).len(), &settings()["skillOverrides"]),
+        (1, &skills)
+    );
+    stop(&w, "t4").await;
+    assert_eq!(end_of(&w, "t4").await["status"], "cancelled");
+    free(&w).await;
+    send_with(&w, "t5", "bake", off(&["rye"])).await;
+    assert_eq!(end_of(&w, "t5").await["status"], "completed");
+    let starts = starts(&root);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(starts.iter().all(|start| start.contains("--resume=u1")));
+    assert_eq!(settings()["skillOverrides"], json!({ "rye": "off" }));
+    w.stop();
+}
+
 // Prevents: a conversation with limits run over the stream by a Claude Code that
 // nothing holds to them, or without questions.
 #[tokio::test]
@@ -296,6 +357,8 @@ async fn limits_hold_over_the_stream_as_in_the_background() {
 
     let skips = Want {
         skip_permissions: Some(true),
+        tools_off: crate::cli::off::from_turn(&json!({ "tools_off": { "skills": ["rye"] } }))
+            .unwrap(),
         ..Default::default()
     };
     for turn in ["t3", "t4"] {
@@ -324,6 +387,7 @@ async fn limits_hold_over_the_stream_as_in_the_background() {
     assert!(command.ends_with(" --gate --limited"), "{settings}");
     assert_eq!(gate["onFailure"], "block");
     assert_eq!(settings["disableAllHooks"], false);
+    assert_eq!(settings["skillOverrides"], json!({ "rye": "off" }));
     // The question itself comes over the stream.
     assert!(settings["hooks"].get("PermissionRequest").is_none());
     w.stop();

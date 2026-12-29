@@ -33,6 +33,12 @@
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
+- **What is off for a project is off in Claude Code.** The skills and MCP servers
+  a turn names in `tools_off` are off in the conversation's Claude Code, in a
+  background session and over its input and output. A change restarts Claude
+  Code with the next message that finds it idle, and the conversation goes on.
+  The harness's description declares `tools_off`. Nothing is written into your
+  settings or the project's.
 - **Conversations over Claude Code's input and output, as a setting.**
   `harness.connection: stream` runs a conversation in a `claude` process the
   worker talks to directly, instead of a background session it types into. When

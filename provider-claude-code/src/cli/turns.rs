@@ -530,17 +530,20 @@ impl Worker {
         self.settle_skip_seen(id).await;
         // Something said in the session `/bg` moved it to: that one goes on.
         self.follow_move(id);
-        let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
-            (
-                s.bg.clone(),
-                s.claude_session_id.clone(),
-                s.started,
-                s.launch.clone(),
-                s.cwd.clone(),
-                s.config_dir.clone(),
-                s.delegated,
-            )
-        }) else {
+        let Some((bg_id, claude, started, launch, cwd, folder, delegated, off)) =
+            self.with(id, |s| {
+                (
+                    s.bg.clone(),
+                    s.claude_session_id.clone(),
+                    s.started,
+                    s.launch.clone(),
+                    s.cwd.clone(),
+                    s.config_dir.clone(),
+                    s.delegated,
+                    s.tools_off.clone(),
+                )
+            })
+        else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
         // A session that began outside the Chat, started by the worker for the
@@ -633,6 +636,8 @@ impl Worker {
         // it, so the daemon forgets the session and it starts again in the
         // mode the remaining rules give (`Launch::mode_reset`).
         let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
+        // With the skills and servers off that are off for the turn (`off.rs`).
+        let fits_off = crate::cli::off::fits(want.tools_off.as_ref(), &off);
         // Started before the conversation had limits (`limited.rs`).
         let fits_limits = !limited || launch.as_ref().is_some_and(|l| l.limited);
         // What Claude Code takes only when it starts, the session kept.
@@ -643,7 +648,13 @@ impl Worker {
         // A size somebody chose. Its settings file is read anew at any start,
         // so it needs none of the flags again.
         let fits_window = crate::cli::window::fits(want.auto_compact, launch.as_ref());
-        let fits = fits_flags && fits_setup && fits_folder && fits_start && fits_window && !sign_in;
+        let fits = fits_flags
+            && fits_setup
+            && fits_folder
+            && fits_start
+            && fits_window
+            && fits_off
+            && !sign_in;
         // The person asked for it in the Chat (never for an agent's
         // sub-agent). A start this builds with flags takes the bypass flag
         // only from what is configured now, this and `harness.claude_args`,
@@ -826,7 +837,7 @@ impl Worker {
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
-                skip_changes = !fits_skip, mode_resets = !fits_mode, window_changes = !fits_window, sign_in,
+                skip_changes = !fits_skip, mode_resets = !fits_mode, window_changes = !fits_window, off_changes = !fits_off, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
             // Said once in the Chat, until the restart happens; a move to
@@ -1080,14 +1091,18 @@ impl Worker {
         if listed == Some(false) {
             tracing::info!(session = %id, "the daemon no longer lists the background session: Claude Code starts with every flag");
         }
-        let mut resume_as_it_was = fits_flags && fits_folder && fits_start && held_by_daemon;
+        // What is off stands in its own settings file, read anew at each
+        // start: one on the shared file takes a change only with the flags.
+        let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
+        let fits_file = fits_off || own_settings;
+        let mut resume_as_it_was =
+            fits_flags && fits_folder && fits_start && fits_file && held_by_daemon;
         // One started before each conversation had its own settings file
         // would start again on the shared one, which can't say which
         // conversation it is: its daemon forgets it, and the same session
         // starts with every flag. One that must not be forgotten goes on as
         // it was: a copy, for this alone, would cost more than it gives. So
         // does a restart on its sign-in, which has only so long to start.
-        let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
         if resume_as_it_was
             && restart.is_none()
             && has_transcript
@@ -1137,7 +1152,7 @@ impl Worker {
         // must not forget (it may still run, or has a worktree of its own)
         // is copied, a new id. So too for a background session the person
         // started, which the worker starts for the first time.
-        if ((!fits_start && fits_folder) || (adopted && !moving))
+        if ((!(fits_start && fits_file) && fits_folder) || (adopted && !moving))
             && has_transcript
             && let Some(bg_id) = &bg_id
         {
@@ -1170,6 +1185,9 @@ impl Worker {
                 }
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
+        }
+        if own_settings {
+            self.now_off(id, want);
         }
         let auto_compact = own_settings
             .then(|| {
@@ -1467,6 +1485,13 @@ impl Worker {
             tracing::info!(turn = %turn_id, "turn refused: {why}");
             return json!({ "accepted": false, "reason": why });
         }
+        let tools_off = match crate::cli::off::from_turn(&payload) {
+            Ok(off) => off,
+            Err(why) => {
+                tracing::warn!(turn = %turn_id, "turn refused: {why}");
+                return json!({ "accepted": false, "reason": why });
+            }
+        };
         let created = {
             let mut w = self.world();
             if w.sessions.contains_key(&session_id) {
@@ -1532,6 +1557,7 @@ impl Worker {
                 .map(str::to_string),
             skip_permissions: crate::cli::skip::from_turn(&payload),
             auto_compact: crate::cli::window::AutoCompact::from_turn(&payload),
+            tools_off,
         };
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer

@@ -773,6 +773,7 @@ esac
             effort: None,
             skip_permissions: None,
             auto_compact: None,
+            tools_off: None,
         };
         let started = w.ensure_claude("c1", &want).await;
         assert!(
@@ -839,6 +840,7 @@ esac
             effort: None,
             skip_permissions: None,
             auto_compact: None,
+            tools_off: None,
         };
         let error = match w.ensure_claude("c1", &want).await {
             Err(crate::cli::turns::EnsureError::Failed(reason)) => reason,

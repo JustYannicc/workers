@@ -47,7 +47,8 @@ use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
 use crate::cli::link::way::Way;
-use crate::cli::sess::{Deleted, Left, Sess};
+use crate::cli::off;
+use crate::cli::sess::{Deleted, Left, Sess, Want};
 use crate::cli::window::AutoCompact;
 use crate::cli::worker::{Worker, World};
 
@@ -210,6 +211,19 @@ impl Worker {
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
         }
+        let file = self.config.conversation_settings_file(id);
+        let place = self.with(id, |s| (s.tools_off.clone(), s.cwd.clone().into()));
+        if let Some((off, folder)) = place {
+            let config = self.claude_config(id);
+            let places = off::Places {
+                folder,
+                state: config.claude_state(),
+                account: config.config_dir,
+            };
+            off.turn_off(&mut settings, &places);
+        } else {
+            off::keep(&mut settings, &file);
+        }
         if way == Way::Stream {
             crate::cli::link::asked::without_hooks(&mut settings);
             let off = self.with(id, |s| s.servers_off.clone());
@@ -221,7 +235,14 @@ impl Worker {
             // Not known at the boot: one that starts is asked for it first.
             crate::cli::limited::restrict(&mut settings, blocks.unwrap_or(true));
         }
-        hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
+        hooks::write_settings(&file, &settings)
+    }
+
+    /// What is off for the turn is what Claude Code starts with now.
+    pub(crate) fn now_off(&self, id: &str, want: &Want) {
+        if let Some(off) = &want.tools_off {
+            self.with(id, |s| s.tools_off = off.clone());
+        }
     }
 
     /// Writes again, at the boot, the file of each conversation that starts
@@ -482,6 +503,7 @@ case "$1" in
     for f in "$OUT"/jobs/*; do
       [ -e "$f" ] || continue
       bg=${f##*/}; state='"pid":7,"status":"idle"'
+      if [ -e "$OUT/busy" ]; then state='"pid":7,"status":"busy"'; fi
       if [ -e "$OUT/ended/$bg" ]; then [ "$3" = --all ] || continue; state='"state":"stopped"'; fi
       rows="$rows,{\"id\":\"$bg\",\"cwd\":\"@ROOT@/acme-web\",\"kind\":\"background\",\"sessionId\":\"$bg-0000-4000-8000-000000000000\",$state}"
     done
@@ -531,12 +553,19 @@ esac
     /// Sends `text` to the conversation, on `model`, and waits until it is
     /// typed into Claude Code.
     async fn say(w: &Arc<Worker>, root: &Path, session: &str, text: &str, model: &str) {
-        let payload = json!({
+        say_with(w, root, session, text, json!({ "model": model })).await;
+    }
+
+    /// [`say`], in a turn that has `more` too.
+    async fn say_with(w: &Arc<Worker>, root: &Path, session: &str, text: &str, more: Value) {
+        let mut payload = json!({
             "session_id": session, "turn_id": format!("t_{text}"), "harness": "claude-code",
-            "cwd": root.join("acme-web").to_string_lossy(), "model": model,
+            "cwd": root.join("acme-web").to_string_lossy(),
             "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
             "user_entry_id": format!("e_{text}"),
         });
+        let more = more.as_object().unwrap().clone();
+        payload.as_object_mut().unwrap().extend(more);
         assert_eq!(w.on_turn(payload).await, json!({ "accepted": true }));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !read(root.join("out/typed")).contains(text) {
@@ -850,6 +879,123 @@ esac
         assert!(file("s_mira").exists() && file("s_lost").exists());
         w.save_now().await.unwrap();
         assert!(!read(w.config.state_file()).contains("deleted\""));
+        w.stop();
+    }
+
+    fn off(skills: &[&str], servers: &[&str]) -> Value {
+        json!({ "tools_off": { "skills": skills, "servers": servers } })
+    }
+
+    // Prevents: a skill or server the person switched off still on in Claude
+    // Code, or back on after the worker restarted; and a restart for a list
+    // that only looks different.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_switched_off_is_off_from_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let file = w.config.conversation_settings_file("s_ana");
+        let now = || -> Value { serde_json::from_str(&read(file.clone())).unwrap() };
+        let skill = root.join("claude-config/skills/Review");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "Read it.").unwrap();
+        say_with(&w, &root, "s_ana", "one", off(&["review"], &["notes"])).await;
+        let first = now();
+        assert_eq!(first["skillOverrides"], json!({ "Review": "off" }));
+        assert_eq!(first["disabledMcpjsonServers"], json!(["notes"]));
+        let denied = json!([{ "serverName": "notes" }]);
+        assert_eq!(first["deniedMcpServers"], denied);
+        // The same, and an older harness that says nothing.
+        say_with(&w, &root, "s_ana", "two", off(&["REVIEW"], &["Notes"])).await;
+        say_with(&w, &root, "s_ana", "three", json!({})).await;
+        assert_eq!(shells(&root).len(), 1);
+
+        let w = again(&w).await;
+        let _ = w.settings.set(json!({ "env": { "III_URL": "new" } }));
+        w.refresh_conversation_settings();
+        assert_eq!(now()["env"]["III_URL"], "new");
+        assert_eq!(now()["skillOverrides"], first["skillOverrides"]);
+        assert_eq!(now()["deniedMcpServers"], denied);
+        say_with(&w, &root, "s_ana", "four", off(&["review"], &["notes"])).await;
+        assert_eq!(shells(&root).len(), 1);
+        // On again: the same Claude session, on the new file.
+        say_with(&w, &root, "s_ana", "five", off(&[], &["notes"])).await;
+        assert_eq!(shells(&root)[1..], ["00000001 [s_ana]"]);
+        assert!(now().get("skillOverrides").is_none());
+        assert_eq!(now()["deniedMcpServers"], denied);
+        w.stop();
+    }
+
+    // Prevents: work cut off by a switch; and a switch forgotten because
+    // Claude Code was busy when it came.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_switch_waits_for_a_claude_code_at_work() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        say_with(&w, &root, "s_ana", "one", off(&[], &[])).await;
+        std::fs::write(root.join("out/busy"), "").unwrap();
+        say_with(&w, &root, "s_ana", "two", off(&["rye"], &[])).await;
+        assert_eq!(shells(&root).len(), 1);
+        let runs = |w: &Worker| w.with("s_ana", |s| s.tools_off.skills.clone()).unwrap();
+        assert!(runs(&w).is_empty(), "it runs with the skill on");
+        std::fs::remove_file(root.join("out/busy")).unwrap();
+        say_with(&w, &root, "s_ana", "three", off(&["rye"], &[])).await;
+        assert_eq!(shells(&root).len(), 2);
+        assert_eq!(runs(&w), ["rye"]);
+        w.stop();
+    }
+
+    // Prevents: a session from before each conversation had its own file
+    // restarted for a switch at every turn, on a file that never says it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_switch_reaches_a_session_on_the_shared_file() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        say(&w, &root, "s_ana", "one", "opus").await;
+        w.with("s_ana", |s| s.launch.as_mut().unwrap().own_settings = false);
+        // One `claude rm` must not forget: it goes on as a copy.
+        in_a_worktree(&root, "00000001");
+        for text in ["two", "three"] {
+            say_with(&w, &root, "s_ana", text, off(&["rye"], &[])).await;
+            assert_eq!(shells(&root)[1..], ["00000002 [s_ana]"]);
+        }
+        let file = w.config.conversation_settings_file("s_ana");
+        assert!(read(file).contains("\"rye\": \"off\""));
+        w.stop();
+    }
+
+    // Prevents: an agent's sub-agent with the skills the project has off, or
+    // free to skip permissions because of the list; and a deleted
+    // conversation's leftover session with them back on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agents_conversation_has_them_off_too_and_keeps_them() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let mut more = off(&["plug:hello"], &["notes"]);
+        more["parent_session_id"] = json!("s_mira");
+        say_with(&w, &root, "s_ana", "one", more).await;
+        let file = w.config.conversation_settings_file("s_ana");
+        let check = |when: &str| {
+            let now: Value = serde_json::from_str(&read(file.clone())).unwrap();
+            let expected = json!({
+                "deny": ["Skill(plug:hello)"], "disableBypassPermissionsMode": "disable",
+            });
+            assert_eq!(now["permissions"], expected, "{when}");
+            assert_eq!(now["disabledMcpjsonServers"], json!(["notes"]), "{when}");
+            assert_eq!(now["skillOverrides"]["plug:hello"], "off", "{when}");
+        };
+        check("started");
+        in_a_worktree(&root, "00000001");
+        let w = again(&w).await;
+        w.forget("s_ana").await;
+        let w = again(&w).await;
+        w.settings.set(json!({ "hooks": "new" })).unwrap();
+        w.refresh_conversation_settings();
+        assert!(read(file.clone()).contains("\"new\""));
+        check("deleted");
         w.stop();
     }
 
