@@ -15,9 +15,12 @@ import type { AssistantMessage, Message } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
 export const WINDOW_MIN_ROWS = 20
-/** Rows kept mounted past each edge of the viewport. A line about a call is only
- *  28 px high: with half as many, scrolling fast showed an empty chat. */
-export const WINDOW_OVERSCAN_ROWS = 12
+/** Rows kept mounted past each edge of the viewport, whatever their height. */
+export const WINDOW_OVERSCAN_ROWS = 6
+/** More of them while they reach less far than this: a line about a call is only
+ *  28 px high, and six of those left an empty chat when somebody scrolled fast. */
+export const WINDOW_OVERSCAN_PX = 600
+export const WINDOW_OVERSCAN_MAX_ROWS = 12
 /** Rows mounted at the tail while there is no scroll offset to compute from. */
 export const WINDOW_OPENING_ROWS = 12
 /**
@@ -191,6 +194,29 @@ export function isHistoryPrepend(
   )
 }
 
+/** The rows in view and those kept past its edges. `slotOf` is a row's measured
+ *  slot. One never measured counts as low: its estimate says nothing. */
+export function rowsAround(
+  { startIndex, endIndex, count }: Range,
+  slotOf: (index: number) => number | undefined,
+): number[] {
+  const reach = (edge: number, step: 1 | -1) => {
+    let rows = 0
+    let height = 0
+    while (
+      rows < WINDOW_OVERSCAN_ROWS ||
+      (rows < WINDOW_OVERSCAN_MAX_ROWS && height < WINDOW_OVERSCAN_PX)
+    ) {
+      rows++
+      height += slotOf(edge + rows * step) ?? 0
+    }
+    return edge + rows * step
+  }
+  const first = Math.max(0, reach(startIndex, -1))
+  const last = Math.min(count - 1, reach(endIndex, 1))
+  return Array.from({ length: last - first + 1 }, (_, at) => first + at)
+}
+
 /**
  * Which rows are mounted. `opening` holds the tail until the first landing has
  * given the list a real offset. `frozen` holds the rows already on screen for
@@ -205,10 +231,13 @@ export function windowedRowIndexes(
     opening,
     frozen,
     pinned,
+    slotOf,
   }: {
     opening: boolean
     frozen: readonly number[] | null
     pinned: Iterable<number>
+    /** Lets the height decide how far past the edges (`rowsAround`). */
+    slotOf?: (index: number) => number | undefined
   },
 ): number[] {
   const { count } = range
@@ -220,7 +249,8 @@ export function windowedRowIndexes(
         { length: Math.min(count, WINDOW_OPENING_ROWS) },
         (_, offset) => count - 1 - offset,
       )
-    : (frozen ?? defaultRangeExtractor(range))
+    : (frozen ??
+      (slotOf ? rowsAround(range, slotOf) : defaultRangeExtractor(range)))
   // The tail is always there: a row appended live decides its entry animation
   // in the one commit it first appears.
   const indexes = new Set<number>([...base, count - 1, ...pinned])

@@ -318,6 +318,33 @@ describe('windowedRowIndexes', () => {
     ])
   })
 
+  it('keeps more rows past the edges while they are low', () => {
+    const around = (slot: number | undefined) => {
+      const rows = windowedRowIndexes(range(100, 50, 51), {
+        ...none,
+        slotOf: () => slot,
+      })
+      expect(rows.at(-1)).toBe(99)
+      return [rows[0], rows.at(-2)]
+    }
+    expect(around(320)).toEqual([44, 57])
+    // Nine rows of 70 px reach 600 px, eight do not.
+    expect(around(70)).toEqual([41, 60])
+    expect(around(28)).toEqual([38, 63])
+    // Never measured: it may be a line about a call.
+    expect(around(undefined)).toEqual([38, 63])
+  })
+
+  it('stops at both ends of the chat', () => {
+    const rows = (start: number) =>
+      windowedRowIndexes(range(30, start, start + 1), {
+        ...none,
+        slotOf: () => 28,
+      })
+    expect(rows(3)[0]).toBe(0)
+    expect(rows(27).at(-1)).toBe(29)
+  })
+
   it('merges pinned rows in order, once each, ignoring stale ones', () => {
     expect(
       windowedRowIndexes(range(100, 50, 51), {

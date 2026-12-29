@@ -129,7 +129,6 @@ import {
   topLevelRowKey,
   useSelectedRowKeys,
   WINDOW_MIN_ROWS,
-  WINDOW_OVERSCAN_ROWS,
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
@@ -844,16 +843,22 @@ export function MessageList({
     (index: number) => flatRows[index]?.key ?? index,
     [flatRows],
   )
+  /** The rows' measured slots, once there are any. */
+  const slotsRef = useRef<ReadonlyMap<unknown, number> | null>(null)
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     enabled: windowed,
     count: flatRows.length,
     getScrollElement: () => containerRef.current,
     getItemKey: getRowKey,
     estimateSize: estimateRowSlot,
-    overscan: WINDOW_OVERSCAN_ROWS,
+    // `rowsAround` says which rows are kept past the edges.
+    overscan: 0,
     initialRect: { width: 0, height: windowed ? window.innerHeight : 0 },
     observeElementRect: observeNonEmptyRect,
-    measureElement: measureRowSlot,
+    measureElement: (element, entry, instance) => {
+      slotsRef.current = instance.itemSizeCache
+      return measureRowSlot(element, entry, instance)
+    },
     // Recorded so a correction is not read as the reader scrolling up.
     scrollToFn: (offset, { adjustments = 0 }) => {
       const container = containerRef.current
@@ -866,6 +871,7 @@ export function MessageList({
         opening: tailState === 'initializing',
         frozen: frozenRowIndexes,
         pinned: pinnedRowIndexes,
+        slotOf: (index) => slotsRef.current?.get(getRowKey(index)),
       }),
   })
   const correctedRef = useRef(false)
