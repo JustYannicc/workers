@@ -286,7 +286,8 @@ in its newest run, and is not told while the login may not read one of them. Whe
 the same trigger ran a workflow twice for one commit, as after a draft became
 ready for review, each job counts in the newer run. What was cancelled in the
 older one does not count; what failed there and was not repeated does. Two
-apps whose checks have the same name count as one.
+checks of one name both count when they are of two apps or of two workflows,
+also when the workflows have one name.
 
 A check that the branch requires and that never reported is in no list of the
 commit's checks. So without webhooks, when all that reported have passed and

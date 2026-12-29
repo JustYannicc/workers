@@ -607,6 +607,11 @@ impl Service {
         let policy = self.cell.read().await.webhooks.notifications.clone();
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
+            // An older version did not store the source: that alone is no change.
+            for (key, old) in &mut w.snapshot.ci {
+                let now = snapshot.ci.get(key).and_then(|ci| ci.source);
+                old.source = old.source.or(now);
+            }
             let changed = w.snapshot != snapshot || w.status == WatchState::Preparing;
             let first = w.snapshot.head_sha.is_none();
             w.snapshot = snapshot;

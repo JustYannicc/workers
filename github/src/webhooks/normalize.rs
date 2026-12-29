@@ -195,15 +195,19 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
             trigger: (inbox.event == "workflow_run")
                 .then(|| text(item, "event"))
                 .flatten(),
+            source: source(item),
         };
-        if let Some(old) = w.snapshot.ci.get(&key)
-            && (old.attempt > ci.attempt
+        if let Some(old) = w.snapshot.ci.get_mut(&key) {
+            // An older version did not store it: that alone is no news.
+            old.source = old.source.or(ci.source);
+            if old.attempt > ci.attempt
                 || (old.attempt == ci.attempt
                     && (old.updated_at > ci.updated_at
                         || (old.status == "completed" && ci.status != "completed")))
-                || old == &ci)
-        {
-            return None;
+                || *old == ci
+            {
+                return None;
+            }
         }
         w.snapshot.ci.insert(key, ci);
     } else if cat == Category::Comments || cat == Category::Reviews {
@@ -288,6 +292,11 @@ pub fn make_event(
         final_event,
         detail: EventDetail::default(),
     }
+}
+/// The app of a check, or the workflow of a run.
+fn source(item: &Value) -> Option<u64> {
+    let id = item["app"]["id"].as_u64();
+    id.or_else(|| item["workflow_id"].as_u64())
 }
 fn text(item: &Value, field: &str) -> Option<String> {
     item.get(field).and_then(Value::as_str).map(str::to_owned)

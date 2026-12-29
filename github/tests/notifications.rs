@@ -48,6 +48,7 @@ fn ci(kind: &str, state: &str, conclusion: Option<&str>, name: &str) -> PrEvent 
             attempt: 1,
             updated_at: "2026-09-24T12:00:00Z".into(),
             trigger: None,
+            source: None,
         },
     );
     event
