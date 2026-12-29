@@ -604,12 +604,14 @@ export function Configuration({
                           onThemeChange={onThemeChange}
                           onClose={onClose}
                         />
-                        {chatCaps.loaded && hiddenPages.has(page) ? (
+                        {!hiddenPages.has(page) ? null : chatCaps.loaded ? (
                           <EditorEmptyState
                             title="Nothing to set here"
                             description="This engine doesn't offer it."
                           />
-                        ) : null}
+                        ) : (
+                          <LoadingRows />
+                        )}
                       </div>
                     ) : settingsLoading ? (
                       <ConfigurationLoading
@@ -686,6 +688,16 @@ export function Configuration({
   )
 }
 
+function LoadingRows() {
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-5 pt-6 @3xl:px-6">
+      <Skeleton className="h-5 w-40" />
+      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-9 w-full" />
+    </div>
+  )
+}
+
 function ConfigurationLoading({
   title,
   onBack,
@@ -700,11 +712,7 @@ function ConfigurationLoading({
         description="Loading the registered configuration."
         onBack={onBack}
       />
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-5 pt-6 @3xl:px-6">
-        <Skeleton className="h-5 w-40" />
-        <Skeleton className="h-9 w-full" />
-        <Skeleton className="h-9 w-full" />
-      </div>
+      <LoadingRows />
     </div>
   )
 }
