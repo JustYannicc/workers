@@ -116,7 +116,9 @@ has it sets its size.
 Giving it back releases the keys and buttons still held in the video view, and refs
 from before no longer count: the agent reads the page again. A `browser::handoff`
 that waits in the tab is answered with it. What begins only after the tab was given
-back isn't the person's any more: wait until a download shows up. The hold also ends by itself, at most 60
+back isn't the person's any more: wait until a download shows up. After that the
+agent has the whole tab again, with the page they left open and the way back to those
+before it: sign out or close the page first if the agent shouldn't see it. The hold also ends by itself, at most 60
 seconds after the last page that showed the tab renewed it (a console page in the
 background doesn't), and with the worker; a handoff goes on waiting then. A tab
 somebody has control of doesn't sleep, is not the one put to sleep to make room, and
