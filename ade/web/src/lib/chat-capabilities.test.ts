@@ -6,7 +6,10 @@ import {
   refreshChatCapabilities,
   setChatCapabilitiesForTests,
 } from './chat-capabilities'
-import { resetEngineFunctionsForTests } from './engine-functions'
+import {
+  forgetEngineFunctions,
+  resetEngineFunctionsForTests,
+} from './engine-functions'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
@@ -103,7 +106,11 @@ describe('chat capabilities (spec §0.2)', () => {
           ),
         ),
     )
-    const reads = [1, 2, 3].map(() => refreshChatCapabilities())
+    const reads = [1, 2, 3].map(() => {
+      // Else all three take the one answer.
+      forgetEngineFunctions()
+      return refreshChatCapabilities()
+    })
     await vi.waitFor(() => expect(answers).toHaveLength(3))
     answers[0](['session::archive'])
     expect(await reads[0]).toMatchObject({ loaded: true, archive: true })

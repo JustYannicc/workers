@@ -55,6 +55,7 @@ const fresh = chat('new', { draft: true, started: false })
 function store(conversations: Conversation[], more: object = {}) {
   mocks.store = {
     conversations,
+    archivedConversations: { chats: [], below: [] },
     activeId: 'new',
     active: conversations.find((c) => c.id === 'new') ?? null,
     watchConversation: () => () => {},

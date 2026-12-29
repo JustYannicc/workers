@@ -106,6 +106,7 @@ let filed: string[] = []
 
 /** What of the store does not matter here. */
 const store = {
+  archivedConversations: { chats: [], below: [] },
   watchConversation: vi.fn(() => vi.fn()),
   createNew: vi.fn(),
   rename: vi.fn(),
