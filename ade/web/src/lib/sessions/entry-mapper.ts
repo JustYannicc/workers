@@ -33,6 +33,7 @@
  */
 
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
+import { readMarks } from '@/lib/attachments/marks'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -707,7 +708,8 @@ function isTrailing(blocks: ContentBlock[], at: number): boolean {
  * pair into the one chip that can hand the original back out. Where a
  * reference sits among the text blocks is where its chip sat in the words.
  *
- * A cite's block becomes its chip again, at the place of its `[quote 1]`.
+ * A message can say a file's place in its words instead (`readMarks`), and a
+ * cite's block becomes its chip again at the place of its `[quote 1]`.
  */
 function splitUserContent(
   entryId: string,
@@ -785,7 +787,8 @@ function splitUserContent(
     // After all the words says nothing: every picture used to be there.
     if (offset < text.length) slot.chip = { ...slot.chip, offset }
   }
-  return readCites(entryId, text, cited, mergeFileChips(slots))
+  const read = readMarks(text, mergeFileChips(slots))
+  return readCites(entryId, read.text, cited, read.attachments)
 }
 
 /** One chip and where it came from, so a `file` reference can find its twin. */

@@ -27,3 +27,9 @@ it('wants every file too, wherever each one went', () => {
   expect(isDraftIn(draft, words('look', 'a'), words('', 'b'))).toBe(true)
   expect(isDraftIn(words(''), words(''))).toBe(true)
 })
+
+// Prevents: a draft that stays in another tab after it was sent from here.
+it('finds it whatever blanks its files left in the words', () => {
+  expect(isDraftIn(words('これを', 'a'), words('これ を', 'a'))).toBe(true)
+  expect(isDraftIn(words('look  here'), words('look here'))).toBe(true)
+})

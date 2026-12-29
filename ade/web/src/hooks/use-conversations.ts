@@ -55,7 +55,7 @@ import {
   type DraftPlaces,
   draftAttachmentIds,
   draftAttachmentOffsets,
-  draftAttachmentsFromMeta,
+  draftFromMeta,
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
@@ -1406,11 +1406,7 @@ function conversationFromMeta(
       typeof md.function_call_id === 'string' ? md.function_call_id : undefined,
     depth: typeof md.depth === 'number' ? md.depth : undefined,
     spawnedBy: spawnedByOf(md.spawned_by),
-    draftText:
-      typeof meta.draft === 'string' && meta.draft.length > 0
-        ? meta.draft
-        : undefined,
-    draftAttachments: draftAttachmentsFromMeta(meta),
+    ...draftFromMeta(meta),
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,
@@ -1555,12 +1551,13 @@ export function withServerDraft(
   meta: Pick<SessionMeta, 'draft' | 'draft_attachments'>,
 ): Conversation {
   if (conversation.draft) return conversation
+  const { draftText, draftAttachments } = draftFromMeta(meta)
   return {
     ...conversation,
-    draftText: meta.draft || undefined,
+    draftText,
     draftAttachments: reconcileDraftAttachments(
       conversation.draftAttachments,
-      draftAttachmentsFromMeta(meta),
+      draftAttachments,
     ),
   }
 }
@@ -2908,9 +2905,10 @@ export function useConversations(
           draftAttachmentsRef.current.get(id) ?? chat.draftAttachments ?? [],
         ),
       }
+      const { draftText = '', draftAttachments = [] } = draftFromMeta(meta)
       const there: DraftContent = {
-        text: meta.draft ?? '',
-        files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
+        text: draftText,
+        files: draftAttachmentIds(draftAttachments),
       }
       if (!isDraftIn(here, there)) {
         const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })

@@ -12,7 +12,9 @@ const isLetter = (char: string | undefined) =>
 
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
 function hasWords(text: string, words: string): boolean {
-  if (text === words) return true
+  // A file in the words can bring a blank along on its way (`writeMarks`).
+  const bare = (words: string) => words.replace(/\s+/g, '')
+  if (bare(text) === bare(words)) return true
   return (
     (text.startsWith(words) && !isLetter(text[words.length])) ||
     (text.endsWith(words) && !isLetter(text.at(-words.length - 1)))
