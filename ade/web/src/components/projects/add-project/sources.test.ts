@@ -154,26 +154,26 @@ describe('what is missing', () => {
       .map(({ id, description, connect }) => [id, description, connect])
 
   it('is a newer harness', () => {
-    const hint = 'Needs a newer harness.'
+    const hint = 'Comes with the next update.'
     expect(
       needs({ ...FULL, cloneProjects: false, createNewProjects: false }),
     ).toEqual([
-      ['new', hint, 'harness'],
-      ['url', hint, 'harness'],
-      ['github', hint, 'harness'],
-      ['gitlab', hint, 'harness'],
+      ['new', hint, null],
+      ['url', hint, null],
+      ['github', hint, null],
+      ['gitlab', hint, null],
     ])
   })
 
   it('is the IDE worker', () => {
-    const hint = 'Needs the IDE worker, or a newer one.'
+    const hint = 'Comes with the next update.'
     expect(needs({ ...FULL, cloneRepositories: false })).toEqual([
-      ['url', hint, 'ide'],
-      ['github', hint, 'ide'],
-      ['gitlab', hint, 'ide'],
+      ['url', hint, null],
+      ['github', hint, null],
+      ['gitlab', hint, null],
     ])
     expect(needs({ ...FULL, createRepositories: false })).toEqual([
-      ['new', hint, 'ide'],
+      ['new', hint, null],
     ])
   })
 

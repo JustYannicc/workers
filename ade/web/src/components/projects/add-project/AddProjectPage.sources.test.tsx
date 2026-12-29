@@ -116,7 +116,7 @@ describe('a service nobody is signed in to', () => {
 describe('a source that can’t be chosen', () => {
   it('is passed over by the keys', async () => {
     await open({ capabilities: { ...FULL, createRepositories: false } })
-    expect(shown()).toContain('Needs the IDE worker, or a newer one.')
+    expect(shown()).toContain('Comes with the next update.')
     // "New project" stands first; the first one lit is the one below it.
     await press('ArrowDown')
     await press('Enter')

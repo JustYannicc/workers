@@ -66,7 +66,7 @@ describe('the sources', () => {
     expect(field().placeholder).toBe('Enter Git clone URL')
   })
 
-  it('say that an older harness takes only a folder, and lead there', async () => {
+  it('say that an older harness takes only a folder, with no button', async () => {
     await open({
       capabilities: {
         ...FULL,
@@ -76,12 +76,11 @@ describe('the sources', () => {
     })
     expect(rows()).toEqual(['Local folder'])
     expect(shown()).toContain('GitLab repository')
-    expect(shown()).toContain('Needs a newer harness.')
-    await click(button('Setup Required: New project'))
-    expect(spies.openWorkerSetup).toHaveBeenCalledWith('harness')
+    expect(shown()).toContain('Comes with the next update.')
+    expect(button('Setup Required: New project')).toBeUndefined()
   })
 
-  it('say what an older IDE worker is missing, and lead there', async () => {
+  it('say what comes with a newer IDE worker, with no button', async () => {
     await open({
       capabilities: {
         ...FULL,
@@ -90,9 +89,8 @@ describe('the sources', () => {
       },
     })
     expect(rows()).toEqual(['Local folder'])
-    expect(shown()).toContain('Needs the IDE worker, or a newer one.')
-    await click(button('Setup Required: Git URL'))
-    expect(spies.openWorkerSetup).toHaveBeenCalledWith('ide')
+    expect(shown()).toContain('Comes with the next update.')
+    expect(button('Setup Required: Git URL')).toBeUndefined()
   })
 
   it('lead back to the search, with Escape and with Backspace', async () => {

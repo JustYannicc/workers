@@ -15,12 +15,12 @@
  * is back, and once when a clone has gone quiet.
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
-import type { ProjectIconKind } from '@/lib/backend/project-icon'
 import {
   CLONE_STALLED_AFTER_MS,
   newerClone,
   projectClonePhase,
 } from '@/lib/backend/project-clone-status'
+import type { ProjectIconKind } from '@/lib/backend/project-icon'
 import {
   type ChatProject,
   listProjects,
