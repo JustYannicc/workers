@@ -28,8 +28,7 @@ const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined
 
-const inputOf = (message: FunctionCallMessage) =>
-  fields(message.input)
+const inputOf = (message: FunctionCallMessage) => fields(message.input)
 const outputOf = (message: FunctionCallMessage) =>
   fields(unwrapEnvelope(message.output))
 

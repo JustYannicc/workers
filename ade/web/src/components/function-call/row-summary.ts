@@ -146,16 +146,15 @@ const exitOf = (said: unknown): string => {
  * gate denial names who denied it; anything else surfaces the message, then
  * the kind, then the code. Null when the output carries no error.
  */
-export function errorSubtitle(
-  output: unknown,
-  functionId = '',
-): string | null {
+export function errorSubtitle(output: unknown, functionId = ''): string | null {
   if (!output || typeof output !== 'object' || Array.isArray(output))
     return null
   const error = (output as { error?: unknown }).error
   if (error === undefined) return null
   if (typeof error === 'string') {
-    return REPEATS_CALL.test(functionId) ? exitOf(error) : clip(error) || 'Failed'
+    return REPEATS_CALL.test(functionId)
+      ? exitOf(error)
+      : clip(error) || 'Failed'
   }
   if (!error || typeof error !== 'object') return 'Failed'
   const e = error as Record<string, unknown>

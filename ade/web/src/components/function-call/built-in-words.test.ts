@@ -132,7 +132,10 @@ describe('a search of the engine', () => {
 
 describe('an edit that did not work', () => {
   it('says so without the text it looked for', () => {
-    const error = { code: 'C210', message: 'replace pattern "hunter2" matched 0 times' }
+    const error = {
+      code: 'C210',
+      message: 'replace pattern "hunter2" matched 0 times',
+    }
     const one = [{ path: 'a.ts', success: false, error }]
     const edit = (results: unknown[]) =>
       coderRowSummary(

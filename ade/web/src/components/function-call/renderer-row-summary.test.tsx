@@ -308,7 +308,11 @@ describe('rowSummary', () => {
 
     it('has it nowhere when it went wrong, or without the words of its page', () => {
       const said = `on command equals "${command}"`
-      const details = { status: 'denied', denied_by: 'permissions', reason: said }
+      const details = {
+        status: 'denied',
+        denied_by: 'permissions',
+        reason: said,
+      }
       const outputs = [
         { error: { message: `Exit code 1\n${command}` } },
         { error: command },

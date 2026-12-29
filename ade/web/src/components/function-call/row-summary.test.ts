@@ -105,7 +105,10 @@ describe('errorSubtitle', () => {
   it('says who refused a call without quoting the reason', () => {
     const said = (error: string) =>
       errorSubtitle({
-        error: { message: 'on command equals "login hunter2"', details: { error } },
+        error: {
+          message: 'on command equals "login hunter2"',
+          details: { error },
+        },
       })
     expect(said('denied_by_person')).toBe('Denied by user')
     expect(said('hook_denied')).toBe('Denied by a hook')
