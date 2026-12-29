@@ -44,6 +44,8 @@ pub const RULES: &[(&str, Rule)] = &[
     (ELEMENTS_ID, Rule::Read),
     (SCREENSHOT_ID, Rule::Read),
     (ACT_ID, Rule::Act),
+    // Reports completed steps on takeover and withholds the page itself.
+    (STEPS_ID, Rule::Act),
     // Stops before its next step, and tells what it read before that.
     (RUN_ID, Rule::Act),
     (EVALUATE_ID, Rule::Read),

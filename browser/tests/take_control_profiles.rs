@@ -179,6 +179,7 @@ async fn refused_to_others(world: &World, tab: &str, why: &[&str]) {
             ("sessions::hold", json!({ "seconds": 30 })),
             ("handoff::confirm", json!({})),
             ("act", json!({ "action": "scroll", "delta_y": 1 })),
+            ("steps", json!({ "steps": [{ "action": "scroll" }] })),
             ("navigate", json!({ "url": "about:blank" })),
             ("screenshot", json!({})),
             ("evaluate", json!({ "expression": "document.title" })),

@@ -40,6 +40,14 @@ async fn what_a_person_types_is_on_no_span_and_in_no_log() {
     let value = tab.ask(&person, "evaluate", value).await;
     assert_eq!(value.expect("nobody holds it")["value"], TYPED);
 
+    let steps = json!({"steps": [
+        {"action": "type", "ref": tab.ref_of("Name").await, "text": TYPED},
+        {"action": "click", "ref": "e99"}
+    ]});
+    let failed = tab.ask(&turn(), "steps", steps).await.unwrap();
+    assert_eq!(failed["failed_step"], 2);
+    assert!(!failed.to_string().contains(TYPED));
+
     let holds = |bytes: &[u8], word: &str| bytes.windows(word.len()).any(|w| w == word.as_bytes());
     let sent = || tab.engine.telemetry.lock().unwrap().clone();
     // The last call's span is there, so the ones before it are too.

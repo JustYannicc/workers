@@ -64,6 +64,7 @@ aimed!(
     snapshot::SnapshotInput,
     elements::ElementsInput,
     run::RunInput,
+    steps::StepsInput,
     evaluate::EvaluateInput,
     execute::ExecuteInput,
     handoff::HandoffInput,
@@ -114,7 +115,7 @@ impl Aimed for act::ActInput {
         self.holder.as_deref()
     }
     fn takes(&self) -> bool {
-        !matches!(self.action.as_str(), "hover" | "scroll")
+        !matches!(self.step.action.as_str(), "hover" | "scroll")
     }
 }
 
@@ -468,9 +469,9 @@ mod tests {
 
     #[test]
     fn a_click_or_a_key_takes_control_and_a_look_around_does_not() {
-        let act = |action: &str| act::ActInput {
-            action: action.to_string(),
-            ..act::ActInput::default()
+        let act = |action: &str| {
+            serde_json::from_value::<act::ActInput>(json!({"session_id": "b1", "action": action}))
+                .unwrap()
         };
         for hand in ["click", "type", "press", "drag", "select"] {
             assert!(act(hand).takes(), "{hand}");

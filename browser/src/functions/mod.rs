@@ -38,6 +38,7 @@ pub mod run;
 pub mod screenshot;
 pub mod sessions;
 pub mod snapshot;
+pub mod steps;
 pub mod stream;
 pub mod styles;
 pub mod upload;
@@ -169,6 +170,11 @@ pub const ACT_DESC: &str = "Interact with the page: click (left/right/middle, si
      view first, and a click, type or select on a disabled, hidden or covered element is \
      refused instead of landing on whatever is on top. Typing into an input or textarea by \
      ref replaces its value. Returns once the page had a moment to react.";
+pub const STEPS_ID: &str = "browser::steps";
+pub const STEPS_DESC: &str = "Perform 1 to 25 browser::act actions in order in one tab, then return the URL, title \
+     and a compact browser::elements table. Use when all targets are already known, for example \
+     to fill and submit a form. Stop at the first failure or before acting on another site. \
+     completed lists what ran. failed_step counts from 1. Earlier actions are not undone.";
 pub const RUN_ID: &str = "browser::run";
 pub const RUN_DESC: &str = "Drive the page toward a goal in one call (fill and submit a form, log in, pick filters, \
      step through a wizard): each step reads the visible controls, asks the judge worker which \
@@ -406,6 +412,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             SCREENSHOT_DESC,
         ),
         spec::<act::ActInput, act::ActOutput>(ACT_ID, ACT_DESC),
+        spec::<steps::StepsInput, steps::StepsOutput>(STEPS_ID, STEPS_DESC),
         spec::<run::RunInput, run::RunOutput>(RUN_ID, RUN_DESC),
         spec::<evaluate::EvaluateInput, evaluate::EvaluateOutput>(EVALUATE_ID, EVALUATE_DESC),
         spec::<execute::ExecuteInput, execute::ExecuteOutput>(EXECUTE_ID, EXECUTE_DESC),
@@ -535,6 +542,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_elements(iii, sessions);
     register_screenshot(iii, sessions);
     register_act(iii, sessions);
+    steps::register(iii, sessions);
     register_run(iii, sessions);
     register_evaluate(iii, sessions);
     register_execute(iii, sessions);
@@ -1455,7 +1463,7 @@ async fn observe(session: &Session) -> Result<elements::ElementsOutput, Error> {
 /// click/type/select refused when disabled, hidden or covered).
 async fn action_point(
     session: &Session,
-    req: &act::ActInput,
+    req: &act::Action,
     group: &str,
 ) -> Result<(f64, f64), Error> {
     let point = if let Some(r) = &req.r#ref {
@@ -1685,7 +1693,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
-                let detail = perform(&session, &req).await?;
+                let detail = perform(&session, &req.step).await?;
                 session.touch();
                 Ok::<_, Error>(act::ActOutput { ok: true, detail })
             }
@@ -1695,9 +1703,9 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
-/// One `browser::act` action; shared with `browser::run`. Page handles the
+/// One action shared by `browser::act`, `browser::steps` and `browser::run`. Page handles the
 /// action takes are released before it returns.
-async fn perform(session: &Session, req: &act::ActInput) -> Result<String, Error> {
+async fn perform(session: &Session, req: &act::Action) -> Result<String, Error> {
     let group = object_group();
     let done = perform_in(session, req, &group).await;
     if req.r#ref.is_some() {
@@ -1746,7 +1754,7 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
+async fn perform_in(session: &Session, req: &act::Action, group: &str) -> Result<String, Error> {
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
@@ -2109,10 +2117,7 @@ async fn drive(
                 continue;
             }
         }
-        let mut act = act::ActInput {
-            session_id: session.id.clone(),
-            ..Default::default()
-        };
+        let mut act = act::Action::default();
         match &decision.action {
             Action::Click(e) => {
                 act.action = "click".into();

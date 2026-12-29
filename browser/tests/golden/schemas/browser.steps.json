@@ -1,0 +1,351 @@
+{
+  "function_id": "browser::steps",
+  "description": "Perform 1 to 25 browser::act actions in order in one tab, then return the URL, title and a compact browser::elements table. Use when all targets are already known, for example to fill and submit a form. Stop at the first failure or before acting on another site. completed lists what ran. failed_step counts from 1. Earlier actions are not undone.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StepsInput",
+    "type": "object",
+    "required": [
+      "session_id",
+      "steps"
+    ],
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "steps": {
+        "description": "Actions in order. All use this tab and the refs from the last page read.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Action"
+        },
+        "maxItems": 25,
+        "minItems": 1
+      }
+    },
+    "definitions": {
+      "Action": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "description": "`click`, `hover`, `type`, `select`, `press`, `scroll`, or `drag`.",
+            "type": "string"
+          },
+          "button": {
+            "description": "Mouse button for `click`: `left` (default), `right`, or `middle`.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "click_count": {
+            "description": "Clicks in the gesture: 2 double-clicks, 3 triple-clicks (`click` only; default 1, held to 1..3).",
+            "default": null,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "delta_x": {
+            "description": "Horizontal scroll distance in pixels; positive scrolls right (`scroll`). Default 0.",
+            "default": null,
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "delta_y": {
+            "description": "Scroll distance in pixels; positive scrolls down (`scroll`). Default 600, or 0 when `delta_x` is given.",
+            "default": null,
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "ghost_cursor": {
+            "description": "Accepted for older callers and ignored: the worker draws nothing into the page (no agent cursor), whoever acts.",
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "Key name for `press`: Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "option": {
+            "description": "Option to choose (`select`, native `<select>` only): its value or visible label.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "Element ref from `browser::elements` (`n4`), `browser::snapshot` (`e3`), `browser::dom::read` (`d7`) or `browser::on-picked` (`p1`). A click, type or select by ref is refused when the element is disabled, hidden or covered. Refs die on navigation; re-read the page after.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Text to insert (`type`). With a ref to an `<input>` or `<textarea>` it replaces the current value; otherwise it is inserted at the caret.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x": {
+            "description": "Viewport x, when acting by coordinates instead of ref.",
+            "default": null,
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "x2": {
+            "description": "Drag end x, in viewport pixels (`drag`). The start is `x`/`y` or a `ref`; the end is `x2`/`y2`.",
+            "default": null,
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "y": {
+            "description": "Viewport y, when acting by coordinates instead of ref.",
+            "default": null,
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "y2": {
+            "description": "Drag end y, in viewport pixels (`drag`).",
+            "default": null,
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StepsOutput",
+    "type": "object",
+    "required": [
+      "completed",
+      "ok"
+    ],
+    "properties": {
+      "completed": {
+        "description": "What each completed action did, in order. Earlier actions are not undone.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "error": {
+        "description": "Why the sequence stopped or the page could not be read.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "failed_step": {
+        "description": "The first action that failed or could not start, counting from 1.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "page": {
+        "description": "The final page, including on action failure, when it is still safe to read.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ElementsOutput"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "definitions": {
+      "Element": {
+        "description": "One control. `operations` says what `browser::act` can do with it.",
+        "type": "object",
+        "required": [
+          "label",
+          "operations",
+          "ref",
+          "role"
+        ],
+        "properties": {
+          "autocomplete": {
+            "description": "The field's `autocomplete` hint (`username`, `current-password`, …).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checked": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expanded": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "input_type": {
+            "description": "`<input>` type when not `text` (`email`, `password`, `tel`, …).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "Accessible name (aria-labelledby, aria-label, label, text, title, or placeholder).",
+            "type": "string"
+          },
+          "more_options": {
+            "description": "Options beyond the listed 50; `select` still accepts them by label.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "name": {
+            "description": "The field's `name` (or `id`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operations": {
+            "description": "`click`, `type` and/or `select`.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "options": {
+            "description": "Enabled `<select>` option labels (first 50), for `act` `select`.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ref": {
+            "description": "`n` ref `browser::act` accepts; valid while the element stays in this document.",
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "selected": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "Current value of a field or dropdown; a set password reads `(set)`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ElementsOutput": {
+        "type": "object",
+        "required": [
+          "can_scroll_down",
+          "can_scroll_up",
+          "elements",
+          "omitted",
+          "text",
+          "title",
+          "url"
+        ],
+        "properties": {
+          "busy": {
+            "description": "The page is still loading: the document, a region marked `aria-busy`, or (in `browser::run`) requests an action started that had not finished when the run stopped waiting.",
+            "default": false,
+            "type": "boolean"
+          },
+          "can_scroll_down": {
+            "type": "boolean"
+          },
+          "can_scroll_up": {
+            "type": "boolean"
+          },
+          "elements": {
+            "description": "Visible, enabled controls inside the viewport, in document order.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/Element"
+            }
+          },
+          "generation": {
+            "description": "Document generation; navigation advances it and every `n` ref dies.",
+            "default": 0,
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "omitted": {
+            "description": "Controls past the 250-element cap, not listed.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "text": {
+            "description": "Visible text in the viewport, up to 6000 characters.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

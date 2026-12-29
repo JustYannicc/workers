@@ -20,6 +20,7 @@ fn request(function_id: &str) -> Value {
     match function_id {
         "browser::navigate" => json!({ "url": "about:blank" }),
         "browser::act" => json!({ "action": "press", "key": "Tab" }),
+        "browser::steps" => json!({ "steps": [{ "action": "scroll" }] }),
         "browser::run" => json!({ "goal": "signed in" }),
         "browser::evaluate" => json!({ "expression": "1" }),
         "browser::execute" => json!({ "code": "return 1" }),

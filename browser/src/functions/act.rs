@@ -7,6 +7,17 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ActInput {
     pub session_id: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
+    #[serde(flatten)]
+    pub step: Action,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
     /// `click`, `hover`, `type`, `select`, `press`, `scroll`, or `drag`.
     pub action: String,
     /// Mouse button for `click`: `left` (default), `right`, or `middle`.
@@ -60,10 +71,6 @@ pub struct ActInput {
     #[serde(default)]
     #[allow(dead_code)]
     pub ghost_cursor: Option<bool>,
-    /// The word of whoever has control of the tab (browser::sessions::hold). An
-    /// agent leaves it out.
-    #[serde(default)]
-    pub holder: Option<String>,
 }
 
 /// Most clicks one `click` makes (a triple-click selects a paragraph).
@@ -73,7 +80,7 @@ pub const MAX_CLICK_COUNT: u32 = 3;
 /// call waiting out CDP's 30 s timeout.
 pub const MAX_SCROLL_DELTA: f64 = 100_000.0;
 
-impl ActInput {
+impl Action {
     /// The clicks of a `click`, held to 1..`MAX_CLICK_COUNT`.
     pub fn clicks(&self) -> i64 {
         i64::from(self.click_count.unwrap_or(1).clamp(1, MAX_CLICK_COUNT))
@@ -204,11 +211,11 @@ mod tests {
 
     #[test]
     fn scroll_deltas_default_down_and_go_sideways_only_when_asked() {
-        let scroll = |delta_x, delta_y| ActInput {
+        let scroll = |delta_x, delta_y| Action {
             action: "scroll".to_string(),
             delta_x,
             delta_y,
-            ..ActInput::default()
+            ..Action::default()
         };
         assert_eq!(scroll(None, None).scroll_deltas(), (0.0, 600.0));
         assert_eq!(scroll(None, Some(-120.0)).scroll_deltas(), (0.0, -120.0));
@@ -226,10 +233,10 @@ mod tests {
 
     #[test]
     fn click_count_is_held_to_one_through_three() {
-        let click = |click_count| ActInput {
+        let click = |click_count| Action {
             action: "click".to_string(),
             click_count,
-            ..ActInput::default()
+            ..Action::default()
         };
         assert_eq!(click(None).clicks(), 1);
         assert_eq!(click(Some(0)).clicks(), 1);

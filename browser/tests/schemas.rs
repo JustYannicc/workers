@@ -55,6 +55,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::elements",
             "browser::screenshot",
             "browser::act",
+            "browser::steps",
             "browser::run",
             "browser::evaluate",
             "browser::execute",
