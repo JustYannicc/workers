@@ -318,14 +318,14 @@ export function removeChips(editor: Editor, ids: ReadonlySet<string>): void {
  * chip would not be drawn.
  */
 export function changeChip(editor: Editor, id: string, next: string): void {
+  // All its places in one step: between two, the old one would seem to stay.
+  const { tr } = editor.state
   editor.state.doc.descendants((node, pos) => {
-    if (node.type.name !== COMPOSER_ATTACHMENT_NODE || node.attrs.id !== id) {
-      return
+    if (node.type.name === COMPOSER_ATTACHMENT_NODE && node.attrs.id === id) {
+      tr.setNodeAttribute(pos, 'id', next)
     }
-    editor.view.dispatch(
-      closeHistory(editor.state.tr.setNodeAttribute(pos, 'id', next)),
-    )
   })
+  if (tr.docChanged) editor.view.dispatch(closeHistory(tr))
 }
 
 /** Takes a chip out, with the space that came with it. */

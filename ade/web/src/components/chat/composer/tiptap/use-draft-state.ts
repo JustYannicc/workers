@@ -7,12 +7,14 @@ import {
   useState,
 } from 'react'
 import { uid } from '@/hooks/use-conversations'
+import { TOUCH_FIRST_QUERY } from '@/hooks/use-media-query'
 import {
   asFresh,
   type DraftAttachmentChange,
   type DraftPlaces,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { waitsForItsMarks } from '@/lib/attachments/drawings'
 import {
   attachmentsFromFiles,
   splitOversized,
@@ -45,6 +47,7 @@ import {
   stashPrompt,
 } from '@/lib/prompt-stash'
 import type { Attachment } from '@/types/chat'
+import { openDrawing } from '../../DrawOnDraft'
 import {
   type HistoryNavResult,
   nextHistoryTarget,
@@ -127,6 +130,14 @@ export function useDraftState(
     setFiles(next)
   }, [])
 
+  // The picture that is being drawn on; the painted one takes its place under
+  // an id of its own. Marks a composer before this one had to leave open it
+  // again.
+  const [drawnId, setDrawnId] = useState<string | null>(
+    () => files.find(waitsForItsMarks)?.id ?? null,
+  )
+  const drawn = files.find((file) => file.id === drawnId)
+
   // The draft a send waits for: an Enter while the chat still loads, or an
   // answer with nowhere to go yet. Once it changes, it is the person's again.
   const waiting = useRef<HeldSend | null>(null)
@@ -175,7 +186,7 @@ export function useDraftState(
   )
 
   const blocked = chat.blocked || (send.streaming && !send.queueWhileStreaming)
-  const canSend = !blocked && !send.submitBlocked
+  const canSend = !blocked && !send.submitBlocked && drawn === undefined
   const ready = canSend && host.models.selected !== null
   const readyRef = useRef(ready)
   readyRef.current = ready
@@ -363,22 +374,29 @@ export function useDraftState(
       const kept = filesRef.current.filter((file) => present.has(file.id))
       const gone = filesRef.current.filter((file) => !present.has(file.id))
       for (const file of gone) deleted.current.set(file.id, asFresh(file))
-      if (gone.length > 0) reportFiles(kept, { reason: 'remove' })
       const known = new Set(kept.map((file) => file.id))
       const back = ids.flatMap((id) => {
         const file = known.has(id) ? undefined : deleted.current.get(id)
         deleted.current.delete(id)
         return file ? [file] : []
       })
-      if (back.length > 0) {
-        addFiles(back, kept)
+      // Once for both, as when an undo takes a drawing back: what goes stays
+      // stored until what comes back is.
+      if (gone.length > 0 || back.length > 0) {
+        const reason =
+          back.length === 0
+            ? 'remove'
+            : gone.length === 0
+              ? 'attach'
+              : 'replace'
+        reportFiles([...kept, ...withOwnNames(back, kept)], { reason })
       }
       // After the files: a place counts for one the draft has.
       if (browsedRef.current === null) {
         hostRef.current.draft.onTextChange(text, places)
       }
     },
-    [addFiles, reportFiles, hold],
+    [reportFiles, hold],
   )
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
@@ -408,15 +426,50 @@ export function useDraftState(
     },
     [addFiles, editorRef],
   )
-  /** A quote with another comment: a new file, or the store would keep the
-      old one's bytes. */
+  /** A quote with another comment, a picture that was drawn on: a new file, or
+      the store would keep the old one's bytes. */
   const change = useCallback(
     (id: string, next: Attachment) => {
-      reportFiles([...filesRef.current, next], { reason: 'attach' })
-      editorRef.current?.changeChip(id, next.id)
+      const old = filesRef.current.find((file) => file.id === id)
+      if (!old) return
+      const others = filesRef.current.filter((file) => file.id !== id)
+      const [named] = withOwnNames([next], others)
+      deleted.current.set(id, asFresh(old))
+      reportFiles(
+        filesRef.current.map((file) => (file.id === id ? named : file)),
+        { reason: 'replace' },
+      )
+      editorRef.current?.changeChip(id, named.id)
     },
     [editorRef, reportFiles],
   )
+  const drawOn = useCallback(
+    (id: string) =>
+      openDrawing(() => {
+        if (!filesRef.current.some((file) => file.id === id)) return
+        // A send that waits was for the picture as it was.
+        hold(null)
+        if (waitsForFiles.current !== null) {
+          waitsForFiles.current = null
+          setNotice(null)
+        }
+        setDrawnId(id)
+      }, setNotice),
+    [hold],
+  )
+  const finishDrawing = (next: Attachment | null, failure?: string) => {
+    setDrawnId(null)
+    if (failure) {
+      setNotice(failure)
+      // A send decided before was for the picture with its marks.
+      hostRef.current.send.claimDraftSend()
+    }
+    if (!next || !drawnId) return
+    change(drawnId, next)
+    // The caret goes back into the box, but no phone's keyboard opens by itself.
+    if (!window.matchMedia?.(TOUCH_FIRST_QUERY).matches)
+      editorRef.current?.focus()
+  }
 
   /** Take files in once they are here (`null` = gone). */
   const receive = useCallback(
@@ -938,6 +991,9 @@ export function useDraftState(
     attach,
     attachFiles,
     change,
+    drawn,
+    drawOn,
+    finishDrawing,
     history,
     onEditorChange,
     onPaste,

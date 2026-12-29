@@ -503,8 +503,8 @@ describe.each([
     await wait()
     expect(field()).toBeNull()
     expect(files.map(citeOf)).toEqual([{ ...cite, comment: 'why this?' }])
-    // The old record goes out of the store with the reason that deletes it.
-    expect(reasons.at(-1)).toBe('remove')
+    // The old record goes out of the store once the new one is in it.
+    expect(reasons.at(-1)).toBe('replace')
     expect(chips()).toHaveLength(1)
     expect(chips()[0].textContent).toContain('why this?')
   })

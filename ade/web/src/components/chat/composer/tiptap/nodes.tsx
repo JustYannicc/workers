@@ -5,6 +5,7 @@ import {
   ReactNodeViewRenderer,
 } from '@tiptap/react'
 import { createContext, type MouseEvent as Press, useContext } from 'react'
+import { canDrawOn } from '@/lib/attachments/drawings'
 import {
   COMPOSER_TOKEN_NODE,
   type ComposerTokenKind,
@@ -31,6 +32,8 @@ export interface ComposerChips {
   /** The attached files, in the composer's order. */
   attachments: readonly Attachment[]
   openFile?: (ref: FileMentionRef) => void
+  /** Open the picture `id` to draw on it. */
+  drawOn?: (id: string) => void
 }
 
 export const ComposerChipsContext = createContext<ComposerChips>({
@@ -136,7 +139,7 @@ export const ComposerTokenNode = Node.create({
 })
 
 function AttachmentView({ node, selected, deleteNode }: NodeViewProps) {
-  const { attachments } = useContext(ComposerChipsContext)
+  const { attachments, drawOn } = useContext(ComposerChipsContext)
   const attachment = attachments.find((entry) => entry.id === node.attrs.id)
   // A pasted chip is in the words before its file is back.
   if (!attachment) return <NodeViewWrapper as="span" />
@@ -150,6 +153,7 @@ function AttachmentView({ node, selected, deleteNode }: NodeViewProps) {
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
+          onDraw={canDrawOn(attachment) ? drawOn : undefined}
           onRemove={deleteNode}
           className={cn(selected && 'ring-ring/50')}
         />

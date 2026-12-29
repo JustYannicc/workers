@@ -36,6 +36,7 @@ import {
   type Spread,
 } from 'lexical'
 import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
+import { canDrawOn } from '@/lib/attachments/drawings'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -341,7 +342,7 @@ function EditableAttachmentChip({
   const [isSelected, setSelected, clearSelection] =
     useLexicalNodeSelection(nodeKey)
   const ref = useRef<HTMLSpanElement | null>(null)
-  const { byId } = useContext(ComposerAttachmentsContext)
+  const { byId, drawOn } = useContext(ComposerAttachmentsContext)
   const attachment = byId.get(id)
 
   useEffect(() => {
@@ -406,6 +407,7 @@ function EditableAttachmentChip({
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
+          onDraw={drawOn && canDrawOn(attachment) ? drawOn : undefined}
           onRemove={remove}
           className={cn(isSelected && 'ring-ring/50')}
         />

@@ -42,6 +42,7 @@ import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker, type FolderPickerProps } from '../../DirectoryPicker'
+import { DrawOnDraft } from '../../DrawOnDraft'
 import { focusProjectControl } from '../../folder-request'
 import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
@@ -209,8 +210,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   const openFile = files.onOpenMention
   const chips = useMemo(
-    () => ({ attachments: state.files, openFile }),
-    [state.files, openFile],
+    () => ({ attachments: state.files, openFile, drawOn: state.drawOn }),
+    [state.files, openFile, state.drawOn],
   )
   const placeholder = chat.blocked
     ? (chat.blockedPlaceholder ?? 'chat unavailable…')
@@ -240,11 +241,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
 
   // The stash is the message's: an answer is put aside nowhere, takes nothing
-  // from it, and an empty one is no message done with.
+  // from it, and an empty one is no message done with. Nor does a draft go
+  // there while somebody draws on its picture.
   const stash = useComposerStash(
     shellRef,
     chat,
-    answering ? { ...state, blocked: true, hasContent: true } : state,
+    answering || state.drawn
+      ? { ...state, blocked: true, hasContent: true }
+      : state,
   )
 
   const showsStash = stash.rows.length > 0 && !answering
@@ -786,6 +790,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         }}
       />
       {phone ? settings : null}
+      <DrawOnDraft drawn={state.drawn} onDone={state.finishDrawing} />
     </div>
   )
 }
