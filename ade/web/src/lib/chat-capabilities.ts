@@ -187,12 +187,16 @@ const WATCH_FN = 'ade::chat-capabilities-watch'
 /** Internal functions included: the control plane is internal (D37). */
 export const CATALOG_REQUEST = { include_internal: true } as const
 const SETTLE_MS = 300
+/** The wait before a first read that failed is tried again; doubles up to 30 s. */
+const RETRY_MS = 1_000
+const RETRY_MAX_MS = 30_000
 
 let current: ChatCapabilities = NO_CHAT_CAPABILITIES
 let started = false
 let frozen = false
 let settleTimer: ReturnType<typeof setTimeout> | null = null
 let readSeq = 0
+let failedReads = 0
 const listeners = new Set<() => void>()
 
 function emit(): void {
@@ -263,19 +267,26 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    if (seq === readSeq && !frozen) {
+      failedReads = 0
+      set(capabilitiesFromCatalog(response))
+    }
   } catch {
-    // keep the last known answer
+    // Keep the last known answer. Without one, whole features stay hidden
+    // until a worker changes, which may be never: ask again.
+    if (seq === readSeq && !frozen && !current.loaded) {
+      scheduleRefresh(Math.min(RETRY_MS * 2 ** failedReads++, RETRY_MAX_MS))
+    }
   }
   return current
 }
 
-function scheduleRefresh(): void {
+function scheduleRefresh(delayMs = SETTLE_MS): void {
   if (settleTimer) clearTimeout(settleTimer)
   settleTimer = setTimeout(() => {
     settleTimer = null
     void refreshChatCapabilities()
-  }, SETTLE_MS)
+  }, delayMs)
 }
 
 /**
@@ -347,6 +358,9 @@ export function setChatCapabilitiesForTests(
     frozen = false
     started = false
     readSeq++
+    failedReads = 0
+    if (settleTimer) clearTimeout(settleTimer)
+    settleTimer = null
     current = NO_CHAT_CAPABILITIES
     emit()
     return

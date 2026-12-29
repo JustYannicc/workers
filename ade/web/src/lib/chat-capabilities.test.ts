@@ -289,6 +289,40 @@ describe('chat capabilities (spec §0.2)', () => {
     expect((await refreshChatCapabilities()).autocompact).toBe(true)
   })
 
+  it('asks again after a first read that failed, and stops once it has an answer', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.call.mockReset()
+      mocks.call
+        .mockRejectedValueOnce(new Error('timed out'))
+        .mockRejectedValueOnce(new Error('timed out'))
+        .mockImplementation((_id: string, payload: object) =>
+          Promise.resolve(engineList(payload)),
+        )
+      await refreshChatCapabilities()
+      expect(getChatCapabilities().loaded).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(mocks.call).toHaveBeenCalledTimes(2)
+      // The second wait is longer.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(mocks.call).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(getChatCapabilities().projects).toBe(true)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(mocks.call).toHaveBeenCalledTimes(3)
+
+      // With an answer in hand a failed read keeps it and asks nothing more.
+      mocks.call.mockReset()
+      mocks.call.mockRejectedValue(new Error('timed out'))
+      await refreshChatCapabilities()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(mocks.call).toHaveBeenCalledTimes(1)
+      expect(getChatCapabilities().projects).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('is off until read, and a test can pin an answer', () => {
     expect(getChatCapabilities().loaded).toBe(false)
     setChatCapabilitiesForTests({ projects: true })

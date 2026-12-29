@@ -24,6 +24,8 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- When the engine doesn't answer the console's first question about its functions, the console asks
+  again. Until now Projects, harnesses and other features stayed hidden until a worker changed.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
