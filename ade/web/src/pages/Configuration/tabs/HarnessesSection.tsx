@@ -114,7 +114,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     <SettingsSection
       id={GENERAL_ANCHOR.harnesses}
       title="Harnesses"
-      page="agents"
+      page="harnesses"
       description="What runs your chats. iii keeps the transcript and your approvals either way."
     >
       <SettingsList>

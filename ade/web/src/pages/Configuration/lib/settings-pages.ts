@@ -10,7 +10,7 @@ export type SettingsPageId =
   | 'general'
   | 'appearance'
   | 'chat'
-  | 'agents'
+  | 'harnesses'
   | 'permissions'
   | 'projects'
   | 'workers'
@@ -19,7 +19,7 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   general: 'General',
   appearance: 'Appearance',
   chat: 'Chat',
-  agents: 'Agents',
+  harnesses: 'Harnesses',
   permissions: 'Permissions',
   projects: 'Projects',
   workers: 'Workers',
@@ -65,7 +65,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroupSpec[] = [
   {
     heading: 'Agents',
     targets: [
-      page('agents'),
+      page('harnesses'),
       worker('llm-router', 'Providers'),
       page('permissions'),
       worker('iii-directory', 'Skills'),
@@ -98,10 +98,10 @@ const ANCHOR_PAGES: Partial<Record<string, SettingsPageId>> = {
   [A.sendKey]: 'chat',
   [A.autocompact]: 'chat',
   [A.sessionDescriptions]: 'chat',
-  [A.harnesses]: 'agents',
-  [A.harnessDefault]: 'agents',
-  [A.claudeAccounts]: 'agents',
-  [A.skipPermissions]: 'agents',
+  [A.harnesses]: 'harnesses',
+  [A.harnessDefault]: 'harnesses',
+  [A.claudeAccounts]: 'harnesses',
+  [A.skipPermissions]: 'harnesses',
   [A.projects]: 'projects',
   [A.permissions]: 'permissions',
   [A.defaultMode]: 'permissions',
@@ -125,7 +125,7 @@ export function settingsPageOfAnchors(
 const SECTION_PAGES: Partial<Record<string, SettingsPageId>> = {
   Appearance: 'appearance',
   Chat: 'chat',
-  Harnesses: 'agents',
+  Harnesses: 'harnesses',
   Permissions: 'permissions',
   'Filesystem access': 'permissions',
 }

@@ -16,7 +16,7 @@ function hasContent(value: React.ReactNode): boolean {
  and per section a small heading over one hairline card of rows. A row is
  14px medium over 12px muted, with its control on the right. */
 
-const GUTTER = 'px-5 sm:px-6'
+const GUTTER = 'px-5 @3xl:px-6'
 
 export const SETTINGS_COLUMN = 'mx-auto w-full max-w-4xl'
 
@@ -166,7 +166,7 @@ export function SettingsSection({
       <h2
         id={titleId}
         className={cn(
-          'flex min-h-7 items-center rounded-sm px-3 text-base font-semibold text-foreground sm:px-4',
+          'flex min-h-7 items-center rounded-sm px-4 text-base font-semibold text-foreground',
           SEARCH_FLASH,
           '[[data-search-flash]>&]:bg-(--search-flash)',
         )}
@@ -176,7 +176,7 @@ export function SettingsSection({
       {hasDescription ? (
         <p
           id={descriptionId}
-          className="px-3 text-pretty text-xs leading-normal text-muted-foreground sm:px-4"
+          className="px-4 text-pretty text-xs leading-normal text-muted-foreground"
         >
           {description}
         </p>
@@ -255,7 +255,7 @@ export function SettingsRow({
     >
       <div
         className={cn(
-          'flex min-w-0 flex-col gap-3 px-3 py-3 sm:px-4',
+          'flex min-w-0 flex-col gap-3 px-4 py-3',
           twoColumns && layout === 'inline'
             ? 'flex-row items-center justify-between gap-8'
             : twoColumns

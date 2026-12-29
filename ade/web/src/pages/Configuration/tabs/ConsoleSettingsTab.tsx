@@ -460,7 +460,7 @@ export function ConsoleSettingsTab({
       </SettingsSection>
 
       {chatCaps.harnessRetry || skipPermissions ? (
-        <SettingsSection title="Claude Code" page="agents">
+        <SettingsSection title="Claude Code" page="harnesses">
           <ClaudeAccountsDialog
             open={claudeAccountsOpen}
             onOpenChange={setClaudeAccountsOpen}
@@ -727,7 +727,7 @@ export function ConsoleSettingsTab({
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection id={GENERAL_ANCHOR.providers} title="Setup">
+      <SettingsSection id={GENERAL_ANCHOR.providers} title="Getting started">
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.setup}

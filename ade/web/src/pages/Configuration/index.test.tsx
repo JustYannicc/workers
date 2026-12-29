@@ -397,6 +397,9 @@ describe('Configuration settings workspace', () => {
 
     expect(html).toContain('aria-label="Settings navigation"')
     expect(html).not.toContain('<main')
+    expect(html).not.toContain('aria-current')
+    // A group with nothing in it has no heading.
+    expect(html).not.toContain('>Code<')
   })
 
   it('keeps an unrelated registration at a format id reachable by its exact route', () => {

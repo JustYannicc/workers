@@ -32,19 +32,19 @@ export function WorkersPage({
       <SettingsPageBody>
         <SettingsSection title="Workers" page="workers">
           {errorMessage ? (
-            <p className="px-3 text-sm text-destructive sm:px-4" role="alert">
+            <p className="px-4 text-sm text-destructive" role="alert">
               {errorMessage}
             </p>
           ) : null}
           {!isLoading && !errorMessage && entries.length === 0 ? (
-            <p className="px-3 text-sm text-muted-foreground sm:px-4">
+            <p className="px-4 text-sm text-muted-foreground">
               No other worker settings are registered.
             </p>
           ) : null}
           <SettingsList hidden={!isLoading && entries.length === 0}>
             {isLoading
               ? ['a', 'b', 'c', 'd'].map((key) => (
-                  <li key={key} className="px-3 py-3 sm:px-4">
+                  <li key={key} className="px-4 py-3">
                     <Skeleton className="h-9 w-full" />
                   </li>
                 ))
@@ -56,7 +56,7 @@ export function WorkersPage({
                     >
                       <Pressable
                         onClick={() => onOpen(id)}
-                        className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-surface-hover sm:px-4"
+                        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-surface-hover"
                       >
                         <Icon
                           className="size-4 shrink-0 text-muted-foreground"

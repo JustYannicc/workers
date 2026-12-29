@@ -284,7 +284,7 @@ export function WorkerEditor({
                     ? 'flex flex-1 min-h-0 flex-col'
                     : embedded
                       ? 'px-4 pb-4'
-                      : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 sm:px-6'),
+                      : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 @3xl:px-6'),
                 )}
               >
                 <formOverride.component
@@ -304,7 +304,7 @@ export function WorkerEditor({
                       wt.bodySm,
                       'text-destructive',
                       fullForm
-                        ? 'shrink-0 border-t border-border px-4 py-3 '
+                        ? 'shrink-0 border-t border-border px-4 py-3'
                         : 'mt-4',
                     )}
                     role="alert"
@@ -384,7 +384,9 @@ function EditorLoading({ embedded = false }: { embedded?: boolean }) {
     <div
       className={cn(
         'w-full space-y-4',
-        embedded ? 'px-4 py-2' : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 sm:px-6'),
+        embedded
+          ? 'px-4 py-2'
+          : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 @3xl:px-6'),
       )}
     >
       <Skeleton className="h-5 w-40" />
@@ -407,7 +409,9 @@ function EditorError({
     <div
       className={cn(
         'w-full',
-        embedded ? 'px-4 py-2' : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 sm:px-6'),
+        embedded
+          ? 'px-4 py-2'
+          : cn(SETTINGS_COLUMN, 'px-5 pt-6 pb-12 @3xl:px-6'),
       )}
     >
       <p className={cn(wt.bodySm, 'text-destructive')}>{message}</p>

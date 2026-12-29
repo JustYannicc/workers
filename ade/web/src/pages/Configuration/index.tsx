@@ -21,6 +21,7 @@ import {
   type LucideIcon,
   Mail,
   MessagesSquare,
+  Mic,
   Monitor,
   Network,
   Palette,
@@ -103,10 +104,16 @@ const PAGE_ICONS: Record<SettingsPageId, LucideIcon> = {
   general: Settings2,
   appearance: Palette,
   chat: MessagesSquare,
-  agents: Bot,
+  harnesses: Bot,
   permissions: ShieldCheck,
   projects: FolderTree,
   workers: Box,
+}
+
+/** Where the topic says more than the worker's own icon. */
+const TOPIC_ICONS: Record<string, LucideIcon> = {
+  Voice: Mic,
+  Skills: BookOpen,
 }
 
 const pageDocId = (page: SettingsPageId) => `page:${page}`
@@ -329,7 +336,10 @@ export function Configuration({
   ])
   const [rootRef, narrow] = useContainerNarrow(NARROW_BELOW)
 
-  const page = useSettingsPage()
+  const addressPage = useSettingsPage()
+  // An old link to the bare workers route names no worker: the whole list.
+  const page: SettingsPageId =
+    route.open && route.configurationId === null ? 'workers' : addressPage
   const workerMenuOpen = route.open && route.configurationId === null
   const showNavigation = !narrow || workerMenuOpen
   const showContent = !narrow || !workerMenuOpen
@@ -422,7 +432,7 @@ export function Configuration({
       !chatSearch.claudeAccounts &&
       !chatSearch.skipPermissions
     )
-      hidden.add('agents')
+      hidden.add('harnesses')
     return hidden
   }, [chatSearch])
   const groups: SettingsNavGroupView[] = SETTINGS_NAV_GROUPS.map((group) => ({
@@ -435,11 +445,11 @@ export function Configuration({
           .map(({ id, label, icon }) => ({
             key: id,
             label,
-            icon,
+            icon: TOPIC_ICONS[label] ?? icon,
             onSelect: () => selectWorker(id),
           }))
       const { page: id } = target
-      if (hiddenPages.has(id)) return []
+      if (hiddenPages.has(id) && id !== page) return []
       return [
         {
           key: pageDocId(id),
@@ -449,15 +459,15 @@ export function Configuration({
         },
       ]
     }),
-  }))
-  // An old link to the bare workers route has no worker to show: the list.
-  const workersOpen = route.open
-    ? route.configurationId === null
-    : page === 'workers'
+  })).filter((group) => group.items.length > 0)
+  const workersOpen = page === 'workers' && route.configurationId === null
+  // On a phone the menu is a page of its own: nothing is open beside it.
   const selectedKey =
-    selectedId && topics.has(selectedId)
-      ? selectedId
-      : pageDocId(route.open ? 'workers' : page)
+    narrow && workerMenuOpen
+      ? null
+      : selectedId && topics.has(selectedId)
+        ? selectedId
+        : pageDocId(route.configurationId ? 'workers' : page)
   const otherWorkers = navEntries.filter((entry) => !topics.has(entry.id))
 
   const searchIndex = useMemo(() => {
@@ -576,7 +586,7 @@ export function Configuration({
                     {workersOpen ? (
                       <WorkersPage
                         entries={otherWorkers}
-                        isLoading={settingsLoading}
+                        isLoading={configurationsQuery.isLoading}
                         errorMessage={
                           (configurationsQuery.error as Error | null)?.message
                         }
@@ -594,9 +604,16 @@ export function Configuration({
                           onThemeChange={onThemeChange}
                           onClose={onClose}
                         />
+                        {chatCaps.loaded && hiddenPages.has(page) ? (
+                          <EditorEmptyState
+                            title="Nothing to set here"
+                            description="This engine doesn't offer it."
+                          />
+                        ) : null}
                       </div>
                     ) : settingsLoading ? (
                       <ConfigurationLoading
+                        title={selectedNav?.label ?? 'Workers'}
                         onBack={narrow ? showMobileNavigation : undefined}
                       />
                     ) : configurationsQuery.isError ? (
@@ -669,15 +686,21 @@ export function Configuration({
   )
 }
 
-function ConfigurationLoading({ onBack }: { onBack?: () => void }) {
+function ConfigurationLoading({
+  title,
+  onBack,
+}: {
+  title: string
+  onBack?: () => void
+}) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
       <SettingsPageHeader
-        title="Worker settings"
+        title={title}
         description="Loading the registered configuration."
         onBack={onBack}
       />
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-5 pt-6 sm:px-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-5 pt-6 @3xl:px-6">
         <Skeleton className="h-5 w-40" />
         <Skeleton className="h-9 w-full" />
         <Skeleton className="h-9 w-full" />

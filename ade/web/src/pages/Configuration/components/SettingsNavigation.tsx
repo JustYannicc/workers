@@ -187,10 +187,13 @@ export function SettingsNavigation({
   return (
     <aside
       className={cn(
-        'flex min-h-0 flex-col bg-sidebar',
+        'flex min-h-0 flex-col bg-sidebar outline-none',
         narrow ? 'min-w-0 flex-1' : 'w-60 shrink-0 border-e border-border',
       )}
       aria-label="Settings navigation"
+      // On a phone the menu is the whole page and takes the first focus.
+      data-settings-focus-root={narrow ? '' : undefined}
+      tabIndex={-1}
     >
       <div className="shrink-0 p-2 pb-0">
         {narrow ? (
@@ -414,7 +417,6 @@ export function SettingsNavigation({
                 ))}
               </NavGroup>
             ))}
-            {isLoading ? <NavigationLoading /> : null}
             {isError ? (
               <p className="px-2 text-xs leading-normal text-destructive">
                 {errorMessage ?? 'Could not load worker settings.'}

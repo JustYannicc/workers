@@ -1012,6 +1012,16 @@
   color: var(--syntax-plain);
 }
 
+/* Settings are T3 Code's app modal (MIT, Copyright (c) 2026 T3 Tools Inc.):
+   the whole window on a phone, else a sheet with the workspace around it. */
+.settings-sheet {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  border-radius: 0;
+}
+
 /* Configuration uses Inter for UI chrome; Monaco only on code surfaces. */
 .configuration-surface {
   font-family: var(--font-inter);
@@ -2469,6 +2479,16 @@
 }
 
 @media (min-width: 640px) {
+  /* Settings: a sheet with the workspace around it. */
+  .settings-sheet {
+    --sheet-margin: clamp(3rem, 8vw - 2rem, 5rem);
+    width: calc(100vw - var(--sheet-margin));
+    max-width: 80rem;
+    height: calc(100dvh - var(--sheet-margin));
+    max-height: 60rem;
+    border-radius: var(--radius-2xl);
+  }
+
   [data-ext-overlays] {
     --overlay-inset-top: 93px;
   }
