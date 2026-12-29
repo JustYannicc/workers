@@ -29,7 +29,7 @@ const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined
 
 const inputOf = (message: FunctionCallMessage) =>
-  fields(unwrapEnvelope(message.input))
+  fields(message.input)
 const outputOf = (message: FunctionCallMessage) =>
   fields(unwrapEnvelope(message.output))
 

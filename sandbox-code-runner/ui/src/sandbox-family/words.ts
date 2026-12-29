@@ -73,7 +73,7 @@ function sandboxLink(named: string, id: unknown): Pick<FunctionCallRowSummary, '
 }
 
 export function sandboxRowSummary(message: FunctionCallMessage): FunctionCallRowSummary | null {
-  const input = fields(unwrapEnvelope(message.input))
+  const input = fields(message.input)
   const output = fields(unwrapEnvelope(message.output))
   const called = callState(message)
   // The daemon's own error can come back as the answer (errors.rs).

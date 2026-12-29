@@ -146,7 +146,7 @@ export function shellRowSummary(
 function wordsFor(
   message: FunctionCallMessage,
 ): FunctionCallRowSummary | null {
-  const input = fields(unwrapEnvelope(message.input))
+  const input = fields(message.input)
   const output = fields(unwrapEnvelope(message.output))
   const state = callState(message)
   const say = (forms: ActionForms, thing: string) => ({

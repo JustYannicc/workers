@@ -47,7 +47,7 @@ function failureOf(message: FunctionCallMessage): { code?: string; line: string 
 }
 
 export function runnerRowSummary(message: FunctionCallMessage): FunctionCallRowSummary | null {
-  const input = fields(unwrapEnvelope(message.input))
+  const input = fields(message.input)
   const output = fields(unwrapEnvelope(message.output))
   const called = callState(message)
   const state = called === 'done' && 'error' in output ? 'failed' : called
