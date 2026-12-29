@@ -1406,8 +1406,15 @@ pub(crate) async fn start_turn_locked(
     marks: Marks<'_>,
 ) -> Result<String, HarnessError> {
     append_user(deps, session_id, &message, &entry_id, marks).await?;
-    let (turn_id, failed) =
-        launch(deps, target, session_id, Some((&message, &entry_id)), opts).await?;
+    let (turn_id, failed) = launch(
+        deps,
+        target,
+        session_id,
+        Some((&message, &entry_id)),
+        None,
+        opts,
+    )
+    .await?;
     if let Some(end) = failed {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
