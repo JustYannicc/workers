@@ -64,6 +64,9 @@ pub(crate) struct Data {
     /// What a described harness's `*::harness::models` answers; unset, an
     /// error.
     pub(crate) models: Value,
+    /// The prices `router::models::get` answers for every model; unset, an
+    /// error.
+    pub(crate) pricing: Value,
     /// The metadata `session::ensure` answers; unset, `{}`.
     pub(crate) ensured_metadata: Value,
     /// Sessions kept apart: `session::create` stores the session it creates
@@ -306,6 +309,10 @@ impl Data {
             } else {
                 self.steer.clone()
             }),
+            "router::models::get" if !self.pricing.is_null() => Ok(json!({ "model": {
+                "id": p["id"], "provider": "openai", "context_window": 200_000,
+                "max_output_tokens": 8_000, "pricing": self.pricing,
+            } })),
             f if f.ends_with("::harness::models") && !self.models.is_null() => {
                 Ok(self.models.clone())
             }

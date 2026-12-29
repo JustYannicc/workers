@@ -167,6 +167,16 @@ fn write_reply(stack: &Stack, session: &str, text: &str) {
 }
 
 async fn end(stack: &Stack, child: &ChildIds, status: ReportStatus, error: Option<&str>) {
+    end_with(stack, child, status, error, None).await;
+}
+
+async fn end_with(
+    stack: &Stack,
+    child: &ChildIds,
+    status: ReportStatus,
+    error: Option<&str>,
+    usage: Option<Value>,
+) {
     let answer = crate::functions::ext_turn::report(
         &stack.deps,
         TurnReportRequest {
@@ -181,7 +191,7 @@ async fn end(stack: &Stack, child: &ChildIds, status: ReportStatus, error: Optio
             failure: None,
             undelivered: false,
             account: None,
-            usage: None,
+            usage: usage.map(|usage| serde_json::from_value(usage).unwrap()),
         },
     )
     .await
@@ -1223,4 +1233,219 @@ async fn a_stop_during_the_setup_starts_no_sub_agent() {
     );
     assert!(stack.calls("cc::harness::turn").is_empty());
     assert!(report_binding(&stack).await.is_none());
+}
+
+/// The parent `p` with a budget of its own, on a run's ledger too.
+fn on_a_budget(stack: &Stack, tokens: Option<u64>, usd: Option<f64>) -> TurnRecord {
+    let mut parent = parent("/work");
+    parent.options.budget_root_session_id = Some("root".into());
+    parent.options.max_total_tokens = tokens;
+    parent.options.max_cost_usd = usd;
+    parent.options.budget_ledger =
+        serde_json::from_value(json!({ "id": "wf:r1", "max_total_tokens": 50_000 })).unwrap();
+    let row = |id: &str, tokens: Option<u64>, usd: Option<f64>| {
+        json!({
+            "root_session_id": id, "max_total_tokens": tokens, "used_tokens": 100,
+            "reserved_tokens": 0, "max_cost_microusd": usd.map(|usd| usd * 1e6).map(|c| c as u64),
+            "used_cost_microusd": 1_000, "reserved_cost_microusd": 0,
+        })
+    };
+    let mut data = stack.data.lock().unwrap();
+    for (scope, id, row) in [
+        ("harness_budget", "root", row("root", tokens, usd)),
+        (
+            "harness_budget_ledger",
+            "wf:r1",
+            row("wf:r1", Some(50_000), None),
+        ),
+    ] {
+        data.state.insert((scope.into(), id.into()), row);
+    }
+    drop(data);
+    parent
+}
+
+/// The tokens and micro-dollars used of the parent's own budget and of the
+/// run's, and how many turns said too little.
+fn used(stack: &Stack) -> [(u64, u64, u64); 2] {
+    let data = stack.data.lock().unwrap();
+    [
+        ("harness_budget", "root"),
+        ("harness_budget_ledger", "wf:r1"),
+    ]
+    .map(|(scope, id)| {
+        let row = &data.state[&(scope.to_string(), id.to_string())];
+        let of = |field: &str| row[field].as_u64().unwrap_or(0);
+        (
+            of("used_tokens"),
+            of("used_cost_microusd"),
+            of("unreported_turns"),
+        )
+    })
+}
+
+async fn spawn_from(
+    stack: &Stack,
+    parent: &TurnRecord,
+    args: Value,
+) -> Result<ChildIds, ResultData> {
+    crate::subagent::spawn_from_turn(&stack.deps, parent, "call-1", &args, true).await
+}
+
+// Prevents: a conversation held to a budget that spends past it through
+// sub-agents in another harness, none of which it saw.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_sub_agent_used_comes_off_its_parents_budget() {
+    let catalog = json!({ "input": 2.0, "output": 10.0, "cache_read": 0.5 });
+    // Tokens, micro-dollars, and turns that said too little for the parent's
+    // two limits and for the run's one, of tokens.
+    for (usage, pricing, expected, unreported) in [
+        // Its own cost, whatever the catalog says.
+        (
+            json!({ "input": 400, "output": 50, "cost_usd": 0.02 }),
+            catalog.clone(),
+            (550, 21_000),
+            (0, 0),
+        ),
+        // Codex names none: the catalog's price of its tokens.
+        (
+            json!({ "input": 400, "output": 50, "cache_read": 1_000 }),
+            catalog.clone(),
+            (550, 1_000 + 800 + 500 + 500),
+            (0, 0),
+        ),
+        (
+            json!({ "input": 400, "output": 50 }),
+            Value::Null,
+            (550, 1_000),
+            (1, 0),
+        ),
+        (
+            json!({ "output": 50, "cost_usd": 0.02 }),
+            catalog.clone(),
+            (150, 21_000),
+            (1, 1),
+        ),
+        (Value::Null, catalog.clone(), (100, 1_000), (1, 1)),
+    ] {
+        let stack = stack().await;
+        stack.data.lock().unwrap().pricing = pricing;
+        let parent = on_a_budget(&stack, Some(10_000), Some(1.0));
+        let child = started(spawn_from(&stack, &parent, task(json!({}))).await);
+        let turn = &stack.calls("cc::harness::turn")[0];
+        assert!(
+            turn.get("budget").is_none(),
+            "the worker is not told: {turn}"
+        );
+        let said = (!usage.is_null()).then_some(usage.clone());
+        end_with(&stack, &child, ReportStatus::Completed, None, said).await;
+        let (tokens, cost) = expected;
+        let wanted = [(tokens, cost, unreported.0), (tokens, cost, unreported.1)];
+        assert_eq!(used(&stack), wanted, "{usage}");
+    }
+}
+
+// Prevents: the turns after a sub-agent's first (a message of the person's,
+// a stop) that nobody pays for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agents_later_turns_are_charged_too() {
+    let stack = stack().await;
+    let parent = on_a_budget(&stack, Some(1_000), None);
+    let first = started(spawn_from(&stack, &parent, task(json!({}))).await);
+    let usage = |input: u64| Some(json!({ "input": input, "output": 0 }));
+    end_with(&stack, &first, ReportStatus::Cancelled, None, usage(300)).await;
+    let send = |text: &str| {
+        crate::functions::ext_turn::tests::request(json!({
+            "session_id": "s-new", "message": text,
+        }))
+    };
+    let next = async |text: &str| {
+        crate::functions::send::handle(&stack.deps, send(text))
+            .await
+            .unwrap();
+        stack.record("s-new").await
+    };
+    let second = next("and the other one?").await;
+    assert_eq!(second.status, TurnStatus::Running);
+    let second = ChildIds {
+        turn_id: second.turn_id,
+        ..first
+    };
+    end_with(
+        &stack,
+        &second,
+        ReportStatus::Failed,
+        Some("broke"),
+        usage(700),
+    )
+    .await;
+    assert_eq!(used(&stack)[0].0, 1_100);
+
+    // Used up: the next one doesn't reach the worker.
+    let refused = next("once more").await;
+    assert_eq!(refused.status, TurnStatus::Failed);
+    let failure = refused.failure.expect("a failure");
+    assert_eq!(failure.code, "harness.budget_exceeded");
+    assert!(
+        refused
+            .reason
+            .unwrap()
+            .contains("1000-token budget is used up")
+    );
+    assert_eq!(stack.calls("cc::harness::turn").len(), 2);
+    assert_eq!(used(&stack)[0].0, 1_100, "it used nothing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_sub_agent_starts_on_a_budget_that_is_used_up() {
+    for (tokens, usd, says) in [
+        (Some(100), None, "the shared 100-token budget is used up"),
+        (None, Some(0.001), "the shared $0.001000 budget is used up"),
+    ] {
+        let stack = stack().await;
+        let parent = on_a_budget(&stack, tokens, usd);
+        let text = refusal(spawn_from(&stack, &parent, task(json!({}))).await);
+        assert!(text.contains(says), "{text}");
+        nothing_started(&stack);
+    }
+    // The run that the ledger belonged to has ended.
+    let stack = stack().await;
+    let parent = on_a_budget(&stack, Some(1_000), None);
+    let ledger = ("harness_budget_ledger".to_string(), "wf:r1".to_string());
+    stack.data.lock().unwrap().state.remove(&ledger);
+    let text = refusal(spawn_from(&stack, &parent, task(json!({}))).await);
+    assert!(text.contains("no longer exists"), "{text}");
+    nothing_started(&stack);
+}
+
+// Prevents: a turn charged twice, when the harness stopped between the
+// charge and the record of its end and its worker tells of it again; and an
+// end that its parent hears of before it is charged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_told_twice_is_charged_once() {
+    let stack = stack().await;
+    let parent = on_a_budget(&stack, Some(10_000), None);
+    let child = started(spawn_from(&stack, &parent, task(json!({}))).await);
+    let report = || TurnReportRequest {
+        session_id: child.session_id.clone(),
+        turn_id: child.turn_id.clone(),
+        kind: ReportKind::Completed,
+        status: Some(ReportStatus::Completed),
+        reason: None,
+        result_error: None,
+        error_kind: None,
+        context: None,
+        failure: None,
+        undelivered: false,
+        account: None,
+        usage: serde_json::from_value(json!({ "input": 400, "output": 50 })).unwrap(),
+    };
+    stack.data.lock().unwrap().fail_record_swap = true;
+    let failed = crate::functions::ext_turn::report(&stack.deps, report()).await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(used(&stack)[0].0, 550, "charged before the end is recorded");
+    stack.data.lock().unwrap().fail_record_swap = false;
+    let answer = crate::functions::ext_turn::report(&stack.deps, report()).await;
+    assert!(answer.unwrap().ok);
+    assert_eq!(used(&stack)[0].0, 550);
 }

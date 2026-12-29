@@ -109,6 +109,10 @@ pub struct TurnOpts {
     /// ([`from_own_worker`]): to refuse it would only hide it.
     #[serde(skip)]
     pub already_runs: bool,
+    /// The budget of the conversation that started this one: its turns are
+    /// charged to it. The later ones keep it through the record.
+    #[serde(skip)]
+    pub budget: Option<crate::budget::ParentBudget>,
 }
 
 /// The limits a conversation has with a message that brings `sent`, or none.
@@ -136,6 +140,9 @@ impl TurnOpts {
             self.instructions = last.instructions.clone();
         }
         self.limits = in_force(last.limits.as_ref(), self.limits.as_ref()).cloned();
+        if self.budget.is_none() {
+            self.budget = last.budget.clone();
+        }
     }
 
     /// As the worker gets them.
@@ -259,6 +266,9 @@ pub struct ExtTurnRecord {
     /// [`TurnOpts::person`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+    /// [`TurnOpts::budget`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::ParentBudget>,
 }
 
 impl ExtTurnRecord {
@@ -291,6 +301,7 @@ impl ExtTurnRecord {
             limits: self.limits.clone(),
             person: false,
             already_runs: false,
+            budget: self.budget.clone(),
         }
     }
 
@@ -539,6 +550,23 @@ async fn unheld_end(
         }
         Err(error) => Some(not_started(target, error.to_string())),
     }
+}
+
+/// The end of a turn whose parent's budget has nothing left for it.
+async fn over_budget(
+    deps: &Deps,
+    budget: &crate::budget::ParentBudget,
+) -> Result<Option<TurnEnd>, HarnessError> {
+    let Some(rejection) = budget.refusal(deps).await? else {
+        return Ok(None);
+    };
+    let failure = TurnFailure {
+        code: rejection.code().into(),
+        retryable: false,
+        details: None,
+    };
+    let reason = rejection.reason().to_string();
+    Ok(Some(TurnEnd::refused(reason, failure, None)))
 }
 
 /// Per-process state of foreign turns.
@@ -1431,9 +1459,16 @@ async fn launch(
         instructions: opts.instructions.clone(),
         limits: opts.limits.clone(),
         person: opts.person,
+        budget: opts.budget.clone(),
     };
     if refused.is_none() && !opts.already_runs {
         refused = unheld_end(deps, target, opts.limits.as_ref()).await;
+    }
+    if refused.is_none()
+        && !opts.already_runs
+        && let Some(budget) = &opts.budget
+    {
+        refused = over_budget(deps, budget).await?;
     }
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1986,6 +2021,15 @@ async fn settle(
     }
     if !end.undelivered || end.status != TurnStatus::Failed {
         done.undelivered_entry_id = None;
+    }
+    // First, so that nobody hears of the end before it is charged, and a
+    // harness that stops right here charges it when the end comes again.
+    if let Some(budget) = done.budget.as_ref().filter(|_| !end.undelivered) {
+        let usage = end.usage.clone().unwrap_or_default();
+        let model = usage.model.as_deref().or(done.model.as_deref());
+        budget
+            .charge(deps, (session_id, turn_id), model, &usage.counters)
+            .await;
     }
     if !swap_record(deps, Some(&live), Some(&done)).await? {
         return Err(HarnessError::State(format!(

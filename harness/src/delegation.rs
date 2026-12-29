@@ -328,6 +328,16 @@ pub(crate) async fn spawn(
         ));
     }
     let (model, provider) = child_model(deps, &target, req).await?;
+    let budget = crate::budget::ParentBudget::of(&parent.options);
+    if let Some(budget) = &budget
+        && let Some(rejection) = budget.refusal(deps).await?
+    {
+        return Err(HarnessError::rejected(
+            rejection.code(),
+            format!("No sub-agent starts: {}.", rejection.reason()),
+            json!({ "harness": target.harness }),
+        ));
+    }
 
     let session = deps.session().await;
     let project = crate::functions::projects::session_project(&session, &link.session_id).await;
@@ -435,6 +445,7 @@ pub(crate) async fn spawn(
         limits,
         person: false,
         already_runs: false,
+        budget,
     };
     // A stop that came while the child was being set up.
     let started = match stopping(deps, parent) {

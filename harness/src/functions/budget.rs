@@ -63,6 +63,11 @@ pub struct BudgetReport {
     /// ledgers only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<usize>,
+    /// Turns of sub-agents in another harness whose worker left out tokens or
+    /// a cost that this ledger limits: `used` is at least that much. Absent
+    /// when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreported_turns: Option<u64>,
 }
 
 /// `remaining = max(0, total - used - reserved)`; `total` and `remaining`

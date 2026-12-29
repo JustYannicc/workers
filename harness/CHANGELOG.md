@@ -9,6 +9,10 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A sub-agent in another harness counts into its parent's budget.** A conversation
+  with `max_total_tokens` or `max_cost_usd`, or on a run's ledger, was charged for its
+  sub-agents in iii only. What one in Codex or another harness uses is charged when its
+  turn ends, as its worker reports it, and none starts once the budget is used up.
 - **Turns of other harnesses are in the usage over a window.**
   `harness::metrics::usage` left out every conversation that runs in another
   harness, and could still answer `complete: true`. A turn there is now added to

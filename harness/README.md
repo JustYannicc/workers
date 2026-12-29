@@ -722,7 +722,22 @@ closed with data retained. See [recovery, safety boundaries and tests](architect
 ## Run budget ledgers (workflow runs and objectives)
 
 `options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
-one root session and the sub-agents it spawns. A workflow run spans many root
+one root session and the sub-agents it spawns.
+
+**A sub-agent in another harness** counts too (`harness::spawn { harness }`), but
+not as a hard limit: that harness makes its own calls to the model, so nothing is
+reserved before them. Each of its turns is charged when it ends, with the input
+and output tokens and the `cost_usd` its worker reports (`usage` of
+`harness::turn::report`). A turn may therefore go over a limit; once one is
+reached, no further sub-agent starts there, and a later turn of one ends with
+`harness.budget_exceeded`. With a cost limit, a worker that names tokens and no
+cost is charged the model catalog's price for them. As for iii's own models, that
+is the price per token, also where a subscription pays. What a worker doesn't name
+isn't charged but counted: `unreported_turns` of `harness::budget::get` and of the
+`harness_budget` row says how many such turns there were, and `used` is then at
+least that much. Claude Code's worker names nothing today.
+
+A workflow run spans many root
 sessions, so the harness lets the workflow worker join each node session to
 one shared **ledger** instead. The workflow worker names it: `wf:<run_id>` is
 a **run ledger**, one per run, which the worker deletes when it collects the
@@ -796,7 +811,7 @@ except for what a restart does (the table below). The request shape:
 
 `harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
 remaining }, cost_usd: { … }, stranded: { tokens, cost_usd }, max_parallel?,
-open? }` (USD; `total` and `remaining` are null for a dimension without a
+open?, unreported_turns? }` (USD; `total` and `remaining` are null for a dimension without a
 cap; `stranded` is the part of `used` charged for generations a restart cut
 off or whose settle failed, a worst case rather than observed use, and
 always zero on a run ledger; `max_parallel` is absent without one; `open`,

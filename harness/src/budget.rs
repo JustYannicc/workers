@@ -69,6 +69,16 @@ struct BudgetState {
     /// Objective ledgers only: at most this many entries in `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_parallel: Option<u32>,
+    /// The last turn charged of each sub-agent in another harness.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    foreign: BTreeMap<String, String>,
+    /// [`BudgetReport::unreported_turns`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    unreported_turns: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +115,8 @@ impl BudgetState {
             stranded_cost_microusd: 0,
             limits_rev: 0,
             max_parallel: target.max_parallel,
+            foreign: BTreeMap::new(),
+            unreported_turns: 0,
         }
     }
 
@@ -183,6 +195,42 @@ impl BudgetState {
                     .saturating_add(requested_cost_microusd)
                     <= limit
             })
+    }
+
+    /// Why nothing more fits, however small.
+    fn used_up(&self) -> Option<String> {
+        if let Some(limit) = self.max_total_tokens
+            && self.used_tokens >= limit
+        {
+            return Some(format!("the shared {limit}-token budget is used up"));
+        }
+        let limit = self.max_cost_microusd?;
+        (self.used_cost_microusd >= limit)
+            .then(|| format!("the shared {} budget is used up", display_microusd(limit)))
+    }
+
+    /// Charge a turn another harness ran, which reserved nothing. False when
+    /// it is charged already.
+    fn charge_foreign(
+        &mut self,
+        session_id: &str,
+        turn_id: &str,
+        (input, output): (Option<u64>, Option<u64>),
+        cost_microusd: Option<u64>,
+    ) -> bool {
+        let last = self.foreign.insert(session_id.into(), turn_id.into());
+        if last.as_deref() == Some(turn_id) {
+            return false;
+        }
+        let tokens = input.unwrap_or(0).saturating_add(output.unwrap_or(0));
+        self.used_tokens = self.used_tokens.saturating_add(tokens);
+        self.used_cost_microusd = self
+            .used_cost_microusd
+            .saturating_add(cost_microusd.unwrap_or(0));
+        let unreported = self.max_total_tokens.is_some() && (input.is_none() || output.is_none())
+            || self.max_cost_microusd.is_some() && cost_microusd.is_none();
+        self.unreported_turns += u64::from(unreported);
+        true
     }
 
     /// A reservation already settled, or never held here, changes nothing:
@@ -315,6 +363,7 @@ impl BudgetState {
                 .root_session_id
                 .starts_with(OBJECTIVE_PREFIX)
                 .then_some(self.open.len()),
+            unreported_turns: (self.unreported_turns > 0).then_some(self.unreported_turns),
         }
     }
 }
@@ -347,6 +396,13 @@ impl BudgetRejection {
     pub fn reason(&self) -> &str {
         match self {
             Self::Exceeded(reason) | Self::Unavailable(reason) => reason,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Exceeded(_) => "harness.budget_exceeded",
+            Self::Unavailable(_) => "harness.budget_unavailable",
         }
     }
 }
@@ -850,16 +906,130 @@ pub async fn purge(
 }
 
 fn session_target(options: &TurnOptions) -> Result<Option<Target<'_>>, HarnessError> {
-    let Some(root) = options.budget_root_session_id.as_deref() else {
+    root_target(
+        options.budget_root_session_id.as_deref(),
+        options.max_total_tokens,
+        options.max_cost_usd,
+    )
+}
+
+fn root_target(
+    root: Option<&str>,
+    max_total_tokens: Option<u64>,
+    max_cost_usd: Option<f64>,
+) -> Result<Option<Target<'_>>, HarnessError> {
+    let Some(root) = root else {
         return Ok(None);
     };
     Ok(Some(Target {
         scope: BUDGET_SCOPE,
         key: root,
-        max_total_tokens: options.max_total_tokens,
-        max_cost_microusd: options.max_cost_usd.map(cost_limit_microusd).transpose()?,
+        max_total_tokens,
+        max_cost_microusd: max_cost_usd.map(cost_limit_microusd).transpose()?,
         max_parallel: None,
     }))
+}
+
+/// The ledgers a sub-agent in another harness charges: its parent's. That
+/// harness makes its own calls to the model, so nothing is reserved before
+/// them: each turn is charged when it ends, with what its worker says it
+/// used, and none starts once a ledger is used up. The turns that already
+/// run then may still go over a limit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParentBudget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ledger: Option<BudgetLedger>,
+}
+
+impl ParentBudget {
+    /// None when the parent has no budget.
+    pub fn of(parent: &TurnOptions) -> Option<Self> {
+        if parent.budget_root_session_id.is_none() && parent.budget_ledger.is_none() {
+            return None;
+        }
+        Some(Self {
+            root_session_id: parent.budget_root_session_id.clone(),
+            max_total_tokens: parent.max_total_tokens,
+            max_cost_usd: parent.max_cost_usd,
+            ledger: parent.budget_ledger.clone(),
+        })
+    }
+
+    fn targets(&self) -> Result<Vec<Target<'_>>, HarnessError> {
+        let own = root_target(
+            self.root_session_id.as_deref(),
+            self.max_total_tokens,
+            self.max_cost_usd,
+        )?;
+        let run = self.ledger.as_ref().map(run_target).transpose()?;
+        Ok(run.into_iter().chain(own).collect())
+    }
+
+    /// Why no further turn may start on it: a ledger is used up, or gone.
+    pub async fn refusal(&self, deps: &Deps) -> Result<Option<BudgetRejection>, HarnessError> {
+        for target in self.targets()? {
+            let _guard = deps.locks.guard(&lock_key(target.scope, target.key)).await;
+            let Some(state) = load_state(deps, target.scope, target.key).await? else {
+                return Ok(Some(BudgetRejection::Unavailable(format!(
+                    "the shared budget {} no longer exists",
+                    target.key
+                ))));
+            };
+            if let Some(reason) = state.used_up() {
+                return Ok(Some(BudgetRejection::Exceeded(reason)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Charge the turn `turn_id` that ended, once: a repeat changes nothing.
+    /// What its worker did not say is not charged, but counted
+    /// (`unreported_turns`). A cost it left out is the catalog's price of the
+    /// tokens, where a ledger limits the cost.
+    pub async fn charge(
+        &self,
+        deps: &Deps,
+        (session_id, turn_id): (&str, &str),
+        model: Option<&str>,
+        usage: &Usage,
+    ) {
+        let targets = match self.targets() {
+            Ok(targets) => targets,
+            Err(error) => {
+                tracing::warn!(session_id, turn_id, %error, "a sub-agent's turn in another harness is not charged to its parent's budget");
+                return;
+            }
+        };
+        let limits_cost = targets.iter().any(|t| t.max_cost_microusd.is_some());
+        let mut cost = usage.cost_usd.and_then(|c| observed_cost_microusd(c).ok());
+        if cost.is_none()
+            && limits_cost
+            && let Some(model) = model
+        {
+            let model = deps.router().await.models_get(None, model).await;
+            cost = model
+                .and_then(|model| model.pricing)
+                .and_then(|pricing| catalog_cost_microusd(usage, &pricing));
+        }
+        for target in &targets {
+            let change = |state: &mut BudgetState| {
+                state.charge_foreign(session_id, turn_id, (usage.input, usage.output), cost)
+            };
+            let mut charged = update(deps, target.scope, target.key, change).await;
+            if charged.as_ref().is_err_and(crate::state::is_timeout) {
+                charged = update(deps, target.scope, target.key, change).await;
+            }
+            if let Err(error) = charged {
+                tracing::warn!(session_id, turn_id, ledger = target.key, %error, "a sub-agent's turn in another harness is not charged to its parent's budget");
+            }
+        }
+    }
 }
 
 /// Validates the ledger's shape, the same rules as the per-session limits.
@@ -983,6 +1153,19 @@ fn maximum_cost_microusd(
         return Err("model pricing produces an unrepresentable cost".into());
     }
     Ok(cost.ceil() as u64)
+}
+
+/// What the catalog asks for `usage`; None without its tokens or a price.
+/// A cache rate the catalog doesn't name is the input's.
+fn catalog_cost_microusd(usage: &Usage, pricing: &Pricing) -> Option<u64> {
+    let (input, output) = (usage.input?, usage.output?);
+    let (input_rate, output_rate) = (pricing.input?, pricing.output?);
+    // USD per million tokens, so token * rate is micro-USD.
+    let cost = input as f64 * input_rate
+        + output as f64 * output_rate
+        + usage.cache_read.unwrap_or(0) as f64 * pricing.cache_read.unwrap_or(input_rate)
+        + usage.cache_write.unwrap_or(0) as f64 * pricing.cache_write.unwrap_or(input_rate);
+    observed_cost_microusd(cost / MICRO_USD_PER_USD).ok()
 }
 
 fn display_microusd(value: u64) -> String {
