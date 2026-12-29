@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 
    `sm` is for rows of settings, in T3 Code's measures (MIT): a track of 18 by
    30px with a 14px thumb under a mouse, 22 by 38px with an 18px thumb under a
-   finger. The touch area is 44px in both sizes. */
+   finger. */
 const SIZE = {
   default: { track: 'h-6 w-10 border border-transparent p-0.5', thumb: '' },
   sm: {
@@ -45,9 +45,8 @@ function Switch({
       )}
       {...props}
     >
-      {/* Takes the tap beside the track, so it must not ignore the pointer. */}
       <span
-        className="absolute left-1/2 top-1/2 size-[max(100%,2.75rem)] -translate-1/2 pointer-fine:hidden"
+        className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,2.75rem)] -translate-1/2 pointer-fine:hidden"
         aria-hidden="true"
       />
       <SwitchPrimitive.Thumb
