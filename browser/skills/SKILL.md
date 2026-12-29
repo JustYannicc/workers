@@ -26,7 +26,7 @@ so you can act, observe the result, and read what the page said about it.
 
 Sessions are headless by default and cost a Chromium process each; the
 configured session cap is small. Stop sessions when a task is done. Refs die
-on navigation; re-snapshot before acting after any page change.
+on navigation. Read the new page before using its controls.
 
 ## When to Use
 
@@ -131,6 +131,8 @@ on navigation; re-snapshot before acting after any page change.
   covered element is refused (the error names what covers it) instead of
   landing on the overlay. Typing into an input or textarea by ref replaces
   its value.
+- `browser::steps` — run 1 to 25 actions on one tab and return the page as
+  `browser::elements` sees it. Use it when you already know every target.
 - `browser::run` — reach a goal on the current page in one call: the judge
   worker picks each step (click, type, select, scroll, wait) from the element
   table and the worker executes it, until done, blocked, a field needs text
@@ -300,13 +302,31 @@ while `browser::screenshot` is the interactive-session function.
    read; `browser::snapshot` shows the whole structure. Refs die on
    navigation, so a stale ref fails with an error instead of clicking the
    wrong element.
-2. After an action that changes the page, re-read with `browser::elements`
-   (or `browser::snapshot { diff: true }`, which returns only added and
-   removed lines). Set a native `<select>` with `act` `select`, not a
-   script.
-3. Use `browser::execute` when a step needs waiting or several dependent
-   reads and writes; use `browser::act` for single trusted input events
-   (in-page script clicks are not trusted events).
+2. When you can already name all the targets, use `browser::steps` with
+   the refs you just read. For example, fill a field, choose a native option
+   and submit the form in one call.
+
+   ```json
+   {
+     "session_id": "b1",
+     "steps": [
+       { "action": "type", "ref": "n1", "text": "Lee" },
+       { "action": "select", "ref": "n2", "option": "M" },
+       { "action": "click", "ref": "n3" }
+     ]
+   }
+   ```
+
+   Check `page` for the outcome. It includes the URL, title and a shortened
+   controls table. If `page.busy` or `page.omitted` matters, read again.
+   On failure, `failed_step` counts from 1 and `error` says why. Check
+   `completed` before continuing. A submission may have succeeded even if
+   the page could not be read.
+3. End the list before a decision, a confirmation dialog or a new site.
+   When the next action depends on the result, use `browser::act` and
+   read again with `browser::elements` or `browser::snapshot { diff: true }`.
+   Use `browser::execute` for scripts that need to wait. Script clicks
+   don't produce trusted input events.
 4. Pure inspection tasks (audits, scraping a logged-in page you must not
    touch) belong in a `read_only: true` session.
 5. When a flow hits a step only a human can do (CAPTCHA, 2FA, payment
@@ -325,8 +345,8 @@ while `browser::screenshot` is the interactive-session function.
 
 ## Workflow: drive a goal with browser::run
 
-A multi-step form or flow is one call instead of an act/read round trip per
-click:
+When later choices depend on what the page shows, the judge can choose
+the next action at each step.
 
 1. `browser::run { session_id, goal, inputs }`: state the end state in
    `goal` ("logged in: the dashboard shows"), not the clicks, and give every

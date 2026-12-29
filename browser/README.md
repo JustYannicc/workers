@@ -609,6 +609,16 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
+When the controls are already known, `browser::steps` takes a `session_id`
+and 1 to 25 actions in `steps`. Each uses the same fields as `browser::act`
+without the tab id. It stops at the first failure or before acting on a new
+site. The answer lists `completed` actions and, on failure, the one-based
+`failed_step` and `error`. Check `page` for the outcome, including after a
+failed step. It has the URL, title and a shortened `browser::elements`
+table. A person taking the tab stops further actions and withholds the
+page. The new function has its own permission and requires approval by
+default.
+
 The rest of the surface: `browser::elements` (visible controls as an
 indexed table with `n` refs, plus the visible text, from one read),
 `browser::run` (reach a goal in one call: the optional judge worker picks

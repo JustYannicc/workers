@@ -20,8 +20,10 @@ appears live in the console's browser page. To reach a goal on it (fill \
 and submit a form, log in, walk a flow), call `browser::run` with the end \
 state as `goal` and the values to type as `inputs`; it drives the page in \
 one call and returns the page it left, which you read before reporting \
-success. For single steps, `browser::elements` lists the page's controls \
-with refs for `browser::act`; `browser::snapshot`, `browser::navigate` and \
+success. `browser::elements` lists controls with refs for `browser::act`. \
+When all targets are known, `browser::steps` performs up to 25 actions in \
+order and returns the resulting page. \
+`browser::snapshot`, `browser::navigate` and \
 `browser::screenshot` read, move and capture. When the task is done, close \
 the tab with `browser::sessions::stop`. The scraping surface below fetches \
 content and renders nothing the user can see, so it cannot \"open\" \
@@ -108,7 +110,9 @@ mod tests {
     /// `session-close`), all of them registered functions.
     #[test]
     fn guidance_names_the_interactive_workflow_and_how_to_close_a_tab() {
-        use crate::functions::{ACT_ID, ELEMENTS_ID, RUN_ID, SESSIONS_START_ID, SESSIONS_STOP_ID};
+        use crate::functions::{
+            ACT_ID, ELEMENTS_ID, RUN_ID, SESSIONS_START_ID, SESSIONS_STOP_ID, STEPS_ID,
+        };
         let registered: Vec<&str> = crate::functions::catalog()
             .iter()
             .map(|spec| spec.function_id)
@@ -118,6 +122,7 @@ mod tests {
             RUN_ID,
             ELEMENTS_ID,
             ACT_ID,
+            STEPS_ID,
             SESSIONS_STOP_ID,
         ] {
             assert!(
