@@ -187,6 +187,11 @@
 
 ### Added
 
+- **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
+  of its chats with the symbol their rows use, and its card on hover the word: a question, an
+  approval, a limit, a failure, work. So do folded folders and groups. Folded days and harnesses,
+  and "N more" for the chats it hides, show it, too. An archived project says it when a chat in it waits for you. A heading's name has
+  the whole line now: its buttons take their room only under the pointer.
 - **A Working section, if you want one.** "Working section" in the list's view options moves the chats
   at work into a folded section below the others, the one you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you

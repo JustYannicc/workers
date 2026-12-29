@@ -58,6 +58,8 @@ interface ConversationGroupHeaderProps {
   shelf?: ConversationGroup['shelf']
   /** How many chats in it wait for the person. */
   asks?: number
+  /** The most urgent status inside, for one that is folded. */
+  status?: (iconOnly: boolean) => ReactNode
   /** Drag to rearrange the projects. */
   reorder?: ReorderHandlers
   /** A harness's section (Group by Harness): its whole catalogue row, so an
@@ -73,6 +75,7 @@ interface ConversationGroupHeaderProps {
  */
 export function ConversationGroupHeader({
   asks = 0,
+  status: statusOf,
   label,
   title,
   count,
@@ -90,12 +93,16 @@ export function ConversationGroupHeader({
   reorder,
   harness,
 }: ConversationGroupHeaderProps) {
+  // Beside a name and buttons there is room for the symbol.
+  const status = statusOf?.(Boolean(chatProject || project || harness))
   if (chatProject) {
     return (
       <ChatProjectHeader
         reorder={reorder}
         archived={archived}
         project={chatProject}
+        status={status}
+        statusInWords={status ? statusOf?.(false) : null}
         count={count}
         collapsed={collapsed}
         onToggle={onToggle}
@@ -113,6 +120,8 @@ export function ConversationGroupHeader({
         menu={menu}
         label={label}
         title={title}
+        status={status}
+        statusInWords={status ? statusOf?.(false) : null}
         count={count}
         collapsed={collapsed}
         onToggle={onToggle}
@@ -143,12 +152,16 @@ export function ConversationGroupHeader({
             !collapsed && 'rotate-90',
           )}
         />
-        <span
-          aria-hidden
-          className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
-        >
-          {count}
-        </span>
+        {status ? (
+          <HeadingStatus>{status}</HeadingStatus>
+        ) : (
+          <span
+            aria-hidden
+            className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
+          >
+            {count}
+          </span>
+        )}
       </Pressable>
     )
   }
@@ -178,15 +191,32 @@ export function ConversationGroupHeader({
           {asks === 1 ? '1 waits for you' : `${asks} wait for you`}
         </span>
       ) : null}
-      <span
-        aria-hidden
-        className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
-      >
-        {countText}
-      </span>
+      {status ? (
+        <HeadingStatus>{status}</HeadingStatus>
+      ) : (
+        <span
+          aria-hidden
+          className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
+        >
+          {countText}
+        </span>
+      )}
     </Pressable>
   )
 }
+
+/** What a folded heading, or "N more", says of its chats, in its corner; with
+ *  the pointer on a heading its buttons stand there (conversation-tree.css). */
+export const HeadingStatus = ({ children }: { children: ReactNode }) =>
+  children ? (
+    <span
+      data-heading-end=""
+      data-heading-status=""
+      className="ml-auto flex shrink-0 items-center pl-2 text-xs"
+    >
+      {children}
+    </span>
+  ) : null
 
 /**
  * A chat project's header (chat-projects §1.3.1): an 8px colour dot, the
@@ -197,6 +227,8 @@ export function ConversationGroupHeader({
  */
 function ChatProjectHeader({
   project,
+  status,
+  statusInWords,
   count,
   collapsed,
   onToggle,
@@ -209,6 +241,9 @@ function ChatProjectHeader({
   reorder?: ReorderHandlers
   archived?: boolean
   project: ChatProject
+  status?: ReactNode
+  /** For its card: under the pointer the symbol gives way to the buttons. */
+  statusInWords?: ReactNode
   count: number
   collapsed: boolean
   onToggle: () => void
@@ -242,6 +277,7 @@ function ChatProjectHeader({
         folders={project.folders}
         color={project.color}
         count={count}
+        status={statusInWords}
         disabled={narrow}
         trigger={
           <Pressable
@@ -272,6 +308,7 @@ function ChatProjectHeader({
                 !collapsed && 'rotate-90',
               )}
             />
+            <HeadingStatus>{status}</HeadingStatus>
           </Pressable>
         }
       />
@@ -340,6 +377,8 @@ function ChatProjectHeader({
 function ProjectHeader({
   label,
   title,
+  status,
+  statusInWords,
   count,
   collapsed,
   onToggle,
@@ -348,7 +387,10 @@ function ProjectHeader({
   menu,
   reorder,
   archived,
-}: Omit<ConversationGroupHeaderProps, 'project'>) {
+}: Omit<ConversationGroupHeaderProps, 'project' | 'status'> & {
+  status?: ReactNode
+  statusInWords?: ReactNode
+}) {
   return (
     <div
       {...dragProps(reorder)}
@@ -359,30 +401,39 @@ function ProjectHeader({
       )}
     >
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <Pressable
-        aria-expanded={!collapsed}
-        title={title}
-        onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
-      >
-        <span data-project-icon="" className="inline-flex">
-          <FolderGlyph />
-        </span>
-        <span
-          className={cn(
-            'min-w-0 truncate font-medium text-ink',
-            narrow ? 'text-base' : 'text-sm',
-          )}
-        >
-          {label}
-        </span>
-        <span
-          aria-hidden
-          className="shrink-0 text-xs text-ink-faint tabular-nums"
-        >
-          {count}
-        </span>
-      </Pressable>
+      <FolderHoverCard
+        name={label}
+        folders={title ? [title] : []}
+        count={count}
+        status={statusInWords}
+        disabled={narrow}
+        trigger={
+          <Pressable
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+            className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
+          >
+            <span data-project-icon="" className="inline-flex">
+              <FolderGlyph />
+            </span>
+            <span
+              className={cn(
+                'min-w-0 truncate font-medium text-ink',
+                narrow ? 'text-base' : 'text-sm',
+              )}
+            >
+              {label}
+            </span>
+            <span
+              aria-hidden
+              className="shrink-0 text-xs text-ink-faint tabular-nums"
+            >
+              {count}
+            </span>
+            <HeadingStatus>{status}</HeadingStatus>
+          </Pressable>
+        }
+      />
       {onCreate ? (
         <Tooltip disabled={narrow}>
           <TooltipTrigger
