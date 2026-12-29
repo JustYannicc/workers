@@ -81,7 +81,7 @@ export function useWokenChats(
   visible: ReadonlySet<string>,
   now: number,
 ): ReadonlySet<string> {
-  const wakes = seenWakes.use()
+  const wakes = seenWakes.useValue()
   const any = conversations.some((c) => c.snoozed !== undefined)
   useEffect(() => {
     if (!any) return

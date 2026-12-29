@@ -71,7 +71,7 @@ export const savePinnedConversationIds = (ids: readonly string[]) =>
 /** The pins this browser keeps by itself: all of them on an engine without
  *  `session::pin`, else those that have not arrived there yet. */
 export const browserPins = {
-  use: () => useSavedState(SAVED_PINS)[0],
+  useValue: () => useSavedState(SAVED_PINS)[0],
   read: SAVED_PINS.get,
   drop: (id: string) =>
     SAVED_PINS.set((current) => setPinnedAt(current, id, null)),
@@ -85,7 +85,7 @@ type Pinning = Pick<ChatPinning, 'available' | 'ids' | 'now' | 'set'>
  * and said at the foot of the list.
  */
 export function usePinnedConversations(pinning?: Pinning) {
-  const here = browserPins.use()
+  const here = browserPins.useValue()
   const engine = pinning?.available ? pinning : undefined
   const kept = engine?.ids
   const pinnedIds = useMemo(

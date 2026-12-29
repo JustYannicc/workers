@@ -122,7 +122,7 @@ export function useChatPinning({
   )
 
   // Listening keeps `read` below true to what another tab changed.
-  browserPins.use()
+  browserPins.useValue()
   // This browser's own pins go below those that are there, in their order.
   useEffect(() => {
     if (!available || listReads === 0) return

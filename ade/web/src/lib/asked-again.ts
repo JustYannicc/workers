@@ -160,4 +160,4 @@ export function askedAgain(
     )
 }
 
-export const useAllAsked = (): AllAsked => store.use()
+export const useAllAsked = (): AllAsked => store.useValue()

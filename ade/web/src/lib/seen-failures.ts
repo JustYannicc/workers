@@ -95,7 +95,7 @@ export function useSeenFailures(
   current: boolean,
   goesOn: GoesOn = NOBODY,
 ): ReadonlySet<string> {
-  const seen = seenFailures.use()
+  const seen = seenFailures.useValue()
   const previous = useRef<ReadonlyMap<string, Row>>(new Map())
   /* The rows as they stood while turns could end unheard. One is nothing to
      compare with until it was read again, which can be after the others. */

@@ -11,6 +11,6 @@ const store = createPrefStore<{ order: Order }>({
 
 /** Which comments come first: one choice for all items, kept on this device. */
 export function useCommentOrder(): [Order, (order: Order) => void] {
-  const [{ order }, write] = store.use()
+  const [{ order }, write] = store.useValue()
   return [order, (next) => write({ order: next })]
 }

@@ -128,8 +128,8 @@ export const readSidebarRowLayout = (): SidebarRowLayout =>
 
 /** This browser's row layout, live: for the chat list and for its editor. */
 export function useSidebarRowLayout(): SidebarRowLayout {
-  const own = rowLayout.use()
-  const [{ rows }] = agentRows.use()
+  const own = rowLayout.useValue()
+  const [{ rows }] = agentRows.useValue()
   return agentLayout(rows) ?? own
 }
 
@@ -165,7 +165,7 @@ export function saveSidebarRowLayout(layout: SidebarRowLayout): void {
 export const resetSidebarRowLayout = (): void =>
   saveOwn(DEFAULT_SIDEBAR_ROW_LAYOUT)
 
-export const useAgentRows = (): AgentRows => agentRows.use()[0]
+export const useAgentRows = (): AgentRows => agentRows.useValue()[0]
 
 export const takenAgentRowChanges = (): readonly string[] =>
   agentRows.read().taken

@@ -138,7 +138,7 @@ export function readDrafts(key: string): ReviewDrafts {
 }
 
 export function useDrafts(key: string): ReviewDrafts {
-  return store.use()[0][key] ?? NO_DRAFTS
+  return store.useValue()[0][key] ?? NO_DRAFTS
 }
 
 /** The text of this box is sent or thrown away, and what stood there with it. */

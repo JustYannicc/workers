@@ -86,7 +86,7 @@ export function usePutAway(live: boolean): PutAway {
       stop?.()
     }
   }, [live])
-  return putAway.use()
+  return putAway.useValue()
 }
 
 export function putRowAway(row: NewChatRow): void {

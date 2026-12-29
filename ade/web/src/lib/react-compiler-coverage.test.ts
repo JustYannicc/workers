@@ -50,3 +50,15 @@ it('compiles every component that compiled before', async () => {
   // Fixed one? Lower its count in react-compiler-skips.json.
   expect(found).toEqual(known)
 }, 120_000)
+
+/**
+ * The compiler knows a hook by its name, `useX`. It takes a method called just
+ * `use` for a plain function and calls it once, so the next drawing is a hook
+ * short and React stops the page.
+ */
+it('calls no hook that is named just `use`', () => {
+  const found = [...sourcesIn(src, ''), ...sourcesIn(traces, TRACES)].filter(
+    ({ path }) => /(?<!React)\.use\(\)/.test(readFileSync(path, 'utf8')),
+  )
+  expect(found.map(({ name }) => name)).toEqual([])
+})

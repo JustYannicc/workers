@@ -51,6 +51,6 @@ export function browserListState<T>(
       save(next)
       tell()
     },
-    use: (): T => useSyncExternalStore(subscribe, read, read),
+    useValue: (): T => useSyncExternalStore(subscribe, read, read),
   }
 }

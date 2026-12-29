@@ -74,7 +74,7 @@ const NONE: OpenWrite[] = []
 
 /** `key` is `keyOf` the item. */
 export const readOpen = (key: string) => store.read()[key] ?? NONE
-export const useOpen = (key: string) => store.use()[0][key] ?? NONE
+export const useOpen = (key: string) => store.useValue()[0][key] ?? NONE
 
 const changeOpen = (
   key: string,
