@@ -68,8 +68,15 @@ pub const RULES: &[(&str, Rule)] = &[
     (STREAM_ANSWER_ID, Rule::Watch),
     (STREAM_RENEW_ID, Rule::Watch),
     (STREAM_STOP_ID, Rule::Watch),
-    (RECORDING_START_ID, Rule::Act),
-    (RECORDING_STOP_ID, Rule::Act),
+    (recording::RECORDING_START_ID, Rule::Act),
+    (recording::RECORDING_STOP_ID, Rule::Act),
+    // By the id of a recording, which outlives its tab: they hide what shows a
+    // tab while a person had it.
+    (recording::RECORDING_LIST_ID, Rule::Open),
+    (recording::RECORDING_GET_ID, Rule::Open),
+    (recording::RECORDING_READ_ID, Rule::Open),
+    (recording::RECORDING_DELETE_ID, Rule::Open),
+    (recording::RECORDING_KEEP_ID, Rule::Open),
     (PICK_HINT_ID, Rule::Read),
     (PICK_START_ID, Rule::Act),
     (PICK_RESOLVE_ID, Rule::Act),

@@ -11,12 +11,15 @@ use serde_json::Value;
 
 use super::browsers::engine_check;
 use super::{Sessions, Tab};
+use crate::events::ON_RECORDING_CHANGED_FN;
 use crate::functions::control::HANDOFF_EXTEND_ID;
+use crate::functions::recording::{RECORDING_LIST_ID, RECORDING_STOP_ID};
 use crate::functions::{
     CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
 };
 use crate::profile::create_private_dir;
 use crate::profiles::{DEFAULT_ID, Profile, TabProfile};
+use crate::recorder::library::RecordingInfo;
 
 /// Holds a folder per profile beside the default one. Not called `profiles`:
 /// the default one's folder, `profile`, would be the beginning of its path, and
@@ -266,6 +269,16 @@ impl Sessions {
         }
     }
 
+    /// Whether agents get nothing of a recording: its tab's profile is closed to
+    /// them, or it shows the tab while a person had it. That tab may be gone long
+    /// since, and the profile closed after it.
+    pub fn recording_closed(&self, recording: &RecordingInfo) -> bool {
+        recording.while_held
+            || recording
+                .of_profile()
+                .is_some_and(|profile| !self.profiles.open_to_agents(profile))
+    }
+
     /// Whether an observer of `function_id` that is none of the person's screens
     /// gets nothing of a call with this input: it is about a tab or a profile
     /// that agents may not use. One that names no tab and answers with several
@@ -277,6 +290,28 @@ impl Sessions {
             && self.unseen_handoff(id)
         {
             return true;
+        }
+        match function_id {
+            // The recording may be gone by now, and its tab too.
+            ON_RECORDING_CHANGED_FN => {
+                return named("profile").is_some_and(|id| !self.profiles.open_to_agents(id));
+            }
+            RECORDING_LIST_ID | RECORDING_STOP_ID => {
+                let session = named("session_id");
+                let of_it = |r: &RecordingInfo| session.is_none_or(|id| r.session_id == id);
+                if self
+                    .recordings
+                    .any(|r| of_it(r) && self.recording_closed(r))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        if let Some(id) = named("recording_id") {
+            return !self
+                .recordings
+                .any(|r| r.recording_id == id && !self.recording_closed(r));
         }
         if let Some(id) = named("session_id") {
             return self.unseen_tab(id);

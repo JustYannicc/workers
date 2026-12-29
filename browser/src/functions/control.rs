@@ -370,6 +370,9 @@ impl Sessions {
             let _ = timeout(FORGETS_WITHIN, forget).await;
         }
         let ended = tab.control.end(nth);
+        if let Some(session) = self.get(&tab.id).filter(|_| ended) {
+            self.expect_picture_after_hold(&session);
+        }
         // Before anything that takes a while: a question must not run out of
         // time under an answer that was given.
         if ended && done {
