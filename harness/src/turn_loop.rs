@@ -2606,7 +2606,8 @@ async fn finish_step(
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
         let policy = CompiledPolicy::from(record.options.functions.as_ref());
-        let engine = deps.engine().await;
+        // The calls below are this session's agent's own.
+        let engine = deps.engine().await.for_agent_call();
         let session_grants =
             crate::filesystem_grants::roots(&deps.iii, &record.session_id, cfg.session_timeout_ms)
                 .await?;
@@ -3803,12 +3804,13 @@ pub(crate) fn drain_these<'a>(
                 row = now;
             };
             session
-                .append(
+                .append_from(
                     session_id,
                     &row.message,
                     Some(&row.entry_id),
                     None,
                     row.origin.as_ref(),
+                    row.sender.as_ref(),
                 )
                 .await?;
             // The retry of a dropped message whose send nobody confirmed is what
@@ -9377,6 +9379,7 @@ mod tests {
             message,
             entry_id: "e".into(),
             origin: None,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,

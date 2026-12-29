@@ -23,6 +23,7 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
+use crate::calling_chat::Sender;
 use crate::child_report::ChildTurn;
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
@@ -678,6 +679,7 @@ pub async fn send(
     stored: Option<StoredSession>,
     person: bool,
     written_at: Option<i64>,
+    sender: Option<Sender>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -934,7 +936,17 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            match steer_locked(deps, &target, record, &message, &entry_id, person).await {
+            match steer_locked(
+                deps,
+                &target,
+                record,
+                &message,
+                &entry_id,
+                person,
+                sender.as_ref(),
+            )
+            .await
+            {
                 Ok(Offer::Taken) => Some(entry_id),
                 Ok(Offer::Unanswered) => {
                     unconfirmed = shows_held;
@@ -1000,6 +1012,7 @@ pub async fn send(
                 message,
                 entry_id,
                 origin: own_worker.then(|| json!({ OWN_WORKER: true })),
+                sender,
                 channel: Some(DeliveryChannel::Direct),
                 written_at,
                 turn_opts: Some(opts),
@@ -1073,7 +1086,10 @@ pub async fn send(
                 message,
                 entry_id.clone(),
                 opts,
-                None,
+                Marks {
+                    origin: None,
+                    sender: sender.as_ref(),
+                },
             )
             .await?;
             (accepted(session_id.clone(), turn_id), entry_id)
@@ -1308,7 +1324,10 @@ pub(crate) async fn inject(
         message,
         entry_id.clone(),
         opts,
-        origin,
+        Marks {
+            origin,
+            sender: None,
+        },
     )
     .await?;
     if keyed {
@@ -1379,6 +1398,7 @@ pub(crate) async fn delegate(
             message: task,
             entry_id,
             origin: Some(origin),
+            sender: None,
             channel: Some(DeliveryChannel::InvokedAgent),
             written_at: None,
             turn_opts: Some(opts),
@@ -1401,7 +1421,10 @@ pub(crate) async fn delegate(
         task,
         entry_id,
         opts,
-        Some(&origin),
+        Marks {
+            origin: Some(&origin),
+            sender: None,
+        },
     )
     .await
 }
@@ -1441,6 +1464,7 @@ async fn queue_notification(
         message,
         entry_id,
         origin: origin.cloned(),
+        sender: None,
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,
@@ -1539,6 +1563,7 @@ async fn steer_locked(
     message: &AgentMessage,
     entry_id: &str,
     person: bool,
+    sender: Option<&Sender>,
 ) -> Result<Offer, Offered> {
     if !takes_messages(record) || from_own_worker(target) {
         return Ok(Offer::Refused);
@@ -1552,7 +1577,11 @@ async fn steer_locked(
         return Ok(Offer::Refused);
     }
     // `offer` fails only once the worker has it.
-    offer(deps, record, message, entry_id, None, person)
+    let marks = Marks {
+        origin: None,
+        sender,
+    };
+    offer(deps, record, message, entry_id, marks, person)
         .await
         .map_err(Offered::NotWritten)
 }
@@ -1588,7 +1617,7 @@ pub(crate) async fn offer(
     record: &ExtTurnRecord,
     message: &AgentMessage,
     entry_id: &str,
-    origin: Option<&Value>,
+    marks: Marks<'_>,
     person: bool,
 ) -> Result<Offer, HarnessError> {
     let function_id = format!("{}{STEER_SUFFIX}", record.namespace);
@@ -1631,8 +1660,11 @@ pub(crate) async fn offer(
         }
     };
     let may_have = || {
-        let (message, origin) = (message.clone(), origin.cloned());
-        let given = crate::steered::Given { message, origin };
+        let given = crate::steered::Given {
+            message: message.clone(),
+            origin: marks.origin.cloned(),
+            sender: marks.sender.cloned(),
+        };
         crate::steered::may_have(deps, &record.session_id, &record.turn_id, entry_id, given)
     };
     if taken != Offer::Taken {
@@ -1643,7 +1675,7 @@ pub(crate) async fn offer(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    if let Err(error) = append_user(deps, &record.session_id, message, entry_id, origin).await {
+    if let Err(error) = append_user(deps, &record.session_id, message, entry_id, marks).await {
         may_have().await;
         return Err(error);
     }
@@ -1672,9 +1704,9 @@ pub(crate) async fn start_turn_locked(
     message: AgentMessage,
     entry_id: String,
     opts: TurnOpts,
-    origin: Option<&Value>,
+    marks: Marks<'_>,
 ) -> Result<String, HarnessError> {
-    append_user(deps, session_id, &message, &entry_id, origin).await?;
+    append_user(deps, session_id, &message, &entry_id, marks).await?;
     let message = Some((&message, entry_id.as_str()));
     let by = Trier::Person;
     let (turn_id, failed) = launch(deps, target, session_id, message, None, opts, by).await?;
@@ -1693,18 +1725,33 @@ async fn in_transcript(
     Ok(session.entry(session_id, entry_id).await?.is_some())
 }
 
+/// What a user message's entry says about it beside its words.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Marks<'a> {
+    pub origin: Option<&'a Value>,
+    /// The chat whose agent sent it ([`crate::calling_chat`]).
+    pub sender: Option<&'a Sender>,
+}
+
 async fn append_user(
     deps: &Deps,
     session_id: &str,
     message: &AgentMessage,
     entry_id: &str,
-    origin: Option<&Value>,
+    marks: Marks<'_>,
 ) -> Result<(), HarnessError> {
     let _topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     deps.session()
         .await
-        .append(session_id, message, Some(entry_id), None, origin)
+        .append_from(
+            session_id,
+            message,
+            Some(entry_id),
+            None,
+            marks.origin,
+            marks.sender,
+        )
         .await?;
     Ok(())
 }
@@ -1825,9 +1872,11 @@ async fn launch(
         )));
     }
     if let Some((row, claim)) = waited {
-        let origin = row.origin.as_ref().filter(|_| !is_own_workers(row));
-        if let Err(error) =
-            append_user(deps, session_id, &row.message, &row.entry_id, origin).await
+        let marks = Marks {
+            origin: row.origin.as_ref().filter(|_| !is_own_workers(row)),
+            sender: row.sender.as_ref(),
+        };
+        if let Err(error) = append_user(deps, session_id, &row.message, &row.entry_id, marks).await
             // It may have landed, and only its answer was lost.
             && !in_transcript(deps, session_id, &row.entry_id).await.unwrap_or(false)
         {
@@ -2289,8 +2338,11 @@ async fn confirmed(
     let timeout = deps.cfg().await.session_timeout_ms;
     for (entry_id, given) in crate::steered::given(deps, session_id, read).await? {
         // Written first: cut off in between, the worker says it again.
-        let origin = given.origin.as_ref();
-        append_user(deps, session_id, &given.message, &entry_id, origin).await?;
+        let marks = Marks {
+            origin: given.origin.as_ref(),
+            sender: given.sender.as_ref(),
+        };
+        append_user(deps, session_id, &given.message, &entry_id, marks).await?;
         // Moved just now, it is looked at again, or the move would bring it back.
         loop {
             let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;

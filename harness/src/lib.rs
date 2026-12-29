@@ -19,6 +19,7 @@ pub mod bindings;
 pub mod budget;
 pub mod call;
 pub mod call_card;
+pub mod calling_chat;
 pub mod child_report;
 pub mod clients;
 pub(crate) mod compact_command;
