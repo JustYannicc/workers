@@ -32,8 +32,8 @@ use crate::functions::{
     groups_assign, groups_delete, groups_list, groups_save, import, list, list_attachments,
     mark_read, mark_unread, mention, messages, messages_range, messages_tail, patch_meta, pin,
     put_attachment, read_attachment, reopen, search, set_active_leaf, set_draft, set_harness,
-    set_meta, set_status, settle, sizes, snooze, store_protocol, tool_output_report, unarchive, unpin,
-    unsnooze, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
+    set_meta, set_status, settle, sizes, snooze, store_protocol, tool_output_report, unarchive,
+    unpin, unsnooze, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
     upload_status,
 };
 use crate::nightly::{self, NightTick, NightTickResponse};

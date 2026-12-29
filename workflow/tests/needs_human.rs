@@ -62,6 +62,7 @@ async fn every_function_carries_exactly_its_mark() {
         cfg: Arc::new(RwLock::new(Arc::new(WorkerConfig::default()))),
         locks: WorkflowLocks::default(),
         events: iii.clone(),
+        accepted: Default::default(),
     };
     register_all(&iii, &deps);
     register_start(&iii, &deps, StartGate::default());

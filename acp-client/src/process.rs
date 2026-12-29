@@ -19,9 +19,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::builtin::names_package;
 use crate::checked::Checked;
 use crate::codex::bridge;
-use crate::builtin::names_package;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent

@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use iii_sdk::{CallRequest, InitOptions, register_worker};
 use iii_system::config::Config;
-use iii_system::platform::Probe;
+use iii_system::platform::{Probe, ProcScanner};
+use iii_system::roster::Roster;
 use iii_system::sampler::{Shared, State};
 use iii_system::streams::Streams;
+use iii_system::watch::Watch;
 use serde_json::{Value, json};
 
 const NEEDS_NO_HUMAN: &[&str] = &[
@@ -54,7 +56,8 @@ async fn every_function_carries_exactly_its_mark() {
     .await;
     let iii = register_worker(&engine.url, InitOptions::default());
     let sampler = Shared::new(State::new(Config::default(), Probe::new()));
-    iii_system::functions::register(&iii, sampler, Streams::new());
+    let watch = Watch::new(ProcScanner::default(), Roster::new(&engine.url));
+    iii_system::functions::register(&iii, sampler, Streams::new(), watch);
     // Sent after the registrations, so its answer means all of them arrived.
     iii.call(CallRequest {
         function_id: "test::registered".into(),

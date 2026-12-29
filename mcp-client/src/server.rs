@@ -482,8 +482,8 @@ type Session = RunningService<RoleClient, Notifier>;
 /// ends the session: a reconnect never cuts off a call on the old one.
 struct Conn {
     generation: Option<String>,
-    /// `Server::identity` when the session was made.
-    identity: u64,
+    /// `Server::identity` when the session was made: whose entry and sign-in it is.
+    signed_as: u64,
     /// Which server this session is with ([`crate::identity`]).
     identity: Option<String>,
     peer: Peer<RoleClient>,
@@ -494,7 +494,7 @@ impl Conn {
     fn new(session: &Session, server: &Server) -> Arc<Conn> {
         Arc::new(Conn {
             generation: server.generation.lock().unwrap().clone(),
-            identity: server.identity.load(Ordering::SeqCst),
+            signed_as: server.identity.load(Ordering::SeqCst),
             identity: server.info.lock().unwrap().identity.clone(),
             peer: session.peer().clone(),
             end: Some(session.cancellation_token()),
@@ -503,7 +503,7 @@ impl Conn {
 
     fn account(&self) -> Account {
         Account {
-            identity: self.identity,
+            identity: self.signed_as,
             generation: self.generation.clone(),
         }
     }

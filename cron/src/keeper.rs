@@ -36,7 +36,9 @@ use tokio::task::JoinHandle;
 use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
 use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted, Work};
-use crate::fire::{Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_at_work, target_is_there};
+use crate::fire::{
+    Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_at_work, target_is_there,
+};
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip, Waiting};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
@@ -1225,7 +1227,7 @@ impl Keeper {
         let Work::Agent { agent } = &definition.target else {
             return false;
         };
-        let chat = chat_of(&definition).filter(|_| agent.session_id.is_none());
+        let chat = chat_of(&definition, None).filter(|_| agent.session_id.is_none());
         let Some(chat) = chat else {
             return false;
         };

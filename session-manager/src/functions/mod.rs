@@ -83,8 +83,8 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::EventSink;
-use crate::reader::Reader;
 use crate::nightly;
+use crate::reader::Reader;
 use crate::service::SessionService;
 
 /// Everything a function handler needs. Built fresh per call from the live

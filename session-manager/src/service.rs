@@ -30,8 +30,8 @@ use uuid::Uuid;
 
 mod pins;
 mod placement;
-mod settling;
 mod read_marks;
+mod settling;
 
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
 use crate::brief;
@@ -82,8 +82,8 @@ use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageRespon
 use crate::groups::{self, GROUP_KEY};
 use crate::names;
 use crate::pagination::{self, BlockKind};
-use crate::read_marks::{READ_AT_KEY, mark_first_result};
 use crate::pins::{PINNED_KEY, pin_of};
+use crate::read_marks::{READ_AT_KEY, mark_first_result};
 use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::settled::{self, SETTLED_KEY};

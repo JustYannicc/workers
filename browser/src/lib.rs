@@ -3,8 +3,8 @@
 //! surface. The binary (`src/main.rs`) is a thin boot sequence; everything
 //! testable lives here.
 
-pub mod blocked_hosts;
 pub mod appearance;
+pub mod blocked_hosts;
 pub mod chromium;
 pub mod config;
 pub mod configuration;

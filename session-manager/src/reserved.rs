@@ -8,8 +8,8 @@ use crate::archive::ARCHIVED_AT_KEY;
 use crate::error::SessionError;
 use crate::groups::GROUP_KEY;
 use crate::pins::PINNED_KEY;
-use crate::settled::SETTLED_KEY;
 use crate::read_marks::READ_AT_KEY;
+use crate::settled::SETTLED_KEY;
 use crate::snooze::SNOOZED_KEY;
 use crate::types::JsonMap;
 

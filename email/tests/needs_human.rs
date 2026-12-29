@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use email::config::WorkerConfig;
 use email::configuration::AppState;
 use email::events::dispatcher::EngineDispatcher;
+use email::provider::imap::state_marks::StateMarks;
 use iii_sdk::{CallRequest, InitOptions, register_worker};
 use serde_json::{Value, json};
 
@@ -46,7 +47,14 @@ async fn every_function_carries_exactly_its_mark() {
     .await;
     let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
     let dispatcher = Arc::new(EngineDispatcher::new(iii.clone()));
-    email::handlers::register_all(&iii, &AppState::new(WorkerConfig::default(), dispatcher));
+    email::handlers::register_all(
+        &iii,
+        &AppState::new(
+            WorkerConfig::default(),
+            dispatcher,
+            Arc::new(StateMarks::new(iii.clone())),
+        ),
+    );
     // Sent after the registrations, so its answer means all of them arrived.
     iii.call(CallRequest {
         function_id: "test::registered".into(),

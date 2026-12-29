@@ -496,7 +496,10 @@ impl WorkerConfig {
     /// Whether the deployment decides anything an agent must not rewrite:
     /// while it does, no agent may write the configuration that holds it.
     pub fn has_floor(&self) -> bool {
-        !(self.never.is_empty() && self.always_ask.is_empty() && self.always_judge.is_empty() && self.needs_no_human.is_empty())
+        !(self.never.is_empty()
+            && self.always_ask.is_empty()
+            && self.always_judge.is_empty()
+            && self.needs_no_human.is_empty())
     }
 
     /// Rule specs parsed from the configured `rules` array.

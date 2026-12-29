@@ -101,11 +101,17 @@ async fn ask(
         return Err("its contract can't be followed, so any argument may be a credential".into());
     }
     let ruled = crate::ladder::is_allowed_by_rule(cfg, Some(namespace), describer, &question);
-    let judged = cfg.always_judge_patterns()?.matching(Some(namespace), None, describer).is_some();
+    let judged = cfg
+        .always_judge_patterns()?
+        .matching(Some(namespace), None, describer)
+        .is_some();
     if judged && cfg.policy.is_none() {
         return Ok(None);
     }
-    let checks = [cfg.policy.as_ref().filter(|_| judged), cfg.policy_for_the_rest().filter(|_| !ruled)];
+    let checks = [
+        cfg.policy.as_ref().filter(|_| judged),
+        cfg.policy_for_the_rest().filter(|_| !ruled),
+    ];
     for (judged, policy) in [true, false].into_iter().zip(checks) {
         let Some(policy) = policy else { continue };
         let left = u64::try_from(left(deadline).as_millis()).unwrap_or(u64::MAX);

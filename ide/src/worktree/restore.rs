@@ -140,9 +140,17 @@ pub async fn restore(
                 note: None,
                 remote: Remote::NotAsked,
             };
-            let note = add(repo, repo, &folder, &branch, Some(&start), cache.as_deref(), None)
-                .await?
-                .hook_note;
+            let note = add(
+                repo,
+                repo,
+                &folder,
+                &branch,
+                Some(&start),
+                cache.as_deref(),
+                None,
+            )
+            .await?
+            .hook_note;
             // The branch is this worker's again, so it may go with the worktree.
             let made = Mark::new(branch.clone(), Some(commit.clone()), remotes);
             mark::write(

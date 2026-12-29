@@ -38,7 +38,11 @@ pub struct RepositoryResponse {
 }
 
 pub async fn repository(folder: &Path, upstream: bool) -> Result<RepositoryResponse, Error> {
-    let key = if upstream { "remote.upstream.url" } else { "remote.origin.url" };
+    let key = if upstream {
+        "remote.upstream.url"
+    } else {
+        "remote.origin.url"
+    };
     let asked = tokio::process::Command::new("git")
         .arg("--no-optional-locks")
         .arg("-C")
@@ -222,7 +226,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_that_is_gone_is_a_failure_and_not_no_repository() {
-        let error = repository(Path::new("/nowhere/at/all"), false).await.unwrap_err();
+        let error = repository(Path::new("/nowhere/at/all"), false)
+            .await
+            .unwrap_err();
         assert!(matches!(error, Error::Remote { code, .. } if code == CODE_GIT_FAILED));
     }
 }

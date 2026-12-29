@@ -7,8 +7,8 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 
-use crate::check::{self, CheckRequest, CheckResponse};
 use crate::ask;
+use crate::check::{self, CheckRequest, CheckResponse};
 use crate::configuration::SharedConfig;
 use crate::draft::{self, DraftRequest, DraftResponse};
 use crate::kinds::{self, KindsRequest, KindsResponse, Registry};
