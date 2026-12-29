@@ -47,6 +47,10 @@ impl Remark {
     pub fn body(&self, action: &str) -> Value {
         let mut body = json!({ "action": action });
         body[self.field] = self.item.clone();
+        if action == "edited" {
+            // As a webhook has it: also a text that the comment had before is an edit.
+            body[self.field]["updated_at"] = json!(self.at);
+        }
         body
     }
 }

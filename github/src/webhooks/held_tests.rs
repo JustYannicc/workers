@@ -247,3 +247,58 @@ async fn an_automation_does_not_stand_in_for_the_observer_of_a_chat() {
     assert_eq!(told(&s).await, [to("second", &[2, 3])], "and nobody twice");
     s.iii.shutdown_async().await;
 }
+
+/// A bot edits its comment, as the webhook path stores it.
+fn edit(s: &Service, words: &str, policy: &NotificationPolicy) {
+    let edited = |d: &mut Data| {
+        let (w, kind) = (&d.watches["w1"], "issue_comment:edited");
+        let mut event = normalize::make_event(w, Category::Comments, kind, "7", 0, false);
+        event.detail.actor = Some("coverage[bot]".into());
+        event.detail.body = Some(words.into());
+        normalize::persist_event_with_policy(d, event, words, policy);
+        Ok(())
+    };
+    s.store().unwrap().change(edited).unwrap();
+}
+
+// Prevents: with webhooks, where no look follows, a turn for every edit of a bot.
+#[tokio::test]
+async fn with_webhooks_the_edits_of_a_bot_are_told_once_it_was_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, policy) = watched(dir.path()).await;
+    edit(&s, "10 %", &policy);
+    edit(&s, "20 %", &policy);
+    s.maintain().await.unwrap();
+    let jobs = || s.store().unwrap().read().unwrap().jobs;
+    let waiting: Vec<String> = jobs().keys().cloned().collect();
+    assert_eq!(waiting.len(), 1);
+    assert!(edits::waits(&waiting[0]));
+    let quiet = |d: &mut Data| {
+        for job in d.jobs.values_mut() {
+            if let Job::ReviewNotify { due_at, .. } = job {
+                *due_at = 0;
+            }
+        }
+        Ok(())
+    };
+    s.store().unwrap().change(quiet).unwrap();
+    s.maintain().await.unwrap();
+    assert_eq!(deliver(&s).await, [["20 %"]]);
+    // While nobody observes each edit is held. The next one hears the last, at
+    // once when it is old enough.
+    s.drop_subscribers(&["first".into()]).await.unwrap();
+    edit(&s, "30 %", &policy);
+    edit(&s, "40 %", &policy);
+    let later = |d: &mut Data| {
+        for stored in d.event_history.values_mut() {
+            stored.created_at -= policy.max_wait_ms as i64;
+        }
+        Ok(())
+    };
+    s.store().unwrap().change(later).unwrap();
+    observe(&s, "second");
+    s.maintain().await.unwrap();
+    assert_eq!(deliver(&s).await, [["40 %"]]);
+    assert!(jobs().is_empty());
+    s.iii.shutdown_async().await;
+}

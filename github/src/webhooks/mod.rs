@@ -6,6 +6,7 @@ mod again;
 #[cfg(test)]
 mod again_tests;
 mod api_error;
+mod edits;
 pub mod ends;
 #[cfg(test)]
 mod ends_tests;
@@ -623,6 +624,7 @@ impl Service {
             .jobs
             .keys()
             .filter(|id| {
+                if edits::waits(id) { return false; }
                 if matches!(data.jobs.get(id), Some(Job::ReviewNotify { due_at, .. }) if *due_at > now_ms) { return false; }
                 data.publications
                     .get(id)

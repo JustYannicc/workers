@@ -16,6 +16,8 @@ use crate::reads::gh::Problem;
 #[cfg(test)]
 mod again_tests;
 mod clock;
+#[cfg(test)]
+mod edits_tests;
 mod issue;
 #[cfg(test)]
 mod issue_tests;
@@ -365,6 +367,7 @@ impl Service {
                             Default::default()
                         }
                     };
+                    let mut brought = Vec::new();
                     for (event, source) in events {
                         let id = normalize::persist_event_with_policy(d, event, &source, &policy);
                         // Each carries the whole state: a repository with many
@@ -372,8 +375,16 @@ impl Service {
                         if !notifications::pending(d, &id) {
                             d.event_history.remove(&id);
                         }
+                        brought.push(id);
                     }
                     normalize::persist_standing(d, standing, &policy);
+                    if whole && look.is_ok() {
+                        // What an earlier look brought, and this one found unchanged.
+                        let now = Utc::now().timestamp_millis();
+                        edits::settle(d, &policy, now, |edit, _| {
+                            edit.watch_id == id && !brought.contains(&edit.event_id)
+                        });
+                    }
                     seen.push(id);
                 }
             }
