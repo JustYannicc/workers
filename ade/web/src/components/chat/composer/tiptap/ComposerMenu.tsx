@@ -10,6 +10,10 @@ import {
   useMemo,
   useState,
 } from 'react'
+import {
+  loadFunctionsCatalog,
+  useFunctionsLoading,
+} from '@/hooks/use-functions-catalog'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   fullText,
@@ -175,7 +179,7 @@ export function ComposerMenu({
       const chord =
         event.shiftKey || event.altKey || event.metaKey || event.ctrlKey
       if (chord && event.key !== 'Enter') return false
-      // In a worker's own list Enter means "pick", also before it has rows.
+      // In a worker's own list, or a list on its way, Enter means "pick".
       if (items.length === 0)
         return event.key === 'Enter' && menu.scoped === true
       const step =
@@ -340,11 +344,14 @@ function useMentionItems(
   const { searchQuery } = at
   const known = useMentionProviders()
   const { providers, byName } = known
-  // A list that could not be read when the chat opened is asked for again.
+  // The menu lists every function: only now is it worth reading them all.
   const reads = query !== null
   useEffect(() => {
-    if (reads) void loadMentionProviders()
+    if (!reads) return
+    void loadMentionProviders({ all: true })
+    void loadFunctionsCatalog()
   }, [reads])
+  const functionsLoading = useFunctionsLoading()
   const scoped = query === null ? null : parseScopedQuery(query, byName)
   const files = useFileSearch(search, scoped ? null : searchQuery)
   const results = useMentionSearch({
@@ -366,7 +373,7 @@ function useMentionItems(
     providers: known,
     catalog: ranked,
     results,
-    loading: files.loading,
+    loading: files.loading || functionsLoading,
   })
   const [page, setPage] = useState({ query, count: 0 })
   const shown = page.query === query ? page.count : 0
@@ -416,7 +423,16 @@ function useMentionItems(
     text: mentionText(entry.row),
     pick: pickOf(entry.row),
   }))
-  if (!scoped) return { items }
+  if (!scoped) {
+    // A function's id is being typed and the list is not here yet: Enter
+    // waits, or the message would leave without its pill.
+    const waits = functionsLoading && query.includes('::')
+    const note =
+      functionsLoading && (waits || items.length > 0)
+        ? 'Loading functions…'
+        : undefined
+    return { items, note, scoped: waits }
+  }
   const answer = results.get(scoped.provider.name)
   const label = scoped.provider.label.toLowerCase()
   return {

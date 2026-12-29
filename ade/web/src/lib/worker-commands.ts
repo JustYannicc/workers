@@ -1,3 +1,4 @@
+import { readEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 
 /**
@@ -71,10 +72,8 @@ export function parseWorkerCommands(response: unknown): WorkerCommand[] {
 }
 
 export async function fetchWorkerCommands(): Promise<WorkerCommand[]> {
-  const client = await getIiiClient()
-  return parseWorkerCommands(
-    await client.call('engine::functions::list', { include_internal: true }),
-  )
+  // The tab's one list: read when the menu opens, kept until it changes.
+  return parseWorkerCommands(await readEngineFunctions())
 }
 
 /** The names a worker's command gives way to: those of iii and of the chat's

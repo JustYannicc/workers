@@ -27,6 +27,15 @@ vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
   getIiiClient: async () => ({ call: async () => ({}) }),
 }))
+const functions = vi.hoisted(() => ({
+  load: vi.fn(async () => {}),
+  loading: vi.fn(() => false),
+}))
+vi.mock('@/hooks/use-functions-catalog', async (original) => ({
+  ...(await original<object>()),
+  loadFunctionsCatalog: functions.load,
+  useFunctionsLoading: functions.loading,
+}))
 const stored = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/attachments/prompt-clipboard', async (original) => ({
   ...(await original<object>()),
@@ -779,6 +788,26 @@ it('closes the menu with the draft it belonged to', async () => {
   await press('Enter')
   await type('/')
   expect(rows().length).toBeGreaterThan(0)
+})
+
+it('reads the functions when the @ menu opens, and Enter waits for them', async () => {
+  functions.load.mockClear()
+  functions.loading.mockReturnValue(true)
+  try {
+    await render()
+    await type('use ')
+    expect(functions.load).not.toHaveBeenCalled()
+    await type('@shell::ex')
+    expect(functions.load).toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Loading functions…')
+    await press('Enter')
+    expect(onSubmit).not.toHaveBeenCalled()
+  } finally {
+    functions.loading.mockReturnValue(false)
+  }
+  await type('ec')
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledTimes(1)
 })
 
 it('picks with the chord that sends while a menu is open', async () => {

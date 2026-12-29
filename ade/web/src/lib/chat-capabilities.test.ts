@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
+import { AGENT_OPTIONS_SUFFIXES } from './backend/acp-options'
 import {
   CAPABILITY_FUNCTIONS,
+  CAPABILITY_QUESTIONS,
   capabilitiesFromCatalog,
   getChatCapabilities,
   refreshChatCapabilities,
@@ -39,11 +42,25 @@ const INTERNAL = [
   'session::patch-meta',
   'harness::side-chat::open',
 ]
-function engineList(payload: { include_internal?: boolean } = {}) {
-  const ids = payload.include_internal
-    ? [...DEFAULT_LIST, ...INTERNAL]
-    : DEFAULT_LIST
-  return { functions: ids.map((function_id) => ({ function_id })) }
+/** What the engine answers: its filters narrow, together. */
+function answer(ids: string[], { prefix = '', search = '' } = {}) {
+  return {
+    functions: ids
+      .filter((id) => id.startsWith(prefix) && id.includes(search))
+      .map((function_id) => ({ function_id })),
+  }
+}
+function engineList(
+  payload: {
+    include_internal?: boolean
+    prefix?: string
+    search?: string
+  } = {},
+) {
+  return answer(
+    payload.include_internal ? [...DEFAULT_LIST, ...INTERNAL] : DEFAULT_LIST,
+    payload,
+  )
 }
 
 describe('chat capabilities (spec §0.2)', () => {
@@ -59,9 +76,12 @@ describe('chat capabilities (spec §0.2)', () => {
       Promise.resolve(engineList(payload)),
     )
     const caps = await refreshChatCapabilities()
-    expect(mocks.call).toHaveBeenCalledWith('engine::functions::list', {
-      include_internal: true,
-    })
+    for (const [fn, payload] of mocks.call.mock.calls) {
+      expect(fn).toBe('engine::functions::list')
+      expect(payload.include_internal).toBe(true)
+      // Never the whole list: it is megabytes with many workers.
+      expect(payload.prefix || payload.search).toBeTruthy()
+    }
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
@@ -112,13 +132,46 @@ describe('chat capabilities (spec §0.2)', () => {
       forgetEngineFunctions()
       return refreshChatCapabilities()
     })
-    await vi.waitFor(() => expect(answers).toHaveLength(3))
-    answers[0](['session::archive'])
+    const asked = CAPABILITY_QUESTIONS.length
+    await vi.waitFor(() => expect(answers).toHaveLength(3 * asked))
+    /** Answers every question of the nth read. */
+    const answerRead = (nth: number, ids: string[]) => {
+      for (const answer of answers.slice(nth * asked, (nth + 1) * asked))
+        answer(ids)
+    }
+    answerRead(0, ['session::archive'])
     expect(await reads[0]).toMatchObject({ loaded: true, archive: true })
-    answers[2](['session::archive', 'session::patch-meta'])
+    answerRead(2, ['session::archive', 'session::patch-meta'])
     expect(await reads[2]).toMatchObject({ patchMeta: true })
-    answers[1]([])
+    answerRead(1, [])
     expect(await reads[1]).toMatchObject({ archive: true, patchMeta: true })
+  })
+
+  it('asks for every function it looks for, in a few questions', async () => {
+    expect(CAPABILITY_QUESTIONS).toHaveLength(7)
+    const ids = [
+      ...Object.values(CAPABILITY_FUNCTIONS),
+      'one::harness::adopt',
+      'two::harness::sessions',
+      ...Object.values(BACKGROUND_FUNCTION_SUFFIXES).map((s) => `three${s}`),
+      ...Object.values(AGENT_OPTIONS_SUFFIXES).map((s) => `four${s}`),
+    ]
+    mocks.call.mockReset()
+    mocks.call.mockImplementation(async (_id: string, payload: object) =>
+      answer([...ids, 'other::function'], payload),
+    )
+    const caps = await refreshChatCapabilities()
+    expect(caps).toEqual(
+      capabilitiesFromCatalog({
+        functions: ids.map((function_id) => ({ function_id })),
+      }),
+    )
+    const { adoptHarnesses, sessionHarnesses, ...rest } = caps
+    expect(adoptHarnesses).toEqual(['one'])
+    expect(sessionHarnesses).toEqual(['two'])
+    expect(rest.backgroundHarnesses).toEqual(['three'])
+    expect(rest.optionHarnesses).toEqual(['four'])
+    expect(Object.values(rest)).not.toContain(false)
   })
 
   it('turns each feature on only when its function is in the catalogue', () => {

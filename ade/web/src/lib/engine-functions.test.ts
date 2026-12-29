@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  askEngineFunctions,
   forgetEngineFunctions,
   OBSERVE_WAIT_MS,
   onEngineFunctionsChanged,
   readEngineFunctions,
   readListedFunctions,
   resetEngineFunctionsForTests,
+  SETTLE_MAX_MS,
   SETTLE_MS,
   UNOBSERVED_KEEP_MS,
+  whenFunctionsQuiet,
 } from './engine-functions'
 
 type Answer = { functions: { function_id: string; metadata?: object }[] }
@@ -117,6 +120,67 @@ describe('the shared function list', () => {
     expect(seen).toEqual(Array(3).fill(list('a::b', 'c::d')))
   })
 
+  it('tells listeners once after a page that registers for seconds, and does not wait forever', async () => {
+    await readWhileObserved('a::b')
+    const changed = vi.fn()
+    onEngineFunctionsChanged(changed)
+    for (let i = 0; i < 4; i++) {
+      handler?.()
+      await vi.advanceTimersByTimeAsync(SETTLE_MS - 100)
+    }
+    expect(changed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    for (let waited = 0; waited < SETTLE_MAX_MS; waited += 1_000) {
+      handler?.()
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    expect(changed).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps one answer per question', async () => {
+    const answers = Promise.all([
+      askEngineFunctions({ prefix: 'a::' }),
+      askEngineFunctions({ prefix: 'a::' }),
+      askEngineFunctions({ search: '::b::' }),
+    ])
+    await flush()
+    observerState?.('active')
+    await flush()
+    expect(asked.map(({ payload }) => payload)).toEqual([
+      { prefix: 'a::' },
+      { search: '::b::' },
+    ])
+    asked[0].resolve(list('a::b'))
+    asked[1].resolve(list('c::b::d'))
+    expect(await answers).toEqual([list('a::b'), list('a::b'), list('c::b::d')])
+  })
+
+  it('waits until the list is quiet for a pane that can, not for a menu', async () => {
+    void whenFunctionsQuiet().then(readEngineFunctions)
+    await flush()
+    observerState?.('active')
+    await vi.advanceTimersByTimeAsync(SETTLE_MS - 100)
+    handler?.()
+    await vi.advanceTimersByTimeAsync(SETTLE_MS - 100)
+    expect(asked).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(asked).toHaveLength(1)
+
+    // The menu asks at once, and the pane takes the menu's answer.
+    handler?.()
+    const pane = whenFunctionsQuiet().then(readEngineFunctions)
+    const menu = readEngineFunctions()
+    await flush()
+    expect(asked).toHaveLength(2)
+    asked[1].resolve(list('a::b'))
+    await menu
+    await vi.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(await pane).toEqual(list('a::b'))
+    expect(asked).toHaveLength(2)
+  })
+
   it('does not wait for the settle: a read right after the event asks', async () => {
     await readWhileObserved('a::b')
     handler?.()
@@ -158,7 +222,10 @@ describe('the shared function list', () => {
 
   it("lets one caller's time run out, and the next caller asks again", async () => {
     const patient = readEngineFunctions()
-    const hurried = readEngineFunctions({ timeoutMs: 1_000 })
+    const hurried = askEngineFunctions(
+      { include_internal: true },
+      { timeoutMs: 1_000 },
+    )
     const caught = expect(hurried).rejects.toThrow('timed out')
     await flush()
     observerState?.('active')
@@ -234,6 +301,21 @@ describe('the shared function list', () => {
     expect(observe).toHaveBeenCalledTimes(2)
     expect(changed).not.toHaveBeenCalled()
     observerState?.('active')
+    await vi.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells listeners after a lost connection where the observer is refused too, once', async () => {
+    const changed = vi.fn()
+    onEngineFunctionsChanged(changed)
+    await flush()
+    observerState?.('error')
+    await vi.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(changed).not.toHaveBeenCalled()
+    connection('reconnecting')
+    connection('connected')
+    observerState?.('error')
+    observerState?.('error')
     await vi.advanceTimersByTimeAsync(SETTLE_MS)
     expect(changed).toHaveBeenCalledTimes(1)
   })

@@ -188,6 +188,11 @@
   the files) and the words "beginning of conversation".
 - Opening the console no longer installs `voice` in the background. "Dictate"
   behind the message box's "+" installs it and starts dictation.
+- **Pages show their data sooner with many workers installed.** The console read every function the
+  engine has several times while a page opened, 3 MB each time with 7,000 functions, and the page's
+  own data waited behind it. It now asks for the few functions it needs. The whole list is read
+  when somebody opens the `@` menu or the palette, and once for the Traces pane, after the page has
+  loaded.
 
 ### Added
 

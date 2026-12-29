@@ -27,7 +27,10 @@ import { SidebarRowLayoutRow } from '@/components/sidebar/row-layout/SidebarRowL
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
+import {
+  loadFunctionsCatalog,
+  useFunctionsCatalog,
+} from '@/hooks/use-functions-catalog'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
 import { TOUCH_FIRST_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useTabLimit } from '@/hooks/use-tab-limit'
@@ -315,6 +318,9 @@ export function ConsoleSettingsTab({
   const allowlistSet = useMemo(() => new Set(allowlist), [allowlist])
 
   const { functionEntries } = useFunctionsCatalog(getDefaultBackend().id)
+  useEffect(() => {
+    void loadFunctionsCatalog()
+  }, [])
   const allowlistCandidates = useMemo(
     () => filterAllowlistCandidates(functionEntries),
     [functionEntries],
