@@ -93,6 +93,28 @@ export const WIRE = {
   },
 } as const satisfies JsonObject
 
+/**
+ * The same wire for a worker that knows control of a tab: what the person does
+ * on the screen says who they are. Their first tap or key takes the tab then,
+ * by the worker's own rule, and the view takes its size only from whoever has
+ * control.
+ */
+export function wireOf(holder: string | null): JsonObject {
+  if (!holder) return WIRE
+  const { fn, tap, scroll, type, key } = WIRE.input
+  return {
+    ...WIRE,
+    resize: { ...WIRE.resize, args: { ...WIRE.resize.args, holder } },
+    input: {
+      fn,
+      tap: { ...tap, holder },
+      scroll: { ...scroll, holder },
+      type: { ...type, holder },
+      key: { ...key, holder },
+    },
+  }
+}
+
 // ── Payloads ────────────────────────────────────────────────────────────────
 
 /** `SessionInfo` (browser/src/functions/sessions.rs). */
@@ -113,6 +135,17 @@ export interface SessionInfo {
   console_entries?: number
   /** What the tab waits for a person to do, oldest first. */
   handoffs?: readonly WaitingHandoff[]
+  /** The person who has control of the tab. */
+  hold?: { yours: boolean }
+  /** An agent works in the tab. Absent on a worker that knows no control. */
+  agent_working?: boolean
+}
+
+/** `browser::sessions::hold`: who has the tab after it. */
+export interface HoldResult {
+  hold?: { yours: boolean }
+  /** The function of an agent's step that goes on. */
+  still_running?: string
 }
 
 /** The browser profile a tab is in: a set of sign-ins of its own. */
@@ -130,6 +163,10 @@ export interface Profile {
 }
 
 export interface WaitingHandoff {
+  /** When it gives up. */
+  until_ms?: number
+  /** The latest it can, however much time the person asks for. */
+  last_ms?: number
   handoff_id: string
   instructions?: string
   /** The words on the button that confirms. */
@@ -307,8 +344,42 @@ function call<T>(fn: string, payload: JsonObject, timeoutMs = CALL_TIMEOUT_MS): 
   })
 }
 
+/**
+ * What this app calls itself when it takes a tab: made once per run, since the
+ * worker frees a tab within a minute of the app going away.
+ */
+export const HOLDER = `phone-${Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 10)).join('')}`
+
+/** The worker knows control of a tab (the last list said so). */
+let controls = false
+
+/** `fields` of a call about one tab: they say who asks, to a worker that wants to know. */
+const said = (fields: JsonObject): JsonObject => (controls ? { ...fields, holder: HOLDER } : fields)
+
+/** Seconds of one hold; the worker takes no more, and the page renews it. */
+export const HOLD_SECONDS = 60
+
+const hold = (session: string, seconds: number, renew = false) =>
+  call<HoldResult>('sessions::hold', {
+    session_id: session,
+    seconds,
+    holder: HOLDER,
+    ...(renew ? { renew: true } : {}),
+  }).then((r) => r?.hold?.yours === true)
+
 export const browser = {
-  list: () => call<{ sessions?: unknown }>('sessions::list', {}).then((r) => sessionsOf(r?.sessions)),
+  list: () =>
+    call<{ sessions?: unknown }>('sessions::list', { holder: HOLDER }).then((r) => {
+      const list = sessionsOf(r?.sessions)
+      if (list.length) controls = list.some((s) => s.agent_working !== undefined)
+      return list
+    }),
+  /** Takes the tab for the person; false when somebody else has it. */
+  take: (session: string) => hold(session, HOLD_SECONDS),
+  renew: (session: string) => hold(session, HOLD_SECONDS, true),
+  giveBack: (session: string) => hold(session, 0),
+  /** More time for what the agent asked. */
+  handoffExtend: (handoff: string) => call<{ ok: boolean }>('handoff::extend', { handoff_id: handoff }),
   /** `preview: false`: this app shows the tab itself, consoles need not pop a preview of it. */
   start: (incognito: boolean, profile?: string) =>
     call<StartResult>('sessions::start', compact({ incognito: incognito || undefined, profile, preview: false })),
@@ -318,41 +389,40 @@ export const browser = {
       (r) => profilesOf(r?.profiles).filter((p) => !p.default),
       () => [],
     ),
-  stop: (session: string) => call<{ ok: boolean }>('sessions::stop', { session_id: session }),
+  stop: (session: string) => call<{ ok: boolean }>('sessions::stop', said({ session_id: session })),
   navigate: (session: string, url: string) =>
-    call<NavigateResult>('navigate', { session_id: session, url }, LOAD_TIMEOUT),
+    call<NavigateResult>('navigate', said({ session_id: session, url }), LOAD_TIMEOUT),
   history: (session: string, action: 'back' | 'forward' | 'reload') =>
-    call<HistoryResult>('history', { session_id: session, action }, LOAD_TIMEOUT),
+    call<HistoryResult>('history', said({ session_id: session, action }), LOAD_TIMEOUT),
   visits: (session: string, query: string) =>
-    call<{ visits?: Visit[] }>('history::list', query ? { session_id: session, query } : { session_id: session }).then(
-      (r) => r?.visits ?? [],
-    ),
+    call<{ visits?: Visit[] }>(
+      'history::list',
+      said(query ? { session_id: session, query } : { session_id: session }),
+    ).then((r) => r?.visits ?? []),
   consoleRead: (session: string, opts: { level?: string; pattern?: string; sinceSeq?: number; limit: number }) =>
     call<LogRead<ConsoleEntry>>(
       'console::read',
-      compact({ session_id: session, ...readOpts(opts), level: opts.level }),
+      said(compact({ session_id: session, ...readOpts(opts), level: opts.level })),
     ),
   networkRead: (session: string, opts: { failedOnly?: boolean; pattern?: string; sinceSeq?: number; limit: number }) =>
     call<LogRead<NetworkEntry>>(
       'network::read',
-      compact({ session_id: session, ...readOpts(opts), failed_only: opts.failedOnly || undefined }),
+      said(compact({ session_id: session, ...readOpts(opts), failed_only: opts.failedOnly || undefined })),
     ),
   find: (session: string, query: string, action: 'search' | 'next' | 'previous' | 'close') =>
-    call<FindResult>('find-in-page', { session_id: session, query, action }),
+    call<FindResult>('find-in-page', said({ session_id: session, query, action })),
   zoom: (session: string, action: 'in' | 'out' | 'reset' | 'set' | 'read', level?: number) =>
-    call<{ ok: boolean; level: number }>('zoom', compact({ session_id: session, action, level })).then(
+    call<{ ok: boolean; level: number }>('zoom', said(compact({ session_id: session, action, level }))).then(
       (r) => r?.level ?? 100,
     ),
-  screenshot: (session: string) => call<ScreenshotResult>('screenshot', { session_id: session, format: 'png' }),
+  screenshot: (session: string) => call<ScreenshotResult>('screenshot', said({ session_id: session, format: 'png' })),
   clearData: (session: string) =>
-    call<{ ok: boolean; cleared?: string[] }>('clear-data', {
-      session_id: session,
-      cookies: true,
-      cache: true,
-      storage: true,
-    }).then((r) => r?.cleared ?? []),
+    call<{ ok: boolean; cleared?: string[] }>(
+      'clear-data',
+      said({ session_id: session, cookies: true, cache: true, storage: true }),
+    ).then((r) => r?.cleared ?? []),
   click: (session: string, x: number, y: number, button: 'left' | 'right') =>
-    call<{ ok: boolean }>('act', { session_id: session, action: 'click', x, y, button }),
+    call<{ ok: boolean }>('act', said({ session_id: session, action: 'click', x, y, button })),
   handoffDone: (session: string, handoff: string) =>
     call<{ ok: boolean }>('handoff::confirm', { session_id: session, handoff_id: handoff }),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),
@@ -380,6 +450,9 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (profile) s.profile = profile
     if (typeof e.active === 'boolean') s.active = e.active
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
+    if (typeof e.agent_working === 'boolean') s.agent_working = e.agent_working
+    const hold = e.hold as { yours?: unknown } | null | undefined
+    if (hold && typeof hold === 'object') s.hold = { yours: hold.yours === true }
     byId.delete(id)
     byId.set(id, s)
   }

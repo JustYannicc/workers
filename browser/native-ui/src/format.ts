@@ -37,8 +37,12 @@ export function readable(err: unknown): string {
     }
   }
   const message = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  // The worker refuses a tab nobody can take for the moment, in words for a program.
+  if (message.includes('this tab is being closed')) return TAB_CLOSES
   return clean(message) || 'Something went wrong'
 }
+
+const TAB_CLOSES = 'This tab is being closed, or its profile cleared. Try again in a moment'
 
 /** A message that is itself JSON (`{"message": …}` or `{"error": …}`) gives its text. */
 function clean(message: string): string {

@@ -26,11 +26,14 @@ import {
   StatusPanel,
 } from '@iii-dev/native-ui'
 import { hostOf, isWebUrl, tabTitle } from '../address'
-import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, listen, WIRE } from '../api'
+import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, HOLDER, listen, wireOf } from '../api'
 import { readable, stamp } from '../format'
 import {
   answerHandoff,
+  type Controller,
   closeTab,
+  control,
+  controllerOf,
   framed,
   type Handoff,
   handoffOf,
@@ -53,6 +56,17 @@ const CLOSED = new Map<string, string>([
   ['idle', 'it was idle'],
   ['stopped', 'elsewhere'],
 ])
+
+/** How often the page goes on with the person's control of the tab. */
+const RENEW_MS = 20_000
+
+/** Who has the tab, in words. */
+const HAS_IT: Record<Exclude<Controller, 'none'>, string> = {
+  you: 'You have control',
+  somebody: 'Somebody else has control',
+  agent: 'The agent is working here',
+  nobody: 'Watching',
+}
 
 export function TabPage(props: { id: string }) {
   const tab = openTab(props.id)
@@ -86,6 +100,59 @@ export function TabPage(props: { id: string }) {
       if (bound) void refresh()
     })
   })
+
+  // Who has the tab. While it is on screen the person's control goes on; a
+  // page that is gone stops asking, and the worker frees the tab in a minute.
+  const controller = createMemo(() => controllerOf(tab.id))
+  const [asking, setAsking] = createSignal(false)
+  createEffect(() => {
+    if (controller() !== 'you' || !iii.env.visible || tab.closed()) return
+    const renew = () => {
+      browser.renew(tab.id).then(
+        (yours) => {
+          if (!yours) void refresh()
+        },
+        () => {},
+      )
+    }
+    renew()
+    const timer = setInterval(renew, RENEW_MS)
+    onCleanup(() => clearInterval(timer))
+  })
+  const setControl = async (take: boolean) => {
+    if (asking()) return
+    setAsking(true)
+    await control(tab, take)
+    setAsking(false)
+  }
+  /** Who has the tab, and that a script of the agent goes on in it all the same. */
+  const hasIt = () => {
+    const who = controller()
+    if (who === 'none') return ''
+    if (who === 'you' && sessionOf(tab.id)?.agent_working) {
+      return "You have control. The agent's last step is still running"
+    }
+    return HAS_IT[who]
+  }
+  const wire = createMemo(() => wireOf(controller() === 'none' ? null : HOLDER))
+
+  // How long the agent waits on, told every half a minute.
+  const [now, setNow] = createSignal(Date.now())
+  createEffect(() => {
+    if (!iii.env.visible || !tab.handoffs().some((h) => h.until !== undefined)) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    onCleanup(() => clearInterval(timer))
+  })
+  const minutesLeft = (h: Handoff) => (h.until === undefined ? 0 : Math.ceil((h.until - now()) / 60_000))
+  const moreTime = async (h: Handoff) => {
+    try {
+      await browser.handoffExtend(h.id)
+      void refresh()
+    } catch (err) {
+      iii.ui.toast(readable(err), 'error')
+    }
+  }
 
   // The zoom of an awake page (a waking one reloads at 100 %).
   onMount(() => {
@@ -271,15 +338,46 @@ export function TabPage(props: { id: string }) {
                 testTag="handoff"
                 variant="warn"
                 headline="The agent needs you"
-                detail={h().instructions || `Finish the step on the page, then tap ${h().label}.`}
+                detail={`${h().instructions || `Finish the step on the page, then tap ${h().label}.`}${minutesLeft(h()) > 0 ? ` · ${minutesLeft(h())} min left` : ''}`}
                 padding={[8, 12]}
                 action={
-                  <Button testTag="handoff-done" small kind="primary" onPress={() => done(h().id)}>
-                    {h().label}
-                  </Button>
+                  minutesLeft(h()) > 0 && h().more ? (
+                    [
+                      <Button testTag="handoff-extend" small onPress={() => void moreTime(h())}>
+                        More time
+                      </Button>,
+                      <Button testTag="handoff-done" small kind="primary" onPress={() => done(h().id)}>
+                        {h().label}
+                      </Button>,
+                    ]
+                  ) : (
+                    <Button testTag="handoff-done" small kind="primary" onPress={() => done(h().id)}>
+                      {h().label}
+                    </Button>
+                  )
                 }
               />
             )}
+          </Show>
+          <Show when={!tab.closed() && controller() !== 'none'}>
+            <StatusPanel
+              testTag="control"
+              variant="info"
+              headline={asking() ? 'One moment' : hasIt()}
+              padding={[4, 12]}
+              action={
+                controller() === 'somebody' ? null : (
+                  <Button
+                    testTag={controller() === 'you' ? 'control-give' : 'control-take'}
+                    small
+                    enabled={online() && !asking()}
+                    onPress={() => void setControl(controller() !== 'you')}
+                  >
+                    {controller() === 'you' ? 'Give it back' : 'Take control'}
+                  </Button>
+                )
+              }
+            />
           </Show>
           <Show when={!tab.closed() && tab.error()}>
             {(e: () => { url: string; detail: string }) => (
@@ -337,9 +435,9 @@ export function TabPage(props: { id: string }) {
           testTag="screen"
           weight={1}
           session={tab.id}
-          wire={WIRE}
+          wire={wire()}
           mobile
-          mode={readOnly() ? 'view' : 'interact'}
+          mode={readOnly() || controller() === 'somebody' ? 'view' : 'interact'}
           enabled={live()}
           keyboard={tab.keyboard()}
           placeholder={tab.waking ? 'Waking the tab…' : 'Loading…'}

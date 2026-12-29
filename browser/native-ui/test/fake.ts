@@ -19,6 +19,8 @@ export interface FakeTab {
   read_only?: boolean
   profile?: { id: string; name?: string }
   handoffs?: Payload[]
+  hold?: Payload
+  agent_working?: boolean
 }
 
 export interface Held {
@@ -80,6 +82,8 @@ export class FakeBrowser {
       'clear-data',
       'act',
       'handoff::confirm',
+      'handoff::extend',
+      'sessions::hold',
       'chromium::status',
       'chromium::install',
     ]
@@ -177,6 +181,10 @@ export class FakeBrowser {
         return { ok: true, detail: '' }
       case 'browser::handoff::confirm':
         return { ok: true, handoff_id: p.handoff_id }
+      case 'browser::handoff::extend':
+        return { ok: true, until_ms: Date.now() + 600_000 }
+      case 'browser::sessions::hold':
+        return tab?.hold ? { hold: tab.hold } : {}
       case 'browser::chromium::status':
         return {
           found: this.chromium.found,

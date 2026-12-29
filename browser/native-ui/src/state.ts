@@ -122,7 +122,11 @@ export async function answerHandoff(tab: OpenTab, id: string): Promise<void> {
   answering.add(id)
   const asked = tab.handoffs().find((h) => h.id === id)
   heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
+  // The tab goes back with the last answer, and the agent goes on with both.
+  const givesBack = controllerOf(tab.id) === 'you' && tab.handoffs().length === 0
   try {
+    if (givesBack) await browser.giveBack(tab.id)
+    // Itself too: a tab they lost meanwhile gives nothing back.
     await browser.handoffDone(tab.id, id)
   } catch (err) {
     iii.ui.toast(readable(err), 'error')
@@ -327,13 +331,42 @@ export interface Handoff {
   instructions: string
   /** The words on the button that confirms. */
   label: string
+  /** When it gives up; absent from a worker that doesn't say. */
+  until?: number
+  /** Asking for more time gets some: not beyond what the agent waits for. */
+  more?: boolean
 }
 
 export const handoffOf = (h: WaitingHandoff): Handoff => ({
   id: h.handoff_id,
   instructions: h.instructions ?? '',
   label: h.confirm_label || 'Continue',
+  ...(typeof h.until_ms === 'number' ? { until: h.until_ms, more: (h.last_ms ?? 0) - h.until_ms > 10_000 } : {}),
 })
+
+// ── Control of a tab ────────────────────────────────────────────────────────
+
+/** Who has a tab. `none`: the worker knows no control. */
+export type Controller = 'none' | 'you' | 'somebody' | 'agent' | 'nobody'
+
+export function controllerOf(id: string): Controller {
+  const info = sessionOf(id)
+  if (info?.agent_working === undefined) return 'none'
+  if (info.hold) return info.hold.yours ? 'you' : 'somebody'
+  return info.agent_working ? 'agent' : 'nobody'
+}
+
+/** Takes the tab for the person, or gives it back; the list says what came of it. */
+export async function control(tab: OpenTab, take: boolean): Promise<void> {
+  if (tab.closed()) return
+  try {
+    await (take ? browser.take(tab.id) : browser.giveBack(tab.id))
+  } catch (err) {
+    iii.ui.toast(readable(err), 'error')
+  } finally {
+    void refresh()
+  }
+}
 
 /** What the page of an open tab shows besides the live view. */
 export interface OpenTab {
