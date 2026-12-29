@@ -1,5 +1,12 @@
 import { CornerDownLeft, Maximize2 } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { NewChatStart as ChatSeed } from '@/components/projects/AskProject'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
@@ -11,9 +18,9 @@ import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { withOwnNames } from '@/lib/attachments/names'
 import { getDefaultBackend } from '@/lib/backend'
 import { recentFolderPaths } from '@/lib/backend/folders'
-import { effectiveModel } from '@/lib/conversation-provider'
 import { NO_PROJECT, projectOf } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { effectiveModel } from '@/lib/conversation-provider'
 import { takesProfiles, useHarnessCatalog } from '@/lib/harnesses'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import {
@@ -22,7 +29,11 @@ import {
   type NewChatStart,
 } from '@/lib/new-chats'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
-import { loadLastModel, loadLastThinkingLevel } from '@/lib/storage'
+import {
+  loadLastModel,
+  loadLastThinkingLevel,
+  subscribeLastModel,
+} from '@/lib/storage'
 import { useExtComposerActions } from '@/lib/ui-slots'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -134,16 +145,14 @@ export function NewChatDialog({
   // A profile may name its model without the provider.
   const [named, setModel] = useState<ModelId | null>(null)
   const pickedModel = named && effectiveModel({ model: named }, modelOptions)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each opening reads the last model again.
-  const model = useMemo(
-    () =>
-      pickedModel &&
-      (modelOptions.length === 0 ||
-        modelOptions.some((option) => option.id === pickedModel))
-        ? pickedModel
-        : startingModel(modelOptions),
-    [open, pickedModel, modelOptions],
-  )
+  const readModel = () => startingModel(modelOptions)
+  const last = useSyncExternalStore(subscribeLastModel, readModel, readModel)
+  const model =
+    pickedModel &&
+    (modelOptions.length === 0 ||
+      modelOptions.some((option) => option.id === pickedModel))
+      ? pickedModel
+      : last
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(
     DEFAULT_THINKING_LEVEL,
   )
@@ -347,8 +356,11 @@ export function NewChatDialog({
 
   // As in a chat: a project that is still being cloned takes no message yet.
   const { projectCloneBanner, projectCloneSendBlockReason } =
-    useProjectCloneBanner(open ? projectOf(workingDir, projects.projects) : null)
-  const ready = text.trim().length > 0 && !waiting && projectCloneSendBlockReason === null
+    useProjectCloneBanner(
+      open ? projectOf(workingDir, projects.projects) : null,
+    )
+  const ready =
+    text.trim().length > 0 && !waiting && projectCloneSendBlockReason === null
   const leave = (how: 'create' | 'full') => {
     if (!open || left.current || (how === 'create' && !ready)) return
     if (reading > 0) {
@@ -405,8 +417,8 @@ export function NewChatDialog({
             <IconButton
               label="Open as a full chat"
               tooltipSide="bottom"
-                disabled={waiting}
-                onClick={() => leave('full')}
+              disabled={waiting}
+              onClick={() => leave('full')}
               className="ml-auto"
             >
               <Maximize2 className="size-4" aria-hidden />

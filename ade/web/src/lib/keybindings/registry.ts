@@ -28,7 +28,7 @@ import {
   shortcutPlatform,
   splitSequence,
 } from './bindings'
-import { ownKeysFor } from './own-keys'
+import { type OwnKeys, ownKeysFor } from './own-keys'
 
 export type { Platform }
 
@@ -510,11 +510,12 @@ export function resolveBindings(
 export function bindingsFor(
   id: KeybindingActionId,
   platform: Platform = shortcutPlatform(),
+  keys?: OwnKeys,
 ): readonly string[] {
   const definition = keybinding(id)
   // The palette's keys belong to its list, as the arrows do.
   const own =
-    definition.scope === 'global' ? ownKeysFor(id, platform) : undefined
+    definition.scope === 'global' ? ownKeysFor(id, platform, keys) : undefined
   return own ?? resolveBindings(definition.bindings, platform)
 }
 
@@ -523,8 +524,9 @@ export function hoverTitle(
   text: string,
   id: KeybindingActionId,
   platform: Platform = shortcutPlatform(),
+  keys?: OwnKeys,
 ): string {
-  const binding = bindingsFor(id, platform)[0]
+  const binding = bindingsFor(id, platform, keys)[0]
   return binding
     ? `${text} (${formatBinding(binding, platform).join(' ')})`
     : text

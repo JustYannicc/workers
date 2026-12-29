@@ -4,6 +4,7 @@ import { Switch } from '@/components/shadcn/switch'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
+import { useRelativeClock } from '@/hooks/use-relative-clock'
 import type { ChatWatch } from '@/hooks/use-watches'
 import { cn } from '@/lib/utils'
 import { watchLine } from '@/lib/watches'
@@ -27,7 +28,10 @@ export function WatchRow({
 }) {
   const [confirming, setConfirming] = useState(false)
   const { live } = watch.state
-  const { label, detail } = watchLine(watch.state)
+  const { label, detail } = watchLine(
+    watch.state,
+    useRelativeClock(live ? 0 : null),
+  )
   return (
     <div
       className={uiClasses.treeItem}

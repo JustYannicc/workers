@@ -144,7 +144,10 @@ export function useFreshContext(
     source,
     upTo: source === null ? 0 : (deliveredToPane.get(paneId) ?? 0),
   }))
-  if (seen.source !== source) setSeen({ source, upTo: nextEventId - 1 })
+  const readLatest = () =>
+    seen.source === source ? seen.upTo : nextEventId - 1
+  const upTo = useSyncExternalStore(subscribeContexts, readLatest, readLatest)
+  if (seen.source !== source) setSeen({ source, upTo })
   const id = event?.id ?? 0
   const fresh = seen.source === source && id > seen.upTo
   useEffect(() => {

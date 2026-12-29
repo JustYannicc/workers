@@ -43,10 +43,15 @@ it('compiles every component that compiled before', async () => {
   for (const { name, errors } of results) {
     if (errors.length > 0) found[name] = errors.length
     if (errors.length > (known[name] ?? 0)) {
-      reasons.push(...errors.map((error) => error.codeframe ?? error.message))
+      reasons.push(
+        ...errors.map(
+          (error) => `${name}: ${error.codeframe ?? error.message}`,
+        ),
+      )
     }
   }
-  expect(reasons.join('\n')).toBe('')
+  // The JSON reporter abbreviates assertion values, including the code frame.
+  expect(reasons, reasons.join('\n')).toEqual([])
   // Fixed one? Lower its count in react-compiler-skips.json.
   expect(found).toEqual(known)
 }, 120_000)

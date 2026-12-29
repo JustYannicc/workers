@@ -7,6 +7,7 @@ import {
 import {
   canOpenMentionSession,
   openMentionSession,
+  subscribeMentionOpener,
 } from '@/lib/mentions/open-session'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { getExtPage, subscribeExtPages } from '@/lib/ui-slots'
@@ -35,11 +36,14 @@ export function useRowTargetOpener(
     available,
     available,
   )
+  const canOpenChat = useSyncExternalStore(
+    subscribeMentionOpener,
+    canOpenMentionSession,
+    canOpenMentionSession,
+  )
   if (!target || 'url' in target) return null
   if ('session' in target) {
-    return canOpenMentionSession()
-      ? () => void openMentionSession(target.session)
-      : null
+    return canOpenChat ? () => void openMentionSession(target.session) : null
   }
   if ('file' in target) {
     const { file: path, line } = target

@@ -98,7 +98,6 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/chat/model-picker/ui/combobox.tsx': { max: 1, reason: TOUCH },
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
-  'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/SystemNotice.tsx': { max: 29, reason: TOUCH },
   'components/chat/engine/ObserveView.tsx': { max: 10, reason: TOUCH },
   'components/chat/harness/SpawnView.tsx': { max: 7, reason: TOUCH },

@@ -179,6 +179,13 @@ function mount(
 }
 
 describe('SharedTerminal', () => {
+  it('uses the terminal canvas for artwork in either theme', () => {
+    mount(false, undefined, { tone: 'terminal' })
+    expect(container.querySelector('[data-terminal]')?.className).toContain(
+      'bg-terminal text-terminal-ink',
+    )
+  })
+
   it('keeps output, size and focus until the engine is there', async () => {
     const terminal = mount()
     // "é" split over two writes.

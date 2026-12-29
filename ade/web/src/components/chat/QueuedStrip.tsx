@@ -14,7 +14,7 @@ import { Button } from '@/components/shadcn/button'
 import { Kbd, KbdGroup } from '@/components/shadcn/kbd'
 import { IconButton } from '@/components/ui/IconButton'
 import { formatBinding } from '@/lib/keybindings/bindings'
-import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
 import { Markdown } from '@/lib/markdown'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -87,6 +87,7 @@ export function QueuedStrip({
   onResume,
   resuming = false,
 }: QueuedStripProps) {
+  const { bindingsFor, hoverTitle } = useShortcutLabels()
   const listId = useId()
   const [showAll, setShowAll] = useState(false)
   const [dragging, setDragging] = useState<string | null>(null)

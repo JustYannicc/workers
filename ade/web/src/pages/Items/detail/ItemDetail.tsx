@@ -1,4 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { X } from '@iii-workers/icons'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
@@ -45,6 +46,7 @@ function Unreadable({
   reading: boolean
   onRetry: () => void
 }) {
+  const preferences = useDateTimeFormat()
   const now = useNow()
   const link = (url: string | null, words: string) =>
     url ? (
@@ -52,6 +54,7 @@ function Unreadable({
         size="sm"
         variant="secondary"
         nativeButton={false}
+        // biome-ignore lint/a11y/useAnchorContent: Button supplies the link text.
         render={<a href={url} target="_blank" rel="noopener noreferrer" />}
       >
         {words}
@@ -62,7 +65,12 @@ function Unreadable({
       <EmptyState
         className="flex-none"
         title={TITLES[problem.code] ?? "It couldn't be read"}
-        description={problemWords(problem, row?.host ?? 'The service', now)}
+        description={problemWords(
+          problem,
+          row?.host ?? 'The service',
+          now,
+          preferences,
+        )}
       />
       <div className="flex flex-wrap justify-center gap-2 px-4 pb-8">
         <Button size="sm" disabled={reading} onClick={onRetry}>

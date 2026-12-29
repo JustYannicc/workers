@@ -1,5 +1,5 @@
 import { Bell, X } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Tray } from '@/components/ui/TrayButton'
@@ -24,6 +24,16 @@ export function switchedText({ mode, except }: KeptSwitch): string {
 
 const SEEN_KEY = 'iii-notification-switch-seen'
 
+const CHANGE = 'iii:notification-switch-seen'
+function subscribeSeen(notify: () => void) {
+  window.addEventListener('storage', notify)
+  window.addEventListener(CHANGE, notify)
+  return () => {
+    window.removeEventListener('storage', notify)
+    window.removeEventListener(CHANGE, notify)
+  }
+}
+
 function seenAt(sessionId: string): number {
   try {
     const seen = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}')
@@ -40,6 +50,7 @@ function markSeen(sessionId: string, atMs: number): void {
     const rest = Object.entries(seen).filter(([id]) => id !== sessionId)
     const kept = [...rest.slice(-99), [sessionId, atMs]]
     localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(kept)))
+    window.dispatchEvent(new Event(CHANGE))
   } catch {
     // It shows again after a reload.
   }
@@ -58,8 +69,10 @@ export function AgentSwitched({ sessionId }: { sessionId: string }) {
   const kept = value?.chat
   // A side chat has its main chat's, and one answer is enough for both.
   const id = value?.id ?? sessionId
+  const readSeen = () => seenAt(id)
+  const stored = useSyncExternalStore(subscribeSeen, readSeen, readSeen)
   if (!notifications || !kept?.byAgent) return null
-  const closedAt = closed?.id === id ? closed.atMs : seenAt(id)
+  const closedAt = closed?.id === id ? Math.max(closed.atMs, stored) : stored
   if (kept.atMs <= closedAt) return null
   return (
     <Tray className="mb-2">

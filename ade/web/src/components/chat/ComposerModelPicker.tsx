@@ -97,7 +97,7 @@ export function ComposerModelPicker({
       className={
         narrow
           ? 'composer-mobile-model min-w-0 shrink'
-          : 'composer-model min-w-0 max-w-[20rem]'
+          : 'min-w-0 max-w-[20rem]'
       }
     />
   )

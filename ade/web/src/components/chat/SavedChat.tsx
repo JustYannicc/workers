@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { PageHeader } from '@/components/ui/PageChrome'
+import { useLive } from '@/hooks/use-live-text'
 import { Markdown } from '@/lib/markdown'
 import type { SavedMessage } from '@/lib/saved-copy/chat'
 import type { Saved, SavedCopy } from '@/lib/saved-copy/store'
@@ -41,9 +42,15 @@ export function useSavedEnd(
  * or the skeleton. It is a copy, so its messages are inert: nothing in them
  * can be pressed, and a screen reader waits for the chat itself.
  */
-export function SavedChat({ end, sideChat }: { end?: SavedEnd | null; sideChat?: boolean }) {
+export function SavedChat({
+  end,
+  sideChat,
+}: {
+  end?: SavedEnd | null
+  sideChat?: boolean
+}) {
+  const age = useLive(() => (end ? shortAge(end.savedAt) : ''))
   if (!end) return <ConversationSkeleton sideChat={sideChat} />
-  const age = shortAge(end.savedAt)
   return (
     <div data-saved-chat="" className="relative h-full">
       {/* Reversed, so it opens at its end without a script. */}

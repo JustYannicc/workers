@@ -25,7 +25,9 @@ vi.mock('@/hooks/use-media-query', async (original) => ({
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: (props: Parameters<Sidebar['ConversationSidebar']>[0]) => {
+  ConversationSidebar: (
+    props: Parameters<Sidebar['ConversationSidebar']>[0],
+  ) => {
     if (mocks.sidebar) return <mocks.sidebar.ConversationSidebar {...props} />
     const { onCreate, onCreateInProject } = props
     return (
@@ -179,8 +181,9 @@ it('opens the Add project page from New project in the chat list', async () => {
   )
   await mount()
   await click('[aria-label="Chat view options"]')
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    .find((row) => row.textContent?.startsWith('New project'))
+  const item = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((row) => row.textContent?.startsWith('New project'))
   expect(item).toBeDefined()
   await act(async () => item?.click())
   expect(
@@ -519,19 +522,14 @@ it('makes one without a project when no unsent chat is there', async () => {
 it.each([
   ['new-chat-here', 'api'],
   ['new-chat-without-project', 'No project'],
-] as const)(
-  'opens the quick dialog with the place for %s',
-  async (dialog, name) => {
-    saveNewChatMode('dialog')
-    await openChat({ workingDir: '/w/api' })
-    await act(async () => requestChatDialog(dialog))
-    expect(list()).toBeNull()
-    expect(createNew).not.toHaveBeenCalled()
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      name,
-    )
-  },
-)
+] as const)('opens the quick dialog with the place for %s', async (dialog, name) => {
+  saveNewChatMode('dialog')
+  await openChat({ workingDir: '/w/api' })
+  await act(async () => requestChatDialog(dialog))
+  expect(list()).toBeNull()
+  expect(createNew).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(name)
+})
 
 /** As typed on this machine: the user agent decides which chord counts. */
 const pressChord = (key: string) =>
@@ -545,7 +543,7 @@ const pressChord = (key: string) =>
         bubbles: true,
         cancelable: true,
         ...(mac
-          ? { ctrlKey: true, metaKey: key === 'O', shiftKey: key === 'N' }
+          ? { ctrlKey: true, metaKey: key === 'P', shiftKey: key === 'N' }
           : { altKey: true, shiftKey: true }),
       }),
     )
@@ -565,19 +563,16 @@ it('starts one from the keys over the open question, which is not answered', asy
 it.each([
   ['filled in', { workingDir: '/w/web', workingDirPrefilled: true }],
   ['chosen before', { workingDir: '/w/web', projectId: 'web' }],
-])(
-  'means the chat the person came from while the question is up, with a place %s',
-  async (_name, unsent) => {
-    await openChat({ workingDir: '/w/api' })
-    newChatShows(unsent)
-    await click('[data-new]')
-    await rerender()
-    expect(list()).not.toBeNull()
-    await pressChord('O')
-    expect(list()).toBeNull()
-    expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
-  },
-)
+])('means the chat the person came from while the question is up, with a place %s', async (_name, unsent) => {
+  await openChat({ workingDir: '/w/api' })
+  newChatShows(unsent)
+  await click('[data-new]')
+  await rerender()
+  expect(list()).not.toBeNull()
+  await pressChord('P')
+  expect(list()).toBeNull()
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
+})
 
 it('means the chat that is shown once the question is gone', async () => {
   await openChat({ workingDir: '/w/api' })
@@ -585,7 +580,7 @@ it('means the chat that is shown once the question is gone', async () => {
   await click('[data-new]')
   await rerender()
   await act(async () => leaveNewChatPage())
-  await pressChord('O')
+  await pressChord('P')
   expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/web')
 })
 

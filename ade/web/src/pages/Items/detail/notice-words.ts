@@ -1,3 +1,4 @@
+import type { DateTimePreferences } from '@iii-dev/console-ui/format'
 import { clockTime } from '../list/words'
 import type { ItemAnswer, Problem } from '../types'
 import { ago } from './Ago'
@@ -42,10 +43,11 @@ export function problemWords(
   { code, message, retry_at }: Problem,
   service: string,
   now: number,
+  preferences?: DateTimePreferences,
 ): string {
   if (code !== 'rate_limited') return message
   return retry_at && Date.parse(retry_at) > now
-    ? `${service} allows no more until ${clockTime(retry_at, now)}.`
+    ? `${service} allows no more until ${clockTime(retry_at, now, preferences)}.`
     : `${service} allows no more for now.`
 }
 
@@ -63,12 +65,13 @@ export function noticesOf(
   failed: Problem | null,
   service: string,
   now: number,
+  preferences?: DateTimePreferences,
 ): Notice[] {
   const old = failed ?? answer.late?.problem
   const since = failed ? answer.read_at : answer.late?.since
   const of = (problem: Problem, after = ''): Notice => ({
     key: `${problem.code} ${problem.message}`,
-    text: problemWords(problem, service, now) + after,
+    text: problemWords(problem, service, now, preferences) + after,
     ...(problem.sign_in_url ? { signInUrl: problem.sign_in_url } : {}),
     // Before the limit is over, asking again changes nothing.
     ...(problem.code === 'rate_limited' ? {} : { help: 'again' as const }),

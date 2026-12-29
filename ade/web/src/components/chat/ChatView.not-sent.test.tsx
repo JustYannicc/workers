@@ -72,6 +72,8 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
+// A Stop or a pending send belongs to its chat even across remounts.
+let session = 0
 let root: Root
 let host: HTMLDivElement
 let draft: { text?: string; attachments?: Attachment[] }
@@ -81,6 +83,7 @@ let settled: boolean[]
 // Another test's Stop is long ago.
 const clock = testClock()
 beforeEach(() => {
+  session += 1
   clock.later(60_000)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -100,6 +103,7 @@ beforeEach(() => {
     setDraftText: (_id: string, text: string) => {
       draft.text = text
     },
+    takeDraftUploads: async (files: Attachment[]) => files,
     getDraftAttachments: () => draft.attachments,
     saveDraftNow: async () => true,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
@@ -156,7 +160,7 @@ async function open(
       <TooltipProvider>
         <KeptWorkspace shown={shown}>
           <ChatView
-            conversation={conversation}
+            conversation={{ ...conversation, id: `s-${session}` }}
             backend={{ id: 'mock', ...backend } as unknown as ChatBackend}
             modelOptions={[{ id: MODEL, label: 'Astra' }]}
             catalogLoading={false}
@@ -284,17 +288,21 @@ describe('a chat says that somebody uses it', () => {
     expect(used).toHaveBeenCalled()
   })
 
-  it.each(['2', '?', '+', '-', '#', '192.168.1.10'])(
-    'but when they add %s to a restored one',
-    async (text) => {
-      draft = { text: '1. pears\n\nand plums' }
-      const used = vi.fn()
-      await open(chat, {}, used)
-      await act(async () => insertIntoComposer(text, { inline: true }))
-      await settle()
-      expect(used).toHaveBeenCalled()
-    },
-  )
+  it.each([
+    '2',
+    '?',
+    '+',
+    '-',
+    '#',
+    '192.168.1.10',
+  ])('but when they add %s to a restored one', async (text) => {
+    draft = { text: '1. pears\n\nand plums' }
+    const used = vi.fn()
+    await open(chat, {}, used)
+    await act(async () => insertIntoComposer(text, { inline: true }))
+    await settle()
+    expect(used).toHaveBeenCalled()
+  })
 
   it('nor when the same draft was changed in another pane', async () => {
     draft = { text: 'from yesterday' }
@@ -306,15 +314,17 @@ describe('a chat says that somebody uses it', () => {
     expect(used).not.toHaveBeenCalled()
   })
 
-  it.each(['half a thought', '/', '2', '192.168.1.10'])(
-    'once they write or paste: %s',
-    async (text) => {
-      const used = vi.fn()
-      await open(chat, {}, used)
-      await write(text)
-      expect(used).toHaveBeenCalled()
-    },
-  )
+  it.each([
+    'half a thought',
+    '/',
+    '2',
+    '192.168.1.10',
+  ])('once they write or paste: %s', async (text) => {
+    const used = vi.fn()
+    await open(chat, {}, used)
+    await write(text)
+    expect(used).toHaveBeenCalled()
+  })
 
   it('once they attach a file', async () => {
     const used = vi.fn()
@@ -410,7 +420,10 @@ it('a message the queue took although the call failed is not offered again', asy
   await open(working, { queueMessage, hasMessage })
   await send()
   const id = queueMessage.mock.calls[0]?.[2]?.messageId
-  expect(hasMessage).toHaveBeenCalledExactlyOnceWith('s-1', `e_idem_${id}`)
+  expect(hasMessage).toHaveBeenCalledExactlyOnceWith(
+    `s-${session}`,
+    `e_idem_${id}`,
+  )
   expect(editor().textContent).not.toContain('And the plums')
   expect(notices().join()).toContain('your message arrived')
 })
@@ -492,17 +505,17 @@ describe('a message that may have arrived, and did', () => {
     expect(notices().join()).toContain(back)
   })
 
-  it.each(['And the plums', 'First: And the plums\nand more'])(
-    'does not come back a second time while its copy still stands there: %j',
-    async (typed) => {
-      const { queued } = await queuedUnsure()
-      await rewrite(typed)
-      await stop()
-      expect(queued()).toBe(0)
-      expect(draft.text).toBe(typed)
-      expect(notices().join()).toContain(back)
-    },
-  )
+  it.each([
+    'And the plums',
+    'First: And the plums\nand more',
+  ])('does not come back a second time while its copy still stands there: %j', async (typed) => {
+    const { queued } = await queuedUnsure()
+    await rewrite(typed)
+    await stop()
+    expect(queued()).toBe(0)
+    expect(draft.text).toBe(typed)
+    expect(notices().join()).toContain(back)
+  })
 
   it('comes back once when its copy was sent again and Stop unqueues both', async () => {
     const { ring, queued } = await queuedUnsure()

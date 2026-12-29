@@ -19,12 +19,12 @@ import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useRunningVersions, useStageIcon } from '@/hooks/use-running-versions'
-import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
-import { shortcutChord } from '@/lib/keybindings/chord'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
 import { preloadSettingsProps } from '@/lib/screen-code'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
@@ -123,6 +123,7 @@ export function WorkspaceHeader({
   onThemeChange,
   bare = false,
 }: WorkspaceHeaderProps) {
+  const { shortcutChord } = useShortcutLabels()
   const { extPageTitles, screenOptions } = useScreenOptions()
   const screenIcons = useMemo(
     () => new Map(screenOptions.map((option) => [option.value, option.icon])),

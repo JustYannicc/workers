@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -98,6 +99,15 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+const boot = () =>
+  act(async () =>
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <App />
+      </QueryClientProvider>,
+    ),
+  )
+
 const go = (hash: string) =>
   act(async () => {
     window.location.hash = hash
@@ -106,12 +116,12 @@ const go = (hash: string) =>
 
 it('shows the page an address names, when iii starts with it', async () => {
   window.location.hash = '#/traces-v2'
-  await act(async () => root.render(<App />))
+  await boot()
   expect(shown()).toBe(1)
 })
 
 it('shows a page opened by its address while iii is open', async () => {
-  await act(async () => root.render(<App />))
+  await boot()
   expect(shown()).toBe(0)
   await go('#/workers')
   expect(shown()).toBe(1)
@@ -125,7 +135,7 @@ it('shows a page opened by its address while iii is open', async () => {
 })
 
 it('stays on the chat when an agent opens a page beside it', async () => {
-  await act(async () => root.render(<App />))
+  await boot()
   await act(async () => layout.open('workers'))
   expect(shown()).toBe(0)
 })

@@ -33,10 +33,10 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
-import { claimEscape } from '@/lib/claim-escape'
-import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { TitleText } from '@/components/ui/TitleText'
-import { shortcutChord } from '@/lib/keybindings/chord'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
+import { claimEscape } from '@/lib/claim-escape'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import {
@@ -235,6 +235,7 @@ export function TabStrip({
   onRename,
   onReorder,
 }: TabStripProps) {
+  const { shortcutChord } = useShortcutLabels()
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(
     null,

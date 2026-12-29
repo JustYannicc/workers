@@ -108,13 +108,20 @@ interface ChatCommandsHost {
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
   /** Carries `typed` out when it is one of them. Null or false: a message. */
-  run: (typed: Typed) => Promise<boolean> | null
+  run: (typed: Typed, onLocalResume?: () => void) => Promise<boolean> | null
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
   const otherAgent = Boolean(
     host.harness && host.harness !== DEFAULT_HARNESS_ID,
   )
-  const { openModelPicker, openUsageLimits, usageLimitsPending, clearFixed, armFreshSession, goalFixed } = host
+  const {
+    openModelPicker,
+    openUsageLimits,
+    usageLimitsPending,
+    clearFixed,
+    armFreshSession,
+    goalFixed,
+  } = host
   const { modelIsTheAgents } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
@@ -207,7 +214,11 @@ export function useChatCommands(host: ChatCommandsHost): {
     goalFixed,
   ])
 
-  const carryOut = async (own: OwnCommand, typed: Typed) => {
+  const carryOut = async (
+    own: OwnCommand,
+    typed: Typed,
+    onLocalResume?: () => void,
+  ) => {
     const lead = typed.text.length - own.rest.length
     const rest = {
       text: own.rest,
@@ -231,7 +242,12 @@ export function useChatCommands(host: ChatCommandsHost): {
         )
       }
       const word = goalWord(own.rest)
-      return word ? host.changeGoal(word) : host.say(host.describeGoal())
+      if (!word) return host.say(host.describeGoal())
+      const changed = host.changeGoal(word)
+      // It waits for the chat's mode by itself, and a Pause typed meanwhile wins:
+      // the composer takes the next line at once.
+      if (word === 'resume') onLocalResume?.()
+      return changed
     }
     // The side chat stores its files itself, from their bytes.
     const gone = rest.attachments.find((file) => !file.file)
@@ -332,14 +348,16 @@ export function useChatCommands(host: ChatCommandsHost): {
     await carryOut(own, typed)
     return true
   }
-  const run = (typed: Typed) => {
+  const run = (typed: Typed, onLocalResume?: () => void) => {
     const own = parseOwnCommand(
       typed.text,
       enabled ? [...commands, NO_LIMITS] : commands,
     )
     if (own?.entry.yields) return unlessTheAgentHas(own, typed)
     if (own) {
-      return setsGoal(own, typed) ? null : carryOut(own, typed).then(() => true)
+      return setsGoal(own, typed)
+        ? null
+        : carryOut(own, typed, onLocalResume).then(() => true)
     }
     // Null at once for all that can't be one: a message must not wait.
     return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null

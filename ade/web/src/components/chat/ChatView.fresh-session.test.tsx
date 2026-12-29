@@ -16,7 +16,7 @@ import {
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
-import type { Conversation, Message } from '@/types/chat'
+import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
  * After `/clear` the next message starts a fresh session, and only that one:
@@ -73,7 +73,7 @@ vi.mock('./AgentProfilePicker', () => ({
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  MessageList: () => null,
+  MessageList: ({ queue }: { queue?: React.ReactNode }) => queue ?? null,
 }))
 
 import { ChatView } from './ChatView'
@@ -129,6 +129,7 @@ beforeEach(() => {
     },
   )
   draft = undefined
+  mocks.mode = null
   expand.mockReset()
   expand.mockResolvedValue([])
   canClear(true)
@@ -148,6 +149,7 @@ beforeEach(() => {
     setDraftText: (_id: string, text: string) => {
       draft = text
     },
+    takeDraftUploads: async (files: Attachment[]) => files,
     getDraftAttachments: () => undefined,
     setDraftAttachments: () => {},
     saveDraftNow: async (_id: string, next?: { text: string }) => {

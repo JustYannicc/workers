@@ -19,11 +19,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import { IconButton } from '@/components/ui/IconButton'
-import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
-import {
-  bindingsFor,
-  type KeybindingActionId,
-} from '@/lib/keybindings/registry'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
 import { usePaneActions } from '@/lib/pane-actions'
 import { preloadScreen } from '@/lib/screen-code'
 import { useScreenOptions } from './use-screen-options'
@@ -51,15 +47,6 @@ function useHeaderRoom(
   return roomy
 }
 
-/** A menu row's chord: `⌃]` on a Mac, `alt+]` elsewhere. */
-function shortcutText(id: KeybindingActionId): string | null {
-  const platform = shortcutPlatform()
-  const binding = bindingsFor(id, platform)[0]
-  return binding
-    ? formatBinding(binding, platform).join(platform === 'mac' ? '' : '+')
-    : null
-}
-
 /**
  * The pane's split control, at the end of its header: what to open beside
  * this pane (it lands on the right, at half this pane's width), an empty
@@ -68,6 +55,7 @@ function shortcutText(id: KeybindingActionId): string | null {
  * pane.
  */
 export function PaneSplitMenu({ className }: { className?: string }) {
+  const { shortcutChord: shortcutText } = useShortcutLabels()
   const actions = usePaneActions()
   const { screenOptions } = useScreenOptions()
   const slotRef = useRef<HTMLSpanElement>(null)

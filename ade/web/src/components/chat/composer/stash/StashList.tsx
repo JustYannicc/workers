@@ -7,7 +7,8 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { deriveTitle } from '@/hooks/use-conversations'
-import { shortcutChord } from '@/lib/keybindings/chord'
+import { LiveText } from '@/hooks/use-live-text'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
 import type { StashRow } from '@/lib/prompt-stash'
 import { formatRelative } from '@/lib/relative-age'
 import { cn } from '@/lib/utils'
@@ -78,6 +79,7 @@ export function StashList({
   /** Something is written in the box. */
   inDraft: boolean
 }) {
+  const { shortcutChord } = useShortcutLabels()
   const { rows, refused, active, pick, deleted, restore, remove } = stash
   const { undoRemove, close } = stash
   const listRef = useRef<HTMLDivElement>(null)
@@ -205,7 +207,7 @@ export function StashList({
                   dateTime={new Date(row.at).toISOString()}
                   className="shrink-0 text-xs text-muted-foreground tabular-nums"
                 >
-                  {formatRelative(row.at)}
+                  <LiveText read={() => formatRelative(row.at)} />
                 </time>
                 {row.readable ? (
                   <IconButton

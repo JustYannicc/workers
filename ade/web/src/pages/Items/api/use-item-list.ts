@@ -87,10 +87,9 @@ export function useItemList(
     }
   }
   const { kind } = request
-  const last = useMemo(() => readLastList(kind, list), [kind, list])
   const first = useQuery({
     ...page(START),
-    initialData: last?.page,
+    initialData: () => readLastList(kind, list)?.page,
     // Never taken for new: it is read again at once.
     initialDataUpdatedAt: 0,
     // Where nobody is asked, the last answer isn't one to wait with.

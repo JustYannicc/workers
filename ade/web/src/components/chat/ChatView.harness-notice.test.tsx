@@ -22,7 +22,9 @@ vi.mock('@/hooks/use-approval-settings', () => ({
       always_allow: [],
       approved_always: [],
     },
-    loaded: gate.loaded,
+    mode: gate.loaded ? gate.mode : undefined,
+    loading: !gate.loaded,
+    settled: () => null,
     setMode: gate.setMode,
   }),
 }))

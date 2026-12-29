@@ -29,16 +29,22 @@ import type { ObserverRegistration } from '@/components/observer-activity/model'
 import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
 import { Button } from '@/components/shadcn/button'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from '@/components/shadcn/dropdown-menu'
 import { Badge } from '@/components/ui/Badge'
+import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { Chip } from '@/components/ui/Chip'
+import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { LiveText } from '@/hooks/use-live-text'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import type { HeldCall, HeldCallDecision } from '@/lib/backend/types'
 import { markChips } from '@/lib/attachments/chip-marks'
 import { isOffset } from '@/lib/attachments/placement'
+import type { HeldCall, HeldCallDecision } from '@/lib/backend/types'
 import {
   isSummaryPrompt,
   SideChatMarksContext,
@@ -57,11 +63,13 @@ import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { canShareText, shareText } from '@/lib/share-text'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
 import { JsonHighlight } from '@/lib/syntax'
-import { type ChangedFile, formatTurnDuration, formatReplyClock } from '@/lib/turn-summary'
-import { useFileOpening } from '@/lib/use-file-opening'
-import { DropdownMenu, DropdownMenuTrigger } from '@/components/shadcn/dropdown-menu'
-import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
+import {
+  type ChangedFile,
+  formatReplyClock,
+  formatTurnDuration,
+} from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
+import { useFileOpening } from '@/lib/use-file-opening'
 import {
   type AssistantMessage as AssistantMessageType,
   CATALOG_MODEL_KEY_SEP,
@@ -74,23 +82,23 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
-import { FreshSessionDivider } from './FreshSession'
-import { ForkReplyButton, ForkReplyMenuItem } from './fork/ForkReplyButton'
-import { ForkLinesUnder } from './fork/ForkRows'
-import { FoldedText } from './FoldedText'
 import {
   SentByChatMessage,
   SentByWorkerMessage,
 } from './chat-name/SentByChatMessage'
 import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
+import { FoldedText } from './FoldedText'
+import { FreshSessionDivider } from './FreshSession'
+import { ForkReplyButton, ForkReplyMenuItem } from './fork/ForkReplyButton'
+import { ForkLinesUnder } from './fork/ForkRows'
 import { EditFromHere, WentBackLine } from './go-back'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
-import { PlacedChipsContext } from './PlacedChips'
 import { providerName } from './model-picker-presentation'
+import { PlacedChipsContext } from './PlacedChips'
 import { ReplyActions, replyProse } from './ReplyActions'
 import {
   ReplyHarnessContext,
@@ -435,21 +443,20 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
               </span>
             </span>
           ) : (
-            <Eyebrow
-              size="lg"
-              className="flex items-center gap-2 group-hover:text-ink transition-colors"
-            >
-              <span>Compacted</span>
-              {tokens > 0 ? (
-                <>
-                  <span className="text-ink-ghost">·</span>
-                  <span className="tabular-nums">
-                    {tokens.toLocaleString()} tokens
-                  </span>
-                </>
-              ) : null}
-              <span className="text-ink-ghost normal-case tracking-normal text-meta">
-                show summary
+            <Eyebrow size="lg">
+              <span className="flex items-center gap-2 group-hover:text-ink transition-colors">
+                <span>Compacted</span>
+                {tokens > 0 ? (
+                  <>
+                    <span className="text-ink-ghost">·</span>
+                    <span className="tabular-nums">
+                      {tokens.toLocaleString()} tokens
+                    </span>
+                  </>
+                ) : null}
+                <span className="text-ink-ghost normal-case tracking-normal text-meta">
+                  show summary
+                </span>
               </span>
             </Eyebrow>
           )}
@@ -513,7 +520,7 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
   const hint = event ? reactionEventHint(event) : null
   return (
     <article className="flex flex-col items-start gap-2">
-      <Eyebrow as="header" className="text-ink-ghost">
+      <Eyebrow as="header">
         <Prompt symbol="⚡">Observer · reaction task</Prompt>
       </Eyebrow>
       <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
@@ -561,7 +568,7 @@ function HarnessPromptMessage({
 }) {
   return (
     <article className="flex flex-col items-start gap-2">
-      <Eyebrow as="header" className="text-ink-ghost">
+      <Eyebrow as="header">
         <Prompt symbol="⟳">{label}</Prompt>
       </Eyebrow>
       <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
@@ -598,7 +605,7 @@ function SpawnTaskMessage({
       aria-label={`${title} spawn task`}
     >
       <Card>
-        <CardHeader className="border-b border-edge">
+        <CardHeader divided>
           <Sparkles aria-hidden className="size-4 shrink-0 text-accent-ink" />
           <div className="flex min-w-0 items-center gap-2 font-mono text-body font-medium tracking-[0.06em]">
             <span className="shrink-0">Spawn</span>
@@ -639,8 +646,8 @@ function SpawnTaskMessage({
           style={{ width: 'calc(100% + 24px)', marginLeft: '-12px' }}
         ></div>
 
-        <CardBody className="p-0">
-          <div className="break-words p-4 text-ink-faint sm:p-3">
+        <CardBody>
+          <div className="break-words text-ink-faint">
             <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
               {message.content}
             </Markdown>
@@ -794,7 +801,7 @@ function UserMessage({
           title="Show the quoted message"
           className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-start hover:bg-surface-active @2xl:max-w-[80%]"
         >
-          <Eyebrow className="text-ink-ghost">
+          <Eyebrow>
             Quoted ·{' '}
             {quoted.quote.agent
               ? replyAgentLabel(
@@ -1295,7 +1302,9 @@ function ReplyFooter({
         </Tooltip>
       ) : null}
       <ForkReplyButton reply={message} />
-      {sessionId && message.content ? <ReplyActions message={message} sessionId={sessionId} /> : null}
+      {sessionId && message.content ? (
+        <ReplyActions message={message} sessionId={sessionId} />
+      ) : null}
       {sideReplies && message.content ? (
         <Button
           type="button"
@@ -1315,7 +1324,12 @@ function ReplyFooter({
             render={
               <DropdownMenuTrigger
                 render={
-                  <Pressable className="chat-message-action relative flex size-12 shrink-0 cursor-pointer items-center justify-center text-ink-ghost hover:text-ink sm:size-5" />
+                  <IconButton
+                    label="More reply actions"
+                    tooltip={false}
+                    size="sm"
+                    className="relative shrink-0"
+                  />
                 }
                 aria-label="More reply actions"
                 data-message-action="more"
@@ -1523,8 +1537,9 @@ function StreamingMarkdown({
       data-assistant-stream-surface=""
       data-streaming={live || undefined}
     >
-      <Markdown formulas={!asWritten}
-        streaming={live}>{shown}</Markdown>
+      <Markdown formulas={!asWritten} streaming={live}>
+        {shown}
+      </Markdown>
     </div>
   )
 }

@@ -6547,6 +6547,7 @@ export function ChatView({
     async (
       payload: ComposerSubmitPayload,
       requeued?: { clearBehind?: string },
+      onLocalResume?: () => void,
     ) => {
       const stopsBefore = stops.get(conversation.id) ?? 0
       const message = messageRef.current?.trim() === payload.text
@@ -6574,7 +6575,9 @@ export function ChatView({
         }
         return
       }
-      const command = message ? null : runChatCommandRef.current(payload)
+      const command = message
+        ? null
+        : runChatCommandRef.current(payload, onLocalResume)
       if (command) {
         if (await command) return
         // A Stop while it was looked up holds this back too.
@@ -6641,7 +6644,7 @@ export function ChatView({
         handedOverRef.current = handedOver
         sendsRef.current += 1
         try {
-          await submitWithQuote(payload, requeued)
+          await submitWithQuote(payload, requeued, handedOver)
         } finally {
           sendsRef.current -= 1
           handedOver()

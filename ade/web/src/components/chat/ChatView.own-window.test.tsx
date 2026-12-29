@@ -133,8 +133,11 @@ it("opens the chat's own window from its header", async () => {
 it('leads back to the main window from there', async () => {
   const { windows, rows } = await menu('s_1')
   const back = vi.spyOn(windows, 'returnToMain').mockResolvedValue()
-  expect(rows.map((row) => row.textContent)).toEqual(['Return to main window'])
-  await act(async () => rows[0].click())
+  expect(rows.map((row) => row.textContent)).toEqual([
+    'Copy link',
+    'Return to main window',
+  ])
+  await act(async () => rows[1].click())
   expect(back).toHaveBeenCalledOnce()
 })
 

@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { FactMeter } from '@/components/ui/FactCard'
 import type { ChatLimits } from '@/hooks/use-chat-limits'
 import type { ContextSnapshot } from '@/hooks/use-context-snapshot'
+import { LiveText } from '@/hooks/use-live-text'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { formatTokens, meterLine, tickRatio } from '@/lib/autocompact'
 import type { AccountUsage, UsageWindow } from '@/lib/backend/account-usage'
@@ -61,10 +62,14 @@ export function LimitsSection({ limits }: { limits: ChatLimits }) {
         <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-ink">
           <Clock aria-hidden className="size-4 shrink-0 text-ink-faint" />
           {wait.provider_named ? 'Goes on by itself at' : 'Tries again at'}{' '}
-          {formatDateTime(wait.until_ms, {
-            date: false,
-            time: { hour: '2-digit', minute: '2-digit' },
-          })}
+          <LiveText
+            read={() =>
+              formatDateTime(wait.until_ms, {
+                date: false,
+                time: { hour: '2-digit', minute: '2-digit' },
+              })
+            }
+          />
         </div>
       ) : null}
       {usage && first ? (
@@ -92,10 +97,8 @@ function Windows({
     const tone = limitTone(left)
     const name = windowName(window)
     const main = window === first
-    const notes = [
-      open && left !== null ? startsAgain(window, now) : null,
-      main ? read : null,
-    ].filter(Boolean)
+    const reset = open && left !== null
+    const reading = main ? read : null
     const text = (
       <>
         {name} ·{' '}
@@ -104,7 +107,16 @@ function Windows({
         </span>
       </>
     )
-    const description = notes.length > 0 ? notes.join(' · ') : undefined
+    const description =
+      reset || reading ? (
+        <LiveText
+          read={() =>
+            [reset ? startsAgain(window, now) : null, reading]
+              .filter(Boolean)
+              .join(' · ')
+          }
+        />
+      ) : undefined
     return (
       <div key={JSON.stringify([window.kind, window.model, window.group?.id])}>
         <Row

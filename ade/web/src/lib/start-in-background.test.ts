@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   optionChanges: vi.fn<() => Promise<void> | null>(() => null),
   uploadAttachments: vi.fn(),
   getApprovalSettings: vi.fn(),
-  setApprovalMode: vi.fn(async () => ({})),
+  setApprovalMode: vi.fn(),
   addAlwaysAllow: vi.fn(async () => ({})),
   activateWorkingDir: vi.fn(),
   onConnection: vi.fn(),
@@ -57,6 +57,10 @@ vi.mock('@/lib/attachments/store', async (original) => ({
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { emptyConversation } from '@/hooks/use-conversations'
 import type { Attachment, Conversation, ModelOption } from '@/types/chat'
+import {
+  DEFAULT_APPROVAL_SETTINGS,
+  type PermissionMode,
+} from './backend/approval-settings'
 import { predictedUserEntryId } from './backend/harness-send'
 import type { ChatProject } from './backend/projects'
 import {
@@ -117,16 +121,23 @@ const appendMessage = vi.fn()
 const settleUnsentMessage = vi.fn()
 let deps: BackgroundDeps
 
+function gateRead(mode: PermissionMode, mode_set_at: number) {
+  return {
+    settings: { ...DEFAULT_APPROVAL_SETTINGS, mode, mode_set_at },
+    lockedReason: null,
+  }
+}
+
 beforeEach(() => {
   sessionStorage.clear()
   forgetPageForTests()
   vi.clearAllMocks()
   mocks.optionChanges.mockReturnValue(null)
-  mocks.getApprovalSettings.mockResolvedValue({
-    mode: 'manual',
-    mode_set_at: 0,
-  })
-  mocks.setApprovalMode.mockResolvedValue({})
+  mocks.getApprovalSettings.mockResolvedValue(gateRead('manual', 0))
+  mocks.setApprovalMode.mockImplementation(
+    async (_id: string, mode: PermissionMode) => gateRead(mode, 1).settings,
+  )
+  mocks.addAlwaysAllow.mockResolvedValue(gateRead('full', 1).settings)
   mocks.activateWorkingDir.mockImplementation(async (path: string) => ({
     status: 'valid',
     path,
@@ -463,7 +474,7 @@ describe('one chat', () => {
     stopChatStart(draft.id)
     expect((await run)[0].state).toBe('draft')
     // The gate is there again, and the person may have picked another one.
-    answer({ mode: 'manual', mode_set_at: 1 })
+    answer(gateRead('manual', 1))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(mocks.setApprovalMode).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
@@ -477,10 +488,7 @@ describe('one chat', () => {
   })
 
   it('leaves a mode that is set already, with what was allowed since', async () => {
-    mocks.getApprovalSettings.mockResolvedValue({
-      mode: 'manual',
-      mode_set_at: 5,
-    })
+    mocks.getApprovalSettings.mockResolvedValue(gateRead('manual', 5))
     await startInBackground(message, [chat()], deps)
     expect(mocks.setApprovalMode).not.toHaveBeenCalled()
     expect(mocks.addAlwaysAllow).not.toHaveBeenCalled()
@@ -488,10 +496,7 @@ describe('one chat', () => {
 
   it('sends nothing when the mode cannot be set', async () => {
     // The gate answers with its default, which is looser than what was seen.
-    mocks.getApprovalSettings.mockResolvedValue({
-      mode: 'full',
-      mode_set_at: 0,
-    })
+    mocks.getApprovalSettings.mockResolvedValue(gateRead('full', 0))
     mocks.setApprovalMode.mockRejectedValue(new Error('gate is gone'))
     const [start] = await startInBackground(message, [chat()], deps)
     expect(start).toMatchObject({ state: 'draft', reason: 'gate is gone' })
@@ -790,9 +795,7 @@ describe('one question to several models', () => {
     const from = chat()
     // The default for new chats is full; this one was set to manual.
     mocks.getApprovalSettings.mockImplementation(async (id: string) =>
-      id === from.id
-        ? { mode: 'manual', mode_set_at: 5 }
-        : { mode: 'full', mode_set_at: 0 },
+      id === from.id ? gateRead('manual', 5) : gateRead('full', 0),
     )
     deps.permissionMode = 'stored'
     await ask(from)
@@ -823,7 +826,7 @@ describe('one question to several models', () => {
           code: 'function_not_found',
         }),
       )
-      .mockResolvedValue({ mode: 'full', mode_set_at: 0 })
+      .mockResolvedValue(gateRead('full', 0))
     deps.permissionMode = 'stored'
     await ask(from)
     expect(send).not.toHaveBeenCalled()

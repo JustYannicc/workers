@@ -17,7 +17,7 @@ import {
   isMessageHeld,
   releaseMessage,
 } from '@/lib/held-message'
-import type { Conversation, Message } from '@/types/chat'
+import type { Attachment, Conversation, Message } from '@/types/chat'
 import type { ComposerSubmitPayload } from './composer/host'
 import type { FolderSetupCard } from './FolderSetupCard'
 
@@ -109,6 +109,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
       mocks.session(...args)
     },
     getDraftText: () => mocks.typed,
+    takeDraftUploads: async (files: Attachment[]) => files,
     getDraftAttachments: () => undefined,
     setDraftText: mocks.setDraftText,
     setDraftAttachments: mocks.setDraftAttachments,
@@ -245,7 +246,13 @@ afterEach(async () => {
   resetChatSettingsForTests()
   vi.unstubAllGlobals()
 })
-const file = { id: 'f', name: 'a.txt', size: 1, type: 'text/plain' }
+const file = {
+  attachmentId: 'stored-f',
+  id: 'f',
+  name: 'a.txt',
+  size: 1,
+  type: 'text/plain',
+}
 const send = () =>
   act(async () => mocks.composer?.onSubmit({ text: 'Go', attachments: [] }))
 const inWorktree: ChatStart = {
@@ -502,12 +509,13 @@ it('stays where it was when its worktree is gone, and says so at the next messag
   expect(mocks.append).toHaveBeenCalledWith(
     'c-new',
     expect.objectContaining({
-      content: expect.stringContaining('no longer exists (/w/acme)'),
+      content: expect.stringContaining("folder isn't there any more (/w/acme)"),
     }),
   )
-  // Any other chat goes on in the default folder, as before.
+  // A started chat stays where it was even without a worktree.
   await show(chat)
-  expect(mocks.updateDir).toHaveBeenCalledWith('c-new', '/w/default')
+  expect(mocks.updateDir).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-missing-folder]')).not.toBeNull()
 })
 
 const rows = () =>

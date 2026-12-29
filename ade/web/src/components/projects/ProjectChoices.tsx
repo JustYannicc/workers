@@ -6,6 +6,7 @@
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  */
+
 import { Autocomplete } from '@base-ui/react/autocomplete'
 import { ArrowLeft, FolderPlus, FolderX, X } from '@iii-workers/icons'
 import {
@@ -20,10 +21,11 @@ import { NEW_CHAT_PAGE } from '@/components/projects/new-chat-page'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { IconButton } from '@/components/ui/IconButton'
 import { Kbd } from '@/components/ui/Kbd'
-import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { KeyHint } from '@/components/ui/KeyHint'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { tildePath } from '@/lib/backend/projects'
-import { bindingsFor, matchDigitIndex } from '@/lib/keybindings/registry'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
+import { matchDigitIndex } from '@/lib/keybindings/registry'
 import type { NewChatPlace } from '@/lib/new-chat-places'
 import { projectSourceIcon, sourceToOpen } from '@/lib/palette/project-sources'
 import type { ChoiceGroup } from '@/lib/project-choice-search'
@@ -350,6 +352,7 @@ function ChoiceRow({
   lights: boolean
   onChoose: (place: NewChatPlace) => void
 }) {
+  const { bindingsFor } = useShortcutLabels()
   return (
     <Autocomplete.Item
       value={place.id}

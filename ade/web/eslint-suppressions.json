@@ -10,11 +10,6 @@
       "count": 106
     }
   },
-  "src/components/PaletteHost.tsx": {
-    "ade/no-hidden-read": {
-      "count": 1
-    }
-  },
   "src/components/chat/AgentPicker.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
@@ -136,9 +131,6 @@
     },
     "shadcn/no-inline-styles": {
       "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 9
     },
     "shadcn/no-unknown-classes": {
       "count": 1
@@ -282,11 +274,6 @@
       "count": 1
     }
   },
-  "src/components/chat/lexical/FlipMenu.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "src/components/chat/lexical/SlashCommandsPlugin.tsx": {
     "ade/no-hidden-read": {
       "count": 1
@@ -320,11 +307,6 @@
   "src/components/chat/web/FetchView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 3
-    }
-  },
-  "src/components/engine/EngineHost.tsx": {
-    "ade/no-hidden-read": {
-      "count": 1
     }
   },
   "src/components/engine/EngineList.tsx": {

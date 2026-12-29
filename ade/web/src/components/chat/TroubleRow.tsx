@@ -1,7 +1,7 @@
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ChevronDown } from '@iii-workers/icons'
 import { type ReactNode, useId, useRef, useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
+import { LiveText, useLive } from '@/hooks/use-live-text'
 import {
   classifyTurnFailure,
   type TurnFailureCategory,
@@ -109,7 +109,6 @@ export function TroubleRow({
   card: ReactNode
   cardInSight: boolean
 }) {
-  useDateTimeFormat()
   const [open, setOpen] = useState(false)
   const listId = useId()
   const listRef = useRef<HTMLDivElement>(null)
@@ -124,7 +123,7 @@ export function TroubleRow({
   const isCardOpen = card !== null && state === 'needs-you'
   // Once is no list: the line above says when, and a card in sight stands alone.
   const listed = isCardOpen && events.length === 1 ? [] : events
-  const time = troubleTime(trouble, cardInSight)
+  const time = useLive(() => troubleTime(trouble, cardInSight))
   return (
     <article
       className="chat-tool-group"
@@ -203,7 +202,7 @@ function TroubleEvent({ event }: { event: SystemMessage }) {
       className="py-1 font-inter text-sm wrap-break-word text-ink-faint"
     >
       <span className="text-ink-ghost">
-        {formatReplyClock(event.createdAt)}
+        <LiveText read={() => formatReplyClock(event.createdAt)} />
       </span>{' '}
       {details?.detail ?? failure?.summary ?? event.content}
       {details?.code ? (

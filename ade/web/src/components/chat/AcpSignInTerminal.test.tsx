@@ -286,32 +286,30 @@ describe('the sign-in terminal', () => {
   })
 
   // Else it keeps the few rows a phone left, with the link out of sight.
-  it.each([true, false])(
-    'sends its size when it opens, and then as its box changes (first: %s)',
-    async (first) => {
-      fake.fits = { cols: 100, rows: 30 }
-      await render({ first, cols: 46, rows: 6 })
-      expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
-      await answerInput()
-      fake.fits = { cols: 120, rows: 30 }
-      await act(async () => resized())
-      expect(inputs().at(-1)).toEqual({ cols: 120, rows: 30 })
-    },
-  )
+  it.each([
+    true,
+    false,
+  ])('sends its size when it opens, and then as its box changes (first: %s)', async (first) => {
+    fake.fits = { cols: 100, rows: 30 }
+    await render({ first, cols: 46, rows: 6 })
+    expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
+    await answerInput()
+    fake.fits = { cols: 120, rows: 30 }
+    await act(async () => resized())
+    expect(inputs().at(-1)).toEqual({ cols: 120, rows: 30 })
+  })
 
   // The worker named the window that was opened last: the person is there.
-  it.each([true, false])(
-    'leaves the terminal to its owner until the person types (first: %s)',
-    async (first) => {
-      fake.fits = { cols: 100, rows: 30 }
-      await render({ first, owner: 'w9' })
-      expect(inputs()).toEqual([])
-      await type('a')
-      expect(inputs()).toEqual([
-        { data: 'a', cols: 100, rows: 30, owner: 'w1' },
-      ])
-    },
-  )
+  it.each([
+    true,
+    false,
+  ])('leaves the terminal to its owner until the person types (first: %s)', async (first) => {
+    fake.fits = { cols: 100, rows: 30 }
+    await render({ first, owner: 'w9' })
+    expect(inputs()).toEqual([])
+    await type('a')
+    expect(inputs()).toEqual([{ data: 'a', cols: 100, rows: 30, owner: 'w1' }])
+  })
 
   it('sends no size once another window took the terminal, until the person types', async () => {
     fake.fits = { cols: 100, rows: 30 }
@@ -611,7 +609,7 @@ describe('the sign-in terminal', () => {
   // Dark in both themes, from the design system's tokens.
   it('paints with the tokens of a terminal', async () => {
     await render()
-    expect(term().props.className).toContain('bg-terminal text-terminal-ink')
+    expect(term().props.tone).toBe('terminal')
   })
 
   it('names its box, and gives a pointer the F6 hint', async () => {

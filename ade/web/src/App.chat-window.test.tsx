@@ -175,6 +175,14 @@ const press = (label: string) =>
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) =>
     Object.assign(new EventTarget(), {
@@ -331,6 +339,7 @@ describe("the app in a chat's own window", () => {
     await act(async () => {
       window.location.hash = '#/workers'
     })
+    await until(() => expect(goTo).toHaveBeenCalledTimes(2))
     expect(goTo).toHaveBeenLastCalledWith({
       kind: 'screen',
       screen: 'workers',

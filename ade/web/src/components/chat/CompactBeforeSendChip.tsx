@@ -41,13 +41,13 @@ export function CompactBeforeSendChip({
             // The caret stays in the message.
             onPointerDown={(event) => event.preventDefault()}
             onClick={onToggle}
-            className="px-2 tabular-nums"
+            size="sm"
           >
             <Minimize2 aria-hidden className="size-4 text-ink-faint" />
             {narrow ? null : (
               <span data-compact-word="">{keep ? 'Keep' : 'Compact'}</span>
             )}
-            <span data-compact-size="" className="text-ink-faint">
+            <span data-compact-size="" className="text-ink-faint tabular-nums">
               {size}
             </span>
           </Button>

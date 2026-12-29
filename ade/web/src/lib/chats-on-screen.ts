@@ -10,12 +10,13 @@ import {
   type RefObject,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useSyncExternalStore,
 } from 'react'
 import { chatPaneKey, loadPaneChat } from '@/lib/chat-pane-selection'
 import type { ShownChat, ShownChats } from '@/lib/chat-panels'
 import { chatBeside } from '@/lib/chat-panels-view'
-import { sessionPartOf } from '@/lib/session-parents'
+import { sessionPartOf, useSessionPartOf } from '@/lib/session-parents'
 import {
   isChatScreen,
   sessionIdForChatScreen,
@@ -93,6 +94,24 @@ export function chatOfPanel(
   return owner === undefined
     ? undefined
     : chatBeside(owner, chatsShownIn(tab), sessionPartOf())
+}
+
+// A tab has only a handful of columns. The same snapshot survives unrelated
+// changes in other tabs, and a new parent link changes the owner immediately.
+export function usePaneChats(tab: WorkspaceTab) {
+  const partOf = useSessionPartOf()
+  const read = () => JSON.stringify(chatsShownIn(tab))
+  const snapshot = useSyncExternalStore(subscribe, read, read)
+  const shown = useMemo(() => JSON.parse(snapshot) as ShownChat[], [snapshot])
+  const readAsking = () => askingChatIn(tab)
+  const asking = useSyncExternalStore(subscribe, readAsking, readAsking)
+  const beside = (paneId: string) => {
+    const owner = tab.paneChats?.[paneId]
+    return owner === undefined
+      ? undefined
+      : chatBeside(owner, shown, partOf)?.chatId
+  }
+  return { shown, asking, beside }
 }
 
 /** The person pressed or focused a pane. Shared pages leave the last chat. */

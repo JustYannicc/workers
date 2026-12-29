@@ -25,22 +25,22 @@ import {
   parseBackgroundSummary,
 } from '@/lib/background-summary'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
-import { type IdleCompaction, parseIdleCompaction } from '@/lib/idle-compaction'
-import { onEngineReturned } from '@/lib/engine-return'
 import { type GlobalWorktrees, parseGlobalWorktrees } from '@/lib/chat-worktree'
 import {
   type ClaudeAutoCompact,
   parseClaudeAutoCompact,
 } from '@/lib/claude-auto-compact'
+import { onEngineReturned } from '@/lib/engine-return'
+import { type IdleCompaction, parseIdleCompaction } from '@/lib/idle-compaction'
 import { getIiiClient } from '@/lib/iii-client'
 import { parseCarryOnSetting } from '@/lib/limit-waits'
 import { type NewChats, parseNewChats } from '@/lib/new-chats'
-import type { RepositorySettings } from '@/lib/repository-settings'
 import {
   type PhoneNotices,
   parsePhoneNotices,
   rawNotices,
 } from '@/lib/notices/phone'
+import type { RepositorySettings } from '@/lib/repository-settings'
 import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
@@ -53,13 +53,14 @@ import {
 } from '@/lib/tool-switches'
 
 interface State {
+  newChatsStored: number
   settings: ChatSettings | null
   /** They were never read, and the last try failed. */
   failed: boolean
 }
 
 const WATCH_FN = 'ade::chat-settings-watch'
-let state: State = { settings: null, failed: false }
+let state: State = { settings: null, failed: false, newChatsStored: 0 }
 let active = false
 let off: (() => void)[] = []
 const listeners = new Set<() => void>()
@@ -69,7 +70,7 @@ let revision = 0
 
 function set(settings: ChatSettings | null, failed = false): void {
   revision++
-  state = { settings, failed }
+  state = { settings, failed, newChatsStored }
   for (const listener of listeners) listener()
 }
 
@@ -496,7 +497,7 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
         }
       },
       newChats: parseNewChats(current.settings),
-      newChatsStored,
+      newChatsStored: current.newChatsStored,
       setNewChats,
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
@@ -570,5 +571,6 @@ export function resetChatSettingsForTests(): void {
   compactionRequest = 0
   compactionPending = 0
   newChatsRequest = 0
+  newChatsStored = 0
   set(null)
 }

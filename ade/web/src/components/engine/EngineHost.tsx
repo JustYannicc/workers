@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -31,6 +31,7 @@ import {
   HOME_ENGINE_ID,
   removeSavedEngine,
   shownAddress,
+  subscribeEngines,
   takeArriving,
 } from '@/lib/engines'
 import { fetchHomeRuntime } from '@/lib/home-runtime'
@@ -95,7 +96,8 @@ export function EngineHost({
   const ui = useEngineUi()
   const home = useHomeAddress(enabled)
   const choices = useEngineChoices(home)
-  const currentId = bootEngineId()
+  // Switching engines reloads this page and its scoped storage.
+  const [currentId] = useState(bootEngineId)
   if (!enabled) return null
 
   const remove = ui.remove
@@ -208,14 +210,17 @@ function OpenEngineQuestion() {
 function EngineSwitchOverlay() {
   const state = useEngineSwitch()
   const arriving = useArriving()
+  const address = useSyncExternalStore(
+    subscribeEngines,
+    () => activeSavedEngine()?.url,
+    () => undefined,
+  )
   // Nobody has a pointer everywhere: a tap or Enter shows it as well.
   const about = (text: string) => (
     <EngineText
       nested={false}
       text={text}
-      address={
-        state.phase === 'idle' ? activeSavedEngine()?.url : state.target.address
-      }
+      address={state.phase === 'idle' ? address : state.target.address}
     />
   )
 

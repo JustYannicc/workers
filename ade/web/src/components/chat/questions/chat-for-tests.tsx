@@ -15,6 +15,19 @@ import { ChatView } from '../ChatView'
 import { loadEditorText } from '../LexicalShell'
 import { reloadDraftsForTests } from './answer-drafts'
 
+// A settled chat. Even an answer sent from beside a question waits for this read.
+vi.mock('@/lib/backend/approval-settings', async (original) => {
+  const real =
+    await original<typeof import('@/lib/backend/approval-settings')>()
+  return {
+    ...real,
+    getApprovalSettings: async () => ({
+      settings: { ...real.DEFAULT_APPROVAL_SETTINGS, mode_set_at: 1 },
+      lockedReason: null,
+    }),
+  }
+})
+
 export const chat = {
   id: 's-1',
   title: 'Chat',
@@ -163,6 +176,8 @@ export function setUpTestChat(mocks: Mocks) {
     mocks.ctx = {
       conversations: [],
       connectionState: 'connected',
+      approvalGateAvailable: true,
+      takeDraftUploads: async (files: Attachment[]) => files,
       harnessStatus: {
         present: true,
         loading: false,

@@ -140,7 +140,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
         id,
         title,
         digitIndex,
-        bindings: bindingsFor(id, platform),
+        bindings: bindingsFor(id, platform, own),
         fixed: scope !== 'global',
       })),
     })),
@@ -150,7 +150,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
       entries,
     })),
   ]
-  const opens = bindingsFor('app.shortcuts', platform)[0]
+  const opens = bindingsFor('app.shortcuts', platform, own)[0]
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent

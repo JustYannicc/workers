@@ -18,7 +18,6 @@ import { hydrateDraftAttachments } from '@/lib/attachments/draft-hydrate'
 import { base64ToBlob } from '@/lib/attachments/store'
 import type { ChatBackend, GoBackPlace } from '@/lib/backend'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
-import { cn } from '@/lib/utils'
 import type { Attachment, Message, UserMessage } from '@/types/chat'
 
 // "Edit from here" (`harness::go-back`): the chat goes on from before one of the
@@ -72,10 +71,7 @@ export function EditFromHere({ message }: { message: UserMessage }) {
             data-last={goBack.lastId === message.id || undefined}
             // Still reached by keyboard and pointer, so that it can say why.
             aria-disabled={goBack.blocked !== null || undefined}
-            className={cn(
-              'chat-message-action',
-              goBack.blocked && 'cursor-default',
-            )}
+            className={goBack.blocked ? 'cursor-default' : undefined}
             onClick={() => {
               if (!goBack.blocked) goBack.edit(message)
             }}

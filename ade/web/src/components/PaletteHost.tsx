@@ -34,7 +34,7 @@ import {
   Sun,
   X,
 } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
@@ -53,24 +53,28 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
-import { setBroadcasting, useBroadcasting } from '@/lib/broadcast/store'
-import { add as addDialogTitle } from '@/lib/agent-registry-words'
 import { useChatProjects } from '@/hooks/use-chat-projects'
-import { recentFolderPaths } from '@/lib/backend/folders'
+import { useRelativeClock } from '@/hooks/use-relative-clock'
+import { add as addDialogTitle } from '@/lib/agent-registry-words'
+import { useRecentFolderPaths } from '@/lib/backend/folders'
+import { setBroadcasting, useBroadcasting } from '@/lib/broadcast/store'
 import { hideSideChats } from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { chatLink } from '@/lib/chat-link'
-import { type ChatHit, requestChatDialog, requestProjectChat, requestChatShown, requestFindInChat } from '@/lib/chat-requests'
+import type { ChatMove } from '@/lib/chat-requests'
+import {
+  type ChatHit,
+  requestChatDialog,
+  requestChatShown,
+  requestFindInChat,
+  requestProjectChat,
+} from '@/lib/chat-requests'
 import { useChatWindowEntry, useChatWindows } from '@/lib/chat-windows-context'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import type { ChatMove } from '@/lib/chat-requests'
-import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
-import {
-  bindingsFor,
-  type KeybindingActionId,
-  keybinding,
-} from '@/lib/keybindings/registry'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
+import { type KeybindingActionId, keybinding } from '@/lib/keybindings/registry'
 import { requestModelLibrary } from '@/lib/model-library/open'
 import { placeBeside } from '@/lib/new-chat-places'
 import {
@@ -239,6 +243,8 @@ export interface PaletteHostProps {
   onPageChange?: (page: PalettePage | null) => void
 }
 
+const KeptPalette = memo(CommandPalette)
+
 export function PaletteHost({
   open,
   onOpenChange,
@@ -253,6 +259,7 @@ export function PaletteHost({
   page = null,
   onPageChange,
 }: PaletteHostProps) {
+  const { bindingsFor } = useShortcutLabels()
   // A pane that asks for a new chat's project borrows the window.
   const question = useNewChatQuestion()
   const { screenOptions, extPageTitles } = useScreenOptions()
@@ -394,12 +401,12 @@ export function PaletteHost({
     [live, openChat, openConversationInPanel],
   )
 
+  const recentFolders = useRecentFolderPaths()
+  const now = useRelativeClock(open ? 0 : null)
   const addsAgents = capabilities.agentRegistry
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
   const localEntries = useMemo((): PaletteEntry[] => {
     if (!open) return NO_ENTRIES
     const platform = shortcutPlatform()
-    const recentFolders = recentFolderPaths()
     const beside = placeBeside(active, projects, recentFolders, hasProjects)
     const pages: PaletteEntry[] = screenOptions.map((option) => {
       const goTo = PAGE_ACTIONS[option.value]
@@ -435,7 +442,7 @@ export function PaletteHost({
         kind: 'chat',
         title: conversation.title || 'untitled chat',
         // The sidebar's own tag: two chats can share a title, not an age.
-        meta: formatRelative(conversation.updatedAt),
+        meta: formatRelative(conversation.updatedAt, now),
         run: () => openChat(conversation.id),
       }))
 
@@ -835,13 +842,15 @@ export function PaletteHost({
     projects,
     capabilities,
     hasProjects,
-    active,
+    bindingsFor,
+    now,
+    recentFolders,
   ])
-  const closePalette = () => {
+  const closePalette = useCallback(() => {
     question?.dismiss()
     onOpenChange(false)
     onPageChange?.(null)
-  }
+  }, [question, onOpenChange, onPageChange])
   const addProject = useAddProjectHost({
     live,
     chatId: page?.chatId,
@@ -863,7 +872,7 @@ export function PaletteHost({
         enabled={live}
         onOpenProject={addProject.openExistingProject}
       />
-      <CommandPalette
+      <KeptPalette
         open={open}
         onClose={closePalette}
         page={

@@ -1,7 +1,7 @@
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Gauge, TrendingDown, TrendingUp, X } from '@iii-workers/icons'
 import { type CSSProperties, Fragment } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveText } from '@/hooks/use-live-text'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import type { OpenUsageLimits } from '@/hooks/use-usage-limits'
 import {
@@ -72,7 +72,6 @@ function Account({
   failed: boolean
   times: TimeStyle
 }) {
-  useDateTimeFormat()
   const note = readingNote(account, times, failed)
   return (
     <section
@@ -96,7 +95,9 @@ function Account({
             const Pace = pace ? PACE_ICON[pace] : null
             return (
               <Fragment key={window.label}>
-                <span className="sr-only">{windowSpoken(window, times)}</span>
+                <span className="sr-only">
+                  <LiveText read={() => windowSpoken(window, times)} />
+                </span>
                 <span aria-hidden className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 text-ink-faint @md:truncate">
                     {window.label}
@@ -116,7 +117,7 @@ function Account({
                     </span>
                   ) : null}
                   <span className="shrink-0 @md:ml-auto">
-                    {windowNote(window, times)}
+                    <LiveText read={() => windowNote(window, times) ?? ''} />
                   </span>
                 </span>
               </Fragment>

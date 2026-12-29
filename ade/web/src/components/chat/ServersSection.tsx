@@ -1,5 +1,6 @@
 // Adapted from T3 Code (apps/web/src/components/chat/ThreadServersPanel.tsx).
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import {
   ChevronDown,
@@ -14,6 +15,7 @@ import { Button } from '@/components/shadcn/button'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { StatusDot } from '@/components/ui/StatusDot'
+import { useLive } from '@/hooks/use-live-text'
 import { type RunningServer, stopServer } from '@/lib/backend/servers'
 import { capRows } from '@/lib/chat-aside'
 import { errorCode, errText } from '@/lib/errors'
@@ -340,10 +342,12 @@ function askText({ servers }: ServerProgram, chat?: string) {
 function EndedRow({ server }: { server: EndedServer }) {
   const [open, setOpen] = useState(false)
   const name = serverName(server)
-  const at = formatDateTime(server.endedAtMs, {
-    date: false,
-    time: { hour: '2-digit', minute: '2-digit' },
-  })
+  const at = useLive(() =>
+    formatDateTime(server.endedAtMs, {
+      date: false,
+      time: { hour: '2-digit', minute: '2-digit' },
+    }),
+  )
   return (
     <div className="flex flex-col">
       <Row

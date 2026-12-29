@@ -63,8 +63,8 @@ import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTypewriter } from '@/hooks/use-typewriter'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
 import {
-  bindingsFor,
   type KeybindingActionId,
   matchDigitIndex,
   matchesKeybinding,
@@ -473,6 +473,7 @@ export function CommandPalette({
   liveSearch,
   page = null,
 }: CommandPaletteProps) {
+  const { bindingsFor } = useShortcutLabels()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<PaletteKind | 'all'>('all')
   const [active, setActive] = useState(0)

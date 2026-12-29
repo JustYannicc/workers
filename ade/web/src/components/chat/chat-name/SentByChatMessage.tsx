@@ -4,6 +4,7 @@
  * markdownFindContext.ts), adapted.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
+
 import {
   Blocks,
   CalendarClock,
@@ -22,6 +23,7 @@ import {
   fileMentionTitleText,
   mentionTitleText,
 } from '@/hooks/use-conversations'
+import { LiveText } from '@/hooks/use-live-text'
 import { Markdown } from '@/lib/markdown'
 import { useMentionView } from '@/lib/mentions/views'
 import { splitMessageBlocks } from '@/lib/message-blocks'
@@ -296,7 +298,7 @@ function SentMessage({
             <TooltipTrigger
               render={
                 <span className="text-xs text-muted-foreground tabular-nums">
-                  {formatReplyClock(message.createdAt)}
+                  <LiveText read={() => formatReplyClock(message.createdAt)} />
                 </span>
               }
             />

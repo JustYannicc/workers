@@ -125,7 +125,7 @@ function readSnapshot(): PinnedModel[] {
   return snapshot
 }
 
-function subscribe(onChange: () => void): () => void {
+export function subscribePinnedModels(onChange: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
     if (
       event.key === null ||
@@ -146,7 +146,7 @@ function subscribe(onChange: () => void): () => void {
 
 /** The stored list, live, with those that lost their star in this tab (`off`). */
 export function usePinnedModels(): PinnedModel[] {
-  return useSyncExternalStore(subscribe, readSnapshot, () => NONE)
+  return useSyncExternalStore(subscribePinnedModels, readSnapshot, () => NONE)
 }
 
 function inHarness(entry: PinnedModel, harness: string): boolean {

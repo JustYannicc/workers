@@ -34,6 +34,8 @@ export function AgentLook(props: LineProps) {
 function Answers({ look, className, onAnswered }: LineProps & { look: Look }) {
   const [failed, setFailed] = useState<NotKept | null>(null)
   const [keeping, setKeeping] = useState(false)
+  // A new look remounts Answers. The boot engine changes only on reload.
+  const [mayKeep] = useState(() => canKeep(look))
   const keep = async () => {
     setKeeping(true)
     const why = await keepAgentLook()
@@ -66,7 +68,7 @@ function Answers({ look, className, onAnswered }: LineProps & { look: Look }) {
       >
         Undo
       </Button>
-      {canKeep(look) ? (
+      {mayKeep ? (
         <Button
           type="button"
           size="sm"

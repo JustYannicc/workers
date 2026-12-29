@@ -1,6 +1,6 @@
 import { MessageSquare } from '@iii-workers/icons'
 import { subagentName } from '@/components/chat/active-subagents'
-import { chatOfPanel, chatsShownIn } from '@/lib/chats-on-screen'
+import { usePaneChats } from '@/lib/chats-on-screen'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import type { WorkspaceTab } from '@/lib/workspace-tabs'
 
@@ -16,8 +16,9 @@ interface PaneOwnerProps {
  */
 export function PaneOwner({ tab, paneId }: PaneOwnerProps) {
   const { conversations, conversationRecords } = useConversationsCtx()
-  const chats = new Set(chatsShownIn(tab).map(({ chatId }) => chatId))
-  const beside = chatOfPanel(tab, paneId)?.chatId
+  const paneChats = usePaneChats(tab)
+  const chats = new Set(paneChats.shown.map(({ chatId }) => chatId))
+  const beside = paneChats.beside(paneId)
   const owner = tab.paneChats?.[paneId]
   if (chats.size < 2 || beside === undefined || owner === undefined) return null
   const chatOf = (id: string) =>

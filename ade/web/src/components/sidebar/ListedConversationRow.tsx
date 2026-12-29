@@ -10,6 +10,7 @@ import type { SettleView } from '@/lib/chat-settled'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { hasResult } from '@/lib/read-marks'
 import type { Conversation, ConversationKind } from '@/types/chat'
+import { knownEqual } from '../chat/kept-row'
 import { ConversationRow } from './ConversationRow'
 import type { ReorderHandlers } from './ConversationSidebar'
 import type { ConversationRowView } from './conversation-thread'
@@ -256,4 +257,4 @@ export const ListedConversationRow = memo(function ListedConversationRow({
       {drawn}
     </SwipeableRow>
   )
-})
+}, knownEqual)

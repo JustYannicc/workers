@@ -464,6 +464,7 @@ let connected: SavedEngine | undefined
 /** What this page connected with: the list may have changed since. */
 export function noteConnectedEngine(engine: SavedEngine): void {
   connected = engine
+  notify()
 }
 
 export function connectedEngine(): SavedEngine | undefined {

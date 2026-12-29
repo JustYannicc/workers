@@ -148,7 +148,14 @@ describe("a chat that goes on in another chat's folder", () => {
     await mount([web, api], { chat: goesOn(dir) })
     await ask()
     // The first is where the chat is, the second a fresh start.
-    expect(rows()).toEqual(['web', 'api', 'web', 'notes', 'No project'])
+    expect(rows()).toEqual([
+      'web',
+      'api',
+      'web',
+      'notes',
+      'No project',
+      'Add project',
+    ])
     await act(async () =>
       document.querySelectorAll<HTMLElement>('[role="option"]').item(2).click(),
     )
@@ -213,7 +220,7 @@ describe("a chat that goes on in another chat's folder", () => {
     await mount([web, api], { chat: goesOn() })
     await ask()
     await type('chat-1')
-    expect(rows()).toEqual(['web', 'No project'])
+    expect(rows()).toEqual(['web', 'No project', 'Add project'])
     await press('Enter')
     expect(chatNow()?.keepFolder).toBe(true)
   })

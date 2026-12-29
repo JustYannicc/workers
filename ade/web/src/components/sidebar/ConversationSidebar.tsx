@@ -37,7 +37,7 @@ import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
 import { useHoverTitle } from '@/hooks/use-bindings-for'
 import type { ChatPinning } from '@/hooks/use-chat-pinning'
 import { useListedRows } from '@/hooks/use-listed-rows'
-import { useLive } from '@/hooks/use-live-text'
+import { LiveText, useLive } from '@/hooks/use-live-text'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
 import { savedState, useSavedState } from '@/hooks/use-saved-state'
@@ -2095,7 +2095,7 @@ export function ConversationSidebar({
           }
           className="min-w-0 truncate text-xs text-muted-foreground"
         >
-          {saved ? savedWords(savedAt) : null}
+          {saved ? <LiveText read={() => savedWords(savedAt)} /> : null}
         </span>
         {/* While it's a copy the view can't be changed: what is chosen may not
  be known yet, and a change would be saved over it. */}

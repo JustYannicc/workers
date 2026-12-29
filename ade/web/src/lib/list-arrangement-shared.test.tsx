@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 // Prevents: a chat pinned or archived from its header that the list next to it
 // neither shows nor keeps: the list saved its own older copy over it.
-it('shows a pin and an archived chat in every reader at once', () => {
+it('shows a pin and an archived chat in every reader at once', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
   type Reader = ReturnType<typeof usePinnedConversations> &
@@ -28,11 +28,13 @@ it('shows a pin and an archived chat in every reader at once', () => {
       </>,
     ),
   )
-  act(() => {
-    readers[0].togglePin('a')
+  await act(async () => {
+    await readers[0].togglePin('a')
     readers[0].archiveChat('b', true)
   })
-  act(() => readers[1].togglePin('c'))
+  await act(async () => {
+    await readers[1].togglePin('c')
+  })
   expect(readers.map((r) => r.pinnedIds)).toEqual([
     ['c', 'a'],
     ['c', 'a'],

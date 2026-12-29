@@ -29,6 +29,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
       installing: false,
       error: null,
     },
+    saveDraftNow: async () => true,
     getDraftText: () => undefined,
     getDraftAttachments: () => undefined,
     setDraftText: vi.fn(),

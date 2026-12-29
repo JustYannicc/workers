@@ -17,7 +17,13 @@ vi.mock('@/hooks/use-next-prompt', () => ({
 }))
 vi.mock('@/hooks/use-chat-settings', async (original) => ({
   ...(await original<object>()),
-  useChatSettings: () => ({ settings: spy.settings }),
+  useChatSettings: () => ({
+    settings: spy.settings,
+    newChats: null,
+    newChatsStored: 0,
+    loaded: true,
+    available: true,
+  }),
 }))
 
 const conversation: Conversation = {

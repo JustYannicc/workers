@@ -57,7 +57,8 @@ export function RunOnPicker({
   const [open, setOpen] = useState(false)
   const statusOf = useEngineStatus()
   const sheet = useMediaQuery('(max-width: 767px)')
-  const here = bootEngineId()
+  // Storage stays scoped to the boot engine until reload.
+  const [here] = useState(bootEngineId)
   const choices = useEngineChoices().filter(
     (choice) => !choice.saved?.off || choice.id === here,
   )

@@ -373,9 +373,14 @@ describe('a permission mode still on its way to the gate', () => {
       failed = reject
     })
     return {
-      arrives: () => act(async () => arrived()).then(() => pass()),
-      fails: () =>
-        act(async () => failed(new Error('timed out'))).then(() => pass()),
+      async arrives() {
+        await act(async () => arrived())
+        await pass()
+      },
+      async fails() {
+        await act(async () => failed(new Error('timed out')))
+        await pass()
+      },
     }
   }
   const ways = [

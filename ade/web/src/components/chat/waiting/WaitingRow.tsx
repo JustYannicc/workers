@@ -385,7 +385,11 @@ export function WaitingRow({
     ({ state, needsPerson }) =>
       state !== 'needs_you' && !(action && needsPerson),
   )
-  const line = workLine(work, Date.now() + skewMs)
+  const now = useClock(
+    work.some((entry) => entry.kind === 'timer'),
+    skewMs,
+  )
+  const line = workLine(work, now)
   const unchecked = unread
     ? "Couldn't check what this chat waits for"
     : uncheckedWords(list?.unknown ?? [], lostCommands)

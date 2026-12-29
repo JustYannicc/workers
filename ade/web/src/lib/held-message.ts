@@ -86,7 +86,15 @@ export function onHeldMessages(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+// A stable view for useSyncExternalStore. The working map changes in place.
+let snapshot: ReadonlyMap<string, string> | undefined
+export function heldTextByChat(): ReadonlyMap<string, string> {
+  snapshot ??= new Map(heldChats())
+  return snapshot
+}
+
 function changed(): void {
+  snapshot = undefined
   for (const listener of listeners) listener()
 }
 
@@ -236,6 +244,7 @@ export function forgetPageForTests(): void {
   ours.clear()
   going.clear()
   held = null
+  snapshot = undefined
 }
 
 /** It is on its way now, as `entryId`, until `releaseMessage`. */

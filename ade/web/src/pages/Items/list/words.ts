@@ -1,4 +1,7 @@
-import { formatDateTime } from '@iii-dev/console-ui/format'
+import {
+  type DateTimePreferences,
+  formatDateTime,
+} from '@iii-dev/console-ui/format'
 import { type ListPage, type MergedList, problemKey } from '../api/merge-lists'
 import type { Place } from '../api/places'
 import type { WorkerSource } from '../api/queries'
@@ -45,15 +48,23 @@ function serviceOf(
 }
 
 /** `14:20`, with its day when that isn't today. */
-export function clockTime(at: string, now: number): string {
+export function clockTime(
+  at: string,
+  now: number,
+  preferences?: DateTimePreferences,
+): string {
   const day = (time: number) => new Date(time).toDateString()
-  return formatDateTime(at, {
-    date:
-      day(Date.parse(at)) === day(now)
-        ? false
-        : { day: 'numeric', month: 'short' },
-    time: { hour: '2-digit', minute: '2-digit' },
-  })
+  return formatDateTime(
+    at,
+    {
+      date:
+        day(Date.parse(at)) === day(now)
+          ? false
+          : { day: 'numeric', month: 'short' },
+      time: { hour: '2-digit', minute: '2-digit' },
+    },
+    preferences,
+  )
 }
 
 /**
@@ -64,6 +75,7 @@ export function problemLines(
   sources: readonly WorkerSource[],
   { problems, late }: Pick<MergedList, 'problems' | 'late'>,
   now: number,
+  preferences?: DateTimePreferences,
 ): ProblemLine[] {
   const lines = new Map<string, ProblemLine>()
   const add = (problem: WorkerProblem, since?: string) => {
@@ -72,7 +84,7 @@ export function problemLines(
     const service = serviceOf(worker, sources, source)
     const until =
       problem.retry_at && Date.parse(problem.retry_at) > now
-        ? ` until ${clockTime(problem.retry_at, now)}`
+        ? ` until ${clockTime(problem.retry_at, now, preferences)}`
         : ' for now'
     const said =
       code === 'rate_limited'
@@ -82,7 +94,7 @@ export function problemLines(
       key,
       where: [service, place, account].filter((part) => !!part) as string[],
       text: since
-        ? `${said} Its rows are from ${clockTime(since, now)}.`
+        ? `${said} Its rows are from ${clockTime(since, now, preferences)}.`
         : said,
       ...(problem.sign_in_url ? { signInUrl: problem.sign_in_url } : {}),
     })

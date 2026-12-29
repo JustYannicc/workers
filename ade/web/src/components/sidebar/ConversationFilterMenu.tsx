@@ -33,20 +33,9 @@ import {
   kindsLabel,
   toggleKind,
 } from '@/lib/conversation-view'
-import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
-import {
-  bindingsFor,
-  type KeybindingActionId,
-} from '@/lib/keybindings/registry'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
+import type { KeybindingActionId } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
-
-/** The keys of an action, as a menu writes them (⌘O, Ctrl+O). */
-function shortcutText(id: KeybindingActionId): string {
-  const platform = shortcutPlatform()
-  const binding = bindingsFor(id, platform)[0]
-  if (!binding) return ''
-  return formatBinding(binding, platform).join(platform === 'mac' ? '' : '+')
-}
 
 /** Something to do with the list as a whole, below its view options. */
 export interface ConversationListAction {
@@ -223,6 +212,7 @@ export function ConversationFilterMenu({
   actions = [],
   working = false,
 }: ConversationFilterMenuProps) {
+  const { shortcutChord: shortcutText } = useShortcutLabels()
   /* A saved working section counts only where the menu offers it. */
   const inForce = working ? view : { ...view, workingSection: false }
   const filtering = !isDefaultConversationListView(inForce, defaults)

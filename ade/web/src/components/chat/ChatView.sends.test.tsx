@@ -35,7 +35,7 @@ vi.mock('./ChatAside', async (importOriginal) => ({
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  MessageList: () => null,
+  MessageList: ({ queue }: { queue?: React.ReactNode }) => queue ?? null,
 }))
 
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
@@ -70,10 +70,12 @@ beforeEach(() => {
       installing: false,
       error: null,
     },
+    saveDraftNow: async () => true,
     getDraftText: () => draft.text,
     setDraftText: (_id: string, text: string) => {
       draft.text = text
     },
+    takeDraftUploads: async (files: Attachment[]) => files,
     getDraftAttachments: () => draft.attachments,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
       draft.attachments = attachments

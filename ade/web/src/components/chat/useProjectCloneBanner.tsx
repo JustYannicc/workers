@@ -9,11 +9,13 @@
  * iii: the console's own status card, and the project can also be removed while
  * nobody knows how far its clone is.
  */
+
 import { Download } from '@iii-workers/icons'
 import { type ReactNode, useEffect } from 'react'
 import { runCloneAction } from '@/components/projects/ProjectCloneToastCoordinator'
 import { Button } from '@/components/shadcn/button'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { LiveText } from '@/hooks/use-live-text'
 import { useRemoveClonedProject } from '@/hooks/use-remove-cloned-project'
 import {
   projectCloneError,
@@ -25,11 +27,7 @@ import {
   stopProjectClone,
 } from '@/lib/backend/project-clones'
 import type { ChatProject } from '@/lib/backend/projects'
-import {
-  cloneQuietMs,
-  useCloneClock,
-  viewProjectClone,
-} from '@/lib/project-clones'
+import { cloneQuietMs, viewProjectClone } from '@/lib/project-clones'
 
 export function useProjectCloneBanner(project: ChatProject | null): {
   projectCloneBanner: ReactNode
@@ -38,7 +36,6 @@ export function useProjectCloneBanner(project: ChatProject | null): {
   const removeClonedProject = useRemoveClonedProject()
   const clone = project?.clone
   const phase = clone ? projectClonePhase(clone) : null
-  useCloneClock(phase === 'running')
   const viewedId = clone ? project?.id : undefined
   useEffect(
     () => (viewedId === undefined ? undefined : viewProjectClone(viewedId)),
@@ -65,7 +62,14 @@ export function useProjectCloneBanner(project: ChatProject | null): {
           className="mb-2"
           icon={<Download className="size-full" />}
           headline={`Cloning ${name}`}
-          detail={projectCloneProgressSummary(clone, cloneQuietMs(clone))}
+          detail={
+            <LiveText
+              everyMs={5000}
+              read={() =>
+                projectCloneProgressSummary(clone, cloneQuietMs(clone))
+              }
+            />
+          }
           action={
             <>
               {/* Nobody can stop it then, but the project can go. */}

@@ -55,7 +55,7 @@ function Probe() {
 }
 
 async function mount() {
-  const qc = new QueryClient()
+  const qc = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
   await act(async () =>
     root.render(
       <QueryClientProvider client={qc}>
@@ -264,7 +264,10 @@ describe('workspace layout ring', () => {
   })
 
   it('asks for a missing layout when it comes back on screen', async () => {
-    vi.mocked(fetchWorkspaceLayout).mockResolvedValueOnce(null)
+    // Both the read and its retry find the store away.
+    vi.mocked(fetchWorkspaceLayout)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
     server = home(['workers'])
     await mount()
     await expectLocal()

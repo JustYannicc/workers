@@ -89,8 +89,9 @@ export function setOwnKeys(next: OwnKeys): void {
 export function ownKeysFor(
   id: string,
   platform: Platform,
+  keys: OwnKeys = own,
 ): readonly string[] | undefined {
-  return Object.hasOwn(own, id) ? own[id][platform] : undefined
+  return Object.hasOwn(keys, id) ? keys[id][platform] : undefined
 }
 
 export function subscribeOwnKeys(listener: () => void): () => void {

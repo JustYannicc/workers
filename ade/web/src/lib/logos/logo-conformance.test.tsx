@@ -68,6 +68,9 @@ describe('one set of logos', () => {
         'components/ui/SplitBar.tsx',
         'components/ui/Wordmark.tsx',
         'components/workspace/StageArt.tsx',
+        // The engine map's routes and markers.
+        'pages/Configuration/tabs/EnginesMap.tsx',
+        'pages/Configuration/tabs/EnginesMapScene.tsx',
         // The markup of a worker's icon, checked and never drawn.
         'lib/harnesses.ts',
         'lib/provider-icon.ts',

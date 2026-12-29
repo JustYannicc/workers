@@ -84,21 +84,25 @@ type Phase =
 
 /** Whether this dialog may give it another token. The engine this tab is on
  *  has to load again with it, which "Edit address…" does. */
-function takesToken(engine: SavedEngine): boolean {
-  return !engine.cloud && engine.id !== bootEngineId()
+function takesToken(engine: SavedEngine, currentId: string): boolean {
+  return !engine.cloud && engine.id !== currentId
 }
 
 /** "You have this one", and what is different about it. */
-function knownText(engine: SavedEngine, token: string | undefined): string {
+function knownText(
+  engine: SavedEngine,
+  token: string | undefined,
+  currentId: string,
+): string {
   const how =
-    engine.id === bootEngineId()
+    engine.id === currentId
       ? ', and this tab is on it'
       : engine.off
         ? ', switched off'
         : ''
   const about = !token
     ? ''
-    : takesToken(engine)
+    : takesToken(engine, currentId)
       ? ' It is saved with another access token, or none.'
       : engine.cloud
         ? ' It needs no access token: the ADE signs in to iii Cloud.'
@@ -128,6 +132,8 @@ export function AddEngineDialog({
   onSwitch?: () => void
 }) {
   const ids = useId()
+  // Storage stays scoped to the boot engine until reload.
+  const [currentId] = useState(bootEngineId)
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [phase, setPhase] = useState<Phase>({ kind: 'editing' })
   const [error, setError] = useState<string | null>(null)
@@ -496,7 +502,7 @@ export function AddEngineDialog({
                     (phase.kind === 'failed'
                       ? phase.message
                       : phase.kind === 'known'
-                        ? knownText(phase.engine, phase.token)
+                        ? knownText(phase.engine, phase.token, currentId)
                         : null)
                   }
                 >
@@ -512,7 +518,7 @@ export function AddEngineDialog({
                     </Button>
                   ) : phase.kind === 'known' ? (
                     <div className="flex flex-wrap gap-2">
-                      {phase.token && takesToken(phase.engine) ? (
+                      {phase.token && takesToken(phase.engine, currentId) ? (
                         <Button
                           type="button"
                           variant="secondary"
@@ -524,7 +530,7 @@ export function AddEngineDialog({
                           Use this token
                         </Button>
                       ) : null}
-                      {phase.engine.id === bootEngineId() ? null : (
+                      {phase.engine.id === currentId ? null : (
                         <Button
                           type="button"
                           variant="secondary"

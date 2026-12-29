@@ -218,8 +218,8 @@ interface SharedTerminalProps {
   /** File paths in the output open too, by this. Set it from the start. */
   files?: TerminalFiles
   fontSize?: number
-  /** Layout, or another background and text colour: the terminal paints with
-      this element's own. */
+  /** A fixed dark canvas for terminal artwork that requires a dark background. */
+  tone?: 'theme' | 'terminal'
   className?: string
 }
 
@@ -259,6 +259,7 @@ export function SharedTerminal({
   touchKeys = true,
   files,
   fontSize,
+  tone = 'theme',
   className,
 }: SharedTerminalProps) {
   const mountRef = useRef<HTMLDivElement>(null)
@@ -700,10 +701,11 @@ export function SharedTerminal({
       data-terminal=""
       style={SCROLLBAR}
       className={cn(
-        // The page's own background and text, so the terminal follows the app
-        // theme (`readTerminalTheme` reads these off the element); a caller
-        // that wants another terminal colour overrides with `className`.
-        'flex size-full min-h-0 flex-col overflow-hidden bg-bg font-mono text-ink',
+        // readTerminalTheme reads the palette off this element.
+        'flex size-full min-h-0 flex-col overflow-hidden font-mono',
+        tone === 'terminal'
+          ? 'bg-terminal text-terminal-ink [--color-surface-active:color-mix(in_srgb,var(--color-terminal-ink)_25%,var(--color-terminal))]'
+          : 'bg-bg text-ink',
         className,
       )}
     >

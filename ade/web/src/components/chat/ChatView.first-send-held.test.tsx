@@ -43,6 +43,7 @@ vi.mock('@/lib/attachments/store', async (importOriginal) => ({
 }))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
+  validateWorkspaceDir: async (path: string) => ({ ok: true, path }),
   activateWorkingDir: async (path: string) =>
     mocks.gone
       ? { status: 'recovered', path: '/w/default' }
@@ -67,6 +68,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     setDraftText: (_id: string, text: string) => {
       mocks.draft.text = text
     },
+    takeDraftUploads: async (files: Attachment[]) => files,
     getDraftAttachments: () => mocks.draft.attachments,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
       mocks.draft.attachments = attachments
@@ -252,22 +254,19 @@ it('is back with its file after a reload during the upload', async () => {
 it.each([
   ['the harness has it', true, undefined, ''],
   ['nobody can tell', undefined, 'Read this', 'It may have arrived'],
-])(
-  'after a reload before the answer, when %s',
-  async (_when, has, text, notice) => {
-    await send()
-    expect(options()?.messageId).toBeTruthy()
-    vi.mocked(backend.hasMessage as () => unknown).mockResolvedValue(has)
-    await reload()
-    expect(backend.hasMessage).toHaveBeenCalledWith(
-      'c-new',
-      `e_idem_${options()?.messageId}`,
-    )
-    expect(mocks.draft.text).toBe(text)
-    expect(notices()).toContain(notice)
-    expect(isMessageHeld('c-new')).toBe(!has)
-  },
-)
+])('after a reload before the answer, when %s', async (_when, has, text, notice) => {
+  await send()
+  expect(options()?.messageId).toBeTruthy()
+  vi.mocked(backend.hasMessage as () => unknown).mockResolvedValue(has)
+  await reload()
+  expect(backend.hasMessage).toHaveBeenCalledWith(
+    'c-new',
+    `e_idem_${options()?.messageId}`,
+  )
+  expect(mocks.draft.text).toBe(text)
+  expect(notices()).toContain(notice)
+  expect(isMessageHeld('c-new')).toBe(!has)
+})
 
 it('is let go once the harness has answered', async () => {
   await send()

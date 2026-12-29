@@ -5,7 +5,7 @@
  */
 
 import { isTakenOver } from './level-notes'
-import { pinnedDefaultModel } from './pinned-models'
+import { pinnedDefaultModel, subscribePinnedModels } from './pinned-models'
 
 const ACTIVE_KEY = 'iii-chat-active'
 const LAST_MODEL_KEY = 'iii-chat-last-model'
@@ -105,10 +105,26 @@ export function loadLastModel(
   return pinnedDefaultModel(offered)?.id ?? null
 }
 
+const LAST_MODEL_CHANGE = 'iii:last-model'
+export function subscribeLastModel(notify: () => void): () => void {
+  const unsubscribe = subscribePinnedModels(notify)
+  const storage = (event: StorageEvent) => {
+    if (event.key === LAST_MODEL_KEY || event.key === null) notify()
+  }
+  window.addEventListener('storage', storage)
+  window.addEventListener(LAST_MODEL_CHANGE, notify)
+  return () => {
+    unsubscribe()
+    window.removeEventListener('storage', storage)
+    window.removeEventListener(LAST_MODEL_CHANGE, notify)
+  }
+}
+
 export function saveLastModel(id: string | null): void {
   try {
     if (id) localStorage.setItem(LAST_MODEL_KEY, id)
     else localStorage.removeItem(LAST_MODEL_KEY)
+    window.dispatchEvent(new Event(LAST_MODEL_CHANGE))
   } catch {
     /* best-effort */
   }

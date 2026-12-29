@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { X } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -105,9 +106,16 @@ export function Notices({
   onRefresh: () => void
 }) {
   const { answer, service } = useItemActions()
+  const preferences = useDateTimeFormat()
   const now = useNow()
   const unread = answer.unread.filter((part) => part !== without)
-  const notices = noticesOf({ ...answer, unread }, failed, service, now)
+  const notices = noticesOf(
+    { ...answer, unread },
+    failed,
+    service,
+    now,
+    preferences,
+  )
   if (notices.length === 0) return null
   return (
     <div className="space-y-1.5 px-4 pb-2">

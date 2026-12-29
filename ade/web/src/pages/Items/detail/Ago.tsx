@@ -1,4 +1,5 @@
 import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { createContext, type ReactNode, use } from 'react'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { formatRelative } from '@/lib/relative-age'
@@ -24,9 +25,10 @@ export function useNow(): number {
 
 /** `5m ago`, with the whole date when pointed at. */
 export function Ago({ at }: { at: string }) {
+  const preferences = useDateTimeFormat()
   const now = useNow()
   return (
-    <Hint label={formatDateTime(at)}>
+    <Hint label={formatDateTime(at, {}, preferences)}>
       <time dateTime={at} className="whitespace-nowrap tabular-nums">
         {ago(at, now)}
       </time>

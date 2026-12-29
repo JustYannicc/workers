@@ -1,5 +1,11 @@
 import { Plus } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { AddEngineDialog } from '@/components/engine/AddEngineDialog'
 import {
   EditEngineDialog,
@@ -35,6 +41,7 @@ import {
   engineChoice,
   mayStay,
   NOT_SAVED,
+  subscribeEngines,
 } from '@/lib/engines'
 import type { MapEngine } from '@/lib/engines-map'
 import {
@@ -86,7 +93,13 @@ function useChecks(others: readonly EngineChoice[]): void {
 /** Settings › Engines: every engine this browser knows, and how it is doing. */
 export function EnginesTab({ onClose }: { onClose?: () => void }) {
   const choices = useEngineChoices(useHomeAddress())
-  const currentId = bootEngineId()
+  // Storage stays scoped to the boot engine until reload.
+  const [currentId] = useState(bootEngineId)
+  const used = useSyncExternalStore(
+    subscribeEngines,
+    connectedEngine,
+    connectedEngine,
+  )
   const connection = useEngineConnection(true)
   const statusOf = useEngineStatus()
   const [adding, setAdding] = useState(false)
@@ -109,7 +122,6 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
 
   /** Edited since this tab connected to it, here or in another tab. */
   const outdated = (choice: EngineChoice): boolean => {
-    const used = connectedEngine()
     return (
       choice.id === currentId &&
       choice.saved !== undefined &&
@@ -120,7 +132,6 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
 
   /** An edited engine as this tab still uses it. */
   const connectedAs = (choice: EngineChoice): EngineChoice => {
-    const used = connectedEngine()
     return used && outdated(choice) ? engineChoice(used) : choice
   }
 
@@ -239,8 +250,8 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
         ) : null}
         {choices.some((c) => c.id === currentId) ? null : (
           <p className="text-sm text-pretty text-muted-foreground">
-            This tab is still on {connectedEngine()?.name ?? 'an engine'}, which
-            is no longer in the list. Open another engine to leave it.
+            This tab is still on {used?.name ?? 'an engine'}, which is no longer
+            in the list. Open another engine to leave it.
           </p>
         )}
         {/* Below this width the map's text would have to shrink: the list alone. */}

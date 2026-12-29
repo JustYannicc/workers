@@ -75,6 +75,7 @@ vi.mock('@/lib/chat-start', async (importOriginal) => ({
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
+  validateWorkspaceDir: mocks.validateWorkspaceDir,
   fetchDefaultWorkingDir: async () => mocks.defaultWorkingDir,
 }))
 vi.mock('@/lib/worktree-restore', () => ({
@@ -91,7 +92,6 @@ vi.mock('./OpenFolderPicker', () => ({
       other
     </button>
   ),
-  validateWorkspaceDir: mocks.validateWorkspaceDir,
 }))
 vi.mock('./Composer', () => ({
   Composer: (props: {
@@ -458,7 +458,11 @@ describe('a chat whose folder is gone', () => {
     await open(conversation())
     await press('Choose folder')
     await press('other')
-    expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/work/other')
+    expect(onUpdateWorkingDir).toHaveBeenCalledWith(
+      'root',
+      '/work/other',
+      undefined,
+    )
     expect(mocks.moveToProject).not.toHaveBeenCalled()
     expect(mocks.focus).toHaveBeenCalled()
   })
@@ -467,7 +471,11 @@ describe('a chat whose folder is gone', () => {
     await open(conversation())
     await press('Go on without a project')
     expect(mocks.moveToProject).toHaveBeenCalledWith('root', 'none')
-    expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+    expect(onUpdateWorkingDir).toHaveBeenCalledWith(
+      'root',
+      '/home/default',
+      undefined,
+    )
   })
 
   it('goes on in the same folder when somebody made it again', async () => {
@@ -550,7 +558,9 @@ describe('a chat whose folder is gone', () => {
     await press('Go on without a project')
     await press('other')
     await act(async () => done())
-    expect(onUpdateWorkingDir.mock.calls).toEqual([['root', WORKTREE]])
+    expect(onUpdateWorkingDir.mock.calls).toEqual([
+      ['root', WORKTREE, undefined],
+    ])
     const said = JSON.stringify(onAppendMessage.mock.calls.at(-1)?.[1])
     expect(said).toContain('chosen meanwhile')
   })
@@ -574,7 +584,9 @@ describe('a chat whose folder is gone', () => {
     await press('other')
     await open({ ...conversation(), workingDir: '/work/other' })
     await act(async () => answer('/home/default'))
-    expect(onUpdateWorkingDir.mock.calls).toEqual([['root', '/work/other']])
+    expect(onUpdateWorkingDir.mock.calls).toEqual([
+      ['root', '/work/other', undefined],
+    ])
     expect(mocks.moveToProject).not.toHaveBeenCalled()
   })
 

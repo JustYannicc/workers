@@ -230,7 +230,12 @@ it('reads nothing more for a search typed past', async () => {
     entries: [],
     unread: 0,
   })
-  expect(mocks.call).toHaveBeenCalledTimes(1)
+  // The host also reads the worker catalogue. No chat or archive read follows.
+  expect(
+    mocks.call.mock.calls
+      .map(([id]) => id)
+      .filter((id) => id.startsWith('session::')),
+  ).toEqual(['session::search'])
 })
 
 it('counts a match it could not read, and logs it unless it was typed past', async () => {

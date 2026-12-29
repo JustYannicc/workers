@@ -114,6 +114,7 @@ import {
   chatOfPanel,
   chatsShownIn,
   notePaneUsed,
+  usePaneChats,
 } from '@/lib/chats-on-screen'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
@@ -1099,12 +1100,13 @@ export function WorkspacePanes({
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
   const reducedMotion = usePanelsAtOnce()
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
+  const paneChats = usePaneChats(activeTab)
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
   // Which arrangement is on screen: this tab with these chats. Showing another
   // chat brings its panels at once, it does not open them one by one.
   const arrangement = JSON.stringify([
     activeTab.id,
-    chatsShownIn(activeTab).map((chat) => chat.chatId),
+    paneChats.shown.map((chat) => chat.chatId),
   ])
   const expanded = useFullPane(activeTab)
   // A phone shows one pane at a time anyway.
@@ -1945,9 +1947,9 @@ export function WorkspacePanes({
   const screensOpenFor = (paneId: string) => [
     ...screensForChat(
       activeTab,
-      chatsShownIn(activeTab).find((chat) => chat.paneId === paneId)?.chatId ??
-        chatOfPanel(activeTab, paneId)?.chatId ??
-        askingChatIn(activeTab),
+      paneChats.shown.find((chat) => chat.paneId === paneId)?.chatId ??
+        paneChats.beside(paneId) ??
+        paneChats.asking,
     ).filter((candidate): candidate is TabScreen => candidate !== null),
     // A chat's own window has no chat list to open beside it.
     ...(keepScreen ? [CHAT_SCREEN] : []),
@@ -1964,7 +1966,7 @@ export function WorkspacePanes({
     paneId: string,
     screen: TabScreen,
   ): PaneActions['chat'] => {
-    const asking = askingChatIn(activeTab)
+    const asking = paneChats.asking
     if (!asking || !workspace.panelsFollowChat || isChatScreen(screen)) return
     return {
       inEveryChat: activeTab.paneChats?.[paneId] === undefined,

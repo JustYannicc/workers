@@ -24,7 +24,9 @@ const DEEPEST = 24
 
 /** Cells a document may add by letting others cover several places. */
 const MOST_FILLERS = 1_000
-let fillersLeft = MOST_FILLERS
+interface Budget {
+  fillersLeft: number
+}
 
 const textOf = (value: unknown): string =>
   typeof value === 'string' || typeof value === 'number' ? String(value) : ''
@@ -143,7 +145,11 @@ export function plainWords(node: AdfNode): string {
 }
 
 /** Parts within a line stand together, everything else by itself. */
-function flow(nodes: readonly AdfNode[], depth: number): TreeNode[] {
+function flow(
+  nodes: readonly AdfNode[],
+  depth: number,
+  budget: Budget,
+): TreeNode[] {
   if (depth > DEEPEST) {
     const left = nodes.map(plainWords).join(' ').trim()
     return left ? [paragraph([words(left)])] : []
@@ -160,7 +166,7 @@ function flow(nodes: readonly AdfNode[], depth: number): TreeNode[] {
     if (within) line.push(...within)
     else {
       end()
-      parts.push(...block(node, depth))
+      parts.push(...block(node, depth, budget))
     }
   }
   end()
@@ -168,8 +174,12 @@ function flow(nodes: readonly AdfNode[], depth: number): TreeNode[] {
 }
 
 /** What stands within one line, also when there are blocks in it. */
-const lineOf = (nodes: readonly AdfNode[], depth: number): TreeNode[] =>
-  flow(nodes, depth).flatMap((part, at) => [
+const lineOf = (
+  nodes: readonly AdfNode[],
+  depth: number,
+  budget: Budget,
+): TreeNode[] =>
+  flow(nodes, depth, budget).flatMap((part, at) => [
     ...(at > 0 ? [{ type: 'break' }] : []),
     ...(part.type === 'paragraph' ? (part.children ?? []) : [part]),
   ])
@@ -187,34 +197,38 @@ const item = (children: TreeNode[], checked?: boolean): TreeNode => ({
 })
 
 /** A list of tasks can stand in another one, beside its tasks. */
-function tasks({ content }: AdfNode, depth: number): TreeNode {
+function tasks({ content }: AdfNode, depth: number, budget: Budget): TreeNode {
   const children: TreeNode[] = []
   for (const one of content) {
     const last = children.at(-1)
     if (one.type !== 'taskList')
       children.push(
         item(
-          flow(inside(one, 'taskItem', 'blockTaskItem'), depth + 1),
+          flow(inside(one, 'taskItem', 'blockTaskItem'), depth + 1, budget),
           one.attrs.state === 'DONE',
         ),
       )
-    else if (last) last.children?.push(...block(one, depth + 1))
-    else children.push(item(block(one, depth + 1)))
+    else if (last) last.children?.push(...block(one, depth + 1, budget))
+    else children.push(item(block(one, depth + 1, budget)))
   }
   return { type: 'list', ordered: false, spread: false, children }
 }
 
-function table({ content }: AdfNode, depth: number): TreeNode[] {
+function table(
+  { content }: AdfNode,
+  depth: number,
+  budget: Budget,
+): TreeNode[] {
   /** For each column, how many more rows a cell from above covers. */
   const covered: number[] = []
   const rows = content.map((line) => {
     const row: TreeNode[] = []
     const fill = () => {
-      fillersLeft -= 1
+      budget.fillersLeft -= 1
       row.push({ type: 'tableCell', children: [] })
     }
     const gaps = () => {
-      while (fillersLeft > 0 && (covered[row.length] ?? 0) > 0) {
+      while (budget.fillersLeft > 0 && (covered[row.length] ?? 0) > 0) {
         covered[row.length] -= 1
         fill()
       }
@@ -226,8 +240,11 @@ function table({ content }: AdfNode, depth: number): TreeNode[] {
       const high = Math.max(1, Number(attrs.rowspan) || 1)
       const within = inside(cell, 'tableCell', 'tableHeader')
       covered[row.length] = high - 1
-      row.push({ type: 'tableCell', children: lineOf(within, depth + 1) })
-      for (let at = 1; at < wide && fillersLeft > 0; at += 1) {
+      row.push({
+        type: 'tableCell',
+        children: lineOf(within, depth + 1, budget),
+      })
+      for (let at = 1; at < wide && budget.fillersLeft > 0; at += 1) {
         covered[row.length] = high - 1
         fill()
       }
@@ -249,7 +266,7 @@ function table({ content }: AdfNode, depth: number): TreeNode[] {
   return [{ type: 'table', children: isHead ? rows : [head, ...rows] }]
 }
 
-function block(node: AdfNode, depth: number): TreeNode[] {
+function block(node: AdfNode, depth: number, budget: Budget): TreeNode[] {
   const { attrs, content } = node
   const list = (more: object): TreeNode[] => [
     {
@@ -258,17 +275,21 @@ function block(node: AdfNode, depth: number): TreeNode[] {
       spread: false,
       ...more,
       children: content.map((one) =>
-        item(flow(inside(one, 'listItem', 'decisionItem'), depth + 1)),
+        item(flow(inside(one, 'listItem', 'decisionItem'), depth + 1, budget)),
       ),
     },
   ]
   switch (node.type) {
     case 'paragraph':
-      return flow(content, depth)
+      return flow(content, depth, budget)
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(attrs.level) || 1))
       return [
-        { type: 'heading', depth: level, children: lineOf(content, depth) },
+        {
+          type: 'heading',
+          depth: level,
+          children: lineOf(content, depth, budget),
+        },
       ]
     }
     case 'bulletList':
@@ -279,7 +300,7 @@ function block(node: AdfNode, depth: number): TreeNode[] {
       return list({ ordered: true, start: Number.isInteger(start) ? start : 1 })
     }
     case 'taskList':
-      return [tasks(node, depth)]
+      return [tasks(node, depth, budget)]
     case 'codeBlock':
       return [
         {
@@ -290,15 +311,17 @@ function block(node: AdfNode, depth: number): TreeNode[] {
       ]
     case 'blockquote':
     case 'panel':
-      return [{ type: 'blockquote', children: flow(content, depth + 1) }]
+      return [
+        { type: 'blockquote', children: flow(content, depth + 1, budget) },
+      ]
     case 'rule':
       return [{ type: 'thematicBreak' }]
     case 'table':
-      return table(node, depth)
+      return table(node, depth, budget)
     case 'expand':
     case 'nestedExpand': {
       const title = textOf(attrs.title).trim()
-      const inside = flow(content, depth + 1)
+      const inside = flow(content, depth + 1, budget)
       return title ? [paragraph([strong(title)]), ...inside] : inside
     }
     case 'media':
@@ -308,7 +331,7 @@ function block(node: AdfNode, depth: number): TreeNode[] {
       return [paragraph(cardNodes(attrs))]
     default: {
       const own = node.text || textOf(attrs.text)
-      const more = flow(content, depth + 1)
+      const more = flow(content, depth + 1, budget)
       return own ? [paragraph([words(own)]), ...more] : more
     }
   }
@@ -316,10 +339,14 @@ function block(node: AdfNode, depth: number): TreeNode[] {
 
 /** `null` when it isn't such a document. */
 export function adfTree(value: string): TreeNode | null {
-  fillersLeft = MOST_FILLERS
   try {
     const doc = readAdf(value)
-    return doc && { type: 'root', children: flow(doc.content, 0) }
+    return (
+      doc && {
+        type: 'root',
+        children: flow(doc.content, 0, { fillersLeft: MOST_FILLERS }),
+      }
+    )
   } catch {
     // So deep that even its plain words can't be put together.
     return null

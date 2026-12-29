@@ -8,11 +8,22 @@
 type SessionOpener = (sessionId: string) => void
 
 let opener: SessionOpener | null = null
+const listeners = new Set<() => void>()
+
+export function subscribeMentionOpener(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
 
 export function setMentionSessionOpener(next: SessionOpener): () => void {
   opener = next
+  for (const listener of listeners) listener()
   return () => {
-    if (opener === next) opener = null
+    if (opener !== next) return
+    opener = null
+    for (const listener of listeners) listener()
   }
 }
 

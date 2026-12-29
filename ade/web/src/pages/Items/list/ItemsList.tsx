@@ -123,7 +123,7 @@ export function ItemsList({
   if (remembered !== seen) setSeen(remembered)
 
   const now = useRelativeClock(0)
-  useDateTimeFormat()
+  const preferences = useDateTimeFormat()
   // Without its accounts the filters can't say what a worker takes. When its
   // list fails as well, that says enough.
   const problems = [
@@ -132,7 +132,12 @@ export function ItemsList({
       ({ worker }) => !list.problems.some((known) => known.worker === worker),
     ),
   ]
-  const lines = problemLines(asked, { problems, late: list.late }, now)
+  const lines = problemLines(
+    asked,
+    { problems, late: list.late },
+    now,
+    preferences,
+  )
   const left = [
     ...(notAsked.length > 0
       ? [

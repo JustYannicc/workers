@@ -1,4 +1,5 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
+import { useSyncExternalStore } from 'react'
 import { browserListState } from '@/lib/browser-list-state'
 import { looksLike } from '@/lib/sidebar-row-arrange'
 import {
@@ -129,8 +130,8 @@ export const readSidebarRowLayout = (): SidebarRowLayout =>
 /** This browser's row layout, live: for the chat list and for its editor. */
 export function useSidebarRowLayout(): SidebarRowLayout {
   const own = rowLayout.useValue()
-  const [{ rows }] = agentRows.useValue()
-  return agentLayout(rows) ?? own
+  const read = () => agentLayout(agentRows.read().rows)
+  return useSyncExternalStore(agentRows.subscribe, read, () => null) ?? own
 }
 
 /** The layout as it reads once it is saved: spacers are numbered by position. */

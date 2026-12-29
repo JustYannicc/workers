@@ -28,7 +28,7 @@ vi.mock('../ChatAside', async (importOriginal) => ({
 }))
 vi.mock('../MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  MessageList: () => null,
+  MessageList: ({ queue }: { queue?: React.ReactNode }) => queue ?? null,
 }))
 
 import {

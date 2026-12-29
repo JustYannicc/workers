@@ -11,7 +11,7 @@ const seen = vi.hoisted(() => ({
 const world = vi.hoisted(() => ({ active: null as object | null }))
 vi.mock('@/lib/backend/folders', async (original) => ({
   ...(await original<typeof import('@/lib/backend/folders')>()),
-  recentFolderPaths: () => ['/w/api'],
+  useRecentFolderPaths: () => ['/w/api'],
 }))
 vi.mock('@/components/CommandPalette', () => ({
   CommandPalette: ({

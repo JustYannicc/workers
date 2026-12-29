@@ -259,7 +259,8 @@
 }
 
 /* As high as the space between two messages of a narrow pane. */
-.chat-message .chat-user-actions .chat-message-action {
+.chat-message .chat-user-actions
+  :is(.chat-message-action, [data-edit-from-here]) {
   height: var(--spacing-control-xs);
 }
 
@@ -335,7 +336,9 @@
     justify-content: flex-end;
   }
 
-  .chat-message .chat-user-actions .chat-message-action {
+  .chat-message
+    .chat-user-actions
+    :is(.chat-message-action, [data-edit-from-here]) {
     width: 44px;
     height: 44px;
   }
@@ -1194,8 +1197,7 @@
 
 /* Without a tray both stand in the phone's one row, where every pixel is the
    model's and send's. */
-.composer-mobile-toolbar
-  :is([data-run-on], [data-harness-trigger])
+.composer-mobile-toolbar :is([data-run-on], [data-harness-trigger])
   :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
   display: none;
 }
@@ -1207,9 +1209,9 @@
     .composer-desktop-toolbar
     :is(
       .composer-fold:not(
-        [data-fold="permissions"],
-        [data-fold="permission-note"]
-      ),
+          [data-fold="permissions"],
+          [data-fold="permission-note"]
+        ),
       [data-model-details-trigger]
     ) {
     display: none;
@@ -1394,8 +1396,8 @@
   .composer-desktop-toolbar
     :is(
       [data-model-picker-trigger-icon]:not(
-        :has(~ [data-model-picker-name-logo])
-      ),
+          :has(~ [data-model-picker-name-logo])
+        ),
       [data-model-picker-name-logo]
     ) {
     display: flex;

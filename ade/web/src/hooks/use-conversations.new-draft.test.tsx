@@ -753,9 +753,16 @@ describe('unsent chats', () => {
     expect(said).toHaveLength(2)
   })
 
+  // A delayed handover from a previous mount must not release this chat's files.
+  let listedId: string
+  let number = 0
+  beforeEach(() => {
+    listedId = `console-listed-${++number}`
+  })
+
   /** A reload finds the session in the list, and its record beside it. */
   const listed = async (chat: object, meta: object = {}) => {
-    const id = 'console-listed'
+    const id = listedId
     localStorage.setItem(
       KEY + id,
       JSON.stringify({ id, text: 'my words', createdAt: 5, ...chat }),
@@ -786,10 +793,7 @@ describe('unsent chats', () => {
 
   it("adds the file that only the record names to the session's", async () => {
     const chips = ['stored', 'not-yet'].map(chipOf)
-    files.set(
-      'console-listed',
-      new Map(chips.map(({ id, file }) => [id, file])),
-    )
+    files.set(listedId, new Map(chips.map(({ id, file }) => [id, file])))
     const id = await listed(
       { files: chips.map(({ file: _file, ...chip }) => chip) },
       {
@@ -822,10 +826,7 @@ describe('unsent chats', () => {
       ...chipOf(id),
       name: 'image.png',
     }))
-    files.set(
-      'console-listed',
-      new Map(picked.map((chip) => [chip.id, chip.file])),
-    )
+    files.set(listedId, new Map(picked.map((chip) => [chip.id, chip.file])))
     const id = await listed(
       { files: picked.map(({ file: _file, ...chip }) => chip) },
       {
@@ -853,10 +854,7 @@ describe('unsent chats', () => {
       ...chipOf(id),
       name: 'image.png',
     }))
-    files.set(
-      'console-listed',
-      new Map(picked.map((chip) => [chip.id, chip.file])),
-    )
+    files.set(listedId, new Map(picked.map((chip) => [chip.id, chip.file])))
     const id = await listed(
       { files: picked.map(({ file: _file, ...chip }) => chip) },
       {
@@ -881,10 +879,7 @@ describe('unsent chats', () => {
       ...chipOf(id),
       name: 'image.png',
     }))
-    files.set(
-      'console-listed',
-      new Map(picked.map((chip) => [chip.id, chip.file])),
-    )
+    files.set(listedId, new Map(picked.map((chip) => [chip.id, chip.file])))
     const id = await listed({
       files: picked.map(({ file: _file, ...chip }) => chip),
     })
@@ -909,10 +904,7 @@ describe('unsent chats', () => {
       ...chipOf(`pick-${at}`),
       name,
     }))
-    files.set(
-      'console-listed',
-      new Map(chips.map((chip) => [chip.id, chip.file])),
-    )
+    files.set(listedId, new Map(chips.map((chip) => [chip.id, chip.file])))
     // The first is stored as image-2.png: another image.png was sent before.
     await listed(
       { files: chips.map(({ file: _file, ...chip }) => chip) },
@@ -929,7 +921,7 @@ describe('unsent chats', () => {
 
   it("leaves a file's stored copy to it when another one was picked under its name", async () => {
     const { file, ...shot } = { ...chipOf('new'), name: 'image.png' }
-    files.set('console-listed', new Map([['new', file]]))
+    files.set(listedId, new Map([['new', file]]))
     const stored = { size: shot.size, name: 'image-2.png' }
     const id = await listed(
       {
@@ -957,7 +949,7 @@ describe('unsent chats', () => {
 
   it("shows the open composer a file that only the session's draft has", async () => {
     const refill = vi.fn()
-    const off = onDraftReplaced('console-listed', refill)
+    const off = onDraftReplaced(listedId, refill)
     const id = await listed(
       {},
       {
@@ -976,7 +968,7 @@ describe('unsent chats', () => {
   it('lets go of nothing while the draft does not name its files', async () => {
     const chip = chipOf('unnamed')
     const { file, ...named } = chip
-    files.set('console-listed', new Map([[chip.id, file]]))
+    files.set(listedId, new Map([[chip.id, file]]))
     const id = await listed({ files: [named] })
     vi.mocked(setSessionDraft).mockImplementation(async (_id, _text, ids) => {
       if (ids?.length) throw new Error('away')
@@ -991,7 +983,7 @@ describe('unsent chats', () => {
   it('keeps record and files while the browser cannot read them', async () => {
     const chip = chipOf('unreadable')
     const { file, ...named } = chip
-    files.set('console-listed', new Map([[chip.id, file]]))
+    files.set(listedId, new Map([[chip.id, file]]))
     reading.fails = true
     reading.page = new Promise(() => {})
     const id = await listed({ files: [named] })

@@ -28,8 +28,8 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { NO_READING } from '@/hooks/use-chat-reading'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
-import { useConversationsWithLimitWaits } from '@/hooks/use-conversations-with-limit-waits'
 import { blankDraft } from '@/hooks/use-conversations'
+import { useConversationsWithLimitWaits } from '@/hooks/use-conversations-with-limit-waits'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { NO_DRAFT_GROUPS } from '@/hooks/use-draft-groups'
 import { useLimitWaits } from '@/hooks/use-limit-waits'
@@ -46,7 +46,7 @@ import {
 import { useSharedFolders } from '@/hooks/use-shared-folders'
 import { useStableCallback } from '@/hooks/use-stable-callback'
 import { useWakeTime } from '@/hooks/use-wake-time'
-import { recentFolderPaths } from '@/lib/backend/folders'
+import { useRecentFolderPaths } from '@/lib/backend/folders'
 import { NO_PROJECT } from '@/lib/backend/projects'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
@@ -61,9 +61,9 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
 import { chatForMove, orderWithoutList } from '@/lib/chat-move'
 import { chatOrder } from '@/lib/chat-order'
-import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
 import {
   claimChatPaneLead,
   hasChatPane,
@@ -82,10 +82,10 @@ import {
   onProjectChatRequest,
   type ProjectChatRequest,
 } from '@/lib/chat-requests'
-import { chatWindowSession } from '@/lib/chat-window-identity'
-import { useReportPaneChat } from '@/lib/chats-on-screen'
 import { type SettleView, settleViews } from '@/lib/chat-settled'
 import { asleepChats } from '@/lib/chat-snooze'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { useReportPaneChat } from '@/lib/chats-on-screen'
 import {
   attachToChat,
   claimDraftSend,
@@ -103,13 +103,13 @@ import {
   unsentChat,
 } from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { placeBeside } from '@/lib/new-chat-places'
 import { hasUsedChats } from '@/lib/new-chat-rows'
+import { isAskingForProject } from '@/lib/palette/new-chat-page'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { useSeenFailures } from '@/lib/seen-failures'
 import { useWokenChats } from '@/lib/seen-wakes'
-import { placeBeside } from '@/lib/new-chat-places'
-import { isAskingForProject } from '@/lib/palette/new-chat-page'
-import { requestPaletteOpen } from '@/lib/palette/open-request'
 import {
   getRemovalPreview,
   type RemovalPreview,
@@ -121,8 +121,8 @@ import { offerUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
-import { ChatUnlessInItsWindow } from './ChatInItsWindow'
 import { BackgroundNotices } from './BackgroundNotices'
+import { ChatUnlessInItsWindow } from './ChatInItsWindow'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
@@ -132,10 +132,10 @@ import { useLeftServers } from './LeftServers'
 import { SavedChat, SavedChatPane, useSavedEnd } from './SavedChat'
 import { SnoozedLine } from './SnoozeMenu'
 import { useGroupActions } from './use-group-actions'
-import { useSettleActions } from './use-settle-actions'
-import { useSettleCommands } from './use-settle-commands'
 import { useLeaveArchived } from './use-leave-archived'
 import { useMarkUnread } from './use-mark-unread'
+import { useSettleActions } from './use-settle-actions'
+import { useSettleCommands } from './use-settle-commands'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -605,7 +605,8 @@ export function ChatPanel({
     stayOnListRef.current = false
     // Not when the pane only comes back to the screen: it may show the list.
     const shown = mobileViewport ? displayedId : null
-    if (shown && !byItself && !stay && shown !== followed.current) setNarrowView('chat')
+    if (shown && !byItself && !stay && shown !== followed.current)
+      setNarrowView('chat')
     followed.current = shown
   }, [displayedId, mobileViewport])
 
@@ -720,11 +721,12 @@ export function ChatPanel({
   }, [])
 
   // In the project of the chat this pane shows; without one, New chat asks.
+  const recentFolders = useRecentFolderPaths()
   const placeOf = (chat: Conversation | null) =>
     placeBeside(
       chat,
       chatProjects.projects,
-      recentFolderPaths(),
+      recentFolders,
       chatProjects.available,
     )
   const beside = placeOf(displayedConversation)
@@ -750,7 +752,10 @@ export function ChatPanel({
     }
     // The unsent chat there is keeps what is written in it, as with New chat.
     const unsent = blankDraft(conversations, activeId, (chat) =>
-      Boolean((getDraftText?.(chat.id) ?? chat.draftText)?.trim() || chat.draftAttachments?.length),
+      Boolean(
+        (getDraftText?.(chat.id) ?? chat.draftText)?.trim() ||
+          chat.draftAttachments?.length,
+      ),
     )
     const id = createNew(unsent ? undefined : { text: '', noProject: true })
     showInPane(id)
@@ -1101,7 +1106,8 @@ export function ChatPanel({
   const showsWaiting = showList || mayBeNew
   const observerWaiting = useObserverWaiting(backend, showsWaiting)
   // Snoozing has to know what waits on the person with the list out of sight too.
-  const joinsState = showsWaiting || (!pinned && (snoozing.available || settling.available))
+  const joinsState =
+    showsWaiting || (!pinned && (snoozing.available || settling.available))
   const needs = useNeedsYou(backend, joinsState)
   // One that goes on by itself didn't fail, so its snooze holds. An archived
   // chat doesn't go on, whatever it waits for.

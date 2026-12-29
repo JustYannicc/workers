@@ -8,6 +8,7 @@
  * predates the move still answers the old ids, so every call here uses
  * `harness::folders::*` when the engine has it and the old ids otherwise.
  */
+import { useMemo, useSyncExternalStore } from 'react'
 import {
   getChatCapabilities,
   refreshChatCapabilities,
@@ -46,6 +47,38 @@ interface FolderDeleteResponse {
 }
 
 let cachedFolders: SavedFolder[] = []
+const listeners = new Set<() => void>()
+
+function publishFolders(next: SavedFolder[]) {
+  if (
+    next.length === cachedFolders.length &&
+    next.every(
+      (folder, index) =>
+        folder.path === cachedFolders[index].path &&
+        folder.name === cachedFolders[index].name &&
+        folder.last_used_at === cachedFolders[index].last_used_at,
+    )
+  )
+    return
+  cachedFolders = next
+  for (const listener of listeners) listener()
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export function useRecentFolderPaths() {
+  const folders = useSyncExternalStore(
+    subscribe,
+    cachedSavedFolders,
+    cachedSavedFolders,
+  )
+  return useMemo(() => folders.map((folder) => folder.path), [folders])
+}
 
 function byMostRecent(folders: SavedFolder[]): SavedFolder[] {
   return [...folders].sort((a, b) => b.last_used_at - a.last_used_at)
@@ -104,9 +137,11 @@ export async function listSavedFolders(
     },
     {},
   )
-  cachedFolders = byMostRecent(
-    response?.folders ?? response?.projects ?? [],
-  ).filter((folder) => typeof folder?.path === 'string' && folder.path)
+  publishFolders(
+    byMostRecent(response?.folders ?? response?.projects ?? []).filter(
+      (folder) => typeof folder?.path === 'string' && folder.path,
+    ),
+  )
   return cachedFolders
 }
 
@@ -126,10 +161,12 @@ export async function upsertSavedFolder(
   )
   const folder = response.folder ?? response.project
   if (!folder) throw new Error('the folder catalogue answered without a folder')
-  cachedFolders = byMostRecent([
-    folder,
-    ...cachedFolders.filter((entry) => entry.path !== folder.path),
-  ])
+  publishFolders(
+    byMostRecent([
+      folder,
+      ...cachedFolders.filter((entry) => entry.path !== folder.path),
+    ]),
+  )
   return folder
 }
 
@@ -143,6 +180,6 @@ export async function deleteSavedFolder(path: string): Promise<boolean> {
     },
     { path },
   )
-  cachedFolders = cachedFolders.filter((folder) => folder.path !== path)
+  publishFolders(cachedFolders.filter((folder) => folder.path !== path))
   return response.deleted
 }

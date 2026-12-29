@@ -109,5 +109,5 @@ it('keeps the folder under the header, and no row without one', async () => {
   expect(chips()?.textContent).not.toContain('workers')
   await open(chat)
   expect(chips()).toBeNull()
-  expect(crumb()?.textContent).toBe('workers')
+  expect(crumb()?.textContent).toBe('WSworkers')
 })

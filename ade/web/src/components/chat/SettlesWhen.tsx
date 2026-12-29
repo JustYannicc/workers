@@ -3,10 +3,12 @@
  * observer whose target is `harness::settle`, with who set it up and how far it
  * is where the harness says so, and a way to take it off.
  */
+
 import { CircleDot } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { useLive } from '@/hooks/use-live-text'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { observerTrigger } from './ObserverDetailDialog'
 
@@ -60,7 +62,7 @@ function Line({
   const textId = useId()
   /** Whether the keyboard asked; `null`: nobody did. */
   const [asked, setAsked] = useState<boolean | null>(null)
-  const text = settlesWhenText(observer)
+  const text = useLive(() => settlesWhenText(observer))
   const { progress, madeBy } = observer
   return (
     <div

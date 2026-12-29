@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/Button'
 import { CommandCard } from '@/components/ui/CommandCard'
 import { Pressable } from '@/components/ui/Pressable'
 import type { HarnessAction } from '@/hooks/use-harness-status'
-import { hoverTitle } from '@/lib/keybindings/registry'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
 import { useNewChatMode } from '@/lib/new-chat-mode'
 import { cn } from '@/lib/utils'
 import { DirectoryPicker, type DirectoryPickerProps } from './DirectoryPicker'
@@ -263,6 +263,7 @@ function WelcomeHeadline({
   worktreePicker,
   workingDirNoProject,
 }: HeadlineProps) {
+  const { hoverTitle } = useShortcutLabels()
   const newChatMode = useNewChatMode()
   const named = Boolean(workingDir)
   const heading = useRef<HTMLHeadingElement>(null)

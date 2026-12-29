@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { onFolderSetups } from '@/lib/chat-folder-setup'
 import { onChatStarts } from '@/lib/chat-start'
-import { onHeldMessages } from '@/lib/held-message'
+import { heldTextByChat, onHeldMessages } from '@/lib/held-message'
 import { listedRows, startingKey } from '@/lib/starting-rows'
 import type { Conversation } from '@/types/chat'
 
@@ -21,11 +21,16 @@ export function onStartingRows(listener: () => void): () => void {
 export function useListedRows(
   conversations: readonly Conversation[],
 ): Conversation[] {
+  const held = useSyncExternalStore(
+    onHeldMessages,
+    heldTextByChat,
+    heldTextByChat,
+  )
   const read = () => startingKey(conversations)
   const key = useSyncExternalStore(onStartingRows, read, read)
   return useMemo(() => {
     // It says when a start changed.
     void key
-    return listedRows(conversations)
-  }, [conversations, key])
+    return listedRows(conversations, held)
+  }, [conversations, key, held])
 }

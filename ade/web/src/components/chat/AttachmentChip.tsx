@@ -4,8 +4,8 @@ import {
   File,
   Image as ImageIcon,
   Loader2,
-  Pencil,
   Pause,
+  Pencil,
   Play,
   TriangleAlert,
   X,
@@ -29,8 +29,8 @@ import {
 import { isAudioAttachment, reachedLabel } from '@/lib/attachments/audio'
 import { base64ToBlob } from '@/lib/attachments/store'
 import { formatSize, isLazyImage, isViewable } from '@/lib/attachments/viewable'
-import { saveBlob } from '@/lib/save-blob'
 import { errText } from '@/lib/errors'
+import { saveBlob } from '@/lib/save-blob'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -463,7 +463,7 @@ function PlayButton({
     } catch (err) {
       // Paused again before it began.
       if (gone.current || (err as Error | null)?.name === 'AbortError') return
-      const reason = err instanceof Error ? err.message : String(err)
+      const reason = errText(err)
       setState({ phase: 'failed', reason })
     }
   }

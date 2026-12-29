@@ -10,6 +10,7 @@
  * It is only shown, never kept; it lives in this component and reaches the
  * arrow through context, so the composer never renders again for it.
  */
+
 import {
   createContext,
   type MouseEvent,
@@ -28,7 +29,8 @@ import {
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
-import { bindingsFor, matchesKeybinding } from '@/lib/keybindings/registry'
+import { useShortcutLabels } from '@/lib/keybindings/chord'
+import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import type { SendLock } from './use-send-lock'
@@ -227,6 +229,7 @@ function Latch({
   sends: boolean
   children: ReactNode
 }) {
+  const { bindingsFor } = useShortcutLabels()
   const { on, toggle } = lock
   const anchorRef = useRef<HTMLSpanElement>(null)
   const shackleRef = useRef<HTMLButtonElement>(null)
