@@ -360,22 +360,27 @@ export function Configuration({
       }
     return labels
   }, [entries])
-  const navEntries = useMemo<SettingsNavEntry[]>(
-    () =>
-      entries.map((entry) => ({
-        id: entry.id,
-        label: topics.get(entry.id) ?? configurationName(entry),
-        // Two instances of one worker share a name: only then the id says which.
-        description:
-          entries.filter(
-            (other) => configurationName(other) === configurationName(entry),
-          ).length > 1
-            ? entry.id
-            : (entry.description ?? ''),
-        icon: iconForConfiguration(entry),
-      })),
-    [entries, topics],
-  )
+  const navEntries = useMemo<SettingsNavEntry[]>(() => {
+    // People type keys into these forms. Where a name on screen could mean
+    // two things, the technical name says which worker it is.
+    const same = (name: string) => name.trim().toLowerCase()
+    const shown = new Map<string, number>(
+      Object.values(SETTINGS_PAGE_LABELS).map((label) => [same(label), 1]),
+    )
+    const labelled = entries.map((entry) => {
+      const label = topics.get(entry.id) ?? configurationName(entry)
+      shown.set(same(label), (shown.get(same(label)) ?? 0) + 1)
+      return { entry, label }
+    })
+    return labelled.map(({ entry, label }) => ({
+      id: entry.id,
+      label,
+      description: entry.description ?? '',
+      icon: iconForConfiguration(entry),
+      ...((shown.get(same(label)) ?? 0) > 1 ? { technicalName: entry.id } : {}),
+    }))
+  }, [entries, topics])
+  const selectedNav = navEntries.find((entry) => entry.id === selectedId)
 
   // Only index fields when a form can open them. General includes
   // Permissions only while the approval-gate worker is connected
@@ -563,7 +568,7 @@ export function Configuration({
                   className="@container flex min-h-0 min-w-0 flex-1 flex-col outline-none"
                   aria-label={
                     route.configurationId
-                      ? `${navEntries.find((entry) => entry.id === selectedId)?.label ?? 'Worker'} settings`
+                      ? `${selectedNav?.label ?? 'Worker'} settings`
                       : `${SETTINGS_PAGE_LABELS[page]} settings`
                   }
                 >
@@ -608,7 +613,8 @@ export function Configuration({
                     ) : selectedEntry && !hasForm(selectedEntry) ? (
                       <ConfigurationUnavailable
                         onBack={narrow ? showMobileNavigation : undefined}
-                        headerTitle={configurationName(selectedEntry)}
+                        headerTitle={selectedNav?.label ?? 'Worker'}
+                        headerTechnicalName={selectedNav?.technicalName}
                         headerDescription={selectedEntry.description}
                         title={
                           uiAssetsStatus === 'unavailable'
@@ -625,10 +631,8 @@ export function Configuration({
                       <WorkerEditor
                         key={selectedEntry.id}
                         entry={selectedEntry}
-                        title={
-                          topics.get(selectedEntry.id) ??
-                          configurationName(selectedEntry)
-                        }
+                        title={selectedNav?.label}
+                        technicalName={selectedNav?.technicalName}
                         parent={
                           topics.has(selectedEntry.id)
                             ? undefined
@@ -684,12 +688,14 @@ function ConfigurationLoading({ onBack }: { onBack?: () => void }) {
 
 function ConfigurationUnavailable({
   headerTitle,
+  headerTechnicalName,
   headerDescription = 'Configuration is temporarily unavailable.',
   title,
   description,
   onBack,
 }: {
   headerTitle: string
+  headerTechnicalName?: string
   headerDescription?: string
   title: string
   description: string
@@ -699,6 +705,7 @@ function ConfigurationUnavailable({
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
       <SettingsPageHeader
         title={headerTitle}
+        technicalName={headerTechnicalName}
         description={headerDescription}
         onBack={onBack}
       />

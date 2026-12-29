@@ -35,6 +35,8 @@ export interface SettingsNavEntry {
   id: string
   label: string
   description: string
+  /** Set where the label alone could mean two workers: which one it is. */
+  technicalName?: string
   icon: LucideIcon
 }
 
@@ -310,6 +312,7 @@ export function SettingsNavigation({
                 const isActive = option === activeOption
                 const docId = option.result.doc.id
                 const current = selectedKey === docId
+                const nav = entries.find((entry) => entry.id === docId)
                 const more =
                   option.kind === 'page'
                     ? option.result.fields.length - FIELDS_PER_RESULT
@@ -329,12 +332,15 @@ export function SettingsNavigation({
                     />
                     <span className="min-w-0 flex-1 truncate">
                       <Highlight
-                        text={
-                          entries.find((entry) => entry.id === docId)?.label ??
-                          option.result.doc.name
-                        }
+                        text={nav?.label ?? option.result.doc.name}
                         query={deferredQuery}
                       />
+                      {nav?.technicalName ? (
+                        <span className="text-ink-ghost">
+                          {' · '}
+                          {nav.technicalName}
+                        </span>
+                      ) : null}
                     </span>
                     {more > 0 ? (
                       <span className="shrink-0 text-sm tabular-nums text-ink-ghost">

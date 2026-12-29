@@ -26,6 +26,8 @@ interface WorkerEditorProps {
   entry: ConfigurationSchemaView
   /** The page's name in settings; the entry's own name when left out. */
   title?: string
+  /** Shown beside the title where it alone could mean two workers. */
+  technicalName?: string
   /** The page it was opened from. */
   parent?: { label: string; onOpen: () => void }
   onDirtyChange: (dirty: boolean) => void
@@ -68,6 +70,7 @@ interface WorkerEditorProps {
 export function WorkerEditor({
   entry,
   title,
+  technicalName,
   parent,
   onDirtyChange,
   requestCloseSettings,
@@ -254,6 +257,7 @@ export function WorkerEditor({
           <EditorHeader
             entry={entry}
             title={title}
+            technicalName={technicalName}
             parent={parent}
             dirty={dirty}
             onBack={onBack}
@@ -342,12 +346,14 @@ export function WorkerEditor({
 export function EditorHeader({
   entry,
   title,
+  technicalName,
   parent,
   dirty = false,
   onBack,
 }: {
   entry: ConfigurationSchemaView
   title?: string
+  technicalName?: string
   parent?: { label: string; onOpen: () => void }
   dirty?: boolean
   onBack?: () => void
@@ -355,6 +361,8 @@ export function EditorHeader({
   return (
     <SettingsPageHeader
       title={title ?? (entry.name || entry.id)}
+      // Without a name from settings nobody has checked for a second one.
+      technicalName={title === undefined ? entry.id : technicalName}
       parent={parent}
       titleAside={
         dirty ? (

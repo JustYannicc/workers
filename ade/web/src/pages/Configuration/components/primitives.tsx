@@ -29,6 +29,8 @@ interface SettingsPageHeaderProps {
   title: React.ReactNode
   /** Sits after the title on the same line: a dirty dot. */
   titleAside?: React.ReactNode
+  /** Which worker it is, where the title alone could mean two. */
+  technicalName?: string
   /** Between "Settings" and the title. */
   parent?: { label: string; onOpen: () => void }
   /** Read out with the page, not drawn: the rows say what they do. */
@@ -41,6 +43,7 @@ interface SettingsPageHeaderProps {
 export function SettingsPageHeader({
   title,
   titleAside,
+  technicalName,
   parent,
   description,
   onBack,
@@ -86,6 +89,14 @@ export function SettingsPageHeader({
         </>
       ) : null}
       <h1 className="truncate font-medium text-foreground">{title}</h1>
+      {technicalName ? (
+        <span
+          data-technical-name=""
+          className="min-w-0 truncate text-xs text-muted-foreground"
+        >
+          {technicalName}
+        </span>
+      ) : null}
       {titleAside}
       {hasContent(description) ? (
         <p className="sr-only">{description}</p>

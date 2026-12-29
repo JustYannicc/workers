@@ -48,36 +48,38 @@ export function WorkersPage({
                     <Skeleton className="h-9 w-full" />
                   </li>
                 ))
-              : entries.map(({ id, icon: Icon, label, description }) => (
-                  <li
-                    key={id}
-                    className="first:*:rounded-t-xl last:*:rounded-b-xl"
-                  >
-                    <Pressable
-                      onClick={() => onOpen(id)}
-                      className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-surface-hover sm:px-4"
+              : entries.map(
+                  ({ id, icon: Icon, label, technicalName, description }) => (
+                    <li
+                      key={id}
+                      className="first:*:rounded-t-xl last:*:rounded-b-xl"
                     >
-                      <Icon
-                        className="size-4 shrink-0 text-muted-foreground"
-                        aria-hidden
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-foreground">
-                          {label}
-                        </span>
-                        {description ? (
-                          <span className="mt-0.5 line-clamp-1 text-xs leading-normal text-muted-foreground">
-                            {description}
+                      <Pressable
+                        onClick={() => onOpen(id)}
+                        className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-surface-hover sm:px-4"
+                      >
+                        <Icon
+                          className="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium text-foreground">
+                            {label}
                           </span>
-                        ) : null}
-                      </span>
-                      <ChevronRight
-                        className="size-4 shrink-0 text-muted-foreground/60"
-                        aria-hidden
-                      />
-                    </Pressable>
-                  </li>
-                ))}
+                          {(technicalName ?? description) ? (
+                            <span className="mt-0.5 line-clamp-1 text-xs leading-normal text-muted-foreground">
+                              {technicalName ?? description}
+                            </span>
+                          ) : null}
+                        </span>
+                        <ChevronRight
+                          className="size-4 shrink-0 text-muted-foreground/60"
+                          aria-hidden
+                        />
+                      </Pressable>
+                    </li>
+                  ),
+                )}
           </SettingsList>
         </SettingsSection>
       </SettingsPageBody>

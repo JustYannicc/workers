@@ -76,8 +76,18 @@ vi.mock('./tabs/ConsoleSettingsTab', () => ({
 }))
 
 vi.mock('./tabs/WorkersTab/WorkerEditor', () => ({
-  WorkerEditor: ({ entry }: { entry: { id: string } }) => (
-    <div data-testid="worker-editor" data-worker-id={entry.id} />
+  WorkerEditor: ({
+    entry,
+    title,
+    technicalName,
+  }: {
+    entry: { id: string }
+    title?: string
+    technicalName?: string
+  }) => (
+    <div data-testid="worker-editor" data-worker-id={entry.id}>
+      {`${title} [${technicalName ?? ''}]`}
+    </div>
   ),
 }))
 
@@ -339,6 +349,40 @@ describe('Configuration settings workspace', () => {
     expect(html).not.toContain('LLM Router')
     const [found] = searchSettings(sidebarIndex(), 'llm router')
     expect(found.doc.name).toBe('Providers')
+  })
+
+  it('says which worker it is when another one calls itself like a topic', () => {
+    const router = {
+      id: 'default-llm-router',
+      name: 'LLM Router',
+      description: 'Routing.',
+      schema: { type: 'object' },
+      metadata: { ui_form: 'llm-router' },
+    }
+    harness.formIds = ['llm-router', 'keys']
+    harness.entries = [
+      router,
+      {
+        id: 'keys',
+        name: ' providers',
+        description: 'Another one.',
+        schema: { type: 'object' },
+      },
+    ]
+    harness.page = 'workers'
+    expect(renderConfiguration()).toContain('>keys<')
+
+    const form = (configurationId: string) => {
+      harness.route = { open: true, configurationId, fieldPath: [] }
+      return renderConfiguration()
+    }
+    expect(form('keys')).toContain('providers [keys]')
+    expect(form('default-llm-router')).toContain(
+      'Providers [default-llm-router]',
+    )
+
+    harness.entries = [router]
+    expect(form('default-llm-router')).toContain('Providers []')
   })
 
   it('uses the worker root route as the narrow navigation landing page', () => {
