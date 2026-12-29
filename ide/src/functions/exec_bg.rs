@@ -257,23 +257,30 @@ pub(crate) async fn spawn_host_job(
                         #[cfg(not(unix))]
                         ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
-                    grace = kill_signal.requested(), if kill_reason.is_none() && !killed_by_request => {
+                    // Again while it is ending: that can only cut its time short.
+                    grace = kill_signal.requested(), if kill_reason.is_none() && (!killed_by_request || end_by.is_some()) => {
                         killed_by_request = true;
                         if cfg!(unix) && !grace.is_zero() {
-                            crate::exec::host::ask_process_group_to_end(pid);
-                            end_by = Some(Instant::now() + grace);
+                            let by = Instant::now() + grace;
+                            if end_by.is_none() {
+                                crate::exec::host::ask_process_group_to_end(pid);
+                            }
+                            end_by = Some(end_by.map_or(by, |other| other.min(by)));
                             continue;
                         }
+                        end_by = None;
                         #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
                         #[cfg(not(unix))]
                         ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
                     _ = tokio::time::sleep(END_POLL), if end_by.is_some() => {
-                        let is_over = end_by.is_some_and(|by| Instant::now() >= by);
-                        if is_over || crate::exec::host::has_exited(pid) {
+                        let now = Instant::now();
+                        if end_by.is_some_and(|by| now >= by) {
                             end_by = None;
                             crate::exec::host::kill_process_group(pid);
+                        } else if crate::exec::host::has_exited(pid) {
+                            end_by = end_by.map(|by| by.min(now + CHILDREN_GRACE));
                         }
                     }
                     signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
@@ -508,6 +515,10 @@ pub(crate) async fn spawn_sandbox_job(
 
 /// How often a job that was asked to end is looked at.
 const END_POLL: Duration = Duration::from_millis(20);
+
+/// What a job started may outlive it by, once it was asked to end: a shell is
+/// gone at once, and the `git` it ran still has its lock file to delete.
+const CHILDREN_GRACE: Duration = Duration::from_millis(500);
 
 /// Resolves with the stop signal once `pid` has stayed stopped for
 /// [`STOPPED_GRACE`]. Only polled while the caller owns the un-reaped child.

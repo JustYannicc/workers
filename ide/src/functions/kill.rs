@@ -21,12 +21,19 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
 
     let grace = Duration::from_millis(req.grace_ms.unwrap_or(0).min(MAX_GRACE_MS));
     let mut h = handle.lock().await;
+    let signal = jobs::kill_signal_for(&req.job_id);
     if h.record.status != JobStatus::Running {
+        // One that was asked to end and still does can be given less time.
+        let is_ending = jobs::has_process(&h);
+        if is_ending && let Some(signal) = &signal {
+            signal.end_within(grace);
+        }
+        let reason = if is_ending { "already ending" } else { "not running" };
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: false,
             status: h.record.status.clone(),
-            reason: Some("not running".into()),
+            reason: Some(reason.into()),
         });
     }
 
@@ -39,8 +46,9 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
     // race the group signal and find the leader already a zombie — that error
     // is not a kill failure, so don't surface it). Reaping is left to the drain
     // task's wait(). A job that may end by itself is left to the drain task,
-    // which takes the Child any moment now and finds the request waiting.
-    if grace.is_zero()
+    // which takes the Child any moment now and finds the request waiting, unless
+    // the job is so new that there is no channel to leave it in.
+    if (grace.is_zero() || signal.is_none())
         && let Some(child) = h.child.as_mut()
     {
         crate::exec::host::kill_process_group(child.id());
@@ -68,7 +76,6 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         h.record.status = JobStatus::Killed;
         h.record.finished_at_ms = Some(jobs::now_ms());
         let status = h.record.status.clone();
-        let signal = jobs::kill_signal_for(&req.job_id);
         // Release the handle lock BEFORE notifying so the woken drain task can
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
@@ -320,10 +327,28 @@ mod host_kill_tests {
         jobs::JOBS.map.lock().await.remove(&id);
     }
 
+    #[cfg(unix)]
+    async fn ask(job_id: &str, grace_ms: u64) -> KillResponse {
+        let request = KillRequest {
+            job_id: job_id.to_string(),
+            grace_ms: Some(grace_ms),
+        };
+        handle(request).await.unwrap()
+    }
+
     /// A shell job in `dir` that says when it is ready, and what became of it once
     /// it was asked to end with `grace_ms`.
     #[cfg(unix)]
     async fn end_job(dir: &std::path::Path, script: &str, grace_ms: u64) -> (KillResponse, Ended) {
+        let id = start_job(dir, script).await;
+        let asked = std::time::Instant::now();
+        let response = ask(&id, grace_ms).await;
+        let ended = ended(&id, asked).await;
+        (response, ended)
+    }
+
+    #[cfg(unix)]
+    async fn start_job(dir: &std::path::Path, script: &str) -> String {
         let mut cfg = open_cfg();
         cfg.max_timeout_ms = 60_000;
         cfg.max_concurrent_jobs = 64;
@@ -333,14 +358,12 @@ mod host_kill_tests {
         let job = spawn(None, None, Arc::new(cfg), argv, ExecOverrides::default());
         let id = job.await.expect("spawn host bg job").job_id;
         wait_for(|| dir.join("ready").exists()).await;
+        id
+    }
 
-        let asked = std::time::Instant::now();
-        let request = KillRequest {
-            job_id: id.clone(),
-            grace_ms: Some(grace_ms),
-        };
-        let response = handle(request).await.unwrap();
-        let job = jobs::get(&id).await.expect("job exists");
+    #[cfg(unix)]
+    async fn ended(id: &str, asked: std::time::Instant) -> Ended {
+        let job = jobs::get(id).await.expect("job exists");
         loop {
             let job = job.lock().await;
             if job.finalized {
@@ -350,10 +373,10 @@ mod host_kill_tests {
             assert!(asked.elapsed() < Duration::from_secs(20), "it never ended");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        jobs::JOBS.map.lock().await.remove(&id);
+        jobs::JOBS.map.lock().await.remove(id);
         let exit_code = job.lock().await.record.exit_code;
         let took = asked.elapsed();
-        (response, Ended { exit_code, took })
+        Ended { exit_code, took }
     }
 
     #[cfg(unix)]
@@ -378,8 +401,9 @@ mod host_kill_tests {
         let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
         let dir = tempfile::tempdir().unwrap();
         // The child ignores the request; the job ends, and leaves it behind.
-        let script = "touch lock; (trap '' TERM; exec sleep 30) & echo $! > child; \
-             trap 'rm lock; exit 3' TERM; touch ready; while :; do sleep 0.05; done";
+        let script = "touch lock; (trap '' TERM; touch deaf; exec sleep 30) & echo $! > child; \
+             trap 'rm lock; exit 3' TERM; until [ -e deaf ]; do sleep 0.05; done; touch ready; \
+             while :; do sleep 0.05; done";
         let (response, ended) = end_job(dir.path(), script, 10_000).await;
         assert!(response.killed);
         assert_eq!(response.status, JobStatus::Killed);
@@ -398,10 +422,10 @@ mod host_kill_tests {
         let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let script = "trap 'touch asked' TERM; touch ready; while :; do sleep 0.05; done";
-        let (_, ended) = end_job(dir.path(), script, 400).await;
+        let (_, ended) = end_job(dir.path(), script, 2_000).await;
         assert!(dir.path().join("asked").exists());
         assert_eq!(ended.exit_code, None, "a signal ended it");
-        assert!(ended.took >= Duration::from_millis(400), "{:?}", ended.took);
+        assert!(ended.took >= Duration::from_millis(2_000), "{:?}", ended.took);
 
         // Without a grace nobody is asked.
         for name in ["asked", "ready"] {
@@ -410,6 +434,68 @@ mod host_kill_tests {
         let (_, ended) = end_job(dir.path(), script, 0).await;
         assert!(!dir.path().join("asked").exists());
         assert_eq!(ended.exit_code, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_shell_ran_may_clean_up_after_the_shell_is_gone() {
+        let _gauge_gate = crate::jobs::GAUGE_TEST_GUARD.lock().await;
+        let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        // As in `sh -c 'git commit; …'`: the shell has no trap and goes first.
+        let child = "trap 'sleep 0.1; rm lock; exit' TERM; touch lock ready; \
+             while :; do sleep 0.02; done";
+        let script = format!("sh -c \"{child}\"; true");
+        let (_, ended) = end_job(dir.path(), &script, 10_000).await;
+        assert_eq!(ended.exit_code, None, "the shell itself did not wait");
+        assert!(!dir.path().join("lock").exists());
+        assert!(ended.took < Duration::from_secs(5), "{:?}", ended.took);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_job_hears_that_it_should_end() {
+        let _gauge_gate = crate::jobs::GAUGE_TEST_GUARD.lock().await;
+        let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        // It stops well after the test has seen it, and well before it is asked.
+        let script = "trap 'exit 3' TERM; touch ready; kill -STOP $$; while :; do sleep 0.02; done";
+        let id = start_job(dir.path(), script).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let asked = std::time::Instant::now();
+        ask(&id, 10_000).await;
+        assert_eq!(ended(&id, asked).await.exit_code, Some(3));
+    }
+
+    /// A second request, and the worker's own end, don't wait for the grace.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_grace_can_be_cut_short() {
+        let _gauge_gate = crate::jobs::GAUGE_TEST_GUARD.lock().await;
+        let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let script = "trap 'touch asked' TERM; touch ready; while :; do sleep 0.05; done";
+        for by_shutdown in [false, true] {
+            let id = start_job(dir.path(), script).await;
+            let asked = std::time::Instant::now();
+            assert!(ask(&id, 30_000).await.killed);
+            wait_for(|| dir.path().join("asked").exists()).await;
+            // More time than it has changes nothing.
+            let again = ask(&id, 30_000).await;
+            assert!(!again.killed);
+            assert_eq!(again.reason.as_deref(), Some("already ending"));
+            if by_shutdown {
+                assert!(jobs::kill_running_host_jobs().await >= 1);
+            } else {
+                ask(&id, 0).await;
+            }
+            let ended = ended(&id, asked).await;
+            assert_eq!(ended.exit_code, None);
+            assert!(ended.took < Duration::from_secs(15), "{:?}", ended.took);
+            for name in ["asked", "ready"] {
+                std::fs::remove_file(dir.path().join(name)).unwrap();
+            }
+        }
     }
 
     /// MOT-5407: a session sweep kills only the jobs that session owns.

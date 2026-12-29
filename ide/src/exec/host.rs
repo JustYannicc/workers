@@ -174,13 +174,15 @@ pub(crate) fn kill_process_group(pid: Option<u32>) {
 pub(crate) fn kill_process_group(_pid: Option<u32>) {}
 
 /// SIGTERM to a whole process group, under the same rule as
-/// [`kill_process_group`]: the caller still owns the un-reaped `Child`.
+/// [`kill_process_group`]: the caller still owns the un-reaped `Child`. One that
+/// is stopped (SIGSTOP) goes on, or it would never get to hear it.
 #[cfg(unix)]
 pub(crate) fn ask_process_group_to_end(pid: Option<u32>) {
     if let Some(pid) = pid {
         // SAFETY: see `kill_process_group`.
         unsafe {
             libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+            libc::kill(-(pid as libc::pid_t), libc::SIGCONT);
         }
     }
 }

@@ -121,7 +121,9 @@ agents, pair with the `skills` worker.
   job") error.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
-- `shell::kill`: terminate a running background job by `job_id`.
+- `shell::kill`: terminate a running background job by `job_id`. For a `git` or a
+  server pass `grace_ms` (such as 10000): it is asked to end first, so that no
+  lock file or port is left behind.
 - `shell::config-status` *(operator/automation only — not agent-callable)*:
   report the last hot-reload outcome — `last_outcome` (`applied`/`rejected`),
   `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or

@@ -87,20 +87,24 @@ static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<KillSignal>>>> =
 #[derive(Default)]
 pub struct KillSignal {
     asked: tokio::sync::Notify,
-    grace: std::sync::Mutex<std::time::Duration>,
+    grace: std::sync::Mutex<Option<std::time::Duration>>,
 }
 
 impl KillSignal {
     /// Asks the job to end, and kills it after `grace`. Zero kills it at once.
+    /// Of two requests that wait here the shorter one counts.
     pub fn end_within(&self, grace: std::time::Duration) {
-        *self.grace.lock().expect("kill-signal grace poisoned") = grace;
+        let mut pending = self.grace.lock().expect("kill-signal grace poisoned");
+        *pending = Some(pending.map_or(grace, |other| other.min(grace)));
+        drop(pending);
         self.asked.notify_one();
     }
 
     /// Resolves with the grace once somebody asked, also when that was before.
     pub async fn requested(&self) -> std::time::Duration {
         self.asked.notified().await;
-        *self.grace.lock().expect("kill-signal grace poisoned")
+        let mut pending = self.grace.lock().expect("kill-signal grace poisoned");
+        pending.take().unwrap_or_default()
     }
 }
 
@@ -331,12 +335,19 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
-/// Ids of the running jobs owned by any of `session_ids`.
+/// Whether a host job's process is still there: also of one that says `killed`
+/// and has yet to end.
+pub fn has_process(job: &JobHandle) -> bool {
+    job.host_pid.is_some() && !job.finalized
+}
+
+/// Ids of the running jobs owned by any of `session_ids`, and of those that were
+/// asked to end and have not yet.
 pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
-        if h.record.status == JobStatus::Running
+        if (h.record.status == JobStatus::Running || has_process(&h))
             && h.owner_session_id
                 .as_ref()
                 .is_some_and(|owner| session_ids.contains(owner))
@@ -366,7 +377,7 @@ pub async fn kill_running_host_jobs() -> usize {
     let mut requested: Vec<String> = Vec::new();
     for (id, handle) in &handles {
         let h = handle.lock().await;
-        let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
+        let is_running_host = has_process(&h);
         drop(h);
         if is_running_host && let Some(signal) = kill_signal_for(id) {
             signal.end_within(std::time::Duration::ZERO);
@@ -383,7 +394,7 @@ pub async fn kill_running_host_jobs() -> usize {
         let mut still_running = 0usize;
         for id in &requested {
             if let Some(h) = get(id).await
-                && h.lock().await.record.status == JobStatus::Running
+                && has_process(&h.lock().await)
             {
                 still_running += 1;
             }
