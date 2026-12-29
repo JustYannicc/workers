@@ -1,20 +1,34 @@
 import { useRef, useState } from 'react'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { getDefaultBackend } from '@/lib/backend'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import type { GlobalWorktrees } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 
+const NEVER = 'never'
+const DAYS = [7, 14, 30, 90]
+const TIDY = 'Remove unused worktrees'
+
 /**
  * Settings › Chat: whether new chats get a git worktree of their own, and
- * whether it starts from the remote. A project can say otherwise. Renders
- * only where the harness has the setting.
+ * whether it starts from the remote. A project can say otherwise. And when a
+ * worktree nobody uses any more goes. Renders only where the harness has the
+ * setting.
  */
 export function WorktreeRows() {
   const real = getDefaultBackend().id === 'real'
   const settings = useChatSettings(real)
+  const { worktreeSweep } = useChatCapabilities(real)
   const [refused, setRefused] = useState<{
     key: keyof GlobalWorktrees
     message: string
@@ -49,6 +63,19 @@ export function WorktreeRows() {
       />
     ),
   })
+  const { tidyAfterDays } = value
+  // A number that is not in the list is shown as it is.
+  const days =
+    tidyAfterDays && !DAYS.includes(tidyAfterDays)
+      ? [...DAYS, tidyAfterDays].sort((a, b) => a - b)
+      : DAYS
+  const choices = [
+    { value: NEVER, label: 'Never' },
+    ...days.map((n) => ({
+      value: String(n),
+      label: `After ${n} ${n === 1 ? 'day' : 'days'}`,
+    })),
+  ]
   return (
     <>
       <SettingsRow
@@ -67,6 +94,37 @@ export function WorktreeRows() {
             'Start worktrees from the remote',
             'Fetches the default branch first. Off starts from your local one.',
           )}
+        />
+      ) : null}
+      {worktreeSweep && tidyAfterDays !== undefined ? (
+        <SettingsRow
+          id={GENERAL_ANCHOR.worktreesTidy}
+          label={TIDY}
+          description={description(
+            'tidyAfterDays',
+            'Only ones made for a chat, that no open chat works in and that hold nothing unsaved or unpushed.',
+          )}
+          control={
+            <Select<string>
+              items={choices}
+              value={tidyAfterDays ? String(tidyAfterDays) : NEVER}
+              onValueChange={(next) => {
+                if (next)
+                  save({ tidyAfterDays: next === NEVER ? null : Number(next) })
+              }}
+            >
+              <SelectTrigger aria-label={TIDY} className="min-w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                {choices.map((choice) => (
+                  <SelectItem key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
         />
       ) : null}
     </>

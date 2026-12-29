@@ -135,6 +135,47 @@ async function setSkipPermissions(on: boolean): Promise<void> {
   }
 }
 
+/** The latest change of `worktrees`; an earlier one that ends after it is ignored. */
+let worktreesRequest = 0
+
+/**
+ * Write what changed about worktrees, as `setSkipPermissions` does: an earlier
+ * change that fails late must not show a value that is no longer stored.
+ */
+async function setWorktrees(patch: Partial<GlobalWorktrees>): Promise<void> {
+  const seq = ++worktreesRequest
+  const change = {
+    ...(patch.newChats === undefined ? {} : { new_chats: patch.newChats }),
+    ...(patch.fromRemote === undefined
+      ? {}
+      : { from_remote: patch.fromRemote }),
+    ...(patch.tidyAfterDays === undefined
+      ? {}
+      : { tidy_after_days: patch.tidyAfterDays }),
+  }
+  const was = state.settings?.worktrees as Record<string, unknown> | undefined
+  if (state.settings)
+    set({ ...state.settings, worktrees: { ...was, ...change } })
+  try {
+    const answer = await setChatSettings({ worktrees: change })
+    if (seq === worktreesRequest) set(answer)
+  } catch (err) {
+    if (seq === worktreesRequest) {
+      // Only this setting: another one may have changed meanwhile.
+      if (state.settings) set({ ...state.settings, worktrees: was })
+      void getChatSettings().then(
+        (settings) => {
+          if (seq === worktreesRequest) set(settings)
+        },
+        () => {
+          // keep the rolled-back value
+        },
+      )
+    }
+    throw err
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -229,29 +270,7 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
       worktrees: parseGlobalWorktrees(current.settings),
-      setWorktrees: async (patch: Partial<GlobalWorktrees>) => {
-        const before = current.settings
-        const change = {
-          ...(patch.newChats === undefined
-            ? {}
-            : { new_chats: patch.newChats }),
-          ...(patch.fromRemote === undefined
-            ? {}
-            : { from_remote: patch.fromRemote }),
-        }
-        if (before) {
-          const shown = before.worktrees as Record<string, unknown> | undefined
-          set({ ...before, worktrees: { ...shown, ...change } })
-        }
-        try {
-          set(await setChatSettings({ worktrees: change }))
-        } catch (err) {
-          // Only this setting: another one may have changed meanwhile.
-          if (state.settings)
-            set({ ...state.settings, worktrees: before?.worktrees })
-          throw err
-        }
-      },
+      setWorktrees,
     }),
     [available, current],
   )
@@ -269,5 +288,6 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
 export function resetChatSettingsForTests(): void {
   stop()
   skipRequest = 0
+  worktreesRequest = 0
   set(null)
 }
