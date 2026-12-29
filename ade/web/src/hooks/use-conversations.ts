@@ -166,6 +166,7 @@ import {
   saveLastThinkingLevel,
   saveNewChatDraft,
 } from '@/lib/storage'
+import { forgetWaitingSends } from '@/lib/waiting-sends'
 import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
@@ -4387,6 +4388,7 @@ export function useConversations(
         revisionsRef.current.delete(deletedId)
         draftTextsRef.current.delete(deletedId)
         draftAttachmentsRef.current.delete(deletedId)
+        forgetWaitingSends(deletedId)
         void forgetChat(deletedId).catch(() => {})
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)

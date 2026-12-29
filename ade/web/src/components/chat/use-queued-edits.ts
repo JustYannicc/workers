@@ -78,7 +78,7 @@ function sameAttachments(a: readonly Attachment[], b: readonly Attachment[]) {
   return a.length === b.length && a.every((item, i) => item.id === b[i]?.id)
 }
 
-function samePayload(a: QueuedEditPayload, b: QueuedEditPayload) {
+export function samePayload(a: QueuedEditPayload, b: QueuedEditPayload) {
   return (
     a.text.trim() === b.text.trim() &&
     sameAttachments(a.attachments, b.attachments)

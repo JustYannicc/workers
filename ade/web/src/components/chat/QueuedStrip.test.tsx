@@ -199,3 +199,33 @@ it('names the files of a message without words', async () => {
   })
   expect(texts()).toEqual(['plan.txt'])
 })
+
+it('one that waits for the connection says so, and is sent by hand only when it stays', async () => {
+  const onSendWaiting = vi.fn()
+  const row = { id: 'a', text: 'And the plums' }
+  const note = 'Goes out once the connection is back'
+  await show({
+    rows: [{ ...row, waits: { note, canSend: false } }],
+    draining: true,
+    canSendNow: () => true,
+    onSendWaiting,
+  })
+  expect(host.textContent).toContain(note)
+  expect(host.textContent).not.toContain('Delivering')
+  expect(host.textContent).not.toContain('Send')
+  expect(button('Edit')?.disabled).toBe(false)
+  await show({
+    rows: [
+      {
+        ...row,
+        waits: { note: 'Somebody wrote here since. Send it?', canSend: true },
+      },
+    ],
+    onSendWaiting,
+  })
+  const send = [...host.querySelectorAll('button')].find(
+    (element) => element.textContent === 'Send',
+  )
+  await act(async () => send?.click())
+  expect(onSendWaiting).toHaveBeenCalledExactlyOnceWith('a')
+})
