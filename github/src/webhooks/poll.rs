@@ -80,6 +80,9 @@ fn take_in(w: &mut Watch, look: &Look, wanted: bool) -> Result<News> {
     // look that knows them tells it.
     let known = look.required.is_some() || !look.may_lack_checks();
     let mut standing = standing::news(w, !look.unread_checks && known && missing.is_empty());
+    let named = wanted && look.has_all_checks() && missing.is_empty();
+    let required = if named { required } else { &[] };
+    standing.extend(standing::required_passed(w, required));
     let sure = look.has_all_checks() && (known || missing.is_empty());
     let missing = (wanted && sure).then_some(missing.as_slice());
     standing.extend(standing::not_reported(w, missing, Utc::now()));
