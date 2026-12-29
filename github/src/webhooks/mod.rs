@@ -21,6 +21,7 @@ mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
 pub mod listeners;
+pub mod merged;
 pub mod normalize;
 pub mod notifications;
 pub(crate) mod poll;

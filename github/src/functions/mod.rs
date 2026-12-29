@@ -35,6 +35,7 @@ use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
 use crate::items::format::Kind;
 use crate::titles;
+use crate::webhooks::merged;
 
 /// Exit codes that mean "the gh operation succeeded" for most commands.
 const OK: &[i32] = &[0];
@@ -333,18 +334,29 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                     true,
                     async move {
                         let cfg = cell.read().await.clone();
+                        let watch = match &req.watch_id {
+                            Some(id) => Some(merged::own(id, req.repo.as_str(), req.number).await?),
+                            None => None,
+                        };
                         if req.head_sha.is_none() {
                             return Err(writes::head_needed(&cfg, &req).await);
                         }
                         req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
                         pulls::takes_message(&req)?;
                         writes::may_go_in(&cfg, &req).await?;
-                        let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
-                            .await
-                            .map_err(Error::from)?;
-                        crate::items::wrote(&args, &out.stdout);
-                        let out = expect_ok(pr::MERGE_ID, out, OK)?;
-                        Ok::<_, Error>(TextResponse::of(&out))
+                        let merge = async move {
+                            let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
+                                .await
+                                .map_err(Error::from)?;
+                            crate::items::wrote(&args, &out.stdout);
+                            let out = expect_ok(pr::MERGE_ID, out, OK)?;
+                            Ok::<_, Error>(TextResponse::of(&out))
+                        };
+                        let (text, watch) = match watch {
+                            Some(watch) => watch.through(merge).await?,
+                            None => (merge.await?, None),
+                        };
+                        Ok::<_, Error>(pr::MergeResponse { text, watch })
                     },
                 )
                 .await
@@ -946,7 +958,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<pr::ViewRequest, ValueResponse>(pr::VIEW_ID, pr::VIEW_DESC),
         spec::<pr::CreateRequest, TextResponse>(pr::CREATE_ID, pr::CREATE_DESC),
         spec::<pr::EditRequest, TextResponse>(pr::EDIT_ID, pr::EDIT_DESC),
-        spec::<pr::MergeRequest, TextResponse>(pr::MERGE_ID, pr::MERGE_DESC),
+        spec::<pr::MergeRequest, pr::MergeResponse>(pr::MERGE_ID, pr::MERGE_DESC),
         spec::<pr::CommentRequest, TextResponse>(pr::COMMENT_ID, pr::COMMENT_DESC),
         spec::<pr::ReviewRequest, TextResponse>(pr::REVIEW_ID, pr::REVIEW_DESC),
         spec::<pr::DiffRequest, DiffResponse>(pr::DIFF_ID, pr::DIFF_DESC),

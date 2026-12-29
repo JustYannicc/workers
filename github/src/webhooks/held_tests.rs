@@ -302,3 +302,28 @@ async fn with_webhooks_the_edits_of_a_bot_are_told_once_it_was_quiet() {
     assert!(jobs().is_empty());
     s.iii.shutdown_async().await;
 }
+
+// Prevents: with webhooks, a turn about one's own merge, or a comment lost with it.
+#[tokio::test]
+async fn with_webhooks_too_the_watch_ends_with_the_merge_of_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, policy) = watched(dir.path()).await;
+    comment(&s, 1, &policy);
+    // A queue has it, and the watch goes on.
+    let queued = s.while_merging("w1", async { Ok(()) }).await.unwrap().1;
+    assert!(queued.is_none());
+    assert_eq!(s.status("w1").unwrap().status, WatchState::Active);
+    let merge = async {
+        let pr = json!({ "head": { "sha": "current" }, "state": "closed", "merged": true });
+        let github = json!({ "pr": pr }).to_string();
+        std::fs::write(dir.path().join("mock.json"), github).unwrap();
+        Ok(())
+    };
+    let ended = s.while_merging("w1", merge).await.unwrap().1.unwrap();
+    assert_eq!(ended.stopped_because, Some(ends::StoppedBecause::Done));
+    assert_eq!(ended.untold.len(), 1);
+    assert_eq!(ended.untold[0].kind, "issue_comment:created");
+    s.maintain().await.unwrap();
+    assert!(s.store().unwrap().read().unwrap().jobs.is_empty());
+    s.iii.shutdown_async().await;
+}
