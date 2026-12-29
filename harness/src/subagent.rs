@@ -24,9 +24,9 @@ use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
+use crate::spawn_worktree::{self, SpawnWorktree};
 use crate::stack::boxed;
 use crate::tool_switches;
-use crate::spawn_worktree::{self, SpawnWorktree};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -1165,7 +1165,13 @@ async fn seed_child(
             None => crate::started_in::by_caller(deps).await,
         }
     };
-    Box::pin(crate::started_in::record(deps, &child_session_id, session_made, by)).await?;
+    Box::pin(crate::started_in::record(
+        deps,
+        &child_session_id,
+        session_made,
+        by,
+    ))
+    .await?;
     let worktree = made.settle(req, &child_session_id, stored_metadata.as_ref())?;
     let previous_child = if reused {
         crate::state::get_turn(&deps.iii, &child_session_id, cfg.session_timeout_ms).await?

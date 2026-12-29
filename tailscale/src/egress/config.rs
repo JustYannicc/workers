@@ -440,6 +440,7 @@ mod tests {
         assert!(error.contains("not both"), "{error}");
     }
 
+    #[test]
     fn a_setting_a_route_does_not_have_counts_only_when_it_asks_for_something() {
         use serde_json::json;
         let unknown = |value: serde_json::Value| {

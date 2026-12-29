@@ -8,7 +8,7 @@
 import { Button, type FunctionCallMessage, type FunctionCallRenderer, type Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useState } from 'react'
-import { z } from 'zod'
+import * as z from 'zod'
 import { ShellExecView } from './ExecView'
 import { unwrapEnvelope } from './parsers'
 

@@ -1450,7 +1450,7 @@ impl Turn {
             },
             // An agent may answer this code for another reason. One that wants a
             // sign-in says so again to the new session.
-            Err(Failure::SignIn) => "it asked for a sign-in".to_string(),
+            Err(Failure::SignIn(_)) => "it asked for a sign-in".to_string(),
             Err(failure) if process.rpc.is_closed() => {
                 // An agent that exits over it would do so with every message.
                 self.row.copy_of = None;

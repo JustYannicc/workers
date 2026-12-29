@@ -24,7 +24,7 @@ use serde_json::json;
 
 use crate::allow::ChatFolder;
 use crate::cache::AgentCache;
-use crate::options::{self, AgentOption, ChatRecord, OptionValue};
+use crate::options::{AgentOption, ChatRecord, OptionValue};
 use crate::runtime::Live;
 
 /// The mode a sub-agent starts in.
@@ -47,7 +47,13 @@ pub(crate) fn runs(cache: Option<&AgentCache>) -> bool {
         return false;
     };
     (cache.chat_options().iter())
-        .any(|o| o.id == id && options::follows(o) && o.offers(&OptionValue::Text(START.into())))
+        .any(|o| o.id == id && has_codex_modes(o) && o.offers(&OptionValue::Text(START.into())))
+}
+
+/// True for the mode option of an agent with Codex's modes.
+fn has_codex_modes(option: &AgentOption) -> bool {
+    let offers = |mode: &str| option.offers(&OptionValue::Text(mode.into()));
+    offers("workspace-write") && offers("agent")
 }
 
 pub(crate) fn may_run_in(mode: &OptionValue) -> bool {

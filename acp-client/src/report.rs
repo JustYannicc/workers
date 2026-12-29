@@ -112,6 +112,11 @@ pub struct Report {
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<RanOn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+    /// Absent when the agent was owed nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Earlier>,
     /// For a `cancelled` end the harness did not ask for: `agent` when the agent ended
     /// its turn by itself, so that the queue goes on, `person` when that followed a
     /// person's no, so that it is held.

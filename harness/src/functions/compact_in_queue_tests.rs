@@ -153,8 +153,7 @@ async fn what_the_person_writes_after_that_stop_goes_on() {
         ..Default::default()
     };
     let mut turns = Default::default();
-    let stop =
-        crate::functions::stop::stop_one_at(&stack.deps, req, asked_at, None, &mut turns);
+    let stop = crate::functions::stop::stop_one_at(&stack.deps, req, asked_at, None, &mut turns);
     assert!(Box::pin(stop).await.unwrap().stopping);
     starts_a_turn(&stack).await;
 

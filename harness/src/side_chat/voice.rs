@@ -190,9 +190,7 @@ pub(crate) async fn give_back_one(deps: &Deps, row: &QueuedMessage) -> Result<bo
         session_id: row.session_id.clone(),
         entry_id: row.entry_id.clone(),
     };
-    let removed = unqueue_within(deps, request, GIVE_BACK_WAIT)
-        .await?
-        .removed;
+    let removed = unqueue_within(deps, request, GIVE_BACK_WAIT).await?.removed;
     if removed {
         deps.events
             .emit_returned(&row.session_id, &row.entry_id)

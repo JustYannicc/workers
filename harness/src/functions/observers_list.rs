@@ -311,7 +311,13 @@ async fn remove(
     if let Some(last) = parked {
         record_disposed(deps, &binding).await;
         if let Some(turn) = last {
-            crate::turn_loop::finish_stopped_exchange(deps, session_id, &turn.turn_id, crate::turn_loop::ExchangeEnd::Stopped).await;
+            crate::turn_loop::finish_stopped_exchange(
+                deps,
+                session_id,
+                &turn.turn_id,
+                crate::turn_loop::ExchangeEnd::Stopped,
+            )
+            .await;
         }
     } else if was_active_observer {
         let cause = crate::bindings::expiry::ObserverLost::Unregistered {

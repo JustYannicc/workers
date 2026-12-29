@@ -533,7 +533,11 @@ async fn foreign_target(
 /// Why `target` runs no sub-agent, and what does.
 fn no_delegation(target: &ForeignTarget, list: &HarnessesListResponse) -> String {
     let able: Vec<String> = (list.harnesses.iter())
-        .filter(|h| h.capabilities.permissions && h.capabilities.delegation && h.state == HarnessState::Ready)
+        .filter(|h| {
+            h.capabilities.permissions
+                && h.capabilities.delegation
+                && h.state == HarnessState::Ready
+        })
         .map(|h| format!("{} (`{}`)", h.name, h.id))
         .collect();
     let able = match able.is_empty() {

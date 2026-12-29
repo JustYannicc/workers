@@ -27,6 +27,7 @@ const NOT_MARKED: &[&str] = &[
     "router::embed",
     "router::embed::providers",
     "router::models::budget",
+    "router::models::older",
     "router::models::on-changed",
     "router::models::reconcile",
     "router::on-ready",

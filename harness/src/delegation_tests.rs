@@ -129,7 +129,14 @@ async fn a_conversations_limits_go_with_its_sub_agent_or_it_does_not_start() {
     for permissions in [false, true] {
         let older = stack_with(describe(permissions, true)).await;
         let text = refusal(spawn(&older).await);
-        assert!(text.contains(if permissions { "limits_not_held" } else { "unsupported_by_harness" }), "{text}");
+        assert!(
+            text.contains(if permissions {
+                "limits_not_held"
+            } else {
+                "unsupported_by_harness"
+            }),
+            "{text}"
+        );
         nothing_started(&older);
     }
 

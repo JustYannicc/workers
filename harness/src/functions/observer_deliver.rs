@@ -539,7 +539,9 @@ async fn fire_rest_inline(
         // An ending can come between a report's deadline and the timer of it.
         match crate::bindings::expiry::move_deadline(deps, &binding, now).await {
             Ok(Some(moved)) => moved,
-            Ok(None) => return Ok(stop_spent(deps, &binding, came_at, "binding already spent").await),
+            Ok(None) => {
+                return Ok(stop_spent(deps, &binding, came_at, "binding already spent").await);
+            }
             Err(error) => return Ok(DeliverResult::stopped("store", error.to_string())),
         }
     } else {
