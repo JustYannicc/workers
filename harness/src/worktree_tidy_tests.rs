@@ -71,6 +71,7 @@ impl Yard {
             worktree: None,
             scripts: None,
             new_chats: None,
+            repositories: None,
         };
         let path = self.stack.deps.cfg().await.projects_file_path.clone();
         let made = self.stack.deps.projects.create(&path, new, None).await;

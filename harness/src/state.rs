@@ -1042,7 +1042,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 28] = [
+const PRIVATE_SCOPES: [&str; 29] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1095,6 +1095,8 @@ const PRIVATE_SCOPES: [&str; 28] = [
     crate::subagent::day_count::SCOPE,
     // Which hooks ran for a folder: a public write could keep one from running.
     crate::hooks::folder_opened::SCOPE,
+    // Messages that wait for the agent, as the person wrote them.
+    crate::steered::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1124,6 +1126,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::app_picture::draw::SCOPE
                 | crate::app_picture::servers::SCOPE
                 | crate::hooks::folder_opened::SCOPE
+                | crate::steered::SCOPE
         )
 }
 
@@ -2121,6 +2124,7 @@ mod tests {
             crate::said::SCOPE,
             crate::subagent::day_count::SCOPE,
             crate::hooks::folder_opened::SCOPE,
+            crate::steered::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),
@@ -2130,6 +2134,7 @@ mod tests {
         }
         // Written with `state_set`: the state worker refuses its public functions there.
         assert!(is_written_whole(crate::hooks::folder_opened::SCOPE));
+        assert!(is_written_whole(crate::steered::SCOPE));
         for scope in [
             crate::functions::delete_session_tree::OPERATIONS,
             crate::functions::delete_session_tree::GUARDS,

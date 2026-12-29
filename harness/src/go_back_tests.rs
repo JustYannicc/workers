@@ -93,7 +93,9 @@ async fn told(stack: &Stack) -> String {
         session_id: "s1".into(),
         before_entry_id: before.into(),
     };
-    let told = crate::handoff::render(&stack.deps, request).await.unwrap();
+    let told = crate::handoff::render(&stack.deps, request, &Default::default())
+        .await
+        .unwrap();
     told.map(|told| told.text).unwrap_or_default()
 }
 

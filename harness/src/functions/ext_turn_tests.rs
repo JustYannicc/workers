@@ -300,7 +300,9 @@ impl Data {
             "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
                 Err("state unavailable".into())
             }
-            "state::set" if self.fail_steered_set && scope == "harness_steered" => {
+            "harness::state::compare-and-set"
+                if self.fail_steered_set && scope == crate::steered::SCOPE =>
+            {
                 Err("state unavailable".into())
             }
             "state::set" => {

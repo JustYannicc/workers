@@ -809,6 +809,7 @@ impl HookRegistry {
             return PreCallOutcome::Continue {
                 arguments: arguments.clone(),
                 annotations: Map::new(),
+                changed_by_hook: ChangedByHook::default(),
             };
         }
         let mut input = self.call_hook_input(

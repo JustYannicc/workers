@@ -62,6 +62,10 @@ pub struct AssembleCompaction {
     /// The calls to the model it took. None from an older context-manager.
     #[serde(default)]
     pub calls: Vec<ModelCall>,
+    /// The harness's own: a hook refused a summary at the budget first, and
+    /// this one had to be made at the model's limit after all.
+    #[serde(skip)]
+    pub after_refusal: bool,
 }
 
 /// One call to a model that a summary took.
@@ -73,10 +77,6 @@ pub struct ModelCall {
     /// Absent when the provider reported none, or nobody waited for it.
     #[serde(default)]
     pub usage: Option<crate::types::event::Usage>,
-    /// The harness's own: a hook refused a summary at the budget first, and
-    /// this one had to be made at the model's limit after all.
-    #[serde(skip)]
-    pub after_refusal: bool,
 }
 
 impl AssembleCompaction {

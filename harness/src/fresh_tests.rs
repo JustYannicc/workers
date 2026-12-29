@@ -108,7 +108,9 @@ async fn an_agents_chat_goes_on_with_a_fresh_session() {
         session_id: "s1".into(),
         before_entry_id: turns[1]["user_entry_id"].as_str().unwrap().into(),
     };
-    let told = crate::handoff::render(&stack.deps, earlier).await.unwrap();
+    let told = crate::handoff::render(&stack.deps, earlier, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(told, None);
 }
 
@@ -158,7 +160,9 @@ async fn the_fresh_agent_is_told_once_what_still_runs() {
         session_id: "s1".into(),
         before_entry_id: turns[1]["user_entry_id"].as_str().unwrap().into(),
     };
-    let told = crate::handoff::render(&stack.deps, earlier).await.unwrap();
+    let told = crate::handoff::render(&stack.deps, earlier, &Default::default())
+        .await
+        .unwrap();
     let told = told.unwrap().text;
     assert_eq!(told.matches("CI of the login fix").count(), 1, "{told}");
     assert!(!told.contains("Old secret"), "{told}");

@@ -58,8 +58,8 @@ use crate::types::event::Usage;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::TurnRecord;
 
-pub(crate) mod summaries;
 mod by_day;
+pub(crate) mod summaries;
 pub use by_day::DayUsageV1;
 
 pub const USAGE_ID: &str = "harness::metrics::usage";
@@ -386,7 +386,7 @@ async fn root_of(deps: &Deps, session_id: &str, is_root: bool) -> Result<String,
     if is_root {
         return Ok(session_id.to_string());
     }
-    root_of_session(deps, &record.session_id).await
+    root_of_session(deps, session_id).await
 }
 
 async fn root_of_session(deps: &Deps, session_id: &str) -> Result<String, HarnessError> {

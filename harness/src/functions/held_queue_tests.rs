@@ -650,7 +650,7 @@ async fn a_turn_that_fails_after_a_stop_leaves_it_there_too() {
     assert!(held(&stack).await.is_empty(), "nobody stopped it");
 
     let asked_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at);
+    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at, None);
     crate::held_queue::hold_at_end(&stack.deps, &running).await;
 
     assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);

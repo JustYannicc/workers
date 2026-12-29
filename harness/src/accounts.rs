@@ -1106,7 +1106,7 @@ pub(crate) async fn go_on(
             return Ok(None);
         };
         asked_at = at;
-        let options = next_turn_options(deps, &deps.cfg().await, &last, picked).await?;
+        let options = next_turn_options(deps, &*deps.cfg().await, &last, picked).await?;
         allowed = Box::pin(ask_model_switch(deps, session_id, Some(&last), &options)).await?;
     }
     let _guard = deps.locks.guard(session_id).await;
@@ -1114,7 +1114,7 @@ pub(crate) async fn go_on(
     let Some((last, asked_at)) = still_over(deps, session_id, turn_id, asked_at).await? else {
         return Ok(None);
     };
-    let options = next_turn_options(deps, &deps.cfg().await, &last, picked).await?;
+    let options = next_turn_options(deps, &*deps.cfg().await, &last, picked).await?;
     let check = deps.hooks.switch_check(session_id, allowed.as_ref());
     if !check.covers(&last.options, &options)
         && let Some(switch) = crate::hooks::ModelSwitch::between(&last.options, &options)

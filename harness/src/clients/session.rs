@@ -1361,6 +1361,17 @@ impl SessionClient {
         Ok(resp.get("entry").filter(|entry| !entry.is_null()).cloned())
     }
 
+    /// The message stored as `entry_id`, image bytes included: `None` when
+    /// the session or the entry is unknown, or the entry is not a message.
+    pub async fn message(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<AgentMessage>, HarnessError> {
+        let sent = self.sent_message(session_id, entry_id).await?;
+        Ok(sent.map(|sent| sent.message))
+    }
+
     /// The message stored as `entry_id`, image bytes included, with who sent
     /// it and the device it was written on when that is known: `None` when the session or the entry is unknown,
     /// or the entry is not a message.

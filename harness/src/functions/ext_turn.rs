@@ -30,8 +30,8 @@ use crate::clients::session::{SentMessage, SessionLink, StoredSession};
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::hooks::prompt_note;
 use crate::held_queue::HeldFor;
+use crate::hooks::prompt_note;
 use crate::ids;
 use crate::limit_wait::Trier;
 use crate::sent_from::SentFrom;
@@ -1000,7 +1000,9 @@ pub async fn send(
     ))
     .await?;
     // Until its turn is stored, or its place in the queue.
-    let _arriving = runs_in.as_deref().map(|cwd| deps.arriving_folders.enter(cwd));
+    let _arriving = runs_in
+        .as_deref()
+        .map(|cwd| deps.arriving_folders.enter(cwd));
     let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
@@ -1138,7 +1140,9 @@ pub async fn send(
             cwd = Some(root.to_string());
         }
     }
-    let _settled = cwd.as_deref().filter(|root| Some(*root) != runs_in.as_deref())
+    let _settled = cwd
+        .as_deref()
+        .filter(|root| Some(*root) != runs_in.as_deref())
         .map(|root| deps.arriving_folders.enter(root));
     opts.cwd = cwd.clone();
     // Membership on send (D8), as for an iii turn: a conversation without
@@ -1218,11 +1222,8 @@ pub async fn send(
         }
     }
     // A summary is the reply of a turn of its own, which knows that it is one.
-    let may_steer = was_running
-        && !arrives_held
-        && !options.after_turn
-        && !limits_begin
-        && !opts.summary;
+    let may_steer =
+        was_running && !arrives_held && !options.after_turn && !limits_begin && !opts.summary;
     // Compact first: the agent's own `/compact` is the turn, and the message
     // waits behind it.
     let compacts = options.compact_first == Some(true)
@@ -2512,7 +2513,7 @@ async fn launch(
     if said && failed.is_none() {
         crate::said::told(deps, session_id).await;
     }
-    if let (Some(note), Some((_, entry_id))) = (note.filter(|_| noted), message) {
+    if let (Some(note), Some((_, entry_id, _))) = (note.filter(|_| noted), message) {
         let session = deps.session().await;
         note.keep(&session, session_id, &turn_id, entry_id).await;
     }

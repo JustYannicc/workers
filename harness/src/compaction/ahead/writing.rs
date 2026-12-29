@@ -88,7 +88,9 @@ pub(super) async fn write(deps: &Deps, claim: Claim, start: Start) {
             );
             rest_after(size, due)
         }
-        Summarised::Busy | Summarised::Empty | Summarised::Cancelled => rest_after(size, due),
+        Summarised::Busy | Summarised::Empty | Summarised::Refused(_) | Summarised::Cancelled => {
+            rest_after(size, due)
+        }
     };
     let ready = matches!(slot, Slot::Ready(_));
     if quiet && !ready {
