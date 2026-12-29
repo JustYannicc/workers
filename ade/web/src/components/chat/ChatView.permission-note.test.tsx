@@ -155,8 +155,13 @@ beforeEach(() => {
     ],
   })
   seedChatProjectsForTests([
-    { id: 'p_skip', skip_permissions: { mode: 'on' }, folders: [] },
-    { id: 'p_plain', folders: [] },
+    {
+      id: 'p_skip',
+      name: 'skip',
+      skip_permissions: { mode: 'on' },
+      folders: [],
+    },
+    { id: 'p_plain', name: 'plain', folders: [] },
   ] as unknown as ChatProject[])
 })
 afterEach(async () => {
