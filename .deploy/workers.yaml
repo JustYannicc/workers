@@ -218,6 +218,35 @@ workers:
         outputs:
         - dist
     publish: true
+  chat-lists:
+    source:
+      path: chat-lists
+      package_manifest: package.json
+    artifact:
+      kind: javascript-bundle
+      workspace_root: chat-lists
+      runtime:
+        name: node
+        version: 22.20.0
+      package_manager:
+        name: pnpm
+        version: 11.13.1
+      lockfile: pnpm-lock.yaml
+      install_command:
+      - pnpm
+      - install
+      - --frozen-lockfile
+      build_command:
+      - pnpm
+      - run
+      - build:bundle
+      include:
+      - dist/bundle/index.mjs
+      - dist/bundle/page.js
+      - dist/bundle/list.js
+      - dist/bundle/titles.js
+      - iii.worker.yaml
+    publish: true
   claude-code:
     source:
       path: claude-code

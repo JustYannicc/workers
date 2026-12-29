@@ -1,0 +1,18 @@
+iii: v1
+name: chat-lists
+language: javascript
+deploy: bundle
+iii_engine_version: ">=0.26.0"
+manifest: package.json
+license: Apache-2.0
+tags: [chat, lists, console, ui]
+description: Adds two chat lists to the ADE console. Group chats by what they do or see one list of titles.
+
+runtime:
+  kind: javascript
+
+scripts:
+  start: node ./dist/bundle/index.mjs
+
+dependencies:
+  ade: "latest"

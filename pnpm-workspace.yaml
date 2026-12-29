@@ -61,6 +61,7 @@ packages:
   - system/native-ui
   - canvas/native-ui
   - onboarding/ui
+  - chat-lists/ui
   - control-plane/ui
   - stories/ui
   - ios-simulator/ui

@@ -1,0 +1,8 @@
+# The worker installs on its own. The root workspace owns ui/.
+minimumReleaseAgeExclude:
+  - '@iii-dev/helpers@0.27.0'
+  - iii-sdk@0.27.0
+
+allowBuilds:
+  esbuild: true
+  protobufjs: false
