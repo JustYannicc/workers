@@ -1,5 +1,6 @@
 ADE third-party notices: the logos, the model picker and the search in the
 console, and source code from other projects
+ADE third-party notices: the logos in the console, and code from T3 Code
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -86,6 +87,10 @@ Also under it (commit a8c6b102f7541d272ce7facf9d161c5715225a38): the fold of a
 long message (web/src/components/chat/FoldedText.tsx) and the measures of the
 chat's text, spaces and code (web/src/components/chat/conversation-design.css,
 web/src/components/ui/code-block.css).
+The console's messages in the corner are from T3 Code too (commit
+72387102edd), changed for iii and under the license above; each file says what
+changed: web/src/components/ui/Toast.tsx, toast-body.tsx, toast-helpers.ts and
+toast-layout.ts.
 
 The project icon picker is T3 Code's too, under the same license (commit
 d43d9ad183ea79ce10ec74cb86e14270cdf854f7), without its colour list and its
