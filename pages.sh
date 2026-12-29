@@ -15,7 +15,7 @@ need() { # a worker, then what its Cargo.toml files name as ../OTHER
 }
 for w in "$@"; do need "$w"; done
 n=0
-for w in $seen; do for p in ui native-ui web; do
+for w in $seen; do for p in ui native-ui web cursor; do
   [ -f "$w/$p/package.json" ] && grep -q '"build"' "$w/$p/package.json" || continue
   pnpm --dir "$w/$p" build > /tmp/pages-build.log 2>&1 || { echo "pages.sh: $w/$p does not build"; tail -30 /tmp/pages-build.log; exit 1; }
   [ -n "$(ls -A "$w/$p/dist" 2> /dev/null)" ] || { echo "pages.sh: $w/$p/dist is empty after its build"; exit 1; }
