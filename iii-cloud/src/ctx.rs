@@ -347,6 +347,7 @@ impl Ctx {
             ConnStatus::Error => "iii cloud sign-in failed".to_string(),
         };
         let mut book = self.alerts.lock().unwrap();
+        let before = book.list();
         let changed_check = self.store.update(|s| {
             book.connect(s, &connection);
             s.connection = Some(connection.clone());
@@ -370,8 +371,11 @@ impl Ctx {
             }
             changed_check.then(|| s.check.clone()).flatten()
         });
+        let is_same = book.list() == before;
         drop(book);
-        crate::alerts::changed(self);
+        if !is_same {
+            crate::alerts::changed(self);
+        }
         if let Some(check) = changed_check {
             self.emit(
                 EventKind::Check,
