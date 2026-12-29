@@ -433,8 +433,14 @@ const STOP_NOT_SENT =
 const entryIdOf = (messageId: string) => messageId.replace(/:\d+$/, '')
 
 /** The last thing of the chat that the session has, not only this page. */
-function lastEntryId(messages: readonly Message[]): string | null {
-  const last = [...messages].reverse().find(({ id }) => id.startsWith('e_'))
+function lastEntryId(
+  messages: readonly Message[],
+  /** A message that turned out not to have left stands there still. */
+  except: string,
+): string | null {
+  const last = [...messages]
+    .reverse()
+    .find(({ id }) => id.startsWith('e_') && id !== except)
   return last ? entryIdOf(last.id) : null
 }
 
@@ -4398,7 +4404,7 @@ export function ChatView({
         }
       }
       const attemptLater = withScreenWakeLock(attempt)
-      const { place, settled } = sendStarts(conversationId)
+      const { place, settled } = sendStarts(conversationId, id)
       const harness = { current: harnessSendRef.current }
       const vision = { current: visionRef.current }
       const wait = () =>
@@ -4408,7 +4414,7 @@ export function ChatView({
           place,
           text: payload.text,
           attachments: payload.attachments,
-          seen: lastEntryId(messagesRef.current),
+          seen: lastEntryId(messagesRef.current, id),
           known: [
             ...messagesRef.current.map((message) => entryIdOf(message.id)),
             ...serverQueuedRef.current.map((row) => row.id),
@@ -4598,6 +4604,8 @@ export function ChatView({
     if (isStopGoingOut(conversation.id)) return
     const stopNotSent = () =>
       onAppendMessage(conversation.id, makeSystemNotice(STOP_NOT_SENT, 'warn'))
+    // Also when the Stop itself can't go out: what waits starts no new turn.
+    stopWaitingSends(conversation.id)
     if (isConnectionGone()) {
       stopNotSent()
       return
@@ -4605,7 +4613,6 @@ export function ChatView({
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
-    stopWaitingSends(conversation.id)
     setStopping(true)
     setStopRequested(true)
     setStopHolds(!!stopAndHold)
