@@ -24,6 +24,7 @@ import remarkGfm from 'remark-gfm'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
+import { ChatAddress } from '@/components/chat/mentions/ChatAddress'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
@@ -43,6 +44,7 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import { chatFromLink } from '@/lib/chat-link'
 import {
   type FileMentionRef,
   parseFileMentionInner,
@@ -403,6 +405,18 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
+  const chat = href ? chatFromLink(href) : null
+  if (href && chat) {
+    return (
+      <ChatAddress
+        href={href}
+        chat={chat}
+        className={cn(linkClassName, className)}
+      >
+        {children}
+      </ChatAddress>
+    )
+  }
   const ref = href ? parseMarkdownFileLink(href) : null
   const problem = href ? markdownFileLinkError(href) : null
   if (openFile && (ref || problem)) {
@@ -493,6 +507,14 @@ function InlineCode({
   }
   const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
   if (kind.kind === 'url') {
+    const chat = chatFromLink(kind.href)
+    if (chat) {
+      return (
+        <ChatAddress href={kind.href} chat={chat} className={linkClassName}>
+          {text}
+        </ChatAddress>
+      )
+    }
     return (
       <a
         href={kind.href}

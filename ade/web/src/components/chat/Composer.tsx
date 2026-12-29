@@ -56,6 +56,7 @@ import {
 } from '@/lib/attachments/prompt-clipboard'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
 import {
   markComposerUsed,
   onComposerAttach,
@@ -211,6 +212,9 @@ const actionPressSpring = {
 } as const
 
 /** The project row chevron folds the editor away on phones. */
+const ANSWER_WAITS =
+  'an answer waits beside your draft until this chat can take it. Try again once it is sent.'
+
 interface ComposerProps {
   model: ModelId | null
   modelOptions: ModelOption[]
@@ -301,7 +305,7 @@ interface ComposerProps {
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
    */
-  heldSends?: { readonly current: string[] }
+  heldSends?: { readonly current: HeldSend[] }
   /**
    * Claims a send someone already decided for this chat's draft (see
    * `sendDraftWhenReady`), answering the text it was decided for. Asked the
@@ -1176,7 +1180,7 @@ export function Composer({
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty
   // editor, where the person sees it, or beside the draft they are writing.
-  const ownHeldSendsRef = useRef<string[]>([])
+  const ownHeldSendsRef = useRef<HeldSend[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
   const sendNowRef = useRef<((text: string) => void) | null>(null)
   sendNowRef.current =
@@ -1201,7 +1205,12 @@ export function Composer({
             $attachmentIdsInDraft().size > 0,
         )
       if (!editor || drafting) {
-        heldSendsRef.current.push(text)
+        // Without a host to keep them for there is nobody to wait either.
+        const settled =
+          heldSends && sessionId
+            ? beginChatSend(sessionId, ANSWER_WAITS)
+            : () => {}
+        heldSendsRef.current.push({ text, settled })
         return
       }
       editor.update(
@@ -1217,7 +1226,7 @@ export function Composer({
       )
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
     }, composerId)
-  }, [externalInput, composerId, heldSendsRef])
+  }, [externalInput, composerId, sessionId, heldSends, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
@@ -1227,8 +1236,9 @@ export function Composer({
       pendingSubmitRef.current = null
       handleSubmit()
     }
-    for (const text of heldSendsRef.current.splice(0)) {
+    for (const { text, settled } of heldSendsRef.current.splice(0)) {
       onSubmit({ text, attachments: [] })
+      settled()
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
 

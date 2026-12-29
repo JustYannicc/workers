@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Ellipsis,
   FolderInput,
+  Link,
   Pencil,
   Pin,
   PinOff,
@@ -38,11 +39,13 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { startChatDrag } from '@/lib/chat-drag'
+import { chatLink } from '@/lib/chat-link'
 import {
   isAttentionActivity,
   rowActivity,
   rowActivityLabel,
 } from '@/lib/chat-row-activity'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import {
@@ -394,6 +397,16 @@ export function ConversationRow({
                   <Pencil aria-hidden />
                   Conversation details
                 </ChatMenuItem>
+                {conversation.draft ? null : (
+                  <ChatMenuItem
+                    onClick={() =>
+                      void copyTextToClipboard(chatLink(conversation.id))
+                    }
+                  >
+                    <Link aria-hidden />
+                    Copy link
+                  </ChatMenuItem>
+                )}
                 {projects && onMoveToProject && depth === 0 ? (
                   <DropdownMenuSub>
                     <ChatMenuSubTrigger>

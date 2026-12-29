@@ -525,15 +525,17 @@ async function* realStream(
       opts,
     )
     void sendTurn(client, sendRequest)
-      .then((response) => push({ kind: 'send-resolved', response }))
+      .then((response) => {
+        opts?.onSendEnded?.(null)
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
         kickoffCode = errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
-        // After a Stop nobody reads this stream any more.
-        if (signal?.aborted) opts?.onSendFailed?.(kickoffError)
+        opts?.onSendEnded?.(kickoffError)
         wake()
       })
 
@@ -1104,6 +1106,8 @@ async function realPreviewModelSwitch(
   })
   if (
     preview.model_resolved === 'fallback' ||
+    // The router has no such model now: it may be gone from the catalog.
+    preview.model_resolved === 'remembered' ||
     !Number.isFinite(preview.token_count) ||
     !Number.isFinite(preview.usable)
   ) {

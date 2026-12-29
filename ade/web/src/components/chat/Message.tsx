@@ -8,6 +8,7 @@ import {
   FileCode,
   FileIcon,
   FileText,
+  Link,
   MessageSquareQuote,
   MessagesSquare,
   Sparkles,
@@ -46,6 +47,7 @@ import {
   SideChatRepliesContext,
   splitQuotedMessage,
 } from '@/lib/chat-aside'
+import { LinkedChatContext, messageLink } from '@/lib/chat-link'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
@@ -647,6 +649,7 @@ function UserMessage({
     () => splitMessageBlocks(text, blockRenderers),
     [text, blockRenderers],
   )
+  const link = messageLink(useContext(LinkedChatContext), message.id)
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
@@ -715,21 +718,37 @@ function UserMessage({
                 </Markdown>
               ) : null}
             </div>
-            {/* The copy affordance rides the bubble's top-right edge and
- shows on hover; the bubble's shape already says who spoke. */}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
+            {/* Under the bubble, where they cover none of its words. They show
+                on hover; the bubble's shape already says who spoke. */}
+            <div className="chat-user-actions">
+              {link ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <CopyMessageButton
+                        text={link}
+                        label="copy link to message"
+                        action="copy-link"
+                        icon={Link}
+                      />
+                    }
                   />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
+                  <TooltipContent side="bottom">Copy link</TooltipContent>
+                </Tooltip>
+              ) : null}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <CopyMessageButton
+                      text={message.content}
+                      attachments={chips}
+                      sessionId={sessionId}
+                    />
+                  }
+                />
+                <TooltipContent side="bottom">Copy message</TooltipContent>
+              </Tooltip>
+            </div>
           </div>
         </div>
       ) : null}
@@ -1070,6 +1089,7 @@ function ReplyFooter({
   const sideReplies = useContext(SideChatRepliesContext)
   const fork = sideChat?.fork
   const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
+  const link = messageLink(useContext(LinkedChatContext), message.id)
   const openFile = useOpenMessageFile()
   const [showAllFiles, setShowAllFiles] = useState(false)
   const visible = showAllFiles
@@ -1174,6 +1194,12 @@ function ReplyFooter({
             >
               <MessageSquareQuote aria-hidden />
               Ask about this in side chat
+            </ChatMenuItem>
+          ) : null}
+          {link ? (
+            <ChatMenuItem onClick={() => void copyTextToClipboard(link())}>
+              <Link aria-hidden />
+              Copy link
             </ChatMenuItem>
           ) : null}
           <ChatMenuItem onClick={() => downloadReply(message)}>
