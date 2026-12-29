@@ -393,10 +393,9 @@ pub async fn kill_running_host_jobs() -> usize {
     loop {
         let mut still_running = 0usize;
         for id in &requested {
-            if let Some(h) = get(id).await
-                && has_process(&h.lock().await)
-            {
-                still_running += 1;
+            if let Some(handle) = get(id).await {
+                let job = handle.lock().await;
+                still_running += usize::from(has_process(&job));
             }
         }
         if still_running == 0 || std::time::Instant::now() >= deadline {
