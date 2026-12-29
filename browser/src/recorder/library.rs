@@ -886,11 +886,11 @@ impl Library {
                     );
                     self.has_video(entry, &own, filmed);
                 });
-                self.changed(&info, RecordingChange::Finished);
+                self.changed(info, RecordingChange::Finished);
             }
             Ok(None) => {
                 self.forget(id);
-                self.changed(&info, RecordingChange::Failed);
+                self.changed(info, RecordingChange::Failed);
             }
         }
     }
