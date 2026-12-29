@@ -159,7 +159,8 @@ async fn signed_out_only_engine_and_crash_alerts_are_served_and_dismissed() {
         book.engine(&place, &reading, None);
         book.crashloop(&place, "now", &[crash]);
     }
-    h.ctx.set_connection(Connection::signed_out(&conn.cloud_url));
+    h.ctx
+        .set_connection(Connection::signed_out(&conn.cloud_url));
     let rows = alerts(&h.ctx, AlertsRequest {}).await.unwrap().alerts;
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|a| a.deployment.is_none()));
