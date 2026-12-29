@@ -51,10 +51,36 @@ export interface NeedItem {
   since: number
 }
 
-/** What each session waits for. */
+/** What each session waits for, and since when as far as the harness says it:
+ *  the newest of several. */
 export type NeedsYou = Map<string, ChatNeed> & {
   /** Every item behind it. */
   items?: readonly NeedItem[]
+  since?: ReadonlyMap<string, number>
+  /** For the root of each tree, when the newest came of what holds a sub-agent
+   *  in it; `Infinity` for an approval, which nobody puts off. */
+  below?: ReadonlyMap<string, number>
+}
+
+/** What the harness said last: `undefined` until it was asked. */
+let wakes: boolean | undefined
+const wakesListeners = new Set<() => void>()
+
+/**
+ * Whether the harness wakes a snoozed chat that needs the person
+ * (`wakes_snoozed`). One from before it lists what waits, and lets it sleep.
+ */
+export const wakesSnoozed = (): boolean | undefined => wakes
+
+export function subscribeWakesSnoozed(listener: () => void): () => void {
+  wakesListeners.add(listener)
+  return () => wakesListeners.delete(listener)
+}
+
+export function sayWakesSnoozed(now: boolean | undefined): void {
+  if (wakes === now) return
+  wakes = now
+  for (const listener of wakesListeners) listener()
 }
 
 interface NeedsYouRow {
@@ -77,7 +103,10 @@ interface NeedsYouRow {
 export async function listNeedsYou(
   client: Pick<IiiClient, 'call'>,
 ): Promise<NeedsYou> {
-  const response = await client.call<{ items?: NeedsYouRow[] } | null>(
+  const response = await client.call<{
+    items?: NeedsYouRow[]
+    wakes_snoozed?: unknown
+  } | null>(
     LIST_FN,
     {},
     // A read lost with the socket must not hold up the ones after it.
@@ -85,6 +114,9 @@ export async function listNeedsYou(
   )
   const needs = new Map<string, ChatNeed>()
   const items: NeedItem[] = []
+  sayWakesSnoozed(response?.wakes_snoozed === true)
+  const since = new Map<string, number>()
+  const below = new Map<string, number>()
   for (const item of response?.items ?? []) {
     const { session_id, root_session_id, kind, harness } = item
     const goesOn = kind === 'question' && harness === DEFAULT_HARNESS_ID
@@ -110,9 +142,26 @@ export async function listNeedsYou(
       if (typeof id !== 'string') continue
       const known = needs.get(id)
       if (!known || STRENGTH[need] > STRENGTH[known]) needs.set(id, need)
+      if (typeof item.since_ms === 'number')
+        since.set(id, Math.max(since.get(id) ?? 0, item.since_ms))
     }
+    if (typeof root_session_id !== 'string' || root_session_id === session_id)
+      continue
+    const came =
+      need === 'approval'
+        ? Infinity
+        : need === 'input' && typeof item.since_ms === 'number'
+          ? item.since_ms
+          : 0
+    if (came > (below.get(root_session_id) ?? 0))
+      below.set(root_session_id, came)
   }
-  return Object.assign(needs, { items })
+  return Object.assign(
+    needs,
+    { items },
+    since.size > 0 ? { since } : {},
+    below.size > 0 ? { below } : {},
+  )
 }
 
 /**

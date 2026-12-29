@@ -289,6 +289,11 @@ describe('conversationRowView', () => {
     expect(conversationRowHeight(chat(), unnamed())).toBe(64)
     expect(conversationRowHeight(chat(), unnamed(busy))).toBe(82)
     expect(conversationRowHeight(chat(), view({}, busy, 'compact'))).toBe(36)
+    // So does a linked pull request.
+    const linked = { ...view(), badges: { pullRequests: '12' } }
+    expect(conversationRowHeight(chat(), linked)).toBe(82)
+    const { badges } = linked
+    expect(conversationRowHeight(chat(), { ...unnamed(), badges })).toBe(82)
   })
 
   it('names the model as the catalog does', () => {

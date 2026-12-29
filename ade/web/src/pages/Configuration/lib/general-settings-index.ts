@@ -1,3 +1,4 @@
+import { CARRY_ON_DESCRIPTION, CARRY_ON_TITLE } from '@/lib/limit-wait-words'
 import type { SettingsSearchField } from './settings-search'
 
 /**
@@ -28,6 +29,7 @@ export const GENERAL_ANCHOR = {
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
   nextPrompt: 'settings-general-next-prompt',
+  carryOn: 'settings-general-carry-on',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -270,6 +272,18 @@ const NEXT_PROMPT_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** Chat › Carry on after a usage limit, where the harness reports `limits` in its chat settings. */
+const CARRY_ON_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'carry-on',
+    label: CARRY_ON_TITLE,
+    trail: ['Chat'],
+    description: CARRY_ON_DESCRIPTION,
+    keywords: ['limit', 'quota', 'wait', 'resume', 'continue', 'reset'],
+    anchor: A.carryOn,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -419,6 +433,7 @@ export function generalSearchFields(
     claudeAccounts?: boolean
     skipPermissions?: boolean
     nextPrompt?: boolean
+    carryOn?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -431,6 +446,7 @@ export function generalSearchFields(
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.nextPrompt ? NEXT_PROMPT_FIELDS : []),
+    ...(chat.carryOn ? CARRY_ON_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,

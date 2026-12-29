@@ -209,6 +209,8 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
+import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { tellListFailure } from '@/lib/list-failure'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
@@ -499,6 +501,8 @@ interface ChatViewProps {
   visible?: boolean
   /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
+  /** What the list says of this chat, on a line above the composer. */
+  statusLine?: ReactNode
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
   /** The pane's command registrar: chat's keys and palette rows. */
@@ -673,6 +677,7 @@ export function ChatView({
   density = 'route',
   visible = true,
   panelTitle,
+  statusLine,
   onRequestClose,
   commands,
   onBack,
@@ -939,9 +944,24 @@ export function ChatView({
       new Set(dismissedPullRequests({ sessionMetadata: conversationMetadata })),
     [conversationMetadata],
   )
-  const contextCount = contextItems.items
-    ? contextItemCount(contextItems.items, dismissedPrKeys)
-    : 0
+  const gathered = contextItems.items
+  const { sessionMetadata: linkMetadata } = linkHolder(
+    conversation,
+    conversationsCtx?.conversations ?? [],
+  )
+  const contextCount = useMemo(() => {
+    if (!gathered) return 0
+    const pullRequests = gathered.pull_requests.filter(
+      (pr) => !dismissedPrKeys.has(`${pr.repo}#${pr.number}`),
+    )
+    return (
+      contextItemCount(gathered, dismissedPrKeys) +
+      linkedExtra(linkedItems({ sessionMetadata: linkMetadata }), {
+        pullRequests,
+        links: gathered.links,
+      })
+    )
+  }, [gathered, dismissedPrKeys, linkMetadata])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
@@ -1993,12 +2013,11 @@ export function ChatView({
   // created here). Matches iii.session.id on every span so the traces UI can
   // group by it.
   const sessionId = conversation.id
-  const approvalConversationsRef = useRef(
-    conversationsCtx?.conversations ?? [conversation],
-  )
-  approvalConversationsRef.current = conversationsCtx?.conversations ?? [
-    conversation,
-  ]
+  // An archived chat's sub-agents are not listed, and still ask in it.
+  const approvalConversations = conversationsCtx?.conversationRecords ??
+    conversationsCtx?.conversations ?? [conversation]
+  const approvalConversationsRef = useRef(approvalConversations)
+  approvalConversationsRef.current = approvalConversations
   const approvalSessionMatcher = useCallback(
     (approval: {
       session_id: string
@@ -2011,9 +2030,7 @@ export function ChatView({
       ),
     [sessionId],
   )
-  const approvalTreeRevision = (
-    conversationsCtx?.conversations ?? [conversation]
-  )
+  const approvalTreeRevision = approvalConversations
     .map((item) => `${item.id}:${item.parentId ?? ''}`)
     .join('|')
 
@@ -3363,6 +3380,7 @@ export function ChatView({
   /** Tells the composer that the send being prepared is with the harness. */
   const handedOverRef = useRef<() => void>(() => {})
   const beginFirstSend = conversationsCtx?.beginFirstSend
+  const archive = conversationsCtx?.archivedConversations
   const sendMessage = useCallback(
     async (
       submitted: ComposerSubmitPayload,
@@ -3565,6 +3583,17 @@ export function ChatView({
         }
         workingDirForSend = reconciled
       }
+
+      // Writing in an archived chat takes it out of the archive: from then on
+      // it is a chat like any other. The message waits for nothing, and when
+      // that fails the list says where the chat still is.
+      if (archive?.chats.some((chat) => chat.id === conversationId))
+        void archive.set(conversationId, false).then((result) => {
+          if (result?.error !== undefined)
+            tellListFailure(
+              `The chat you wrote in is still archived: ${errText(result.error)}`,
+            )
+        })
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
       // appends the user message with the deterministic entry id
@@ -4418,6 +4447,7 @@ export function ChatView({
       harnessSwitch.followMove,
       onUsed,
       beginFirstSend,
+      archive,
       conversation.draft,
     ],
   )
@@ -6711,6 +6741,7 @@ export function ChatView({
                     ' The working-directory picker requires the shell worker.'}
                 </p>
               )}
+              {statusLine}
               {/* The harness holds the session to the functions it was opened
                   with, so nothing typed here brings back another. A fork
                   carries the id of the chat it came from: it isn't held. */}

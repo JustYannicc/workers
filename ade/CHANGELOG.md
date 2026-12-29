@@ -4,6 +4,20 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **A chat's row shows its pull requests and issues.** A badge for the pull requests and one for the
+  issues, with the number of the one that is linked or how many there are, in the colour of their
+  state. One opens its page; several open their list. Resting on the row names the pull requests,
+  and Customize in Settings moves or hides both badges. One-line rows show the issues only. An
+  engine that keeps no links shows none.
+- **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
+  browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
+  the Archived section shows what any device archived, the last one first. A chat that works, or whose
+  sub-agent does, can't be archived; one that waits for you asks first, and the folded section says
+  when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
+  itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
+  projects are still per browser. A session-manager without the two functions: as before.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
   above the words. The same after a reload and in a fork.
@@ -173,6 +187,38 @@
 
 ### Added
 
+- **A Working section, if you want one.** "Working section" in the list's view options moves the chats
+  at work into a folded section below the others, the one you wrote to last on top. A chat comes back
+  two seconds after its turn, so the list stays still between two turns, and at once when it needs you
+  or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
+  is not at work. Off at first; needs a harness with the Needs-you index.
+- **A chat at its usage limit says when it carries on.** Where it goes on by itself once the limit is
+  back, its row says "Waits until 23:00" in grey instead of "Limited", and resting on the row says it in
+  full. It counts as a chat at work for the Working section, and a snooze holds, since nobody is needed.
+  Until the time is known it says "Waiting". A sleeping chat that stops at its limit does not ring.
+  "Carry on after a usage limit" in Settings › Chat turns that on or off. Needs a harness with
+  `harness::usage-limits::list`; with an older one the row says "Limited", or "Failed", as before.
+- **Groups of chats, made by you.** "Add to group…" in a chat's menu puts it under a heading of your
+  own, whatever its project; a chat is in one group at most, and neither its folder nor its account
+  changes. Drag a chat onto a heading or between the chats of a group to add it, anywhere else to take
+  it out; with a finger the menu does it. A group has a name, letters or an emoji, and a colour. Groups
+  lead the list in the order you give them, by drag or in their menu, on every device, and don't move
+  when their chats work. Folded, a heading shows what is most urgent inside. Its menu starts a new chat
+  in the group, pins, snoozes or archives the chats under it, and ungroups them. One pinned chat brings
+  its group under Pinned, and its heading stays in sight there while one of its chats needs you.
+  Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
+  elsewhere since stays there. Two devices never write over each other: the second one sees what
+  changed first, or that the group is gone. Needs a session-manager with `session::groups`.
+- **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
+  until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
+  "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by
+  itself, on every device. It comes back early when it needs you: an approval, a new question or a
+  failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
+  off. Undo gives an earlier time back, unless the chat needs you by then or was changed elsewhere;
+  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one;
+  a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
+  ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
+  and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
 - **The folder picker works with the arrow keys.** They walk from the search field through the
   folders and back, and Enter takes the first match.
 - **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
@@ -332,6 +378,11 @@
 
 ### Fixed
 
+- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
+  pane the group of controls on the left shrank under its own buttons, and the harness picker
+  and the model sat on top of them. That group now keeps the width of its buttons, the harness
+  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
+  gives way.
 - **A message you just sent keeps its bubble.** It could lose its background until a reload if its
   movement was cut off right at the start.
 - **Dismissing a question of Claude Code or another agent tells that agent.** The X in the notice

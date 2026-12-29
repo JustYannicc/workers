@@ -3,6 +3,7 @@
  * `Conversation` becomes the thread, the project and the providers that
  * `thread-row/SidebarThreadRow` expects.
  */
+import type { ReactNode } from 'react'
 import { getModelPresentation } from '@/components/chat/model-picker-presentation'
 import { type ChatProject, projectOf } from '@/lib/backend/projects'
 import { type RowActivity, rowActivity } from '@/lib/chat-row-activity'
@@ -91,6 +92,14 @@ function runOf(
         ...rest,
         runtime: runtime('idle'),
         latestRun: { status: 'completed', completedAt: since },
+      }
+    case 'limit-wait':
+      return {
+        ...rest,
+        runtime: {
+          ...runtime('idle'),
+          carriesOnAt: isoOrNull(conversation.carriesOn?.untilMs),
+        },
       }
     // It stays until the chat goes on: opening it doesn't give the plan back.
     case 'limited':
@@ -206,6 +215,16 @@ export function sidebarProviderEntries(
   return new Map(used.map((id) => [id, harnessEntry(catalog, id)]))
 }
 
+/** The badges of what a chat is linked to; each absent without any. */
+export interface ConversationBadges {
+  pullRequests?: ReactNode
+  issues?: ReactNode
+  /** The pull requests by name, for the foot of the hover card. */
+  pullRequestList?: ReactNode
+  /** The badges in words, for the row's description. */
+  label?: string
+}
+
 /** What the list knows about all its rows. */
 export interface ConversationRowContext {
   rows: ConversationRows
@@ -215,6 +234,8 @@ export interface ConversationRowContext {
   /** Where a chat started without a folder runs: no folder of its own. */
   defaultFolder?: string | null
   providers: ReadonlyMap<string, SidebarProviderEntry>
+  /** Keep it the same function while it answers the same. */
+  badgesOf?: (conversation: Conversation) => ConversationBadges | undefined
   /** The model catalog, for the names of the models. */
   models?: readonly ModelOption[]
   touch: boolean
@@ -232,6 +253,7 @@ export interface ConversationRowView {
    *  its description. */
   harnessName?: string
   runningSubagentCount: number
+  badges?: ConversationBadges
   /** The chat's model by the name the catalog gives it. */
   modelLabel?: string | null
   touch: boolean
@@ -274,7 +296,7 @@ export function rowProject(
 
 /** Where a chat stands in the list. */
 export interface ConversationRowPlace {
-  group: Pick<ConversationGroup, 'archived'>
+  group: Pick<ConversationGroup, 'archived' | 'shelf'>
   underProject: boolean
   depth: number
   runningSubagentCount: number
@@ -285,7 +307,7 @@ const rowContent = (
   conversation: Conversation,
   view: Pick<
     ConversationRowView,
-    'project' | 'underProject' | 'providers' | 'runningSubagentCount'
+    'project' | 'underProject' | 'providers' | 'runningSubagentCount' | 'badges'
   >,
 ) =>
   sidebarRowContent({
@@ -295,6 +317,8 @@ const rowContent = (
     project: view.project,
     underProject: view.underProject,
     providerEntryByInstanceId: view.providers,
+    pullRequestBadge: view.badges?.pullRequests,
+    issueBadge: view.badges?.issues,
   })
 
 /** For a chat that has not even a model to name. */
@@ -321,18 +345,20 @@ export function conversationRowView(
   // Compact, every sub-agent and what is filed away is one line whatever the
   // layout says. Every other chat is a card, so that its title never shares a
   // line with its status.
-  const filed = place.group.archived
+  const filed = place.group.archived || place.group.shelf === 'snoozed'
   const variant =
     context.rows === 'compact' || place.depth > 0 || (filed && underProject)
       ? 'folder'
       : filed
         ? 'slim'
         : 'card'
+  const badges = context.badgesOf?.(conversation)
   const content = rowContent(conversation, {
     project,
     underProject,
     providers,
     runningSubagentCount,
+    badges,
   })
   const layout =
     variant === 'card' ? cardLayout(context.layout, content) : context.layout
@@ -349,6 +375,7 @@ export function conversationRowView(
         ? (modelLabel ?? harnessNameOf(conversation, providers))
         : undefined,
     runningSubagentCount,
+    badges,
     modelLabel,
     touch: context.touch,
   }
@@ -411,6 +438,7 @@ export function conversationRowViews(context: ConversationRowContext) {
   ): ConversationRowView => {
     const at = [
       place.group.archived,
+      place.group.shelf,
       place.underProject,
       place.depth > 0,
       place.runningSubagentCount,

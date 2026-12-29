@@ -81,6 +81,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
+import { CarryOnRow } from './CarryOnRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { NextPromptRow } from './NextPromptRow'
@@ -491,6 +492,7 @@ export function ConsoleSettingsTab({
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
           <NextPromptRow />
+          <CarryOnRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}

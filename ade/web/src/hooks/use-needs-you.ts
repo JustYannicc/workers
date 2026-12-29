@@ -6,13 +6,18 @@ import { isFunctionNotFound } from '@/lib/errors'
 import { joinedCopies } from '@/lib/joined-copies'
 import type { ChatNeed, Conversation } from '@/types/chat'
 
-/** As the harness gave them, with every item behind them. */
-type Needs = ReadonlyMap<string, ChatNeed> & Pick<NeedsYou, 'items'>
+/** As the harness gave them, with every item behind them, and since when each
+ *  chat waits. */
+type Needs = ReadonlyMap<string, ChatNeed> &
+  Pick<NeedsYou, 'items' | 'since' | 'below'>
 
 const NONE: Needs = new Map()
 /** A harness without the index was asked. It has nothing to say, which is not
  *  the same as nothing waiting. */
 const NO_INDEX: NeedsYou = Object.assign(new Map(), { items: [] })
+
+/** Whether they were read at all: until then "nothing waits" is a guess. */
+export const needsAreKnown = (needs: Needs): boolean => needs !== NONE
 /** A read that failed is tried again after this, then twice as late each time. */
 const RETRY_MS = 2_000
 const RETRY_AT_MOST_MS = 60_000
@@ -75,6 +80,18 @@ const withNeed = joinedCopies<ChatNeed | undefined>((c, needsYou) => {
   return rest
 })
 
+const withSince = joinedCopies<number | undefined>((c, needsYouSince) => {
+  if (needsYouSince !== undefined) return { ...c, needsYouSince }
+  const { needsYouSince: _gone, ...rest } = c
+  return rest
+})
+
+const withBelow = joinedCopies<number | undefined>((c, asksBelow) => {
+  if (asksBelow !== undefined) return { ...c, asksBelow }
+  const { asksBelow: _gone, ...rest } = c
+  return rest
+})
+
 /** Join the needs onto the list, keeping every untouched row's identity. */
 export function withNeedsYou(
   conversations: Conversation[],
@@ -83,9 +100,18 @@ export function withNeedsYou(
   let changed = false
   const next = conversations.map((c) => {
     const needsYou = needs.get(c.id)
-    if (needsYou === c.needsYou) return c
+    const since = needsYou && needs.since?.get(c.id)
+    const below = needs.below?.get(c.id)
+    if (
+      needsYou === c.needsYou &&
+      since === c.needsYouSince &&
+      below === c.asksBelow
+    )
+      return c
     changed = true
-    return withNeed(c, needsYou)
+    let joined = needsYou === c.needsYou ? c : withNeed(c, needsYou)
+    if (since !== joined.needsYouSince) joined = withSince(joined, since)
+    return below === joined.asksBelow ? joined : withBelow(joined, below)
   })
   return changed ? next : conversations
 }

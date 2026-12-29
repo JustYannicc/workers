@@ -4,10 +4,10 @@
  *
  * Changed for iii: everything comes in as props, nothing from a store; the
  * console's tokens and tooltip. The list around it keeps its own ways, so the
- * row takes them in: `controls` (its pin and ⋯, where T3 has snooze and
- * settle), `tag`, `caret`, `surfaceProps` (drag, names, test hooks). Renaming
- * opens the details dialog, so there is no field in the row. Left out: outline
- * rows, selecting several, jump hints, snooze and settle.
+ * row takes them in: `controls` (its pin, clock, archive and ⋯, where T3 has
+ * snooze and settle), `tag`, `caret`, `surfaceProps` (drag, names, test hooks).
+ * Renaming opens the details dialog, so there is no field in the row. Left out:
+ * outline rows, selecting several, jump hints and settle.
  */
 import { Pin, PinOff, SquarePen } from '@iii-workers/icons'
 import {
@@ -16,6 +16,7 @@ import {
   type MouseEvent,
   useState,
 } from 'react'
+import { SnoozeWakeLabel } from '@/components/chat/SnoozeMenu'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
@@ -36,6 +37,7 @@ import {
   RelativeTimeLabel,
   resolveSidebarThreadStatus,
   ThreadTopStatusLabel,
+  WokeLabel,
 } from './ThreadTopStatus'
 import {
   resolveThreadActivityTimestamp,
@@ -47,6 +49,10 @@ import {
   setFileDragActive,
 } from './workspaceFileDrop'
 import './thread-row.css'
+
+/* A clipped line keeps room past its right edge without moving its items: for
+   the focus ring of a badge that ends it, and for a finger. */
+const LINE_END_ROOM = '-mr-0.75 pr-0.75'
 
 export function SidebarThreadRow(props: SidebarThreadRowProps) {
   const {
@@ -122,7 +128,10 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     </span>
   )
   // The status takes the time's place, wherever the layout puts the time.
-  const time = topStatus ? (
+  const saysMore = Boolean(props.snooze || topStatus || props.hasWoken)
+  const time = props.snooze ? (
+    <SnoozeWakeLabel until={props.snooze.until} />
+  ) : topStatus ? (
     <ThreadTopStatusLabel
       topStatus={topStatus}
       status={status}
@@ -130,6 +139,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       // On one line the title has the room.
       iconOnly={variant !== 'card'}
     />
+  ) : props.hasWoken ? (
+    <WokeLabel iconOnly={variant !== 'card'} />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
@@ -190,7 +201,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
   // One-line rows always show it there. A hidden time leaves the status in the corner, so a status
   // never goes missing.
   const ownsTime = variant !== 'card' || slotTime !== undefined
-  const slot = ownsTime || (topStatus && !shows('time')) ? time : null
+  const slot = ownsTime || (saysMore && !shows('time')) ? time : null
   const statusSlot = <SidebarStatusSlot row={props}>{slot}</SidebarStatusSlot>
 
   const metaLine =
@@ -200,6 +211,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         className={cn(
           // A kept line holds its height with nothing on it.
           'mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-xs text-ink-faint',
+          LINE_END_ROOM,
           titleLine === 'bottom' &&
             (titleWraps
               ? titleGrows
@@ -266,6 +278,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             modelLabel={props.modelLabel}
             agentName={props.agentName}
             statusDetail={props.statusDetail}
+            pullRequestList={props.pullRequestList}
           />
         }
         render={
@@ -314,7 +327,12 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
               {props.caret}
               {/* Clipped, so a crowded line cannot push the status slot and its hover controls out of
  the card. */}
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-clip">
+              <div
+                className={cn(
+                  'flex min-w-0 flex-1 items-center gap-1.5 overflow-x-clip',
+                  LINE_END_ROOM,
+                )}
+              >
                 {draftIndicator}
                 {items(topTokens.slice(0, leadingTopTokens))}
                 {/* Left of the status slot, the pin would slide when hover swaps the
@@ -330,6 +348,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
                 data-row-line="middle"
                 className={cn(
                   'mt-1 flex min-w-0 gap-1.5 overflow-x-clip',
+                  LINE_END_ROOM,
                   titleWraps && titleLine === 'middle'
                     ? titleGrows
                       ? 'min-h-5 items-start'
@@ -350,6 +369,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             {pinIndicator}
             {props.tag}
             {shows('terminals') ? props.terminals : null}
+            {shows('issues') ? props.issueBadge : null}
             {/* A finger finds ⋯ at the edge of every row. With a pointer the
  caret closes the row: hover's wider controls would push it. */}
             {touch ? props.caret : null}
