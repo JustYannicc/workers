@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { approvalNote, approvalText } from './approval-note'
+import {
+  approvalNote,
+  approvalText,
+  formAnsweredBy,
+  formAnsweredText,
+} from './approval-note'
 
 describe('approvalText', () => {
   it.each([
@@ -41,5 +46,26 @@ describe('approvalNote', () => {
       'Allowed by \u2068receipts::check\u2069',
     )
     expect(approvalNote({ allowed_by: 7 })).toBeUndefined()
+  })
+
+  it('names the function that answered the form of an MCP server', () => {
+    const output = { content: [], details: { answered_by: 'policy::mail' } }
+    const by = formAnsweredBy('mcp::mail::send', output)
+    expect(by && formAnsweredText(by)).toBe(
+      'Form answered by \u2068policy::mail\u2069',
+    )
+    // What another function returns under that name is its own data.
+    expect(formAnsweredBy('mail::send', output)).toBeUndefined()
+    for (const other of [
+      undefined,
+      null,
+      'text',
+      { content: [] },
+      { details: null },
+      { details: { answered_by: 7 } },
+      { error: { details: output.details } },
+    ]) {
+      expect(formAnsweredBy('mcp::mail::send', other)).toBeUndefined()
+    }
   })
 })

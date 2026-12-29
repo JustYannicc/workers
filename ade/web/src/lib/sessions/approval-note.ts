@@ -19,6 +19,28 @@ export function approvalNote(
   }
 }
 
+/**
+ * The function that answered an MCP server's form in the person's place. Only
+ * mcp-client says it, in the result of a server's tool: whatever another
+ * function returns under that name is its own data.
+ */
+export function formAnsweredBy(
+  functionId: string,
+  output: unknown,
+): string | undefined {
+  if (!functionId.startsWith('mcp::')) return undefined
+  const { details } = (output ?? {}) as {
+    details?: { answered_by?: unknown } | null
+  }
+  const by = details?.answered_by
+  return typeof by === 'string' && by ? by : undefined
+}
+
+/** "Form answered by policy::mail". */
+export function formAnsweredText(by: string): string {
+  return `Form answered by ${setOff(by)}`
+}
+
 /** The connections iii's own surfaces answer by, in words. A browser's name is
  * `browser:` and random letters. */
 const WAYS: ReadonlyArray<readonly [name: RegExp, words: string]> = [

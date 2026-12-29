@@ -58,7 +58,11 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { approvalText } from '@/lib/sessions/approval-note'
+import {
+  approvalText,
+  formAnsweredBy,
+  formAnsweredText,
+} from '@/lib/sessions/approval-note'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type {
@@ -555,12 +559,19 @@ function FunctionCallRowMeta({
 function FunctionCallRowFooter({
   functionId,
   approval,
+  formBy,
   raw,
 }: {
   functionId: string
   approval?: ApprovalNote
+  /** The function that answered the MCP server's form of the call. */
+  formBy?: string
   raw?: { input: unknown; output: unknown }
 }) {
+  const notes = [
+    ...(approval ? [approvalText(approval)] : []),
+    ...(formBy ? [formAnsweredText(formBy)] : []),
+  ]
   const [showRaw, setShowRaw] = useState(false)
   const rawId = useId()
   return (
@@ -575,12 +586,12 @@ function FunctionCallRowFooter({
           label="copy function id"
           className="chat-tool-row__fn-copy shrink-0"
         />
-        {approval ? (
+        {notes.length > 0 ? (
           <span
             className="min-w-0 truncate font-inter text-meta text-ink-faint"
             data-approval-note=""
           >
-            {approvalText(approval)}
+            {notes.join(' · ')}
           </span>
         ) : null}
         {raw ? (
@@ -918,6 +929,7 @@ export function FunctionCallCard({
               <FunctionCallRowFooter
                 functionId={message.functionId}
                 approval={message.approval}
+                formBy={formAnsweredBy(message.functionId, message.output)}
                 raw={{ input: rawInput, output: rawOutput }}
               />
             </div>
@@ -1005,6 +1017,7 @@ export function FunctionCallCard({
             <FunctionCallRowFooter
               functionId={message.functionId}
               approval={message.approval}
+              formBy={formAnsweredBy(message.functionId, message.output)}
             />
           ) : null}
         </div>
@@ -1044,6 +1057,7 @@ export function FunctionCallCard({
             <FunctionCallRowFooter
               functionId={message.functionId}
               approval={message.approval}
+              formBy={formAnsweredBy(message.functionId, message.output)}
               raw={
                 !running && hasCustomTerminal
                   ? { input: rawInput, output: rawOutput }
@@ -1075,6 +1089,7 @@ export function FunctionCallCard({
           <FunctionCallRowFooter
             functionId={message.functionId}
             approval={message.approval}
+            formBy={formAnsweredBy(message.functionId, message.output)}
             raw={{ input: rawInput, output: rawOutput }}
           />
         </div>
