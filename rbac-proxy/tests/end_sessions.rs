@@ -88,6 +88,11 @@ async fn engine_told(keys: Keys, told: Told) -> String {
                                 "result": if valid { grant } else { Value::Null } })
                         }
                         Some("invokefunction") if frame["function_id"] == DECLARE_FN => {
+                            // The control SDK declares itself with a void call. Holding
+                            // that socket would block authentication of both sessions.
+                            if frame["invocation_id"].is_null() {
+                                continue;
+                            }
                             json!({ "type": "invocationresult",
                                 "invocation_id": frame["invocation_id"],
                                 "function_id": DECLARE_FN,
@@ -369,6 +374,16 @@ async fn what_a_session_waits_to_register_ends_with_its_key() {
         }
         let mut gone = sign_in(addr, "/", ended).await.unwrap();
         let mut here = sign_in(addr, "/", stays).await.unwrap();
+        // The upgrade alone doesn't mean the session has signed in. Both
+        // must be in before a hook can hold up the control connection.
+        let both_in = async {
+            while state.active.load(std::sync::atomic::Ordering::Relaxed) < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), both_in)
+            .await
+            .expect("both sessions are open");
         register(&mut gone, "gone::run").await;
         register(&mut here, "here::run").await;
         // Both are held, for longer than anything here takes to arrive.

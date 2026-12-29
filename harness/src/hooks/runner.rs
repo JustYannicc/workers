@@ -579,7 +579,9 @@ impl HookRegistry {
         let point = HookPoint::PostCallBatch;
         let mut input = self.envelope(point, record, record.step);
         input["calls"] = json!(calls);
-        match self.call_point(point, input).await {
+        let asked = self.call_point(point, input).await;
+        // Out of time as a whole, no hook's own `on_error` was asked.
+        match asked.filter(|outcome| !outcome.timed_out) {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
@@ -966,6 +968,7 @@ fn chain_timed_out(point: HookPoint) -> HookChainOutcome {
         tracing::warn!(point = point.input_name(), %failure, "hook chain failed open (skip)");
         HookChainOutcome {
             changed_by_hook: ChangedByHook::BOTH,
+            timed_out: true,
             ..HookChainOutcome::default()
         }
     }

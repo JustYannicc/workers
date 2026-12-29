@@ -68,7 +68,7 @@ export function useChoices(host: Host, onDefault: (runsAs: string) => void): Cho
     return () => {
       current = false
     }
-  }, [host])
+  }, [host, onDefault])
   return choices
 }
 

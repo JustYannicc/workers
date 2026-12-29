@@ -246,9 +246,11 @@ async fn a_send_into_a_new_side_chat_waits_and_runs_as_its_conversation_does() {
         if !ready {
             fake.data.lock().unwrap().codex_fork = json!({ "status": "unknown" });
         }
-        let held = fake.deps.locks.guard("s_fork1").await;
+        let id = if ready { "s_fork_ready" } else { "s_fork_gone" };
+        fake.data.lock().unwrap().next_fork = Some(id);
+        let held = fake.deps.locks.guard(id).await;
         let opening = fake.try_open();
-        let sending = fake.send("s_fork1", json!({ "message": "Why?" }));
+        let sending = fake.send(id, json!({ "message": "Why?" }));
         tokio::pin!(opening, sending);
         // The side chat is there and not ready; then the message comes.
         let soon = std::time::Duration::from_millis(300);
@@ -264,13 +266,13 @@ async fn a_send_into_a_new_side_chat_waits_and_runs_as_its_conversation_does() {
         let (opened, sent) = tokio::join!(opening, sending);
         let turns = fake.calls_to("acp-codex::harness::turn");
         if ready {
-            assert_eq!(opened.unwrap().session_id, "s_fork1");
+            assert_eq!(opened.unwrap().session_id, id);
             sent.unwrap();
             assert_eq!(
                 [&turns[0]["model"], &turns[0]["thinking_level"]],
                 ["gpt-5.5", "high"]
             );
-            assert_eq!(fake.session("s_fork1")["title"], "Why?");
+            assert_eq!(fake.session(id)["title"], "Why?");
         } else {
             opened.unwrap_err();
             assert_eq!(code(&sent.unwrap_err()).as_deref(), Some("not_found"));

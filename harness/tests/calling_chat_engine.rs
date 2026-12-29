@@ -46,7 +46,7 @@ const STOP: &str = "harness::stop";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// What the stubs answer from memory.
-const STORE_FUNCTIONS: [&str; 22] = [
+const STORE_FUNCTIONS: [&str; 23] = [
     "state::get",
     "state::set",
     "state::delete",
@@ -69,6 +69,7 @@ const STORE_FUNCTIONS: [&str; 22] = [
     "session::update-message",
     "session::set-status",
     "context::assemble",
+    "context::count-tokens",
 ];
 
 /// An in-memory session-manager, state worker and context-manager, and what
@@ -181,6 +182,7 @@ impl Store {
                 json!({ "updated": true, "revision": 1 })
             }
             "session::set-status" => json!({}),
+            "context::count-tokens" => json!({ "tokens": 12 }),
             "context::assemble" => json!({
                 "system_prompt": data["system_prompt"],
                 "messages": data["messages"],

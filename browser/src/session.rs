@@ -6479,7 +6479,7 @@ mod tests {
             .await
             .unwrap();
         let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
-        let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+        let shared = SharedBrowser::new(browser, Arc::new(cfg.clone()), true, 1.0, None);
         *sessions.browser.lock().await = Some(shared);
 
         let launching = sessions.activate_lock.lock().await;

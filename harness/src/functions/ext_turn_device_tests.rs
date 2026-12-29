@@ -159,9 +159,13 @@ async fn what_an_agent_may_not_have_read_is_said_again() {
     assert_eq!(got(&stack).1.as_deref(), Some(MAC));
     end(&stack, 10).await;
 
-    let sent = json!({ "session_id": "s1", "message": "three", "options": { "from": mac(),
-        "metadata": { "fs_scope": { "root": "/elsewhere" } } } });
-    handle(&stack.deps, request(sent)).await.unwrap();
+    let sent = json!({ "session_id": "s1", "message": "three", "idempotency_key": "move",
+        "options": { "from": mac(), "metadata": { "fs_scope": { "root": "/elsewhere" } } } });
+    crate::functions::send::handle_call(&stack.deps, request(sent))
+        .await
+        .unwrap();
+    let moved = stack.calls("acp-fake::harness::turn").pop().unwrap();
+    assert_eq!(moved["cwd"], "/elsewhere");
     assert_eq!(got(&stack).1.as_deref(), Some(MAC));
     end(&stack, 20).await;
 

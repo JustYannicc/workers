@@ -15,7 +15,7 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Field, TextArea } from '../components'
 import { readSchedules, viewerTimezone } from '../lib/schedules'
 import type { Editing } from '.'
@@ -109,15 +109,19 @@ export function ScheduleEditor({
   const [saving, setSaving] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [problem, setProblem] = useState<string>()
-  const choices = useChoices(host, (runsAs) => {
-    if (id !== undefined) return
-    const choose = (current: Draft | null) => current && { ...current, runsAs: current.runsAs || runsAs }
-    setDraft(choose)
-    setUntouched(choose)
-  })
+  const chooseDefault = useCallback(
+    (runsAs: string) => {
+      if (id !== undefined) return
+      const choose = (current: Draft | null) => current && { ...current, runsAs: current.runsAs || runsAs }
+      setDraft(choose)
+      setUntouched(choose)
+    },
+    [id],
+  )
+  const choices = useChoices(host, chooseDefault)
 
   const [attempt, setAttempt] = useState(0)
-  // attempt: read again after a read that failed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt retries a failed read of the same schedule.
   useEffect(() => {
     if (id === undefined) return
     let current = true

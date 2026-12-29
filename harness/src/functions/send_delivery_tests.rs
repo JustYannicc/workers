@@ -479,7 +479,11 @@ impl Stack {
                             continue;
                         };
                         let holds = |(id, _): &mut (&'static str, HeldCall)| {
-                            request["type"] == "invokefunction" && request["function_id"] == *id
+                            request["type"] == "invokefunction"
+                                && request["function_id"] == *id
+                                // Of the many that compare and set, a chat's report.
+                                && (*id != "harness::state::compare-and-set"
+                                    || request["data"]["scope"] == crate::state::BINDING_SCOPE)
                         };
                         let hold = shared.lock().unwrap().held_call.take_if(holds);
                         if let Some((_, (came, goes_on))) = hold {

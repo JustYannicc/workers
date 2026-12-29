@@ -209,12 +209,12 @@ export function Viewport({
   /** The surface was reached by keyboard, so it shows its focus ring. */
   const [ringed, setRinged] = useState(false)
   const typable = !annotating && !streaming
-  const focusTyping = () => typingRef.current?.focus({ preventScroll: true })
+  const focusTyping = useCallback(() => typingRef.current?.focus({ preventScroll: true }), [])
   useEffect(() => {
     if (typable && !touchedRef.current && document.activeElement === surfaceRef.current) focusTyping()
     // The stream and annotate mode listen on the surface itself.
     if (!typable && document.activeElement === typingRef.current) surfaceRef.current?.focus({ preventScroll: true })
-  }, [typable])
+  }, [typable, focusTyping])
   // The stream paints into this pane's <video>. Annotating swaps the video
   // for a frozen frame and mounts a new one after, so it attaches again.
   useEffect(() => {

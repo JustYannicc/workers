@@ -335,13 +335,14 @@ async fn an_older_session_manager_makes_no_copy() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_into_the_copy_waits_until_it_is_ready() {
     let fake = Fake::with_conversation().await;
-    let sending = fake.deps.locks.guard("s_fork1").await;
+    fake.data.lock().unwrap().next_fork = Some("s_fork_waits");
+    let sending = fake.deps.locks.guard("s_fork_waits").await;
     let fork = fake.fork(json!({ "session_id": MAIN }));
     tokio::pin!(fork);
     let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut fork).await;
     assert!(early.is_err(), "it went on beside a send");
     drop(sending);
-    assert_eq!(fork.await.unwrap().session_id, "s_fork1");
+    assert_eq!(fork.await.unwrap().session_id, "s_fork_waits");
 }
 
 // Prevents: a message sent the moment the copy shows up, whose turn runs without

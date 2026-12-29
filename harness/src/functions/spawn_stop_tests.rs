@@ -310,6 +310,42 @@ async fn a_stop_leaves_a_sub_agent_to_the_next_turn_that_gave_it_a_task() {
     assert!(!stack.deps.cancels.is_fired("t_child"));
 }
 
+/// The person stops the chat and then writes to its idle sub-agent themselves,
+/// whose turn still names the one that was stopped. It goes on, and so does the
+/// sub-agent it started, which still reports to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_leaves_a_sub_agent_the_person_wrote_to_after_it() {
+    const BELOW: &str = "below";
+    let stack = waits_for_approval().await;
+    stack.reset(CHILD, TurnStatus::Completed).await;
+    stack.data.lock().unwrap().children = [(PARENT.into(), vec![CHILD.into()])].into();
+    let report = crate::child_report::tests::report_binding(
+        "report-below",
+        CHILD,
+        BELOW,
+        crate::child_report::Mode::All,
+    );
+    let report = serde_json::to_value(report).unwrap();
+    stop_while(&stack, |data| {
+        let turns = crate::state::TURN_SCOPE;
+        let mut child = started_by(CHILD, "t_person", (PARENT, TURN));
+        child["opened_at"] = json!(AgentMessage::now_ms() + 1_000);
+        let below = started_by(BELOW, "t_below", (CHILD, "t_person"));
+        data.state.insert((turns.into(), CHILD.into()), child);
+        data.state.insert((turns.into(), BELOW.into()), below);
+        let bindings = crate::state::BINDING_SCOPE;
+        data.state
+            .insert((bindings.into(), "report-below".into()), report);
+        data.children.insert(CHILD.into(), vec![BELOW.into()]);
+        data.created_by.insert(BELOW.into(), json!("t_person"));
+    })
+    .await;
+    assert!(!turn(&stack, CHILD).await.unwrap().abort);
+    assert!(!turn(&stack, BELOW).await.unwrap().abort);
+    assert!(!stack.deps.cancels.is_fired("t_person"));
+    assert_eq!(reports(&stack), 1, "it hears of the sub-agent's end");
+}
+
 /// The sub-agent started, and its turn ends as stopped before it asked the
 /// model anything. The chat knows which one it was.
 async fn assert_child_stopped(stack: &Stack) {

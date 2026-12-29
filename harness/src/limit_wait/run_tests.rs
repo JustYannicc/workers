@@ -576,7 +576,7 @@ async fn a_try_the_harness_went_down_in_is_over_once_it_is_back() {
     assert_eq!(stack.calls(TURN).len(), 1, "nothing starts by it");
 
     // While the turn runs, in another worker: its end counts, not this.
-    let turn = sends(&stack, "again").await;
+    let turn = says(&stack, "again").await;
     went_down_trying(&stack, Trier::Person).await;
     assert!(settle_left(&stack.deps).await);
     assert_eq!(trying().await, Some(Trier::Person));

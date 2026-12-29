@@ -203,6 +203,19 @@ impl Bus {
         asked.push((function_id.to_string(), data.clone()));
         let mut configuration = self.configuration.lock().unwrap();
         let mut lost_the_schema = self.lost_the_schema.lock().unwrap();
+        if function_id == "configuration::get"
+            && data["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("voice-speech-"))
+        {
+            let speech = self.speech_at_activation.lock().unwrap();
+            if self.observes("configuration::on-updated")
+                && let Some(value) = speech.as_ref()
+            {
+                return Ok(json!({"value": {"speech": value}}));
+            }
+            return Ok(json!({"value": {"speech": {}}}));
+        }
         // The entry of another worker: there once somebody set it.
         if let Some(id) = data["id"].as_str().filter(|id| *id != "voice")
             && let "configuration::get" | "configuration::set" = function_id
@@ -219,19 +232,6 @@ impl Bus {
                 .ok_or(missing);
         }
         match function_id {
-            "configuration::get"
-                if data["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("voice-speech-")) =>
-            {
-                let speech = self.speech_at_activation.lock().unwrap();
-                if self.observes("configuration::on-updated")
-                    && let Some(value) = speech.as_ref()
-                {
-                    return Ok(json!({"value": {"speech": value}}));
-                }
-                Ok(json!({"value": {"speech": {}}}))
-            }
             // As the engine: with its variables in their places, unless asked raw.
             "configuration::get" if data["raw"] != true => {
                 let read = configuration.to_string().replace("${SECRET}", SECRET);

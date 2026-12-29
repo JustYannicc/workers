@@ -1354,7 +1354,7 @@ async fn a_turns_own_call_names_its_chat_for_stop_own() {
         .expect("the target runs");
     assert_eq!(
         *metadata,
-        json!({"__harness_session": "s", "__harness_own_turn": "s"})
+        json!({"__harness_session": "s", "__harness_own_turn": "s", "__harness_agent_call": true})
     );
 }
 
@@ -1968,16 +1968,24 @@ async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
     let reply = Some(text_reply(0.25)["message"].clone());
     let (result, calls, _) = run_on_fake_engine(json!({}), stored, reply, hooks, step_one).await;
     result.unwrap();
-    let last = |function: &str, at: &str| {
+    let messages = |function: &str, at: &str| {
         let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
-        let messages = data.pointer(at).and_then(Value::as_array).unwrap();
-        messages.last().unwrap()["content"].clone()
+        data.pointer(at).and_then(Value::as_array).unwrap()
     };
     let told = json!([text(line), text("do it")]);
-    assert_eq!(last("context::assemble", "/messages"), told);
-    assert_eq!(last("router::chat", "/messages"), told);
-    let seen = last("harness::hook::on-pre-generate", "/generate/messages");
-    assert_eq!(seen, json!([text("do it")]));
+    let assembled = messages("context::assemble", "/messages");
+    assert_eq!(assembled.last().unwrap()["content"], told);
+    let sent = messages("router::chat", "/messages");
+    let (today, before) = sent.split_last().unwrap();
+    assert!(
+        today["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("NOTE: today is ")
+    );
+    assert_eq!(before.last().unwrap()["content"], told);
+    let seen = messages("harness::hook::on-pre-generate", "/generate/messages");
+    assert_eq!(seen.last().unwrap()["content"], json!([text("do it")]));
 }
 
 /// A compaction that summarized the `harness::todo` call away tells an open

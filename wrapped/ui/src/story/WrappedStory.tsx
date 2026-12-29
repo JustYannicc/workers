@@ -118,6 +118,7 @@ export function WrappedStory({
   }, [at.run])
   // Numbers count up inside the sentence, the longest for 3.1 seconds, so a screen reader hears it
   // once they stand still. In a hidden pane there is no sentence to read.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each slide starts its own announcement timer.
   useEffect(() => {
     if (!isVisible) return
     const timer = window.setTimeout(() => setSentence(canvasRef.current?.querySelector('h2')?.innerText ?? ''), 3_500)

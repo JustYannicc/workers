@@ -18,6 +18,8 @@ pub(crate) struct Data {
     pub(crate) hook_answer: Value,
     pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) messages: BTreeMap<String, Vec<Value>>,
+    /// Two entries per page by default to exercise the paginated reply reader.
+    pub(crate) tail_page_size: Option<usize>,
     pub(crate) calls: Vec<(String, Value)>,
     /// `session::get` answers null: the session does not exist.
     pub(crate) gone: bool,
@@ -503,7 +505,6 @@ impl Data {
             }
             "session::get-message" if self.fail_messages => Err("store unavailable".into()),
             "session::messages-tail" if self.fail_messages => Err("store unavailable".into()),
-            // Two entries a page.
             "session::messages-tail" => {
                 let path = self.messages.get(session).cloned().unwrap_or_default();
                 let before = p["before_entry_id"].as_str();
@@ -511,7 +512,12 @@ impl Data {
                     .iter()
                     .position(|e| e["entry_id"].as_str() == before)
                     .unwrap_or(path.len());
-                let start = end.saturating_sub(2);
+                let page_size = self.tail_page_size.unwrap_or(2);
+                let limit = p["limit"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(page_size);
+                let start = end.saturating_sub(page_size.min(limit));
                 Ok(json!({"messages": path[start..end], "has_more": start > 0}))
             }
             "session::get-message" => Ok(self
@@ -2371,10 +2377,14 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
+    // The deadline starts before Stop finishes holding the queue.
+    const DEADLINE_MS: i64 = 2_000;
+    stop_with_deadline(&stack.deps, &stop_req(None), None, DEADLINE_MS)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    let timers = &stack.deps.ext_turns.stop_timers;
+    let timer = stop_timer_id("s1");
+    assert!(timers.is_armed(&timer));
 
     let answer = report(
         &stack.deps,
@@ -2387,14 +2397,8 @@ async fn a_report_before_the_deadline_wins() {
     .unwrap();
 
     assert!(answer.ok);
-    assert!(
-        !stack
-            .deps
-            .ext_turns
-            .stop_timers
-            .is_armed(&stop_timer_id("s1"))
-    );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!timers.is_armed(&timer));
+    tokio::time::sleep(Duration::from_millis(DEADLINE_MS as u64 + 100)).await;
     assert_eq!(stopped_notices(&stack, &turn), 1);
     let statuses = stack.calls("session::set-status");
     assert_eq!(statuses.len(), 2, "{statuses:?}");
@@ -2556,6 +2560,8 @@ async fn status_answers_from_the_record() {
 async fn status_says_what_a_foreign_turn_answered() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
+    // The single-answer reader needs the question and the work on the same page.
+    stack.data.lock().unwrap().tail_page_size = Some(500);
     // A row as acp-client writes it, with the turn it belongs to.
     let write = |turn: &str, message: Value| {
         let mut data = stack.data.lock().unwrap();
@@ -7254,18 +7260,21 @@ async fn a_foreign_turn_waits_for_the_project_s_repository() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let _project = waits_for_a_clone(&stack.deps, "/w/web").await;
-    let send = |root: &str| {
+    let send = |root: &str, key: &str| {
         let options = json!({ "metadata": { "fs_scope": { "root": root } } });
-        let send = json!({ "session_id": "s1", "message": "hello", "options": options });
-        handle(&stack.deps, request(send))
+        let send = json!({ "session_id": "s1", "message": "hello", "options": options,
+            "idempotency_key": key });
+        crate::functions::send::handle_call(&stack.deps, request(send))
     };
-    let refused = send("/w/web").await.unwrap_err();
+    let refused = send("/w/web", "web").await.unwrap_err();
     let code = refused.rejected_code();
     assert_eq!(code.as_deref(), Some("clone_unfinished"));
     assert!(stack.calls("session::append").is_empty());
     assert!(stack.calls("acp-fake::harness::turn").is_empty());
-    send("/w/other").await.unwrap();
-    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+    send("/w/other", "other").await.unwrap();
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["cwd"], "/w/other");
 }
 
 // Prevents: the same through an observer's notice, which starts a turn too.

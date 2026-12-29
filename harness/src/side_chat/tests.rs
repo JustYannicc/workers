@@ -30,6 +30,8 @@ pub(crate) struct Data {
     /// The next calls of these fail, one each.
     failing: Vec<&'static str>,
     forks: u64,
+    /// The id the next `session::fork` gives its copy.
+    next_fork: Option<&'static str>,
     /// What `acp-codex::harness::describe` answers; unset, no such worker.
     codex: Value,
     /// What `acp-codex::harness::fork` answers.
@@ -225,6 +227,9 @@ impl Data {
                 // a settled session by its id, for the whole process.
                 static FORKS: AtomicU64 = AtomicU64::new(1);
                 let mut new_id = format!("s_fork{}", FORKS.fetch_add(1, Ordering::Relaxed));
+                if let Some(id) = self.next_fork.take() {
+                    new_id = id.to_string();
+                }
                 if let Some(on_fork) = &self.on_fork {
                     new_id = p["new_session_id"].as_str().unwrap().to_string();
                     on_fork(&new_id);

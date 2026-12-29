@@ -19,6 +19,7 @@ use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption, keeps_going};
 use crate::checked::{Checked, Unstarted};
+use crate::codex;
 use crate::config::{AgentEntry, AutoAllow, Origin};
 use crate::delegated;
 use crate::descriptors::EFFORT;

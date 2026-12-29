@@ -112,7 +112,7 @@ impl World {
         std::fs::read_to_string(self.home.path().join(name)).unwrap_or_default()
     }
 
-    /// Until the engine knows the worker and its function.
+    /// Until the engine knows the worker and the function is available.
     async fn until_there_is(&self, name: &str, function: &str) {
         let known = async {
             loop {
@@ -127,7 +127,12 @@ impl World {
                     let text = Value::from(text).to_string();
                     list.is_ok_and(|list| list.to_string().contains(&text))
                 };
-                if is_there(workers, name) && is_there(functions, function) {
+                let registered = workers.is_ok_and(|list| {
+                    list["workers"]
+                        .as_array()
+                        .is_some_and(|workers| workers.iter().any(|worker| worker["name"] == name))
+                });
+                if registered && is_there(functions, function) {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -181,6 +186,7 @@ async fn on_an_engine_git_fetches_for_the_ide_worker_and_for_no_other() {
     let open = json!({ "repository": "acme/web", "secret_sha256": hex::encode(hash()) });
 
     let other = worker(&w.url, "somebody");
+    w.until_there_is("somebody", OPEN_ID).await;
     let (code, _) = refusal(ask(&other, OPEN_ID, open.clone()).await);
     assert_eq!(code, "not_for_this_caller");
     let (code, _) = refusal(ask(&other, CLOSE_ID, json!({ "id": "relay-1" })).await);
@@ -189,6 +195,7 @@ async fn on_an_engine_git_fetches_for_the_ide_worker_and_for_no_other() {
 
     // Stands in for the ide worker, which isn't running here.
     let ide = worker(&w.url, "ide");
+    w.until_there_is("ide", OPEN_ID).await;
     let opened = ask(&ide, OPEN_ID, open).await.unwrap();
     assert_eq!(
         opened["repository"],

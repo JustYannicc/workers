@@ -1343,7 +1343,7 @@ impl Worker {
             });
         }
         let how = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             model
                 .as_deref()
                 .map(|m| crate::cli::models::name(&self.config, m))

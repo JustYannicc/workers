@@ -14,7 +14,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { doctor } from '../lib/client'
 import { createCommandHold } from '../lib/command-hold'
 import type { DictationController } from '../lib/dictation'
@@ -113,11 +113,11 @@ export function createVoiceComposerAction(
     const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
     // Every open chat shows the recording. Its words can go along with a message of this one,
     // unless they are for another chat, or for a field outside, such as the IDE's editor.
-    const goHere = () => {
+    const goHere = useCallback(() => {
       const to = keys.destination()
       return to === null || here.current?.closest('[data-chat-session-id]')?.contains(to) === true
-    }
-    useEffect(() => { setIsMine(active && goHere()) }, [active])
+    }, [])
+    useEffect(() => { setIsMine(active && goHere()) }, [active, goHere])
 
     // Sent by the button here, by Enter or by the console's own Send: the words that are still said go along.
     useEffect(() => {
@@ -129,7 +129,7 @@ export function createVoiceComposerAction(
         const text = (await controller.stop()).trim()
         return text !== '' && keys.finish(text, sessionId ?? undefined)
       })
-    }, [active, sending, sessionId])
+    }, [active, sending, sessionId, goHere])
 
     if (!available) return null
 

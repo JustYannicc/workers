@@ -48,8 +48,9 @@ interface ChatTerminalsOptions {
  */
 export function useChatTerminals(options: ChatTerminalsOptions): boolean {
   const [settled, setSettled] = useState(false)
-  const latest = useRef(options)
-  latest.current = options
+  const snapshot = { ...options, settled }
+  const latest = useRef(snapshot)
+  latest.current = snapshot
   const askingRef = useRef(false)
   const mountedRef = useRef(true)
 
@@ -72,7 +73,7 @@ export function useChatTerminals(options: ChatTerminalsOptions): boolean {
     const leftovers = leases.filter((lease) => !panes.includes(lease.paneId))
     // Once connected, every pane in the layout is a terminal. Before that, a
     // pane without a lease only stands for the shell it would start.
-    const hasOwn = settled
+    const hasOwn = latest.current.settled
       ? panes.length > 0
       : leases.length > leftovers.length
     const chat = chatRef.current

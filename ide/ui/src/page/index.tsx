@@ -686,7 +686,7 @@ export function ShellExplorerPage({
     return () => {
       cancelled = true
     }
-  }, [host, info, restored, root, workingDir, withKeptEdits])
+  }, [host, info, restored, root, workingDir, withKeptEdits, setPaneDiffOptions])
 
   // ── git status (gated on the resolved root) ──
   // Another folder's: what was asked before it is no longer wanted.
@@ -2170,7 +2170,7 @@ export function ShellExplorerPage({
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, home, host, openContextFile, openFolder, forgetFolder, dropPendingOpen, changeRoot, openDiffTab, uncoverEditor, root, frameEl, askedForTerminals, offersTerminal])
+  }, [panelContext, conversationId, home, host, openContextFile, openFolder, forgetFolder, dropPendingOpen, changeRoot, openDiffTab, uncoverEditor, root, frameEl, askedForTerminals, offersTerminal])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null
@@ -2528,7 +2528,7 @@ export function ShellExplorerPage({
           },
         },
       ]),
-    [commands, host, offersTerminal],
+    [commands, host, offersTerminal, setPaneDiffOptions],
   )
 
   // ── header ──

@@ -96,7 +96,7 @@ export function useChatSchedules({
  */
 function useMinute(ticking: boolean, read: unknown, onMinute: (at: number) => void): number {
   const [now, setNow] = useState(() => Date.now())
-  // A run read just now is not counted from a minute ago.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each read resets the clock before the next minute ticks.
   useLayoutEffect(() => setNow(Date.now()), [read])
   const latest = useRef(onMinute)
   latest.current = onMinute

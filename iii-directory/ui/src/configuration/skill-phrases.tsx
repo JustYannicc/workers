@@ -98,6 +98,7 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
   // Commas and spaces stay as they are typed until the field is left.
   const [draft, setDraft] = useState<string | null>(null)
   const [typing, setTyping] = useState(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change to the saved phrases replaces the draft.
   useEffect(() => setDraft(null), [written])
   const off = row.own?.length === 0
   // Switched off and on again, the person's phrases are back.

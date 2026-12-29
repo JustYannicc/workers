@@ -598,6 +598,7 @@ function EditorPaneView({
   const lineCount = useMemo(() => (ready ? countLines(draft) : 0), [ready, draft])
   // Rendered again only when the body or the file changes, and never mounted
   // again for it: the reader keeps the place and the focus.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cacheEpoch signals changes to the same cache.
   const preview = useMemo(() => {
     const cached = cache.get(relPath)
     if (!showPreview || !ready || !cached) return null

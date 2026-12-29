@@ -582,21 +582,31 @@ async fn settle(
     let timeout = deps.cfg().await.session_timeout_ms;
     match super::session_tree::collect(deps, &plan.root).await {
         Ok(tree) => {
-            let missed = tree.sessions.into_iter().filter(|node| {
+            for node in tree.sessions {
+                let listed = plan.dropped.iter().any(|(id, _)| *id == node.session_id);
                 let by = node.parent_turn_id.as_ref();
-                by.is_some_and(|turn_id| turns.contains(turn_id))
-                    && !plan
-                        .dropped
-                        .iter()
-                        .any(|(listed, _)| *listed == node.session_id)
-            });
-            for node in missed {
-                // One that a later turn has given another task is that turn's.
+                if !listed && !by.is_some_and(|turn_id| turns.contains(turn_id)) {
+                    continue;
+                }
                 let read = crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, timeout);
-                if let Ok(Some(record)) = read.await
-                    && let Some(parent) = &record.parent
-                    && !turns.contains(&parent.turn_id)
+                let record = read.await.ok().flatten();
+                // The person wrote to it after the stop. Its turn still names the
+                // one that was stopped, but it and what it starts are not.
+                if record
+                    .as_ref()
+                    .is_some_and(|record| record.began_after(plan.noted_at))
                 {
+                    continue;
+                }
+                let parent = record.as_ref().and_then(|record| record.parent.as_ref());
+                let given = parent.map(|parent| turns.contains(&parent.turn_id));
+                // One listed before was looked at while it was idle: a turn that
+                // was stopped may have given it another task since.
+                let runs = record.as_ref().is_some_and(|record| {
+                    !record.status.is_terminal() && !turns.contains(&record.turn_id)
+                });
+                // One that a later turn has given another task is that turn's.
+                if given == Some(false) || (listed && !(runs && given == Some(true))) {
                     continue;
                 }
                 let child = StopRequest {

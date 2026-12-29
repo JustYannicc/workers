@@ -87,6 +87,11 @@ browser::pick::hint  each time
 browser::pick::resolve  each time
 browser::pick::start  each time
 browser::pick::stop  each time
+browser::recording::delete  each time
+browser::recording::get  each time
+browser::recording::keep  each time
+browser::recording::list  each time
+browser::recording::read  each time
 browser::recording::start  each time
 browser::recording::stop  each time
 browser::regex  each time
@@ -286,6 +291,8 @@ github::items::file  asks
 github::items::files  asks
 github::items::list  asks
 github::items::read  asks
+github::items::report  asks
+github::items::reports  asks
 github::items::sources  asks
 github::linked-items::find  asks
 github::linked-items::read  asks

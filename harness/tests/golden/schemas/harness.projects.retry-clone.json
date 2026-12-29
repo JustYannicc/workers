@@ -203,6 +203,14 @@
             },
             "type": "array"
           },
+          "icon": {
+            "additionalProperties": true,
+            "description": "The icon a person set: `{kind: \"emoji\", emoji}`, `{kind: \"symbol\", name}` or `{kind: \"letters\", text}` (both drawn in `color`), `{kind: \"folder\"}` (the folder in `color`) or `{kind: \"picture\", version}`, whose bytes `harness::projects::icon` answers. Absent: automatic, the icon in its repository, else letters from its name.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "id": {
             "description": "`prj_` + a ULID, made by the server.",
             "type": "string"
@@ -210,6 +218,22 @@
           "name": {
             "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
             "type": "string"
+          },
+          "new_chats": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "The model the project's new chats start with: `{mode: \"inherit\"}` (the default: the Chat setting) or `{mode: \"set\", default}`.",
+            "type": "object"
+          },
+          "repositories": {
+            "additionalProperties": true,
+            "description": "What a merge from the console starts with in this project (`crate::repositories`): `{merge_method?: \"merge\" | \"squash\" | \"rebase\"}`. A field that is missing follows the Chat setting.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "repository": {
             "anyOf": [
@@ -247,7 +271,7 @@
                 "type": "null"
               }
             ],
-            "description": "Its skills and MCP servers that are not as everywhere, by name: `{skills: {<name>: true | false}, servers: {<name>: true | false}}`. Absent while none differs. Kept whole, whatever fields it carries."
+            "description": "The skills and MCP servers that are not as everywhere, by name: `{skills: {<name>: true | false}, servers: {<name>: true | false}}`. Absent while none differs. Kept whole, whatever fields it carries."
           },
           "updated_at_ms": {
             "format": "int64",

@@ -632,7 +632,7 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false, None)
         .await
         .unwrap();
-    assert_eq!(person(last_turn(&stack)), None);
+    assert_eq!(person(last_turn(&stack)), Some(json!(false)));
     end(&stack).await;
     // A worker that says it sends by itself.
     let named: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",

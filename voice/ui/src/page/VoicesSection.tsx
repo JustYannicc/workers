@@ -130,10 +130,12 @@ export function VoicesSection({
     }
   }, [host, forgetPreset])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshSignal requests a new read of the saved presets.
   useEffect(() => {
     void load(0, true)
   }, [load, refreshSignal])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshSignal also reloads the available voices.
   useEffect(() => {
     let current = true
     void routerVoices(host.iii).then((list) => { if (current) setVoices(list) })

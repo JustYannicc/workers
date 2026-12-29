@@ -306,6 +306,7 @@ function SavedRow({
 /** The minute, for a page that is not the panel: what "in 12m" is counted from. */
 export function useNow(read: unknown): number {
   const [now, setNow] = useState(() => Date.now())
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each read starts a fresh minute for the countdown.
   useEffect(() => {
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)

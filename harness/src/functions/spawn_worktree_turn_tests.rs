@@ -177,11 +177,11 @@ async fn a_re_tasked_child_keeps_its_worktree() {
         let held = json!({ "root": folder, "boundary": "workspace" });
         assert_eq!(scope(&stack, "child").await, held, "{ran_in:?}");
         assert!(calls(&stack, CREATE_FN).is_empty());
-        let moved = |call: &Value| call["metadata"]["fs_scope"]["root"] == "/repo";
-        let named = calls(&stack, "session::set-meta");
+        let moved = |call: &Value| call["set"]["fs_scope"]["root"] == "/repo";
+        let named = calls(&stack, "session::patch-meta");
         assert!(!named.iter().any(moved));
         // The chat shows the folder it works in, whatever its session said.
-        let own = |call: &Value| call["metadata"]["fs_scope"]["root"] == folder;
+        let own = |call: &Value| call["set"]["fs_scope"]["root"] == folder;
         assert!(named.iter().any(own), "{ran_in:?}: {named:?}");
     }
 }

@@ -915,6 +915,7 @@ pub(crate) async fn seed_copy(
 /// `drop_if_refused`, `compact_first`, `metadata.fs_scope.root`, `system_prompt` where the harness
 /// declares `instructions`, and a `functions` that asks the person apply; the rest
 /// belong to iii's loop. `person`: a person wrote it.
+#[allow(clippy::too_many_arguments)]
 pub async fn send(
     deps: &Deps,
     mut req: SendRequest,

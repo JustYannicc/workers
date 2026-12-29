@@ -714,7 +714,7 @@ export function CronSchedulesPage({
           run: () => void refreshAll(),
         },
       ]),
-    [commands, detailOnly, editing, openInspector, refreshAll],
+    [commands, detailOnly, editing, refreshAll],
   )
 
   const detailBody =

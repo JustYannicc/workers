@@ -716,7 +716,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, 
           run: () => setSection(s.id),
         })),
       ]),
-    [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, share, routeLive, busy],
+    [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, share, routeLive, busy, setSection],
   )
 
   // What Tailscale and the notices say can hold a device's full name.

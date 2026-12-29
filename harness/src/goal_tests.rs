@@ -1116,8 +1116,10 @@ async fn a_fresh_session_ends_it() {
     let stack = chat().await;
     types(&stack, "/goal All tests pass").await.unwrap();
     let first = completes(&stack, "Not yet.").await;
-    let clear = json!({ "session_id": "s1", "message": "/clear" });
-    let cleared = send::handle(&stack.deps, request(clear)).await.unwrap();
+    let clear = json!({ "session_id": "s1", "message": "/clear", "idempotency_key": "clear" });
+    let cleared = send::handle_call(&stack.deps, request(clear))
+        .await
+        .unwrap();
     assert_eq!(cleared.cleared, Some(true));
     assert!(read(&stack.deps, "s1").await.unwrap().is_none());
     assert_eq!(

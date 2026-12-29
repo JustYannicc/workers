@@ -289,7 +289,7 @@
                 "type": "null"
               }
             ],
-            "description": "Its skills and MCP servers that are not as everywhere, by name: `{skills: {<name>: true | false}, servers: {<name>: true | false}}`. Absent while none differs. Kept whole, whatever fields it carries."
+            "description": "The skills and MCP servers that are not as everywhere, by name: `{skills: {<name>: true | false}, servers: {<name>: true | false}}`. Absent while none differs. Kept whole, whatever fields it carries."
           },
           "updated_at_ms": {
             "format": "int64",

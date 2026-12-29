@@ -498,6 +498,9 @@ pub struct Capabilities {
     /// Its running turns go on when this worker restarts: the background
     /// session keeps working, and the turn is picked up again.
     pub outlives_restart: bool,
+    /// A conversation goes on in the folder a turn names, also when that is
+    /// another one than it started in (`cli/goes_to.rs`).
+    pub follows_folder: bool,
 }
 
 /// One pick from a model's `option_descriptors`: the option's id, and the id
@@ -507,9 +510,6 @@ pub struct ModelOptionPick {
     pub id: String,
     /// Text or a boolean.
     pub value: Value,
-    /// A conversation goes on in the folder a turn names, also when that is
-    /// another one than it started in (`cli/goes_to.rs`).
-    pub follows_folder: bool,
 }
 
 /// One Chat turn, as the harness hands it over.

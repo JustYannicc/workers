@@ -28,7 +28,7 @@ export function WritingForm({
   const live = useLive(iii)
   const linked = focusField?.[0]
   const reached = useRef<string>(undefined)
-  // Again once the kinds are there, unless the field was found before.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry focus when the list of fields finishes loading.
   useEffect(() => {
     if (!linked || reached.current === linked) return
     const fields = root.current?.querySelectorAll<HTMLElement>('[data-field]') ?? []

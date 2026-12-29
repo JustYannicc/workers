@@ -41,7 +41,7 @@ function Year({ host, isVisible }: { host: Host; isVisible: boolean }) {
   const [playing, setPlaying] = useState(false)
   const [hasPlayed, setHasPlayed] = useState(false)
 
-  // `attempt` counts the person's "Try again".
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt requests the same report again after a failure.
   useEffect(() => {
     let isOpen = true
     host.iii.call<Response>('wrapped::report', { time_zone: timeZone }, { timeoutMs: TIMEOUT_MS }).then(

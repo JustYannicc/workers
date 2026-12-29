@@ -488,20 +488,18 @@ fn elsewhere(host: &str) -> Vec<String> {
 /// there. A third function with places has to be looked at first.
 const PLACES: [&str; 2] = ["github::items::list", "github::items::choices"];
 
-/// The gh of `host-gh.py` is signed in there, and the real one on
-/// `every-server.py` says that it is at the other.
+/// Both host-gh.py and the real gh in the checks below are signed in here.
 const OWN: &str = "github.com";
-const OWN_OF_THE_REAL_ONE: &str = "ghe.example";
 
 /// Calls each function that takes a repository with each of [`elsewhere`].
-async fn refuses_every_other_host(worker: &Worker, stranger: &Stranger, own: &str) {
+async fn refuses_every_other_host(worker: &Worker, stranger: &Stranger) {
     let functions = worker.of_a_repo();
     assert!(functions.len() >= 41, "{}", functions.len());
     let mut wrong = Vec::new();
     for function in &functions {
         let id = &function.id;
         for repo in elsewhere(&stranger.host) {
-            if PLACES.contains(&id.as_str()) && repo.starts_with(&format!("{own}/")) {
+            if PLACES.contains(&id.as_str()) && repo.starts_with(&format!("{OWN}/")) {
                 continue;
             }
             match worker.call(id, function.with(&repo)).await {
@@ -556,7 +554,7 @@ async fn no_function_that_takes_a_repository_calls_another_host() {
         ran.len()
     };
     let before = ran();
-    refuses_every_other_host(&worker, &stranger, OWN).await;
+    refuses_every_other_host(&worker, &stranger).await;
     assert_eq!(ran(), before, "gh is not even started");
 
     // This gh is signed in to github.com. It is asked there, and is told no
@@ -618,7 +616,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         host: format!("{host}:443"),
         heard: Arc::default(),
     };
-    let internet = Internet::with_a_login_on("github.com").await;
+    let internet = Internet::with_a_login_on(OWN).await;
     let worker = Worker::with_the_real_gh(&internet).await;
 
     // Here gh goes on past its first request: this one asks github.com about
@@ -676,7 +674,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             own.retain(|name, _| !CHOSEN.contains(&name.as_str()));
             if id == "github::items::read" {
                 // One that no call before has read: what is known isn't asked.
-                own.insert("id".into(), json!("issue:ghe.example/acme/shop#5"));
+                own.insert("id".into(), json!(format!("issue:{OWN}/acme/shop#5")));
             }
             // For the same reason each of these has one of its own.
             let read_alone = match id {
@@ -687,7 +685,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
                 _ => None,
             };
             if let Some(number) = read_alone {
-                let id = format!("pull_request:ghe.example/acme/shop#{number}");
+                let id = format!("pull_request:{OWN}/acme/shop#{number}");
                 own.insert("id".into(), json!(id));
                 // That server's commits change nothing.
                 own.remove("commit");
@@ -829,7 +827,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         );
     }
 
-    refuses_every_other_host(&worker, &stranger, OWN_OF_THE_REAL_ONE).await;
+    refuses_every_other_host(&worker, &stranger).await;
     assert!(internet.asked().is_empty(), "gh is not even started");
 
     let tried = texts.len();
@@ -983,7 +981,7 @@ async fn a_host_that_a_person_listed_is_called_and_no_other() {
         assert!(refused.contains("invalid hostname"), "{id}: {refused}");
     }
 
-    refuses_every_other_host(&worker, &stranger, OWN).await;
+    refuses_every_other_host(&worker, &stranger).await;
 
     // Off the list, it is refused by the next call.
     worker.list_hosts(json!([])).await;
