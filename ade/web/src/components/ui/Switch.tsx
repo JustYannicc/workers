@@ -13,7 +13,7 @@ export interface SwitchProps
 }
 
 /**
- * The shadcn (Base UI) switch under the first console API: `onChange`
+ * The shadcn (UI SDK) switch under the first console API: `onChange`
  * still receives a change event whose `currentTarget.checked` is the new
  * state (the `change-bridge`), so worker UIs need no change.
  */

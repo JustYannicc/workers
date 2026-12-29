@@ -17,7 +17,7 @@ export interface CheckboxProps
 }
 
 /**
- * The shadcn (Base UI) checkbox under the first console API: a wrapping
+ * The shadcn (UI SDK) checkbox under the first console API: a wrapping
  * label keeps the whole row clickable, and `onChange` still receives a
  * change event whose `currentTarget.checked` is the new state (the
  * `change-bridge`), so worker UIs need no change.
@@ -44,7 +44,7 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
     const input = React.useRef<HTMLInputElement | null>(null)
     React.useImperativeHandle(ref, () => input.current as HTMLInputElement)
     return (
-      // biome-ignore lint/a11y/noLabelWithoutControl: the Base UI checkbox renders its own hidden <input> inside this label
+      // biome-ignore lint/a11y/noLabelWithoutControl: the checkbox renders its own hidden <input> inside this label
       <label
         className={cn(uiClasses.checkbox, className)}
         // A bare box (no text beside it) is a toggle like a switch: settings

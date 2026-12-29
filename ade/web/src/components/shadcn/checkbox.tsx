@@ -1,11 +1,49 @@
-import { Checkbox as CheckboxPrimitive } from '@base-ui/react/checkbox'
 import { CheckIcon, MinusIcon } from '@iii-workers/icons'
+import {
+  CheckboxIndicator,
+  Checkbox as CheckboxPrimitive,
+} from '@ui-sdk/react/checkbox'
+import type * as React from 'react'
+import { type HiddenInputRef, useHiddenInput } from '@/lib/hidden-input'
 import { cn } from '@/lib/utils'
 
-function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
+type PrimitiveProps = React.ComponentProps<typeof CheckboxPrimitive>
+
+export interface CheckboxProps
+  extends Omit<
+    PrimitiveProps,
+    'checked' | 'defaultChecked' | 'onCheckedChange'
+  > {
+  checked?: boolean
+  defaultChecked?: boolean
+  /** Some, not all: drawn as a dash. `checked` still says what a press
+   *  changes. */
+  indeterminate?: boolean
+  onCheckedChange?: (
+    checked: boolean,
+    details: Parameters<NonNullable<PrimitiveProps['onCheckedChange']>>[1],
+  ) => void
+  /** The native field behind the box. */
+  inputRef?: HiddenInputRef
+}
+
+function Checkbox({
+  className,
+  checked,
+  indeterminate = false,
+  onCheckedChange,
+  inputRef,
+  ref,
+  ...props
+}: CheckboxProps) {
+  const control = useHiddenInput(ref, inputRef)
   return (
-    <CheckboxPrimitive.Root
-      data-slot="checkbox"
+    <CheckboxPrimitive
+      ref={control}
+      checked={indeterminate ? 'indeterminate' : checked}
+      onCheckedChange={(next, details) =>
+        onCheckedChange?.(indeterminate ? !checked : next === true, details)
+      }
       className={cn(
         'peer relative flex size-4 shrink-0 items-center justify-center rounded-sm border border-input bg-background shadow-xs transition-colors hover:border-ring outline-none group-has-disabled/field:opacity-50 group-has-[:focus-visible]/field-label:ring-0 group-has-[:focus-visible]/field-label:not-data-checked:border-input after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 aria-invalid:aria-checked:border-primary dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-indeterminate:border-primary data-indeterminate:bg-primary data-indeterminate:text-primary-foreground group-has-[:focus-visible]/field-label:data-checked:border-primary dark:data-checked:bg-primary dark:data-indeterminate:bg-primary',
         className,
@@ -13,14 +51,13 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
       {...props}
     >
       {/* Some, not all: a dash. A tick there read as "everything selected". */}
-      <CheckboxPrimitive.Indicator
-        data-slot="checkbox-indicator"
+      <CheckboxIndicator
         className="group/indicator grid place-content-center text-current transition-none [&>svg]:size-3.5"
       >
         <CheckIcon className="group-data-indeterminate/indicator:hidden" />
         <MinusIcon className="hidden group-data-indeterminate/indicator:block" />
-      </CheckboxPrimitive.Indicator>
-    </CheckboxPrimitive.Root>
+      </CheckboxIndicator>
+    </CheckboxPrimitive>
   )
 }
 

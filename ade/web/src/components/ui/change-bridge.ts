@@ -2,7 +2,7 @@ import type * as React from 'react'
 
 /**
  * The first console API hands checkboxes and switches a React change event
- * whose `currentTarget.checked` is the new state. The shadcn (Base UI)
+ * whose `currentTarget.checked` is the new state. The shadcn (UI SDK)
  * controls report `onCheckedChange(checked, details)` from the button they
  * render and keep a hidden native input for forms. This builds the event
  * the old handlers read, around that hidden input, so a worker UI written
