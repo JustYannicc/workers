@@ -2,10 +2,10 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ChevronRight,
   Download,
-  MessageSquareText,
-  Plus,
+  FolderPlus,
   Search,
   Sidebar,
+  SquarePen,
 } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
@@ -78,12 +78,7 @@ import {
   sortConversationRoots,
 } from '@/lib/conversation-view'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
-import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
-import {
-  bindingsFor,
-  hoverTitle,
-  type KeybindingActionId,
-} from '@/lib/keybindings/registry'
+import { hoverTitle } from '@/lib/keybindings/registry'
 import { listSections, openRows, startsFolded } from '@/lib/list-sections'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
@@ -95,7 +90,10 @@ import type { GroupActions } from '../chat/use-group-actions'
 import type { SettleActions } from '../chat/use-settle-actions'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
-import { ConversationFilterMenu } from './ConversationFilterMenu'
+import {
+  ConversationFilterMenu,
+  type ConversationListAction,
+} from './ConversationFilterMenu'
 import {
   ConversationGroupHeader,
   HeadingStatus,
@@ -154,22 +152,22 @@ interface ConversationSidebarProps {
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
   /**
-   * The host's collapse toggle sits at the right end of the first row (a
-   * PageSidebar with no title row): New chat stops short of it and the
-   * rows drop 2px so the two share one centre line.
+   * The end of the first row where the host's collapse toggle sits (a
+   * PageSidebar with no title row): the row stops short of it and drops 2px
+   * so the two share one centre line.
    */
-  toggleGutter?: boolean
-  /** Start a conversation — the New chat row at the top of the sidebar. */
+  toggleGutter?: 'left' | 'right'
+  /** Start a conversation: the New chat button at the top of the sidebar. */
   onCreate?: () => void
   /**
    * Close the list when it is the whole narrow page (back to the open chat).
    * Draws the same sidebar glyph the chat header uses to open it, at the end
-   * of the New chat row.
+   * of the row on top.
    */
   onClose?: () => void
-  /** Browse for a folder to remember in the folder catalogue — the Add folder row. */
+  /** Browse for a folder to remember in the folder catalogue: Add folder, in the list's menu. */
   onAddProject?: () => void
-  /** Import conversations from a file — a quiet action beside the list title. */
+  /** Import conversations from a file, in the list's menu. */
   onImport?: () => void
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string) => void
@@ -195,7 +193,7 @@ interface ConversationSidebarProps {
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
   /** Show the details' "Let the agent keep it up to date" switch. */
   agentSwitch?: boolean
-  /** "New project", next to New chat. */
+  /** "New project", in the list's menu. */
   onNewProject?: () => void
   /** "Edit project" from a project's menu. */
   onEditProject?: (projectId: string) => void
@@ -281,35 +279,14 @@ const SAVED_GROUPING_CHOSEN = savedState<boolean>({
 })
 
 /**
- * A navigation row at the top of the sidebar (New chat, Search): an icon
- * and a label on a rounded-sm wash that only paints on hover or focus.
+ * Search, at the top of the sidebar: an icon and a label on a rounded-sm
+ * wash that only paints on hover or focus.
  */
 const NAV_ROW = cn(
   navRowVariants(),
   'h-auto gap-2.5 rounded-sm px-2.5 font-inter font-medium',
 )
 
-/**
- * A row's shortcut, spelled plainly (⌘K, ⌃N) and shown only while the row
- * is hovered or focused: it slides in from the right so the hint reads as
- * an answer to the pointer, not as a second label.
- */
-function ShortcutHint({ id }: { id: KeybindingActionId }) {
-  const platform = shortcutPlatform()
-  const binding = bindingsFor(id, platform)[0]
-  if (!binding) return null
-  const caps = formatBinding(binding, platform)
-  return (
-    <span
-      aria-hidden
-      className="ml-auto shrink-0 translate-x-1 pl-2 font-inter text-meta font-medium text-ink-ghost opacity-0 transition-[opacity,transform] duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] group-hover/row:translate-x-0 group-hover/row:opacity-100 group-focus-visible/row:translate-x-0 group-focus-visible/row:opacity-100"
-    >
-      {platform === 'mac' ? caps.join('') : caps.join('+')}
-    </span>
-  )
-}
-
-/** The quiet icon buttons beside the list title and along the bottom row. */
 const savedSet = (key: string) =>
   savedState<Set<string>>({
     key,
@@ -358,7 +335,7 @@ export function ConversationSidebar({
   needsKnown = false,
   activeId,
   narrow = false,
-  toggleGutter = false,
+  toggleGutter,
   onCreate,
   onClose,
   onAddProject,
@@ -1738,115 +1715,99 @@ export function ConversationSidebar({
     </div>
   )
 
-  /* The 8px gutter plus the nav row's own 10px inset puts every glyph, the
- heading and the empty copy on one 18px column. */
+  /* New project picks its folder, so with it here Add folder would be a second
+     way to the same place; it stays only without projects. */
+  const listActions: ConversationListAction[] = []
+  if (onNewProject && projectsMode) {
+    listActions.push({
+      label: 'New project',
+      icon: FolderPlus,
+      onSelect: onNewProject,
+    })
+  } else if (onAddProject) {
+    listActions.push({
+      label: 'Add folder',
+      icon: FolderPlus,
+      shortcut: 'project.add',
+      onSelect: onAddProject,
+    })
+  }
+  if (onImport) {
+    listActions.push({
+      label: 'Import chats',
+      icon: Download,
+      onSelect: onImport,
+    })
+  }
+
+  /* The 8px gutter plus the nav row's own 10px inset puts every glyph and the
+ empty copy on one 18px column. */
   return (
     <div
       className={cn('flex min-h-0 flex-1 flex-col font-inter', NEUTRAL_SURFACE)}
       {...refuseStrayFiles}
     >
+      {/* One row, then the chats: Search, how the list is arranged, New. */}
       <nav
         aria-label="Chat actions"
         className={cn(
-          'flex flex-col gap-1 px-2',
+          '@container flex items-center gap-0.5 px-2 pb-1',
           toggleGutter ? 'pt-3' : 'pt-2.5',
+          toggleGutter === 'left' && 'pl-10',
+          toggleGutter === 'right' && 'pr-10',
         )}
       >
-        {onCreate || onClose ? (
-          <div className="flex items-center gap-1">
-            {onCreate ? (
-              <Pressable
-                onClick={onCreate}
-                title={hoverTitle('New chat', 'chat.new')}
-                className={cn(
-                  NAV_ROW,
-                  'min-w-0 flex-1',
-                  narrow ? 'h-12 text-base' : 'h-8 text-sm',
-                  toggleGutter && 'mr-8 w-auto',
-                )}
-              >
-                {/* The chat mark the workspace tabs wear for a chat. */}
-                <MessageSquareText className="size-4 shrink-0" aria-hidden />
-                <span className="min-w-0 flex-1 truncate">New chat</span>
-                {narrow ? null : <ShortcutHint id="chat.new" />}
-              </Pressable>
-            ) : (
-              <span className="flex-1" />
-            )}
-            {onClose ? (
-              <IconButton
-                label="Hide chats"
-                tooltip={false}
-                size="touch"
-                onClick={onClose}
-                className="shrink-0"
-              >
-                <Sidebar className="size-5" aria-hidden />
-              </IconButton>
-            ) : null}
-          </div>
-        ) : null}
-        {onNewProject && projectsMode ? (
-          <Pressable
-            onClick={onNewProject}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">New project</span>
-          </Pressable>
-        ) : null}
-        {/* New project picks its folder, so with it here Add folder would be a
- second way to the same place; it stays only without projects. */}
-        {onAddProject && !(onNewProject && projectsMode) ? (
-          <Pressable
-            onClick={onAddProject}
-            title={hoverTitle('Add folder', 'project.add')}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">Add folder</span>
-            {narrow ? null : <ShortcutHint id="project.add" />}
-          </Pressable>
-        ) : null}
         {/* Search is the console's one search: the ⌘K palette, which lists
  every chat by name beside pages and commands. */}
         <Pressable
           onClick={() => requestPaletteOpen()}
           aria-label="Search and commands"
           title={hoverTitle('Search and commands', 'palette.toggle')}
-          className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
+          className={cn(
+            NAV_ROW,
+            'min-w-0 flex-1',
+            narrow ? 'h-12 text-base' : 'h-8 text-sm',
+          )}
         >
           <Search className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Search</span>
-          {narrow ? null : <ShortcutHint id="palette.toggle" />}
+          {/* In a very narrow list the glyph says it alone, not a cut word. */}
+          <span className="hidden min-w-0 flex-1 truncate @min-[9.5rem]:block">
+            Search
+          </span>
         </Pressable>
+        <ConversationFilterMenu
+          view={effectiveView}
+          onViewChange={changeView}
+          narrow={narrow}
+          defaults={viewDefaults}
+          harnesses={harnessesAvailable}
+          working={knowsWhoWaits}
+          actions={listActions}
+        />
+        {onCreate ? (
+          <IconButton
+            label="New chat"
+            tooltip={narrow ? false : hoverTitle('New chat', 'chat.new')}
+            size={narrow ? 'touch' : 'sm'}
+            onClick={onCreate}
+            className="shrink-0"
+          >
+            <SquarePen aria-hidden />
+          </IconButton>
+        ) : null}
+        {onClose ? (
+          <IconButton
+            label="Hide chats"
+            tooltip={false}
+            size="touch"
+            onClick={onClose}
+            className="shrink-0"
+          >
+            <Sidebar className="size-5" aria-hidden />
+          </IconButton>
+        ) : null}
       </nav>
-
-      <div className="flex items-center justify-between gap-2 px-2 pt-3 pb-1 pl-4.5">
-        <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
-          Chats
-        </h2>
-        <div className="flex items-center gap-0.5">
-          {onImport ? (
-            <IconButton
-              label="Import chats"
-              tooltip={narrow ? false : undefined}
-              size={narrow ? 'touch' : 'sm'}
-              onClick={onImport}
-            >
-              <Download className="size-4" aria-hidden />
-            </IconButton>
-          ) : null}
-          <ConversationFilterMenu
-            view={effectiveView}
-            onViewChange={changeView}
-            narrow={narrow}
-            defaults={viewDefaults}
-            harnesses={harnessesAvailable}
-            working={knowsWhoWaits}
-          />
-        </div>
-      </div>
+      <h2 className="sr-only">Chats</h2>
 
       <div role="status" className="sr-only">
         {moveAnnouncement}
@@ -1901,7 +1862,19 @@ export function ConversationSidebar({
               older?.hasMore ? (
                 'No recent chats.'
               ) : (
-                'No chats yet. Start one with New chat.'
+                <>
+                  No chats yet.
+                  {onCreate ? (
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      className="-ml-2.5"
+                      onClick={onCreate}
+                    >
+                      Start a chat
+                    </Button>
+                  ) : null}
+                </>
               )
             ) : (
               <>

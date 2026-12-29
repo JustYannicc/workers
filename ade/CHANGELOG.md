@@ -106,6 +106,9 @@
 - **A chat's header shows a sign only when it says something.** An empty chat has no context meter;
   it appears with the first message. The status dot shows while the chat works and after a turn
   failed; an idle chat has none. Screen readers still hear every change.
+- **The chat list starts with one row:** Search, the view options and New chat. The first chat
+  stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
+  "Import chats" are the last rows of the view options.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -340,6 +343,9 @@
   has a reset. Nothing changes until something is chosen.
 - **Share a reply from the phone.** A button under a reply hands its text to the system's share
   sheet, so it goes to any app without copying. It shows where the browser has one, which needs https.
+- **⌘K finds settings.** Type "theme", "clock" or "shared folders" and the row of Settings › General
+  is among the results; Enter opens Settings at that row. Only rows this engine shows are listed.
+  The filter "Settings" shows them alone.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

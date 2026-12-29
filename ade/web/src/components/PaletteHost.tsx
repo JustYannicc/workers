@@ -57,6 +57,7 @@ import {
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
+import { settingEntries } from '@/lib/palette/settings'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
 import { formatRelative } from '@/lib/relative-age'
@@ -72,6 +73,7 @@ import {
   tabLabel,
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
+import { useGeneralSearchFields } from '@/pages/Configuration/lib/use-general-search-fields'
 import { setPendingWorkerSearch } from '@/pages/Workers/pending-selection'
 import type { Conversation } from '@/types/chat'
 
@@ -204,7 +206,9 @@ export function PaletteHost({
     active,
     backend,
     presentProviders,
+    approvalGateAvailable,
   } = useConversationsCtx()
+  const settingFields = useGeneralSearchFields(approvalGateAvailable)
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -464,7 +468,7 @@ export function PaletteHost({
         kind: 'action',
         title: 'Open settings',
         detail: 'ADE and worker settings',
-        keywords: ['configuration', 'preferences', 'options'],
+        keywords: ['settings', 'configuration', 'preferences', 'options'],
         shortcut: bindingsFor('app.settings', platform)[0],
         icon: Settings,
         run: onOpenSettings,
@@ -545,11 +549,18 @@ export function PaletteHost({
     const actionTitles = new Set(
       actions.map((action) => action.title.toLowerCase()),
     )
-    const commands = pageCommandRows.filter(
-      (row) => !actionTitles.has(row.title.toLowerCase()),
-    )
+    const isNew = (row: PaletteEntry) =>
+      !actionTitles.has(row.title.toLowerCase())
+    const commands = pageCommandRows.filter(isNew)
 
-    return [...actions, ...commands, ...workspaces, ...pages, ...chats]
+    return [
+      ...actions,
+      ...commands,
+      ...workspaces,
+      ...pages,
+      ...chats,
+      ...settingEntries(settingFields).filter(isNew),
+    ]
   }, [
     screenOptions,
     extPageTitles,
@@ -569,6 +580,7 @@ export function PaletteHost({
     chromiumMissing,
     presentProviders,
     registryProviders,
+    settingFields,
   ])
 
   return (

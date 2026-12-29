@@ -182,6 +182,8 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'Words in your message take a skill along.',
     keywords: ['skills', 'triggers', 'babysit', 'highlight', 'composer'],
     anchor: A.skillPhrases,
+    // Only the rich text composer has them.
+    fallbackAnchor: A.composer,
   },
 ]
 
