@@ -119,6 +119,28 @@ async fn resume_starts_one_turn_in_an_idle_chat() {
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
 }
 
+// Prevents: a message of another chat's agent that a Stop leaves in the chat, unanswered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_what_another_chat_sent() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    handle_call(&stack.deps, request("s", "Tests are green", Some("k1"), None))
+        .await
+        .unwrap();
+    let mut row = rows(&stack).await.remove(0);
+    assert!(!row.hold_on_restart);
+    row.written_at = None;
+    row.sender = Some(crate::calling_chat::Sender::session("s_other", None));
+    crate::state::enqueue_message(&stack.deps.iii, &row, 1000)
+        .await
+        .unwrap();
+
+    let asked_at = stack.deps.cancels.tick(None);
+    hold_session(&stack.deps, "s", asked_at).await.unwrap();
+
+    assert_eq!(held(&stack).await, ["e_idem_k1"]);
+}
+
 // Prevents: messages that joined a turn told from it, or those that started one shown as joined,
 // when the person's next message takes along what was held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

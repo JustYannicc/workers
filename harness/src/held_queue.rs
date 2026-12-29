@@ -144,14 +144,14 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
 
 /// Hold what waited in `session_id` when it was stopped at `asked_at`
 /// ([`crate::functions::stop_and_hold`]). What a person wrote after that is not what
-/// they stopped.
+/// they stopped. What another chat's agent sent is held too: no turn would answer it.
 pub(crate) async fn hold_session(
     deps: &Deps,
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
     hold_those(deps, session_id, HeldFor::Stop, |row, now| {
-        row.hold_on_restart && came_before(row, asked_at, now)
+        (row.hold_on_restart || row.sender.is_some()) && came_before(row, asked_at, now)
     })
     .await
 }

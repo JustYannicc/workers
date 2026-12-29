@@ -643,6 +643,7 @@ async fn handle_with_delivery_lock(
                 Some(&target),
                 caller_holds_target_session_lock,
                 written_at,
+                sender,
             )
             .await;
         }
@@ -682,6 +683,7 @@ async fn handle_with_delivery_lock(
             None,
             caller_holds_target_session_lock,
             written_at,
+            sender,
         )
         .await;
     }
@@ -692,6 +694,7 @@ async fn handle_with_delivery_lock(
             command,
             caller_holds_target_session_lock,
             written_at,
+            sender,
         )
         .await;
     }
@@ -814,6 +817,7 @@ fn clear<'a>(
     target: Option<&'a super::harnesses::ForeignTarget>,
     caller_holds_session_lock: bool,
     written_at: Option<i64>,
+    sender: Option<Sender>,
 ) -> BoxFuture<'a, Result<SendResponse, HarnessError>> {
     Box::pin(async move {
         let session_id = req.session_id.clone().ok_or_else(|| {
@@ -838,7 +842,7 @@ fn clear<'a>(
             &req,
             target,
             caller_holds_session_lock,
-            written_at,
+            (written_at, sender),
             &line_id,
             crate::stands_alone::Alone::CLEAR,
         );
@@ -965,7 +969,7 @@ async fn queue_command(
     req: &SendRequest,
     target: Option<&super::harnesses::ForeignTarget>,
     caller_holds_session_lock: bool,
-    written_at: Option<i64>,
+    (written_at, sender): (Option<i64>, Option<Sender>),
     line_id: &str,
     command: crate::stands_alone::Alone,
 ) -> Result<Option<SendResponse>, HarnessError> {
@@ -1010,7 +1014,7 @@ async fn queue_command(
         message: normalize_message(req.message.clone())?,
         entry_id: line_id.to_string(),
         origin: None,
-        sender: None,
+        sender,
         channel: Some(DeliveryChannel::Direct),
         written_at,
         turn_opts: None,
@@ -1090,6 +1094,7 @@ fn start_compaction(
     command: crate::compaction::Command,
     caller_holds_session_lock: bool,
     written_at: Option<i64>,
+    sender: Option<Sender>,
 ) -> BoxFuture<'_, Result<SendResponse, HarnessError>> {
     Box::pin(async move {
         let session_id = req.session_id.clone().ok_or_else(|| {
@@ -1170,7 +1175,7 @@ fn start_compaction(
             &req,
             None,
             caller_holds_session_lock,
-            written_at,
+            (written_at, sender),
             &entry_id,
             crate::stands_alone::Alone {
                 force,

@@ -484,8 +484,8 @@ nothing, whether it comes through `harness::ask::answer` or as a message of one
 `Header: answer` line per question. The field
 is ignored on words said aloud and on any send that is not a person's (no
 `idempotency_key`, or an agent's). `harness::stop_and_hold { session_id,
-on_their_way? }` (internal) is a person's Stop that holds the same messages
-instead of writing them to the transcript, also when the turn had already ended;
+on_their_way? }` (internal) is a person's Stop that holds the same messages,
+and those another chat's agent sent (`sender`), instead of writing them to the transcript, also when the turn had already ended;
 `on_their_way` names the entry ids of sends that have not answered yet, which
 are held when they arrive (for ten minutes). A message that had already reached
 the harness needs no naming when it was sent to a running turn: a Stop from
