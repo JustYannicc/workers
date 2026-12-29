@@ -10,6 +10,7 @@ import {
   SECTION_TITLE,
   SKIP_SUBTITLE,
   SKIP_TITLE,
+  shownPermissionMode,
   skipPermissionsPatch,
 } from './skip-permissions'
 
@@ -67,6 +68,51 @@ describe('the project setting (§2)', () => {
       ['on'],
     ]) {
       expect(parseProjectSkipPermissions(malformed)).toEqual({ mode: 'off' })
+    }
+  })
+})
+
+// Prevents: the picker saying Manual in a Claude Code chat that asks nothing,
+// or Full where a person picked another mode or nothing skips the prompts.
+describe("the chat's own mode", () => {
+  const chat = {
+    harness: 'claude-code',
+    subAgent: false,
+    claudeCode: { skipPermissions: true },
+    project: null,
+  }
+  const unpicked = { mode: 'manual', mode_set_at: 0 } as const
+
+  it('shows Full where nobody picked a mode and the prompts are skipped', () => {
+    expect(shownPermissionMode(unpicked, chat)).toBe('full')
+    for (const [mode, global, shown] of [
+      ['on', false, 'full'],
+      ['off', true, 'manual'],
+      ['inherit', true, 'full'],
+      ['inherit', false, 'manual'],
+    ] as const) {
+      expect(
+        shownPermissionMode(unpicked, {
+          ...chat,
+          claudeCode: { skipPermissions: global },
+          project: { skip_permissions: { mode } },
+        }),
+      ).toBe(shown)
+    }
+  })
+
+  it("shows the picked mode, and the gate's own everywhere else", () => {
+    expect(shownPermissionMode({ mode: 'manual', mode_set_at: 7 }, chat)).toBe(
+      'manual',
+    )
+    for (const other of [
+      { harness: 'iii' },
+      { subAgent: true },
+      { claudeCode: null },
+    ]) {
+      expect(shownPermissionMode(unpicked, { ...chat, ...other })).toBe(
+        'manual',
+      )
     }
   })
 })

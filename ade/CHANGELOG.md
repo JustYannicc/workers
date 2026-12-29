@@ -17,6 +17,9 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **The permission mode of a Claude Code chat says what holds.** Where nobody picked a mode and
+  "Skip permission prompts" is on for the chat, by its project or by the switch, the picker says
+  Full. It said Manual, although Claude Code asked nothing.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

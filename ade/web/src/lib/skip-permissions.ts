@@ -12,9 +12,14 @@
  *   `{mode: "inherit" | "on" | "off"}`; absent or malformed is `inherit`
  *   (records stored before the feature).
  *
- * The harness resolves the two for each `claude-code` turn (§3); nothing here
- * decides what a turn runs with.
+ * The harness resolves the two for each `claude-code` turn (§3), after the
+ * permission mode picked in the chat itself; nothing here decides what a turn
+ * runs with.
  */
+import type {
+  ApprovalSettings,
+  PermissionMode,
+} from '@/lib/backend/approval-settings'
 
 /** The harness the setting applies to: its row in `harness::harnesses::list`. */
 export const CLAUDE_CODE_HARNESS_ID = 'claude-code'
@@ -75,6 +80,37 @@ export function parseProjectSkipPermissions(
     }
   }
   return { mode: 'off' }
+}
+
+/* ── the chat's own mode ────────────────────────────────────────────── */
+
+/**
+ * What a chat's mode picker shows. Where nobody picked a mode in a Claude Code
+ * chat and its project or the global switch skips the prompts, that is Full,
+ * whatever approval-gate's default says: Claude Code asks nothing there. An
+ * agent's sub-agent never skips them.
+ */
+export function shownPermissionMode(
+  settings: Pick<ApprovalSettings, 'mode' | 'mode_set_at'>,
+  chat: {
+    harness: string
+    subAgent: boolean
+    /** The global setting; null until read, or on a harness without it. */
+    claudeCode: ClaudeCodeSettings | null
+    project: { skip_permissions?: unknown } | null
+  },
+): PermissionMode {
+  if (
+    settings.mode_set_at > 0 ||
+    chat.harness !== CLAUDE_CODE_HARNESS_ID ||
+    chat.subAgent ||
+    !chat.claudeCode
+  )
+    return settings.mode
+  const { mode } = parseProjectSkipPermissions(chat.project?.skip_permissions)
+  const skips =
+    mode === 'on' || (mode === 'inherit' && chat.claudeCode.skipPermissions)
+  return skips ? 'full' : settings.mode
 }
 
 /* ── the words (§5) ─────────────────────────────────────────────────── */

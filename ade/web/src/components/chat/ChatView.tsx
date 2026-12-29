@@ -97,7 +97,7 @@ import {
   mergeFiredObservers,
   type SessionObserverInfo,
 } from '@/lib/backend/observers'
-import { NO_PROJECT, tildePath } from '@/lib/backend/projects'
+import { NO_PROJECT, projectOf, tildePath } from '@/lib/backend/projects'
 import {
   type SessionObserverLoader,
   startSessionObserverLoader,
@@ -177,6 +177,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { shownPermissionMode } from '@/lib/skip-permissions'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -2232,6 +2233,15 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  const permissionMode = shownPermissionMode(approvalSettings.settings, {
+    harness: harnessId,
+    subAgent: conversation.parentId !== undefined,
+    claudeCode: chatSettings.claudeCode,
+    // A chat with no project yet joins its folder's with its first message.
+    project: conversation.projectId
+      ? chatProject
+      : projectOf(conversation.workingDir, chatProjects.projects),
+  })
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -5343,7 +5353,7 @@ export function ChatView({
                 onOpenFileMention={
                   workingDirEnabled ? handleOpenFileMention : undefined
                 }
-                permissionMode={approvalSettings.settings.mode}
+                permissionMode={permissionMode}
                 permissionModeLoading={!approvalSettings.loaded}
                 showPermissionMode={approvalEnabled}
                 thinkingLevel={thinkingLevel}
