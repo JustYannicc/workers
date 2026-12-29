@@ -56,8 +56,28 @@ it.each([
   ['our end behind theirs', 'our', 'our file', 'a file', [2, 7]],
   ['theirs has our words', '', 'our file', 'our file, too', [2, 4]],
   ['ours has their words', '', 'our file, too', 'our file', [2, 4]],
-])('keeps each file at its place in the words: %s', (_, before, here, there, at) => {
-  const file = (id: string, offset: number): Attachment => ({
+])(
+  'keeps each file at its place in the words: %s',
+  (_, before, here, there, at) => {
+    const file = (id: string, offset: number): Attachment => ({
+      id,
+      name: id,
+      size: 1,
+      type: 'text/plain',
+      attachmentId: id,
+      offset,
+    })
+    const joined = joinDrafts(
+      { text: before, files: [] },
+      { text: here, files: [file('ours', 4)] },
+      { text: there, files: [file('theirs', 2)] },
+    )
+    expect(joined.files.map((a) => a.offset)).toEqual(at)
+  },
+)
+
+it('leaves a file that both have where it stands in the text that is kept', () => {
+  const file = (id: string, offset?: number): Attachment => ({
     id,
     name: id,
     size: 1,
@@ -65,10 +85,14 @@ it.each([
     attachmentId: id,
     offset,
   })
+  // Typed here in the middle; over there somebody only added a file.
   const joined = joinDrafts(
-    { text: before, files: [] },
-    { text: here, files: [file('ours', 4)] },
-    { text: there, files: [file('theirs', 2)] },
+    { text: 'look at', files: ['shot'] },
+    { text: 'look, at', files: [file('shot', 8)] },
+    { text: 'look at', files: [file('shot', 7), file('new')] },
   )
-  expect(joined.files.map((a) => a.offset)).toEqual(at)
+  expect(joined).toEqual({
+    text: 'look, at',
+    files: [file('shot', 8), file('new')],
+  })
 })

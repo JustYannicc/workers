@@ -194,9 +194,7 @@ it('keeps what is typed until the answer comes, below what was there', async () 
   await answer(session('theirs', 'plan'))
   expect(text()).toBe('theirs\n\nmine')
   await wait(600)
-  expect(saves).toHaveBeenLastCalledWith('s_1', 'theirs\n\nmine', [
-    'plan',
-  ])
+  expect(saves).toHaveBeenLastCalledWith('s_1', 'theirs\n\nmine', ['plan'])
 })
 
 it('does not take its own save for another browser’s', async () => {
@@ -238,10 +236,7 @@ it('keeps a file attached here meanwhile beside the ones from there', async () =
   expect(text()).toBe('theirs')
   expect(files()).toEqual(['plan', 'mine'])
   await wait(600)
-  expect(saves).toHaveBeenLastCalledWith('s_1', 'theirs', [
-    'plan',
-    'mine',
-  ])
+  expect(saves).toHaveBeenLastCalledWith('s_1', 'theirs', ['plan', 'mine'])
 })
 
 it('keeps a file that is still being stored', async () => {
@@ -265,10 +260,7 @@ it('keeps a file that is still being stored', async () => {
   expect(files()).toEqual(['plan', 'big'])
   await act(async () => store())
   await wait(600)
-  expect(saves).toHaveBeenLastCalledWith('s_1', 'theirs', [
-    'plan',
-    'stored',
-  ])
+  expect(saves).toHaveBeenLastCalledWith('s_1', 'theirs', ['plan', 'stored'])
 })
 
 it('saves their draft again when a message was sent here meanwhile', async () => {
@@ -340,11 +332,9 @@ it('looks as well when a file comes first after a pause', async () => {
   await act(async () => api.setDraftAttachments('s_1', [chip('mine')]))
   await wait(600)
   expect(text()).toBe('long, from the phone')
-  expect(saves).toHaveBeenLastCalledWith(
-    's_1',
-    'long, from the phone',
-    ['mine'],
-  )
+  expect(saves).toHaveBeenLastCalledWith('s_1', 'long, from the phone', [
+    'mine',
+  ])
 })
 
 it('keeps its words when there is only a file over there', async () => {
@@ -356,4 +346,29 @@ it('keeps its words when there is only a file over there', async () => {
   expect(files()).toEqual(['plan'])
   await wait(600)
   expect(saves).toHaveBeenLastCalledWith('s_1', 'long', ['plan'])
+})
+
+it('takes a session that keeps no places for unchanged, before and after a send', async () => {
+  await boot()
+  await open()
+  const off = onDraftReplaced('s_1', refilled)
+  await act(async () => {
+    api.setDraftText('s_1', 'look here')
+    api.setDraftAttachments('s_1', [{ ...chip('shot'), offset: 4 }])
+  })
+  await wait(600)
+  elsewhere('look here', 'shot')
+  await comeBack()
+  await wait(10_000)
+  // It goes out: the composer is emptied, and that is saved a moment later.
+  await act(async () => {
+    api.setDraftText('s_1', '')
+    api.setDraftAttachments('s_1', [], { reason: 'submit' })
+  })
+  await wait(600)
+  expect(refilled).not.toHaveBeenCalled()
+  expect(text()).toBeUndefined()
+  expect(files()).toBeUndefined()
+  expect(saves).toHaveBeenLastCalledWith('s_1', null, [])
+  off()
 })

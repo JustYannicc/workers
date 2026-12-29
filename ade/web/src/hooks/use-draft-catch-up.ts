@@ -30,10 +30,12 @@ const known = (text: string, files: Attachment[]): Known => ({
 const isEmpty = ({ text, files }: DraftContent) =>
   !text.trim() && files.length === 0
 
-const isSame = (a: Known, b: Known) =>
+/** `places`: the session keeps them. One that doesn't says nothing of a file's
+ *  place, which is no change. */
+const isSame = (a: Known, b: Known, places: boolean) =>
   (a.text === b.text || (!a.text.trim() && !b.text.trim())) &&
   a.files.join() === b.files.join() &&
-  a.files.every((id) => a.places[id] === b.places[id])
+  (!places || a.files.every((id) => a.places[id] === b.places[id]))
 
 /**
  * Saving a draft makes no event, so what another browser wrote in a chat is
@@ -113,9 +115,19 @@ export function useDraftCatchUp({
       const open = chatNow()
       if (!current || !meta || !open || open.draft) return
       const theirs = draftFromMeta(meta)
-      const parked = theirs.draftAttachments ?? []
+      const places = meta.draft_attachment_offsets !== undefined
+      const goesOn = (theirs.draftText ?? '').startsWith(before.text)
+      const parked = (theirs.draftAttachments ?? []).map((a) => {
+        const offset = before.places[a.attachmentId ?? '']
+        if (places || !goesOn || a.offset !== undefined) return a
+        return offset === undefined ? a : { ...a, offset }
+      })
       const there = known(theirs.draftText ?? '', parked)
-      if (isEmpty(there) || ours.has(there.text) || isSame(there, before))
+      if (
+        isEmpty(there) ||
+        ours.has(there.text) ||
+        isSame(there, before, places)
+      )
         return
 
       const wrote = ours.size > 0 || latest.current.isSaving(id)
@@ -133,7 +145,7 @@ export function useDraftCatchUp({
       draftAttachmentsRef.current.set(id, files)
       filled.current.set(id, there)
       const ids = draftAttachmentIds(files)
-      const more = wrote || !isSame(known(text, files), there)
+      const more = wrote || !isSame(known(text, files), there, places)
       // A save from here may have gone over theirs: only the next one tells.
       if (more) lastSavedDraftRef.current.delete(id)
       else

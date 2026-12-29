@@ -23,9 +23,10 @@ function joinTexts(
   before: string,
   here: string,
   there: string,
-): { text: string; ofHere: Place; ofThere: Place } {
+): { text: string; isOurs?: true; ofHere: Place; ofThere: Place } {
   const ours = {
     text: here,
+    isOurs: true as const,
     ofHere: same,
     ofThere: here.startsWith(there) ? same : nowhere,
   }
@@ -85,16 +86,21 @@ export function joinDrafts(
 ): JoinedDraft {
   const texts = joinTexts(before.text, here.text, there.text)
   const files = joinFiles(before.files, here.files, there.files)
-  const placed = (list: readonly Attachment[], place: Place) =>
-    list.map((a) => {
-      const offset = a.offset === undefined ? undefined : place(a.offset)
-      return offset === a.offset ? a : { ...a, offset }
-    })
+  const at = (a: Attachment | undefined, place: Place) =>
+    a?.offset === undefined ? undefined : place(a.offset)
+  const placed = (a: Attachment, offset: number | undefined) =>
+    offset === a.offset ? a : { ...a, offset }
+  const idsHere = new Map(here.files.map((a) => [a.attachmentId, a]))
   return {
     text: texts.text,
     files: [
-      ...placed(files.ofThere, texts.ofThere),
-      ...placed(files.ofHere, texts.ofHere),
+      // One that both have stands where it does in the text that is kept.
+      ...files.ofThere.map((a) => {
+        const own = a.attachmentId ? idsHere.get(a.attachmentId) : undefined
+        const [ours, theirs] = [at(own, texts.ofHere), at(a, texts.ofThere)]
+        return placed(a, texts.isOurs && own ? ours : (theirs ?? ours))
+      }),
+      ...files.ofHere.map((a) => placed(a, at(a, texts.ofHere))),
     ],
   }
 }
