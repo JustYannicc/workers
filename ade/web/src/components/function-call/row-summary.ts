@@ -134,10 +134,11 @@ const REFUSALS = new Map<unknown, string>([
 const REPEATS_CALL =
   /^(?:claude-code::(?:Bash|BashOutput|TaskOutput|Monitor|Grep|Glob)|codex::shell|agent::(?:execute|search)|shell::(?:exec|exec_bg|status|fs::grep|fs::sed)|sandbox::(?:exec|run|fs::grep|fs::sed)|(?:sandbox-)?code-runner::run|coder::(?:search|update-file))$/
 
-/** `exit 1` where the error begins with the code, as Claude Code's does. */
+/** `exit 1` where the error begins with the code, as Claude Code's does, also
+ *  in a code block. */
 const exitOf = (said: unknown): string => {
   const code =
-    typeof said === 'string' ? /^\s*Exit code (\d+)\b/.exec(said)?.[1] : null
+    typeof said === 'string' ? /^[\s`]*Exit code (\d+)\b/.exec(said)?.[1] : null
   return code ? `exit ${code}` : 'Failed'
 }
 

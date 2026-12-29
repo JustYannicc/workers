@@ -179,7 +179,7 @@ describe('rowSummary', () => {
     register({ rowSummary: () => ({ title: 'Failed to make' }) })
     const html = collapsedHtml({ output: FAILED, description: 'Build it' })
     expect(titleOf(html)).toBe('Failed to make')
-    expect(html).toContain('Exit code 1')
+    expect(html).toContain('exit 1')
   })
 
   it("the worker's words win over the agent's, which move to the line", () => {

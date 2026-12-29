@@ -68,7 +68,7 @@ describe('coder::*', () => {
       ),
     ).toMatchObject({
       title: 'Failed to edit b.ts',
-      subtitle: 'no match',
+      subtitle: 'failed',
       failed: true,
     })
   })

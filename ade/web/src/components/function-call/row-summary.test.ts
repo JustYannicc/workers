@@ -129,6 +129,10 @@ describe('errorSubtitle', () => {
       expect(errorSubtitle({ error }, functionId)).toBe('Failed')
     const message = 'Exit code 127\nlogin: hunter2 not found'
     expect(errorSubtitle({ error: { message } }, functionId)).toBe('exit 127')
+    const block = `\`\`\`\n${message}`
+    expect(errorSubtitle({ error: { message: block } }, functionId)).toBe(
+      'exit 127',
+    )
   })
 
   it('returns null without an error envelope', () => {
