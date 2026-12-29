@@ -9,6 +9,11 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f "$here/pages.sh" ] || curl -fsSL --retry 6 --retry-all-errors -o "$here/pages.sh" https://raw.githubusercontent.com/JustYannicc/workers/proof-tools/pages.sh || exit 1
 bash "$here/pages.sh" fp approval-gate workflow || exit 1
 export SKIP_UI_BUILD=1
+# Since iii's main of 29 December workflow's tests stop without an engine ("no engine binary"). Only on a runner, never on a machine that has its own iii.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ -z "${III_ENGINE_BIN:-}" ] && ! command -v iii > /dev/null; then
+  curl -fsSL --retry 6 --retry-all-errors -o "$here/iii-install.sh" https://install.iii.dev/iii/main/install.sh && sh "$here/iii-install.sh" > "$here/iii-install.log" 2>&1 || { tail -20 "$here/iii-install.log"; echo "::error::policy.sh: no engine (give the step GITHUB_TOKEN: \${{ github.token }})"; exit 1; }
+  III_ENGINE_BIN=$(ls "$HOME/.local/bin/iii" "$HOME/.iii/bin/iii" 2>/dev/null | head -1); export III_ENGINE_BIN; [ -x "$III_ENGINE_BIN" ] || { echo "::error::policy.sh: the engine isn't where its installer puts it"; exit 1; }
+fi
 red=""
 part() { echo "::group::$1"; shift; "$@"; local s=$?; echo "::endgroup::"; return $s; }
 part "fp" cargo test --locked --all-features --no-fail-fast --manifest-path fp/Cargo.toml || red="$red fp"
