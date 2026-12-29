@@ -2,6 +2,7 @@ import type { FunctionCallMessage, Host } from '@iii-dev/console-ui'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { createBrowserRenderer } from './index'
+import { stepsRenderer } from './steps'
 
 // Structural console components pass children (and MetaRow items) through
 // so the rendered text is inspectable.
@@ -121,5 +122,44 @@ describe('browser::run card', () => {
     const html = render({ unexpected: true })
     expect(html).not.toContain('steps=')
     expect(html).not.toContain('controls')
+  })
+})
+
+describe('browser::steps row', () => {
+  const input = {
+    session_id: 'b2',
+    steps: [
+      { action: 'type', ref: 'n1', text: 'private-4711' },
+      { action: 'select', ref: 'n2', option: 'Large' },
+      { action: 'click', ref: 'n3', button: 'right', click_count: 2 },
+      { action: 'press', key: 'Enter' },
+    ],
+  }
+  const message: FunctionCallMessage = {
+    id: 'call',
+    role: 'function-call',
+    createdAt: 1,
+    functionId: 'browser::steps',
+    input,
+  }
+
+  it('shows the full plan before approval and keeps text out of the raw pane and clipboard', () => {
+    const pending = { ...message, pendingApproval: true }
+    const html = renderToStaticMarkup(<>{stepsRenderer.tryRenderPreview?.(pending)}</>)
+    expect(html).toMatch(/b2.*type.*n1.*text hidden.*select.*n2.*Large.*click.*n3.*right.*press.*Enter/)
+    expect(html).not.toContain('private-4711')
+    const raw = stepsRenderer.redactRaw?.({ ...input, _streaming: 'private-4711' })
+    expect(JSON.stringify(raw)).not.toContain('private-4711')
+    expect(input.steps[0]?.text).toBe('private-4711')
+    expect(stepsRenderer.rowSummary?.(pending)?.subtitle).toBe('type → select → click → press')
+  })
+
+  it('distinguishes a failed action from the ones never sent', () => {
+    const output = { ok: false, completed: ['typed 12 chars'], failed_step: 2, error: 'disabled', page }
+    const call = { ...message, output }
+    const html = renderToStaticMarkup(<>{stepsRenderer.tryRender(call)}</>)
+    expect(html).toMatch(/typed 12 chars.*failed.*not run.*disabled.*Tracker/)
+    expect(stepsRenderer.rowSummary?.(call)?.failed).toBe(true)
+    expect(stepsRenderer.redactRaw?.(output)).toEqual(output)
   })
 })

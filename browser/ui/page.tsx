@@ -28,6 +28,7 @@ import {
   createBrowserScreenshotRenderer,
 } from './src/function-call-message'
 import { createScraplingRenderer } from './src/function-call-message/scrapling'
+import { stepsRenderer } from './src/function-call-message/steps'
 import { BrowserOverlay } from './src/overlay/BrowserOverlay'
 import { BrowserPage } from './src/page'
 import { registerBrowserPalette } from './src/page/palette'
@@ -55,6 +56,7 @@ export default function setup(host: Host) {
   // renderer first; the general browser renderer still owns errors/running
   // states and every other browser::* function.
   host.functionCalls.register(createBrowserScreenshotRenderer())
+  host.functionCalls.register(stepsRenderer)
   host.functionCalls.register(createScraplingRenderer(host))
   host.functionCalls.register(createBrowserRenderer(host))
 

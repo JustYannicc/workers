@@ -407,6 +407,7 @@ describe('scraping renderer', () => {
     } as unknown as Host)
     expect(renderers.map((renderer) => renderer.id)).toEqual([
       'browser/page.js#screenshot-display',
+      'browser/page.js#steps',
       'browser/page.js#scraping-calls',
       'browser/page.js#calls',
     ])
