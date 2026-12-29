@@ -287,3 +287,41 @@ async fn a_page_stuck_in_a_script_still_takes_calls_after_a_rest() {
     drop(call);
     sessions.stop_all().await;
 }
+
+#[tokio::test]
+async fn taking_a_resting_tab_brings_back_its_window_without_another_call() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |cfg| cfg.inactive_after_ms = 0);
+    let tab = open(&sessions, None, serve_site()).await;
+    rest(&tab).await;
+    let control = &tab.tab.control;
+    assert_eq!(
+        control.take(60, "desk", false),
+        browser::control::Taken::Fresh
+    );
+    timeout(Duration::from_secs(5), async {
+        while minimized(&tab).await {
+            sleep(Duration::from_millis(20)).await;
+        }
+        tab.page
+            .evaluate_expression("new Promise(resolve => requestAnimationFrame(resolve))")
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("the tab draws again");
+    // Keep the hold alive past a whole rest interval.
+    for _ in 0..3 {
+        pause();
+        advance(Duration::from_secs(45)).await;
+        resume();
+        assert!(control.renew(60, "desk"));
+    }
+    assert!(!minimized(&tab).await);
+    control.end(control.now().unwrap());
+    rest(&tab).await;
+    sessions.stop_all().await;
+}

@@ -7124,6 +7124,18 @@ mod tests {
     }
 
     #[test]
+    fn an_early_end_under_a_hold_stays_private_after_the_hand_back() {
+        let tab = tab("https://a.test/", "A");
+        tab.control.take(60, "desk", false);
+        assert!(!tab.download_progress("g", 12, 12, "completed"));
+        tab.control.end(tab.control.now().unwrap());
+        tab.download_begin("g", "statement.pdf", "https://a.test/statement");
+        let downloads = tab.downloads.lock().unwrap();
+        assert_eq!(downloads[0].state, "completed");
+        assert!(downloads[0].while_held);
+    }
+
+    #[test]
     fn a_download_that_ended_before_it_began_is_not_in_progress() {
         let tab = tab("https://a.test/", "A");
         assert!(!tab.download_progress("g-1", 12, 12, "completed"));
