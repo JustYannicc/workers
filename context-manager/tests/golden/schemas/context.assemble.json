@@ -1561,7 +1561,6 @@
         "enum": [
           "inline",
           "router",
-          "remembered",
           "fallback"
         ],
         "type": "string"

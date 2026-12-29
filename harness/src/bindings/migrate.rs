@@ -438,8 +438,6 @@ fn rewritten_key(stored: &Value, source: &SourceSpec) -> Value {
 pub struct Migrated {
     pub rewritten: usize,
     pub retired: usize,
-    /// A failed read or write left a record in its old shape.
-    pub unfinished: bool,
 }
 
 /// Rewrite every stored record into its current shape, retiring the ones
@@ -451,10 +449,7 @@ pub async fn run(deps: &Deps) -> Migrated {
         Ok(raws) => raws,
         Err(error) => {
             tracing::warn!(%error, "binding migration skipped: store unreadable");
-            return Migrated {
-                unfinished: true,
-                ..Migrated::default()
-            };
+            return Migrated::default();
         }
     };
     let mut migrated = Migrated::default();
@@ -480,7 +475,6 @@ pub async fn run(deps: &Deps) -> Migrated {
                         tracing::warn!(binding = %next.id, "binding moved during migration")
                     }
                     Err(error) => {
-                        migrated.unfinished = true;
                         tracing::warn!(binding = %next.id, %error, "binding migration failed")
                     }
                 }
@@ -508,7 +502,6 @@ pub async fn run(deps: &Deps) -> Migrated {
                         tracing::warn!(binding = %binding.id, "binding moved during retirement")
                     }
                     Err(error) => {
-                        migrated.unfinished = true;
                         tracing::warn!(binding = %binding.id, %error, "binding retirement failed")
                     }
                 }

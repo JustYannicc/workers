@@ -252,7 +252,6 @@ pub struct AssembleRequest {
 pub enum ModelResolvedWire {
     Inline,
     Router,
-    Remembered,
     Fallback,
 }
 
@@ -770,7 +769,6 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         model_resolved: match resolved.resolved {
             crate::core::budget::ModelResolved::Inline => ModelResolvedWire::Inline,
             crate::core::budget::ModelResolved::Router => ModelResolvedWire::Router,
-            crate::core::budget::ModelResolved::Remembered => ModelResolvedWire::Remembered,
             crate::core::budget::ModelResolved::Fallback => ModelResolvedWire::Fallback,
         },
         applied,
