@@ -132,7 +132,12 @@ afterEach(() => {
 })
 
 describe('Edit project (§1.3.2)', () => {
-  it("has the spec's copy, six swatches and a counted folder row", () => {
+  it('stays closed when the requested project is missing', () => {
+    render({ project: null })
+    expect(dialog()).toBeNull()
+  })
+
+  it("has the spec's copy, colour swatches and a counted folder row", () => {
     render()
     const text = dialog().textContent ?? ''
     expect(text).toContain('Edit project')
@@ -830,7 +835,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
   it('keeps a merge method of its own, and gives it up again', async () => {
     engineWith()
     const own = { ...billing, repositories: { merge_method: 'rebase' } }
-    render({ project: own, initialFolders: undefined, save: saveProject })
+    render({ project: own, save: saveProject })
     expect(document.body.textContent).not.toContain('Default merge method')
     act(() =>
       seedChatSettingsForTests({
@@ -969,8 +974,7 @@ describe('where new chats start', () => {
         ?.querySelector<HTMLInputElement>(`input[value="${value}"]`)
         ?.click(),
     )
-  const submit = () =>
-    act(async () => (button('Save') ?? button('Create project'))?.click())
+  const submit = () => act(async () => button('Save')?.click())
   afterEach(() =>
     act(() => {
       seedChatSettingsForTests(null)
@@ -1047,7 +1051,6 @@ describe("the project's Model for new chats", () => {
     engine.calls.length = 0
     render({
       project: { ...billing, new_chats },
-      initialFolders: undefined,
       save: saveProject,
     })
   }

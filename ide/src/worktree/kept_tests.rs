@@ -126,7 +126,7 @@ async fn a_background_job_keeps_it_until_it_ends() {
     let job = spawn_host_job(None, None, Arc::new(cfg), sleep, place);
     let job = job.await.unwrap().job_id;
     stays(&folder, "it has a background job running in it").await;
-    jobs::kill_signal_for(&job).unwrap().notify_one();
+    jobs::kill_signal_for(&job).unwrap().kill.notify_one();
     let ended = async {
         while jobs::live_folders().await.contains(&folder) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -142,7 +142,7 @@ async fn a_background_job_keeps_it_until_it_ends() {
 async fn an_open_terminal_keeps_it_and_one_that_ended_does_not() {
     use crate::code::config::CoderConfig;
     use crate::code::path::PathResolver;
-    use crate::pty::{CloseRequest, OpenRequest};
+    use crate::pty::{CloseRequest, OpenRequest, SessionsRequest};
     let r = repos();
     let folder = made(&r, "a").await;
     let config = CoderConfig {
@@ -166,6 +166,7 @@ async fn an_open_terminal_keeps_it_and_one_that_ended_does_not() {
         program: Some(program.into()),
         args: Some(args.iter().map(|arg| arg.to_string()).collect()),
         env: None,
+        conversation_id: None,
         caller_worker_id: Some("test".into()),
     };
     let ask = || remove(take(&folder, false), cfg(), Some(terminals.clone()));
@@ -179,7 +180,14 @@ async fn an_open_terminal_keeps_it_and_one_that_ended_does_not() {
     };
     let limit = Duration::from_secs(30);
     tokio::time::timeout(limit, ended).await.unwrap();
-    assert_eq!(terminals.sessions().await.sessions.len(), 1);
+    assert_eq!(
+        terminals
+            .sessions(SessionsRequest::default())
+            .await
+            .sessions
+            .len(),
+        1
+    );
 
     let opened = terminals.open(open("sleep", &["60"])).await.unwrap();
     let err = ask().await.unwrap_err();

@@ -45,11 +45,9 @@ let host: HTMLElement | null = null
 /** What the ide answers; a test can hold it back. */
 let answer: () => Promise<unknown>
 
-async function render(
-  props: Partial<Parameters<typeof ProjectDialog>[0]> = {},
-) {
+async function render() {
   const save = vi.fn(async (input: { name: string }) => ({
-    project: { ...billing, id: 'prj_new', name: input.name },
+    project: { ...billing, name: input.name },
     moved: 0,
   }))
   host = document.createElement('div')
@@ -63,9 +61,8 @@ async function render(
           onOpenChange={vi.fn()}
           projects={[billing]}
           conversations={[]}
-          initialFolders={['/work/acme']}
-          save={save as never}
-          {...props}
+          project={billing}
+          save={save}
         />
       </TooltipProvider>,
     ),
@@ -134,31 +131,7 @@ function late() {
   return () => act(async () => give(said))
 }
 
-describe("New project with a repository's own file", () => {
-  it('starts with its name and colour, and creates with them', async () => {
-    const save = await render()
-    expect(nameInput().value).toBe('Acme Web')
-    expect(color()).toBe('Aqua, selected')
-    await click('Create project')
-    expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Acme Web', color: 'teal' }),
-    )
-  })
-
-  it('reads it once a folder is added, and forgets it with the folder', async () => {
-    await render({ initialFolders: [] })
-    expect(asked()).toEqual([])
-    await click('Create project')
-    expect(dialog().textContent).toContain('Name is required')
-    await click('Add folder')
-    expect(asked()).toEqual([[FILE, { folders: ['/work/acme'] }]])
-    expect(nameInput().value).toBe('Acme Web')
-    expect(dialog().textContent).not.toContain('Name is required')
-    await click('Remove /work/acme')
-    expect(nameInput().value).toBe('')
-    expect(color()).toBe('Lavender, selected')
-  })
-
+describe("Edit project with a repository's own file", () => {
   it('never writes over what a person chose', async () => {
     const give = late()
     const save = await render()
@@ -171,92 +144,30 @@ describe("New project with a repository's own file", () => {
     await type('')
     expect(nameInput().value).toBe('')
     await type('Mine')
-    await click('Create project')
+    await click('Save')
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'Mine', color: 'rose' }),
     )
   })
 
-  it('fills in only the one a person left', async () => {
-    const give = late()
+  it('reads newly added folders and drops the note when removed', async () => {
     await render()
-    await click('Rose')
-    await give()
-    expect(nameInput().value).toBe('Acme Web')
-    expect(color()).toBe('Rose, selected')
-  })
-
-  it('is written over by whoever types right away', async () => {
-    const give = late()
-    await render()
-    await act(async () => nameInput().focus())
-    await give()
-    const input = nameInput()
-    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 8])
-  })
-
-  it('goes with its folder, before the next answer is there', async () => {
-    await render({ initialFolders: ['/work/acme', '/work/api'] })
-    expect(nameInput().value).toBe('Acme Web')
+    answer = async () => ({ ...said, error: 'invalid' })
+    await click('Add folder')
+    expect(asked().at(-1)).toEqual([
+      FILE,
+      { folders: ['/work/billing', '/work/acme'] },
+    ])
+    expect(note()).toContain('invalid')
     late()
     await click('Remove /work/acme')
-    expect(nameInput().value).toBe('')
-    expect(color()).toBe('Lavender, selected')
-  })
-
-  it('stays a suggestion when creating fails', async () => {
-    const save = vi.fn(async () => {
-      throw new Error('no')
-    })
-    await render({ save: save as never })
-    await click('Create project')
-    expect(save).toHaveBeenCalled()
-    expect(nameInput().value).toBe('Acme Web')
-    await click('Remove /work/acme')
-    expect(nameInput().value).toBe('')
-  })
-
-  it('leaves out a name another project has', async () => {
-    await render({ projects: [{ ...billing, name: 'ACME WEB' }] })
-    expect(nameInput().value).toBe('')
-    expect(color()).toBe('Aqua, selected')
-  })
-
-  it('leaves its mistakes to "Edit project"', async () => {
-    answer = async () => ({
-      ...said,
-      ignored: [{ field: 'env', reason: 'x' }],
-    })
-    await render()
-    expect(nameInput().value).toBe('Acme Web')
     expect(note()).toBeUndefined()
+    expect(nameInput().value).toBe(billing.name)
+    expect(color()).toBe('Sky, selected')
   })
-
-  it.each([
-    ['no file', async () => ({ ...said, path: null, name: null, color: null })],
-    ['a failed call', async () => Promise.reject(new Error('too late'))],
-  ])('is as before with %s', async (_, says) => {
-    answer = says
-    await render()
-    expect(asked()).toHaveLength(1)
-    expect(nameInput().value).toBe('')
-    expect(color()).toBe('Lavender, selected')
-  })
-
-  it('is as before with an older ide, which is never asked', async () => {
-    setChatCapabilitiesForTests({ projectIcons: true })
-    await render()
-    expect(asked()).toEqual([])
-    expect(nameInput().value).toBe('')
-    expect(color()).toBe('Lavender, selected')
-  })
-})
-
-describe("Edit project with a repository's own file", () => {
-  const edit = { project: billing, initialFolders: undefined }
 
   it('changes nothing, and says nothing when all of it counts', async () => {
-    const save = await render(edit)
+    const save = await render()
     expect(asked()).toEqual([[FILE, { folders: ['/work/billing'] }]])
     expect(nameInput().value).toBe('billing')
     expect(color()).toBe('Sky, selected')
@@ -274,11 +185,11 @@ describe("Edit project with a repository's own file", () => {
     const fields = ['env', 'keys', 'folders', 'mcp', 'account']
     const ignored = fields.map((field) => ({ field, reason }))
     answer = async () => ({ ...said, ignored: ignored.slice(0, 1) })
-    await render(edit)
+    await render()
     expect(note()).toBe(`Left out of iii.project.json: "env" (${reason})`)
     close()
     answer = async () => ({ ...said, ignored, more_ignored: 5 })
-    await render(edit)
+    await render()
     expect(note()).toBe(
       `Left out of iii.project.json: "env" (${reason}), "keys" (${reason}), "folders" (${reason}), 7 more`,
     )
@@ -287,7 +198,7 @@ describe("Edit project with a repository's own file", () => {
   it('says why nothing counts', async () => {
     const error = 'line 3: expected `,` or `}`'
     answer = async () => ({ path: '/work/billing/t3.json', error })
-    await render(edit)
+    await render()
     expect(note()).toBe(`Nothing in t3.json counts: ${error}`)
   })
 })

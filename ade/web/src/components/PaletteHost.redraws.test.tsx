@@ -60,6 +60,7 @@ const same = {
   openScreen: nothing,
   onOpenSettings: nothing,
   onOpenShortcuts: nothing,
+  onMoveToChat: nothing,
   onThemeChange: nothing,
   theme: 'light' as const,
   workspace: {
@@ -72,6 +73,7 @@ const same = {
     step: nothing,
     split: nothing,
     focusPane: nothing,
+    toggleFullPane: nothing,
   },
 }
 const chat = (title: string): Conversation => ({

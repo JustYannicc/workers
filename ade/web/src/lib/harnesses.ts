@@ -53,6 +53,8 @@ export interface HarnessCapabilities {
   goal?: boolean
   /** Stopping a running turn. */
   stop: boolean
+  /** A message sent while a turn runs can join it (H24). */
+  steer: boolean
   /** A chat can go back to before one of its messages (`harness::go-back`). */
   go_back: boolean
   /** A chat can leave this harness (`harness::switch`). */
@@ -77,8 +79,6 @@ export interface HarnessNotice {
   text: string
   /** An https page to read more on. */
   url?: URL
-  /** A message sent while a turn runs can join it (H24). */
-  steer: boolean
 }
 
 export interface HarnessEntry {

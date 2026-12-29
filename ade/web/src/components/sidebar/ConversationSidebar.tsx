@@ -226,8 +226,6 @@ interface ConversationSidebarProps {
   sharedFolders?: readonly string[] | null
   /** "Turn into project" in the menu of a chat with a folder of its own. */
   onTurnIntoProject?: (id: string) => void
-  /** "New project", in the list's menu. */
-  onNewProject?: () => void
   /** "Edit project" from a project's menu. */
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
@@ -393,7 +391,6 @@ export function ConversationSidebar({
   onMoveToProject,
   sharedFolders = null,
   onTurnIntoProject,
-  onNewProject,
   onEditProject,
   finishedUnseen,
   savedAt,
@@ -2016,16 +2013,9 @@ export function ConversationSidebar({
   )
 
   const listActions: ConversationListAction[] = []
-  if (onNewProject && projectsMode) {
-    listActions.push({
-      label: 'New project',
-      icon: FolderPlus,
-      onSelect: onNewProject,
-    })
-  }
   if (onAddProject) {
     listActions.push({
-      label: 'Add project',
+      label: projectsMode ? 'New project' : 'Add project',
       icon: FolderPlus,
       shortcut: 'project.add',
       onSelect: onAddProject,
@@ -2157,17 +2147,18 @@ export function ConversationSidebar({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape' || picked.length === 0) return
-          event.preventDefault()
-          setSelection(NO_SELECTION)
-        }}
         // Taken on the way in too: the rows part under a pointer that rests, and
         // a release right then would be refused.
         onDragEnterCapture={listGroups.drag.track}
         onDragOverCapture={listGroups.drag.track}
         onDragEnter={onListDragOver}
         {...pickProps}
+        onKeyDown={(event) => {
+          pickProps.onKeyDown()
+          if (event.key !== 'Escape' || picked.length === 0) return
+          event.preventDefault()
+          setSelection(NO_SELECTION)
+        }}
         onDragOver={onListDragOver}
         onDrop={onListDrop}
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"

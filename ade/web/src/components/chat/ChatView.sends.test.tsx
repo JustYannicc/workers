@@ -323,7 +323,7 @@ it('a queued message says nothing of a file that was stored with it', async () =
   draft.attachments = [file('stored'), file('refused')]
   vi.mocked(uploadAttachments).mockResolvedValueOnce({
     blocks: [],
-    uploaded: [{ id: 'stored', attachmentId: 'a_1' }],
+    uploaded: [{ id: 'stored', attachmentId: 'a_1', name: 'stored.csv' }],
     failures: [{ name: 'refused.csv', reason: 'the disk is full' }],
   })
   await open(

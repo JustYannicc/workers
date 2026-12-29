@@ -801,7 +801,9 @@ it('stays for the next message while older ones are looked at', async () => {
 
 // Prevents: `/compact` taken for the message that starts it.
 it('is not used up by /compact', async () => {
-  const sendCompactCommand = vi.fn(() => new Promise<void>(() => {}))
+  const sendCompactCommand = vi.fn(
+    () => new Promise<{ queued: boolean }>(() => {}),
+  )
   await open(quiet({ sendCompactCommand }))
   await say('/clear')
   await say('/compact')

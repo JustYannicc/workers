@@ -98,7 +98,6 @@ describe('ConversationRow row actions', () => {
   it('marks a finished chat a live observer will notify as waiting, not idle', () => {
     const html = renderRow('Watch PR checks', {
       status: 'done',
-      description: 'Draft PR open',
       waitingOn: { observers: 2, labels: ['checks finish', 'PR merged'] },
     })
     expect(html).toContain('data-activity="observer"')

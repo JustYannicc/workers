@@ -131,6 +131,7 @@ const STANCE_OF_ACTIVITY: Readonly<
   'limit-wait': 'works',
   approval: 'asks',
   question: 'asks',
+  action: 'asks',
   limited: 'failed',
   error: 'failed',
   observer: 'rest',

@@ -993,6 +993,8 @@ export interface Conversation {
   /** Last authoritative lifecycle timestamp for unordered status events. */
   serverStatusUpdatedAt?: number
   messages: Message[]
+  /** The chat `session::fork` copied this one from (`SessionMeta.forked_from`). */
+  forkedFrom?: string
   /** The entry it was cut at: its id there, and here. */
   forkPoint?: { source_entry_id: string; entry_id: string }
   /** Whether authoritative session metadata established root vs child. */

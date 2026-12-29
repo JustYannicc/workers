@@ -14,6 +14,7 @@ vi.mock('@/lib/function-presence', () => ({
   functionRegistered: async () => true,
 }))
 
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { callsOf, engine, project, refusal } from './add-project-test-engine'
 import {
   button,
@@ -150,11 +151,59 @@ describe('a local folder', () => {
         bring_existing: true,
       },
     ])
+    expect(callsOf('shell::workspace::project-file')).toEqual([])
     expect(spies.onClose).toHaveBeenCalled()
     expect(spies.openProject).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'prj_new' }),
       '/home/ada/code/web',
     )
+  })
+
+  it('uses the name and colour suggested by the repository', async () => {
+    engine.answers['shell::workspace::project-file'] = () => ({
+      path: '/home/ada/code/web/iii.project.json',
+      name: 'Acme Web',
+      color: 'teal',
+    })
+    await browse({ capabilities: { ...FULL, projectFiles: true } })
+    await type('~/code/web')
+    await press('Enter')
+    expect(callsOf('shell::workspace::project-file')).toEqual([
+      { folders: ['/home/ada/code/web'] },
+    ])
+    expect(callsOf('harness::projects::create')[0]).toMatchObject({
+      name: 'Acme Web',
+      color: 'teal',
+    })
+  })
+
+  it('keeps the colour when another project has the suggested name', async () => {
+    seedChatProjectsForTests([project('ACME', '/work/other')])
+    engine.answers['shell::workspace::project-file'] = () => ({
+      path: '/home/ada/code/web/t3.json',
+      name: 'Acme',
+      color: 'rose',
+    })
+    await browse({ capabilities: { ...FULL, projectFiles: true } })
+    await type('~/code/web')
+    await press('Enter')
+    expect(callsOf('harness::projects::create')[0]).toMatchObject({
+      name: 'web',
+      color: 'rose',
+    })
+  })
+
+  it('adds the folder even if its project file cannot be read', async () => {
+    engine.answers['shell::workspace::project-file'] = () => {
+      throw new Error('too late')
+    }
+    await browse({ capabilities: { ...FULL, projectFiles: true } })
+    await type('~/code/web')
+    await press('Enter')
+    expect(callsOf('harness::projects::create')[0]).toMatchObject({
+      name: 'web',
+      color: 'blue',
+    })
   })
 
   it('goes into a chosen row with Enter, and adds with the modifier', async () => {

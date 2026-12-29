@@ -64,7 +64,11 @@ export function saveReadingPlace(
 }
 
 const firstMessage = (flat: FlatTimelineRow) =>
-  flat.kind === 'activity-group' ? flat.row.items[0]?.message : flat.message
+  flat.kind === 'activity-group'
+    ? flat.row.items[0]?.message
+    : flat.kind === 'fold'
+      ? undefined
+      : flat.message
 
 /** The row at the top of the view. Reads the layout. */
 export function currentReadingPlace(

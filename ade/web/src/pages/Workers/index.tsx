@@ -63,6 +63,7 @@ import {
 } from './model'
 import {
   onPendingWorkerSearch,
+  type PendingWorker,
   takePendingWorkerSearch,
 } from './pending-selection'
 import { ProjectView } from './project'
@@ -451,7 +452,7 @@ function WorkersPage({
 
   // The palette opens this screen on the worker it picked: select it when it
   // is here, otherwise offer to add it, or filter the list by what was asked for.
-  const [pending, setPending] = useState<string | null>(null)
+  const [pending, setPending] = useState<PendingWorker | null>(null)
   useEffect(() => {
     const asked = takePendingWorkerSearch()
     if (asked) setPending(asked)

@@ -27,8 +27,7 @@ export function ProjectCrumb({
   onNewChat?: () => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const edit = () =>
-    requestProjectDialog({ mode: 'edit', projectId: project.id })
+  const edit = () => requestProjectDialog({ projectId: project.id })
   const label = onNewChat
     ? `New chat in ${project.name}`
     : `Edit project ${project.name}`

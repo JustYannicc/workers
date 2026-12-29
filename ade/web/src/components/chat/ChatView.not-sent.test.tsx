@@ -19,12 +19,12 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
   hydrate: vi.fn(),
+  /** What a send waits for before it goes, when set. */
+  preparing: null as Promise<void> | null,
 }))
 vi.mock('@/lib/attachments/draft-hydrate', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   hydrateDraftAttachments: mocks.hydrate,
-  /** What a send waits for before it goes, when set. */
-  preparing: null as Promise<void> | null,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),

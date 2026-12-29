@@ -89,6 +89,7 @@ export function resolveFinalAssistantTextForTurn(
     if (personMessage(row)) break
     if (
       row.kind !== 'activity-group' &&
+      row.kind !== 'fold' &&
       row.message.role === 'assistant' &&
       /\S/.test(row.message.content)
     ) {

@@ -73,9 +73,11 @@ async function palette(own: string | null, active: Conversation) {
             step: vi.fn(),
             split: vi.fn(),
             focusPane: vi.fn(),
+            toggleFullPane: vi.fn(),
           }}
           onOpenSettings={vi.fn()}
           onOpenShortcuts={vi.fn()}
+          onMoveToChat={vi.fn()}
           theme="light"
           onThemeChange={vi.fn()}
         />
@@ -131,9 +133,9 @@ it('copies the link to the chat that is open, once it exists', async () => {
   const writeText = vi.fn(async () => {})
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
   vi.stubGlobal('isSecureContext', true)
-  const entry = await palette(null, chat('s_1'))
+  const { entry } = await palette(null, chat('s_1'))
   entry('action:copy-chat-link')?.run()
   expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/#/chat/s_1`)
   const draft = await palette(null, { ...chat('new'), draft: true })
-  expect(draft('action:copy-chat-link')).toBeUndefined()
+  expect(draft.entry('action:copy-chat-link')).toBeUndefined()
 })

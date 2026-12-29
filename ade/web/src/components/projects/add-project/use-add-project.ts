@@ -163,7 +163,11 @@ export function useAddProject(
           })
           return
         }
-        const added = await addFolderProject(cwd, host.canBrowse)
+        const added = await addFolderProject(
+          cwd,
+          host.canBrowse,
+          host.capabilities.projectFiles,
+        )
         const opened = open((to) =>
           added.kind === 'existing'
             ? to.openExistingProject(added.project)

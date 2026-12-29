@@ -59,6 +59,7 @@ const open = () => {
           }
           onOpenSettings={vi.fn()}
           onOpenShortcuts={vi.fn()}
+          onMoveToChat={vi.fn()}
           theme="dark"
           onThemeChange={vi.fn()}
         />

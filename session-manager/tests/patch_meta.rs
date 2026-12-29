@@ -232,6 +232,7 @@ async fn a_patch_for_another_title_writes_nothing() {
         description: None,
         set: Some(map(json!({ "title_by": "harness" }))),
         unset: None,
+        set_new: None,
         touch: None,
         expected_title: Some(expected.into()),
     };

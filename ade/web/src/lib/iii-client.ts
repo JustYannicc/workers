@@ -23,7 +23,6 @@ import {
   type IIIConnectionState,
   type InitOptions,
   type ISdk,
-  type ObserverState,
   type RegisterFunctionOptions,
   type RemoteFunctionHandler,
   registerWorker,
@@ -42,7 +41,7 @@ import {
 } from '@/lib/engines'
 import { LATE_DELIVERY_MS } from '@/lib/late-delivery'
 
-export type { IIIConnectionState, ObserverState }
+export type { IIIConnectionState }
 
 /** The function a tab observes, with its args and filters. */
 export interface ObserveSource {

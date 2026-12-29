@@ -161,6 +161,8 @@ export interface RowProps
   description?: ReactNode
   /** Status at the row's end. With `actions` it yields to them on hover. */
   meta?: ReactNode
+  /** With `actions`: stays in sight beside them, whatever the pointer does. */
+  button?: ReactNode
   /** Revealed on hover and focus, in place of `meta`. */
   actions?: ReactNode
   title?: string
@@ -187,6 +189,7 @@ export const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     mono,
     description,
     meta,
+    button,
     actions,
     title,
     ariaLabel,
@@ -289,6 +292,7 @@ export const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       >
         {body}
       </Pressable>
+      {button}
       <span className={cn(uiClasses.treeItemTrailing, 'text-ink-ghost')}>
         {meta}
         <span className={uiClasses.treeItemActions}>{actions}</span>

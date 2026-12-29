@@ -26,7 +26,15 @@ const handle = (
   const { chosen = false, error = null } = over
   const pick = vi.fn()
   return {
-    view: { rev: 1, options, chosen, asks: true, autoAllow: false as const },
+    view: {
+      rev: 1,
+      options,
+      chosen,
+      asks: true,
+      autoAllow: false as const,
+      modeFollows: false,
+      rulesFollow: false,
+    },
     error,
     refresh: () => {},
     pick,

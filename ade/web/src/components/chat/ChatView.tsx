@@ -9667,9 +9667,7 @@ export function ChatView({
                   !isThinking
                 }
                 mode={
-                  approvalEnabled && approvalSettings.loaded
-                    ? approvalSettings.settings.mode
-                    : null
+                  approvalEnabled ? (approvalSettings.mode ?? null) : null
                 }
                 disabled={streamingIndicator || harnessBlocked}
                 onFull={(byKey) => {

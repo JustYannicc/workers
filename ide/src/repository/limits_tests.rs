@@ -232,7 +232,7 @@ async fn a_record_that_cannot_be_read_is_named_and_stays() {
         "{error}"
     );
 
-    let next = Clones::new(w.data.clone(), Feed::new(None));
+    let next = Clones::new(w.data.clone(), Feed::new(None), nobody());
     let (left, busy) = next.read_back();
     assert_eq!(status(&next, &half).state, State::Interrupted);
     next.clone().clear(left, busy).await;

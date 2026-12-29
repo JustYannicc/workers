@@ -17,7 +17,7 @@ it("opens the project's dialog, or the general setting where nobody shows it", (
   const show = vi.fn()
   const off = onProjectDialogRequest(show)
   openPermissionNote(note)
-  expect(show).toHaveBeenCalledWith({ mode: 'edit', projectId: 'p_1' })
+  expect(show).toHaveBeenCalledWith({ projectId: 'p_1' })
   expect(openGeneral).not.toHaveBeenCalled()
   off()
   openPermissionNote(note)

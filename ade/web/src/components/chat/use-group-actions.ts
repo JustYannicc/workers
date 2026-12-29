@@ -29,7 +29,7 @@ export interface GroupActions {
   leave: (
     chats: Chats,
     keyboard?: boolean,
-    partOf?: { kind: string; sachats: Chats },
+    partOf?: { kind: string; said: string },
   ) => void
   /** `over`: the group as the person saw it when they began. */
   edit: (over: ChatGroup, look: ChatGroupLook) => Promise<{ error?: unknown }>

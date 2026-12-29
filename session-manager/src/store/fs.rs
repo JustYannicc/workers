@@ -5952,7 +5952,7 @@ mod tests {
         append("s_1", &format!("{unknown}\n"));
         let mut newer = serde_json::to_value(Record::Append {
             entry: entry("e_new", None, "new", 0),
-            meta: meta("s_2", "torn"),
+            meta: Box::new(meta("s_2", "torn")),
         })
         .unwrap();
         newer["entry"]["later_field"] = "kept".into();
@@ -5993,7 +5993,7 @@ mod tests {
             },
             Record::Append {
                 entry: entry("e_new", None, "new", 0),
-                meta: meta("s_1", "newer"),
+                meta: Box::new(meta("s_1", "newer")),
             },
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -6231,7 +6231,7 @@ mod tests {
         let store = FsStore::new(dir.path()).unwrap();
         let mut newer = serde_json::to_value(Record::Append {
             entry: entry("e_1", None, "one", 0),
-            meta: meta("s_1", "newer"),
+            meta: Box::new(meta("s_1", "newer")),
         })
         .unwrap();
         newer["meta"]["later_field"] = "kept".into();

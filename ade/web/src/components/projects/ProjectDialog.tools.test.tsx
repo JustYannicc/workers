@@ -75,7 +75,6 @@ vi.mock('@/lib/iii-client', () => ({
 import { ProjectDialog } from './ProjectDialog'
 
 const UPDATE = 'harness::projects::update'
-const CREATE = 'harness::projects::create'
 const SET = 'harness::chat-settings::set'
 
 const web: ChatProject = {
@@ -125,7 +124,6 @@ async function render(project: ChatProject | null = web, open = true) {
           project={project}
           projects={project ? [project] : []}
           conversations={[]}
-          initialFolders={['/home/u/new']}
         />
       </TooltipProvider>,
     ),
@@ -187,7 +185,7 @@ beforeEach(() => {
   engine.calls.length = 0
   onOpenChange.mockReset()
   const write = (payload: Partial<ChatProject>) => ({
-    project: { ...web, ...payload, id: payload.id ?? 'prj_new' },
+    project: { ...web, ...payload },
     moved: 0,
   })
   engine.answers = {
@@ -198,7 +196,6 @@ beforeEach(() => {
       servers: [{ name: 'linear', target: 'https://l', state: 'ready' }],
     }),
     [UPDATE]: write,
-    [CREATE]: write,
     [SET]: () => ({ settings: settings({ servers: { linear: false } }) }),
   }
   setChatCapabilitiesForTests({ projects: true, chatSettings: true })
@@ -316,48 +313,48 @@ describe("the project's skills and servers", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  it('stays open when the second write fails; Try again finishes a new project', async () => {
+  it('stays open when the second write fails; Try again finishes the edit', async () => {
     const works = engine.answers[SET]
     engine.answers[SET] = () => {
       throw new Error('The disk is full')
     }
-    await render(null)
+    await render()
     typeName('fresh')
     await press('Show')
     choose('linear', 'only')
-    await press('Create project')
+    await press('Save')
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(
       'The project is saved. Still on everywhere: “linear”. The disk is full',
     )
     engine.answers[SET] = works
     await press('Try again')
-    // The project was not created twice.
-    expect(sent(CREATE)).toHaveLength(1)
-    expect(sent(CREATE)[0][1]).toMatchObject({
+    // Only the general setting needed another write.
+    expect(sent(UPDATE)).toHaveLength(1)
+    expect(sent(UPDATE)[0][1]).toMatchObject({
+      id: web.id,
+      name: 'fresh',
       tools: { servers: { linear: true } },
     })
     expect(sent(SET)).toHaveLength(2)
     expect(onOpenChange).toHaveBeenCalledWith(false)
-    // Nor written again: only the second write was left.
-    expect(sent(UPDATE)).toHaveLength(0)
   })
 
   it('a change after that saves the project again, and a failure there keeps what is still on', async () => {
     engine.answers[SET] = () => {
       throw new Error('The disk is full')
     }
-    await render(null)
+    await render()
     typeName('fresh')
     await press('Show')
     choose('linear', 'only')
-    await press('Create project')
+    await press('Save')
     engine.answers[UPDATE] = () => {
       throw new Error('No answer')
     }
     typeName('fresher')
     await press('Save')
-    expect(sent(UPDATE)).toHaveLength(1)
+    expect(sent(UPDATE)).toHaveLength(2)
     expect(sent(SET)).toHaveLength(1)
     expect(section()?.textContent).toContain('Still on everywhere: “linear”.')
   })
@@ -407,15 +404,16 @@ describe("the project's skills and servers", () => {
     choose('linear', 'only')
     await press('Save')
     await render(web, false)
-    await render(null)
+    await render({ ...web, id: 'prj_other', name: 'other' })
     second.reject(new Error('The disk is full'))
     await flush()
     expect(section()?.querySelector('[role="alert"]')).toBeNull()
     typeName('fresh')
-    await press('Create project')
-    // A project of its own, and the saved one is written once.
-    expect(sent(CREATE)).toHaveLength(1)
-    expect(sent(UPDATE)).toHaveLength(1)
+    await press('Save')
+    expect(sent(UPDATE).map(([, patch]) => patch)).toEqual([
+      { id: web.id, tools: { servers: { linear: true } } },
+      { id: 'prj_other', name: 'fresh' },
+    ])
   })
 
   it('a late success does not close the next opening, nor does a late first failure mark it', async () => {
@@ -425,14 +423,14 @@ describe("the project's skills and servers", () => {
     choose('linear', 'only')
     await press('Save')
     await render(web, false)
-    await render(null)
+    await render({ ...web, id: 'prj_other', name: 'other' })
     second.resolve({ settings: settings() })
     await flush()
     expect(onOpenChange).not.toHaveBeenCalled()
 
-    const first = hold(CREATE)
+    const first = hold(UPDATE)
     typeName('fresh')
-    await press('Create project')
+    await press('Save')
     await render(null, false)
     await render()
     first.reject({ code: 'name_taken', message: 'taken' })

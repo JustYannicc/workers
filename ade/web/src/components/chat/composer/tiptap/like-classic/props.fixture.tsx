@@ -151,4 +151,4 @@ export function RichComposerFromProps({ options, folderButton, folderInPane, ...
   return <RichComposer host={host} />
 }
 
-const OWN_HELD_SENDS = { current: [] as string[] }
+const OWN_HELD_SENDS: ComposerHost['send']['heldSends'] = { current: [] }

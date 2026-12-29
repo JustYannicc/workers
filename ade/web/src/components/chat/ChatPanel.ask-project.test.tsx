@@ -5,7 +5,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 
+type Sidebar = typeof import('@/components/sidebar/ConversationSidebar')
+
 const mocks = vi.hoisted(() => ({
+  sidebar: null as Sidebar | null,
   useConversationsCtx: vi.fn(),
   validateWorkspaceDir: vi.fn(),
 }))
@@ -22,27 +25,25 @@ vi.mock('@/hooks/use-media-query', async (original) => ({
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: ({
-    onCreate,
-    onCreateInProject,
-  }: {
-    onCreate: () => void
-    onCreateInProject: (path: string, orNext?: boolean) => void
-  }) => (
-    <>
-      <button type="button" data-new onClick={onCreate} />
-      <button
-        type="button"
-        data-plus
-        onClick={() => onCreateInProject('/w/web', true)}
-      />
-      <button
-        type="button"
-        data-by-name
-        onClick={() => onCreateInProject('/w/web')}
-      />
-    </>
-  ),
+  ConversationSidebar: (props: Parameters<Sidebar['ConversationSidebar']>[0]) => {
+    if (mocks.sidebar) return <mocks.sidebar.ConversationSidebar {...props} />
+    const { onCreate, onCreateInProject } = props
+    return (
+      <>
+        <button type="button" data-new onClick={onCreate} />
+        <button
+          type="button"
+          data-plus
+          onClick={() => onCreateInProject?.('/w/web', true)}
+        />
+        <button
+          type="button"
+          data-by-name
+          onClick={() => onCreateInProject?.('/w/web')}
+        />
+      </>
+    )
+  },
 }))
 vi.mock('./ChatView', () => ({ ChatView: () => <div data-chat /> }))
 vi.mock('@/lib/backend/folders', async (original) => ({
@@ -139,6 +140,7 @@ const click = (selector: string) =>
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  mocks.sidebar = null
   localStorage.clear()
   mocks.validateWorkspaceDir.mockReturnValue(new Promise(() => {}))
   setChatCapabilitiesForTests({ projects: true })
@@ -169,6 +171,23 @@ it('asks from the button', async () => {
   await click('[data-new]')
   expect(createNew).toHaveBeenCalledTimes(1)
   expect(list()).not.toBeNull()
+})
+
+it('opens the Add project page from New project in the chat list', async () => {
+  mocks.sidebar = await vi.importActual<Sidebar>(
+    '@/components/sidebar/ConversationSidebar',
+  )
+  await mount()
+  await click('[aria-label="Chat view options"]')
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .find((row) => row.textContent?.startsWith('New project'))
+  expect(item).toBeDefined()
+  await act(async () => item?.click())
+  expect(
+    document.querySelector('[role="dialog"]')?.getAttribute('aria-label'),
+  ).toBe('add-project')
+  expect(document.querySelector('input[name="project-name"]')).toBeNull()
+  expect(createNew).not.toHaveBeenCalled()
 })
 
 it('asks from the shortcut and the command palette', async () => {

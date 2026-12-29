@@ -38,6 +38,13 @@ export interface AppearancePrefs {
   chatPictureStrength: number
   /** Whether LaTeX in Markdown is drawn as a formula (`lib/math`). */
   math: boolean
+  /** One side panel width in every chat; off, each chat keeps its own. */
+  sharedPanelWidth: boolean
+  /** That one width, as a part of the workspace tab (0..1). Not a setting of
+      its own: dragging a divider sets it while `sharedPanelWidth` is on, and
+      it is kept while that is off. */
+  panelShare: number
+  effortDisplay: EffortDisplay
   /**
    * What an agent shows, over the two above, until the person undoes it, keeps
    * it or chooses something. What they had is never touched, so undoing is
@@ -56,13 +63,6 @@ export interface AgentLook {
   theme?: AddedTheme
   /** The engine it is from. The look is the browser's, its themes aren't. */
   engine?: string
-  /** One side panel width in every chat; off, each chat keeps its own. */
-  sharedPanelWidth: boolean
-  /** That one width, as a part of the workspace tab (0..1). Not a setting of
-      its own: dragging a divider sets it while `sharedPanelWidth` is on, and
-      it is kept while that is off. */
-  panelShare: number
-  effortDisplay: EffortDisplay
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {

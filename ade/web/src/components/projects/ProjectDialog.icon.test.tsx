@@ -116,7 +116,7 @@ async function pickFile() {
 }
 
 describe('the Icon row of Edit project', () => {
-  it('is not there with a harness that takes no icon, nor for a new project', async () => {
+  it('is not there with a harness that takes no icon, nor without a project', async () => {
     await render(acme, [])
     expect(row()).toBeNull()
     act(() => root?.unmount())

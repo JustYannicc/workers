@@ -5499,8 +5499,19 @@ export function useConversations(
                 ...(title ? { title } : {}),
                 metadata: await metadataForReplace(
                   id,
-                  () => conversationsRef.current.find((c) => c.id === id),
-                  entry?.keys,
+                  () => {
+                    const now = conversationsRef.current.find((c) => c.id === id)
+                    return (
+                      now && {
+                        ...now,
+                        sessionMetadata: patchSessionMetadata(
+                          now.sessionMetadata,
+                          own,
+                        ),
+                      }
+                    )
+                  },
+                  new Set(Object.keys(own)),
                 ),
               })
           await Promise.resolve(written).catch((err) => {
@@ -6090,7 +6101,7 @@ export function useConversations(
               }),
             }
       }
-      editMeta(id, edit, undefined, ['fs_scope'])
+      editMeta(id, edit, undefined, { fs_scope: undefined })
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       // The folder the harness made for this chat is no place for the next one.
@@ -6173,7 +6184,7 @@ export function useConversations(
             },
           }),
           title,
-          ['title_by', 'title_left'],
+          { title_by: 'client', title_left: title },
         )
       }
     },

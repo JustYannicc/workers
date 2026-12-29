@@ -64,6 +64,8 @@ function rowKind(flat: FlatTimelineRow): string {
 function guessRow(flat: FlatTimelineRow, width: number): number {
   // A batch is folded to its header and its last call.
   if (flat.kind === 'activity-group') return GAP_PX + 86
+  // One line that opens what it hides.
+  if (flat.kind === 'fold') return GAP_PX + 28
   const { message } = flat
   switch (message.role) {
     case 'user': {

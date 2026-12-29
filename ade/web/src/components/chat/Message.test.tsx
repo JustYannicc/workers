@@ -610,8 +610,6 @@ describe('HarnessSwitchDivider', () => {
       const html = renderToStaticMarkup(
         <ReplyHarnessContext.Provider
           value={{
-            id: 'claude-code',
-            name: 'Claude Code',
             modelOptions: [],
             catalog: {
               default: 'iii',

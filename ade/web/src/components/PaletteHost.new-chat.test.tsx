@@ -64,6 +64,7 @@ async function show(
         workspace={{ tabs: [tab], activeTabId: 'tab', activeTab: tab } as never}
         onOpenSettings={vi.fn()}
         onOpenShortcuts={vi.fn()}
+        onMoveToChat={vi.fn()}
         theme="dark"
         onThemeChange={vi.fn()}
         {...props}
@@ -109,6 +110,7 @@ it('starts a chat without a project, and none "in" a project while none is open'
         workspace={{ tabs: [tab], activeTabId: 'tab', activeTab: tab } as never}
         onOpenSettings={vi.fn()}
         onOpenShortcuts={vi.fn()}
+        onMoveToChat={vi.fn()}
         theme="dark"
         onThemeChange={vi.fn()}
       />,
@@ -139,6 +141,7 @@ it('starts one in the folder it names, whatever chat the pane shows', async () =
         workspace={{ tabs: [tab], activeTabId: 'tab', activeTab: tab } as never}
         onOpenSettings={vi.fn()}
         onOpenShortcuts={vi.fn()}
+        onMoveToChat={vi.fn()}
         theme="dark"
         onThemeChange={vi.fn()}
       />,

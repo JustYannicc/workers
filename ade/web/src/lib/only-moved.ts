@@ -22,12 +22,11 @@ export function onlyMoved(
   held: Conversation,
   event: Pick<
     MetaUpdatedEvent,
-    'title' | 'description' | 'metadata' | 'harness'
+    'title' | 'metadata' | 'harness'
   >,
 ): boolean {
   if (
     event.title !== held.title ||
-    (event.description || undefined) !== held.description ||
     (event.harness !== undefined &&
       event.harness !== conversationHarnessId(held))
   )

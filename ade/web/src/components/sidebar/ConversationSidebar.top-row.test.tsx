@@ -127,6 +127,15 @@ describe('the top of the chat list', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
+  it('has one New project action when projects are available', async () => {
+    const onAddProject = vi.fn()
+    await draw({ chatProjects: [], onAddProject })
+    const item = await menuRow('New project')
+    expect(document.body.textContent).not.toContain('Add project')
+    await act(async () => item?.click())
+    expect(onAddProject).toHaveBeenCalledOnce()
+  })
+
   it('has Add project and Import chats at the end of the view options', async () => {
     const onAddProject = vi.fn()
     const onImport = vi.fn()

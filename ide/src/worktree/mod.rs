@@ -46,7 +46,7 @@ pub use overview::{LIST_FN_ID, ListRequest, ListResponse, MadeWorktree, list};
 pub use remove::{REMOVE_FN_ID, RemoveRequest, Removed, remove};
 #[allow(unused_imports)]
 pub use restore::{RESTORE_FN_ID, RestoreRequest, restore};
-pub use setup::{Setups, register as register_setups};
+pub use setup::register as register_setups;
 #[allow(unused_imports)]
 pub use sweep::{Kept, SWEEP_FN_ID, SweepRequest, SweepResponse, sweep};
 #[allow(unused_imports)]

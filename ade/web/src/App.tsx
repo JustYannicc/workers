@@ -627,7 +627,7 @@ export function App({
           kind: 'screen',
           screen,
           search:
-            (screen === 'workers' && takePendingWorkerSearch()) || undefined,
+            (screen === 'workers' && takePendingWorkerSearch()?.term) || undefined,
         })
     },
     [ownChat, windows, openWorkspaceScreen],
@@ -2482,7 +2482,7 @@ function ScreenBody({
           kind={screen === 'issues' ? 'issue' : 'pull_request'}
           visible={visible}
           paneId={paneId}
-          onRequestClose={onClose}
+          onRequestClose={onClose ?? (() => {})}
         />
       </Suspense>
     )

@@ -30,7 +30,6 @@ import { useClaudeAccounts } from '@/lib/backend/claude-accounts'
 import type { ProjectIconWrite } from '@/lib/backend/project-icon'
 import {
   type ChatProject,
-  createProject,
   describeProjectError,
   normalizeFolder,
   PROJECT_COLORS,
@@ -86,7 +85,7 @@ import {
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
 import { ProjectFileNote } from './ProjectFileNote'
-import { ProjectIconGlyph, ProjectIconPreview } from './ProjectIcon'
+import { ProjectIconPreview } from './ProjectIcon'
 import { ProjectIconSection } from './ProjectIconSection'
 import {
   type ProjectNewChatsMode,
@@ -110,8 +109,8 @@ const AUTOCOMPACT_START = 160_000
 export interface ProjectDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The project to edit; absent for "New project". */
-  project?: ChatProject | null
+  /** The project to edit; null while the dialog is closed. */
+  project: ChatProject | null
   /** Every project on the engine (names and folders already taken). */
   projects: readonly ChatProject[]
   /** The conversations the folder rows count (roots; side chats left out). */
@@ -119,8 +118,6 @@ export interface ProjectDialogProps {
     Conversation,
     'id' | 'workingDir' | 'projectId' | 'parentId' | 'draft'
   >[]
-  /** Folders a new project starts with. */
-  initialFolders?: readonly string[]
   onSaved?: (project: ChatProject, moved: number) => void
   /** The engine call; tests and stories replace it. */
   save?: typeof saveProject
@@ -128,9 +125,9 @@ export interface ProjectDialogProps {
   initialSection?: ProjectDialogSection
 }
 
-/** Create or update, then re-read the store. */
+/** Update, then re-read the store. */
 export async function saveProject(input: {
-  id?: string
+  id: string
   name: string
   color: ProjectColor
   folders: string[]
@@ -146,7 +143,7 @@ export async function saveProject(input: {
   skipPermissions?: ProjectSkipPermissions
   /** The skills and MCP servers whose switch changes; left out when none does. */
   tools?: ToolsPatch
-  /** Edit: the icon picked; left out, the stored one stays. */
+  /** The icon picked; left out, the stored one stays. */
   icon?: ProjectIconWrite
   /** New chats in git worktrees; left out on a harness without the setting. */
   worktree?: ProjectWorktree
@@ -159,7 +156,7 @@ export async function saveProject(input: {
   repositories?: {
     [Name in keyof RepositorySettings]?: RepositorySettings[Name] | null
   }
-  /** Edit: what changed, so the update stays a patch. */
+  /** What changed, so the update stays a patch. */
   changed?: {
     name: boolean
     color: boolean
@@ -171,53 +168,32 @@ export async function saveProject(input: {
     newChats?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
-  const result = input.id
-    ? await updateProject({
-        id: input.id,
-        ...(input.changed?.name !== false ? { name: input.name } : {}),
-        ...(input.changed?.color !== false ? { color: input.color } : {}),
-        ...(input.changed?.folders !== false
-          ? { folders: input.folders, bring_existing: input.bringExisting }
-          : {}),
-        ...(input.account && input.changed?.account !== false
-          ? { account: input.account }
-          : {}),
-        ...(input.autocompact && input.changed?.autocompact !== false
-          ? { autocompact: input.autocompact }
-          : {}),
-        ...(input.skipPermissions && input.changed?.skipPermissions !== false
-          ? { skip_permissions: input.skipPermissions }
-          : {}),
-        ...(input.tools ? { tools: input.tools } : {}),
-        ...(input.icon ? { icon: input.icon } : {}),
-        ...(input.worktree && input.changed?.worktree !== false
-          ? { worktree: input.worktree }
-          : {}),
-        ...(input.newChats && input.changed?.newChats !== false
-          ? { new_chats: input.newChats }
-          : {}),
-        ...(input.repositories ? { repositories: input.repositories } : {}),
-      })
-    : await createProject({
-        name: input.name,
-        color: input.color,
-        folders: input.folders,
-        bring_existing: input.bringExisting,
-        ...(input.account ? { account: input.account } : {}),
-        // `inherit` is the harness's default: a new project sends a choice.
-        ...(input.autocompact && input.autocompact.mode !== 'inherit'
-          ? { autocompact: input.autocompact }
-          : {}),
-        ...(input.skipPermissions
-          ? { skip_permissions: input.skipPermissions }
-          : {}),
-        ...(input.tools ? { tools: input.tools } : {}),
-        ...(input.worktree ? { worktree: input.worktree } : {}),
-        ...(input.newChats && input.newChats.mode !== 'inherit'
-          ? { new_chats: input.newChats }
-          : {}),
-        ...(input.repositories ? { repositories: input.repositories } : {}),
-      })
+  const result = await updateProject({
+    id: input.id,
+    ...(input.changed?.name !== false ? { name: input.name } : {}),
+    ...(input.changed?.color !== false ? { color: input.color } : {}),
+    ...(input.changed?.folders !== false
+      ? { folders: input.folders, bring_existing: input.bringExisting }
+      : {}),
+    ...(input.account && input.changed?.account !== false
+      ? { account: input.account }
+      : {}),
+    ...(input.autocompact && input.changed?.autocompact !== false
+      ? { autocompact: input.autocompact }
+      : {}),
+    ...(input.skipPermissions && input.changed?.skipPermissions !== false
+      ? { skip_permissions: input.skipPermissions }
+      : {}),
+    ...(input.tools ? { tools: input.tools } : {}),
+    ...(input.icon ? { icon: input.icon } : {}),
+    ...(input.worktree && input.changed?.worktree !== false
+      ? { worktree: input.worktree }
+      : {}),
+    ...(input.newChats && input.changed?.newChats !== false
+      ? { new_chats: input.newChats }
+      : {}),
+    ...(input.repositories ? { repositories: input.repositories } : {}),
+  })
   void refreshChatProjects()
   return result
 }
@@ -246,27 +222,23 @@ interface Errors {
 }
 
 /**
- * "New project" and "Edit project" (chat-projects §1.3.2): the name, one of
- * six colours, the folders (each with how many conversations it holds) and,
- * when some are there already, "Bring the N conversations…". The engine's
- * JSON errors land under the field they are about.
+ * "Edit project" (chat-projects §1.3.2). New projects start on the palette's
+ * "Add project" page. The engine's errors land under the field they are about.
  */
 export function ProjectDialog({
-  open,
+  open: requested,
   onOpenChange,
   project: given,
   projects,
   conversations,
-  initialFolders,
   onSaved,
   save = saveProject,
   initialSection,
 }: ProjectDialogProps) {
-  // Saved, but the dialog stays open for what is left: saving again changes
-  // that project instead of creating a second one.
+  const open = requested && Boolean(given)
+  // A retry of a general tool setting starts from the saved project.
   const [saved, setSaved] = useState<ChatProject | null>(null)
-  const project = saved ?? given
-  const editing = Boolean(project)
+  const project = saved && saved.id === given?.id ? saved : given
   // §4.3.6: the account section only on an engine with the whole feature.
   const accounts = useClaudeAccounts(getDefaultBackend().id === 'real' && open)
   const withAccounts = accounts.gate === 'full'
@@ -302,10 +274,8 @@ export function ProjectDialog({
   )
   const worktrees = chatSettings.worktrees
   const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
-  // Null until a person says something: only then may the repository.
-  const [ownName, setName] = useState<string | null>(null)
-  const [ownColor, setColor] = useState<ProjectColor | null>(null)
-  const [freeColor, setFreeColor] = useState<ProjectColor>('blue')
+  const [name, setName] = useState('')
+  const [color, setColor] = useState<ProjectColor>('blue')
   // Until then the folders are those of the project before.
   const [isSeeded, setSeeded] = useState(false)
   // Only a harness that takes icons gets the row: another drops one silently.
@@ -358,61 +328,44 @@ export function ProjectDialog({
     () => () => {
       opening.current += 1
     },
-    [open],
+    [open, given?.id],
   )
   const others = projects.filter((p) => p.id !== project?.id)
   const holderOf = (wanted: string) =>
     others.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
-  // A project that is there has both of its own, so this changes a new one only.
   const file = useProjectFile(folders, open && isSeeded && caps.projectFiles)
-  // A second clone: its name would only be refused.
-  const offered = file?.name && !holderOf(file.name) ? file.name : ''
-  const name = ownName ?? offered
-  const color = ownColor ?? file?.color ?? freeColor
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
     setSeeded(open)
-    if (!open) return
+    if (!open || !given) return
     setSaved(null)
     setToolDraft({})
-    setName(given?.name ?? null)
-    setColor(given?.color ?? null)
-    setFreeColor(firstFreeColor(projects))
+    setName(given.name)
+    setColor(given.color)
     setIcon(undefined)
-    setFolders(
-      given?.folders.map(normalizeFolder) ??
-        (initialFolders ?? []).map(normalizeFolder).filter(Boolean),
-    )
+    setFolders(given.folders.map(normalizeFolder))
     setBring(true)
-    setAccount(parseProjectAccount(given?.account))
-    const autocompact = parseAutocompactSetting(given?.autocompact)
+    setAccount(parseProjectAccount(given.account))
+    const autocompact = parseAutocompactSetting(given.autocompact)
     const seed =
       autocompact.mode === 'tokens' ? autocompact.tokens : AUTOCOMPACT_START
     setAutocompactMode(autocompact.mode)
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
-    setSkipMode(parseProjectSkipPermissions(given?.skip_permissions).mode)
-    setWorktree(parseProjectWorktree(given?.worktree))
-    const newChats = parseProjectNewChats(given?.new_chats)
+    setSkipMode(parseProjectSkipPermissions(given.skip_permissions).mode)
+    setWorktree(parseProjectWorktree(given.worktree))
+    const newChats = parseProjectNewChats(given.new_chats)
     setNewChatsMode(newChats.mode)
     setNewChatsModel(newChats.mode === 'set' ? newChats.default : null)
-    const own = ownSettings(given ?? {})
+    const own = ownSettings(given)
     setMergeMethod(own.merge_method ?? null)
     setRemovesCredits(own.remove_agent_credits ?? null)
     setErrors({})
     setSaving(false)
     setFinishing(false)
     owed.current = null
-  }, [open])
-
-  useEffect(() => {
-    if (!offered || ownName !== null) return
-    // "Name is required" was said before the repository's name came.
-    setErrors((current) => ({ ...current, name: undefined }))
-    // Whoever is about to type writes over it, not behind it.
-    if (document.activeElement === nameRef.current) nameRef.current?.select()
-  }, [offered, ownName])
+  }, [open, given?.id])
 
   // Opened on the auto-compact section: bring it into view.
   useEffect(() => {
@@ -438,7 +391,7 @@ export function ProjectDialog({
   )
   const countIn = (folder: string) =>
     roots.filter((c) => projectOf(c.workingDir, [{ folders: [folder] }])).length
-  /** Folders this save adds (all of them for a new project). */
+  /** Folders this save adds. */
   const added = folders.filter(
     (folder) => !project?.folders.some((f) => normalizeFolder(f) === folder),
   )
@@ -486,6 +439,7 @@ export function ProjectDialog({
   }
 
   const submit = async () => {
+    if (!project) return
     const found = validate()
     setErrors(found)
     if (found.name) {
@@ -522,7 +476,7 @@ export function ProjectDialog({
         return
       }
     }
-    const own = ownSettings(project ?? {})
+    const own = ownSettings(project)
     const ofMerging = {
       ...(mergeMethod !== (own.merge_method ?? null)
         ? { merge_method: mergeMethod }
@@ -532,10 +486,6 @@ export function ProjectDialog({
         : {}),
     }
     setSaving(true)
-    // Kept as shown: once the new project is in the list, its name is one
-    // another project has, and wouldn't be offered any more.
-    setName(name)
-    setColor(color)
     try {
       const trimmed = name.trim()
       const fields = {
@@ -546,9 +496,9 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
-        ...(project && icon ? { icon } : {}),
+        ...(icon ? { icon } : {}),
         ...(worktrees
-          ? { worktree: sentProjectWorktree(worktree, project?.worktree) }
+          ? { worktree: sentProjectWorktree(worktree, project.worktree) }
           : {}),
         ...(tools.project ? { tools: tools.project } : {}),
         ...(newChats ? { newChats } : {}),
@@ -561,54 +511,52 @@ export function ProjectDialog({
       const result = done
         ? { project: done, moved: 0 }
         : await save({
-            id: project?.id,
+            id: project.id,
             ...fields,
-            changed: project
-              ? {
-                  name: trimmed !== project.name,
-                  color: color !== project.color,
-                  folders:
-                    folders.join('\n') !==
-                    project.folders.map(normalizeFolder).join('\n'),
-                  ...(withAccounts
-                    ? {
-                        account:
-                          JSON.stringify(account) !==
-                          JSON.stringify(parseProjectAccount(project.account)),
-                      }
-                    : {}),
-                  ...(autocompact
-                    ? {
-                        autocompact: !sameSetting(
-                          autocompact,
-                          parseAutocompactSetting(project.autocompact),
-                        ),
-                      }
-                    : {}),
-                  ...(withSkipPermissions
-                    ? {
-                        skipPermissions:
-                          skipMode !==
-                          parseProjectSkipPermissions(project.skip_permissions)
-                            .mode,
-                      }
-                    : {}),
-                  ...(worktrees
-                    ? {
-                        worktree:
-                          JSON.stringify(worktree) !==
-                          JSON.stringify(parseProjectWorktree(project.worktree)),
-                      }
-                    : {}),
-                  ...(newChats
-                    ? {
-                        newChats:
-                          JSON.stringify(newChats) !==
-                          JSON.stringify(storedNewChats),
-                      }
-                    : {}),
-                }
-              : undefined,
+            changed: {
+              name: trimmed !== project.name,
+              color: color !== project.color,
+              folders:
+                folders.join('\n') !==
+                project.folders.map(normalizeFolder).join('\n'),
+              ...(withAccounts
+                ? {
+                    account:
+                      JSON.stringify(account) !==
+                      JSON.stringify(parseProjectAccount(project.account)),
+                  }
+                : {}),
+              ...(autocompact
+                ? {
+                    autocompact: !sameSetting(
+                      autocompact,
+                      parseAutocompactSetting(project.autocompact),
+                    ),
+                  }
+                : {}),
+              ...(withSkipPermissions
+                ? {
+                    skipPermissions:
+                      skipMode !==
+                      parseProjectSkipPermissions(project.skip_permissions)
+                        .mode,
+                  }
+                : {}),
+              ...(worktrees
+                ? {
+                    worktree:
+                      JSON.stringify(worktree) !==
+                      JSON.stringify(parseProjectWorktree(project.worktree)),
+                  }
+                : {}),
+              ...(newChats
+                ? {
+                    newChats:
+                      JSON.stringify(newChats) !==
+                      JSON.stringify(storedNewChats),
+                  }
+                : {}),
+            },
           })
       if (!done) onSaved?.(result.project, result.moved)
       // After the project: a name that is off everywhere and not yet on here
@@ -637,7 +585,7 @@ export function ProjectDialog({
       // A harness that was set back while this was open keeps the rest and
       // says nothing of the icon.
       const kept = result.project.icon?.kind ?? 'none'
-      if (project && icon && icon.kind !== kept) {
+      if (icon && icon.kind !== kept) {
         setErrors({
           icon: "The harness didn't keep the icon. The rest is saved.",
         })
@@ -651,11 +599,6 @@ export function ProjectDialog({
         stillOn: stillOn(),
         [shown.field]: shown.message,
       })
-      // Still only suggested: another folder can bring another one. A name that
-      // was refused stays in view.
-      if (ownName === null && shown.field !== 'name')
-        setName((now) => (now === name ? null : now))
-      if (ownColor === null) setColor((now) => (now === color ? null : now))
       if (shown.field === 'name') nameRef.current?.focus()
       if (shown.field === 'autocompact') autocompactFieldRef.current?.focus()
     } finally {
@@ -692,9 +635,7 @@ export function ProjectDialog({
           }}
         >
           <div className="flex flex-col gap-1 pr-8">
-            <FormDialogTitle>
-              {editing ? 'Edit project' : 'New project'}
-            </FormDialogTitle>
+            <FormDialogTitle>Edit project</FormDialogTitle>
             <FormDialogDescription>
               Group folders and the chats started in them.
             </FormDialogDescription>
@@ -711,15 +652,11 @@ export function ProjectDialog({
                 below is seen where it will live: beside the name. */}
             <div className="relative">
               <span className="pointer-events-none absolute top-1/2 left-3 inline-flex -translate-y-1/2">
-                {project ? (
+                {project && (
                   <ProjectIconPreview
                     project={{ ...project, name, color }}
                     picked={icon}
                   />
-                ) : name.trim() ? (
-                  <ProjectIconGlyph name={name} color={color} />
-                ) : (
-                  <ProjectDot color={color} />
                 )}
               </span>
               <input
@@ -733,9 +670,6 @@ export function ProjectDialog({
                 spellCheck={false}
                 aria-invalid={errors.name ? true : undefined}
                 aria-describedby={errors.name ? `${ids}-name-error` : undefined}
-                onFocus={(e) => {
-                  if (offered && ownName === null) e.currentTarget.select()
-                }}
                 onChange={(e) => {
                   setName(e.currentTarget.value)
                   if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
@@ -857,7 +791,7 @@ export function ProjectDialog({
                 {errors.folders}
               </p>
             ) : null}
-            {editing && file ? <ProjectFileNote file={file} /> : null}
+            {file ? <ProjectFileNote file={file} /> : null}
           </div>
 
           {bringable > 0 ? (
@@ -1031,17 +965,11 @@ export function ProjectDialog({
               Cancel
             </Button>
             <Button size="lg" type="submit" disabled={saving}>
-              {editing ? 'Save' : 'Create project'}
+              Save
             </Button>
           </div>
         </form>
       </FormDialogContent>
     </Dialog>
   )
-}
-
-/** A new project takes the first colour no project uses yet. */
-function firstFreeColor(projects: readonly ChatProject[]): ProjectColor {
-  const used = new Set(projects.map((p) => p.color))
-  return PROJECT_COLORS.find((c) => !used.has(c.value))?.value ?? 'blue'
 }

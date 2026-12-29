@@ -54,7 +54,7 @@ const show = (conversations: Conversation[]) =>
           onRename={vi.fn()}
           onRemove={vi.fn()}
           chatProjects={[project]}
-          onNewProject={vi.fn()}
+          onAddProject={vi.fn()}
         />
       </TooltipProvider>,
     ),

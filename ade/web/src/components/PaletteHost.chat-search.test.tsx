@@ -74,9 +74,11 @@ function render(conversations: Conversation[]) {
           step: vi.fn(),
           split: vi.fn(),
           focusPane: vi.fn(),
+          toggleFullPane: vi.fn(),
         }}
         onOpenSettings={vi.fn()}
         onOpenShortcuts={vi.fn()}
+        onMoveToChat={vi.fn()}
         theme="light"
         onThemeChange={vi.fn()}
       />,

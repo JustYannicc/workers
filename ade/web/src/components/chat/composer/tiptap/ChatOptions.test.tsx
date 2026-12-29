@@ -150,6 +150,8 @@ const planning: Props['agentOptions'] = {
     chosen: true,
     asks: true,
     autoAllow: true,
+    modeFollows: false,
+    rulesFollow: false,
   },
   error: null,
   refresh: vi.fn(),

@@ -1022,7 +1022,7 @@ async fn without_a_fast_checkout_there_has_to_be_room() {
         dir: &r.repo,
         cfg: &full,
     };
-    let start = base::resolve(repo, None, false).await.unwrap();
+    let start = base::resolve(repo, None, false, None).await.unwrap();
     let before = state(&r);
     let folder = folder_for(&r.repo, "a");
     // Nothing is kept yet.

@@ -65,16 +65,12 @@ shell-words = "1"
 # mentions, quotes and URLs before detection.
 whatlang = "0.18"
 regex = "1"
-# The day in the person's time zone (`today.rs`).
+# The day in the person's time zone (`today.rs`), and the quiet hours of notices.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 # Reads the address of a pull request or an issue (`linked_items`).
 url = "2"
-# The quiet hours of notices are in the person's own time zone.
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-chrono-tz = "0.10"
-# Repository addresses, read as the ide worker reads them.
-url = "2"
+# Repository addresses, read as the ide worker reads them (with `url`).
 percent-encoding = "2"
 
 # Opens a file without waiting for it.

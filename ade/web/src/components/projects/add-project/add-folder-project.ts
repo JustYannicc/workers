@@ -14,6 +14,7 @@ import {
   getChatProjectsState,
   refreshChatProjects,
 } from '@/hooks/use-chat-projects'
+import { readProjectFile } from '@/lib/backend/project-file'
 import {
   type ChatProject,
   createProject,
@@ -43,6 +44,7 @@ type FolderProject =
 export function projectNamesFor(
   path: string,
   taken: readonly Pick<ChatProject, 'name'>[],
+  suggested?: string,
 ): string[] {
   const title = inferProjectTitleFromPath(path)
   const parent = getBrowseParentPath(path)
@@ -54,10 +56,15 @@ export function projectNamesFor(
       .join('')
       .trim()}${end}`
   return [
+    ...(suggested ? [suggested] : []),
     short(title),
     ...(/^[^/\\]+$/.test(above) ? [short(`${above}/${title}`)] : []),
     ...Array.from({ length: 20 }, (_, n) => short(title, ` ${n + 2}`)),
-  ].filter((name) => name.length > 0 && !used.has(name.toLowerCase()))
+  ].filter((name) => {
+    if (!name || used.has(name.toLowerCase())) return false
+    used.add(name.toLowerCase())
+    return true
+  })
 }
 
 /** The folder's own path. Made with those above it when it isn't there. */
@@ -75,6 +82,7 @@ export async function addFolderProject(
   path: string,
   /** The IDE worker is there; without it the harness takes the path as it is. */
   canCheck: boolean,
+  projectFiles: boolean,
 ): Promise<FolderProject> {
   const projects = () => getChatProjectsState().projects
   const folder = canCheck ? await readyFolder(path) : path
@@ -82,12 +90,15 @@ export async function addFolderProject(
   const existing = findProjectByPath(projects(), folder)
   if (existing) return { kind: 'existing', project: existing }
 
-  const names = projectNamesFor(folder, projects())
+  const file = projectFiles
+    ? await readProjectFile([folder]).catch(() => null)
+    : null
+  const names = projectNamesFor(folder, projects(), file?.name)
   for (const [at, name] of names.entries()) {
     try {
       const { project, moved } = await createProject({
         name,
-        color: firstFreeColor(projects()),
+        color: file?.color ?? firstFreeColor(projects()),
         folders: [folder],
         bring_existing: true,
       })

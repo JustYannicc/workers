@@ -119,16 +119,6 @@ describe('a reply being written in one chat', () => {
     drawn.length = 0
     show([word(live, 'One'), child, chat('b', 10)])
     expect(drawn).not.toContain('b')
-    expect(given.get('child')?.conversations?.map((c) => c.id)).toContain('a')
-  })
-
-  it('gives a kept side chat the list too, for its Details', () => {
-    const kept = chat('kept', 20, {
-      sessionMetadata: { side_chat_of: 'a', side_chat_keep: true },
-    })
-    show([chat('a', 30), kept, chat('b', 10)])
-    expect(given.get('kept')?.conversations?.map((c) => c.id)).toContain('a')
-    expect(given.get('b')?.conversations).toBeUndefined()
   })
 })
 

@@ -16,7 +16,7 @@ export function openPermissionNote(note: PermissionNote) {
   if ('workers' in opens) window.location.hash = '#/workers'
   else if ('settings' in opens) openGeneralSettingsRow(opens.settings)
   // No chat page is open that could show the project's dialog.
-  else if (!requestProjectDialog({ mode: 'edit', projectId: opens.project }))
+  else if (!requestProjectDialog({ projectId: opens.project }))
     openGeneralSettingsRow([GENERAL_ANCHOR.skipPermissions])
 }
 

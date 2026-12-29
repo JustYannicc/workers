@@ -1459,10 +1459,7 @@ export function ChatPanel({
               onMoveToProject={moveToProject}
               sharedFolders={sharedFolders}
               onTurnIntoProject={turnIntoProject}
-              onNewProject={() => requestProjectDialog({ mode: 'new' })}
-              onEditProject={(projectId) =>
-                requestProjectDialog({ mode: 'edit', projectId })
-              }
+              onEditProject={(projectId) => requestProjectDialog({ projectId })}
             />
           </PageSidebar>
         ) : null}
