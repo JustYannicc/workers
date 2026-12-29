@@ -48,8 +48,9 @@ let lastRead = 0
 const listeners = new Set<() => void>()
 
 function set(next: readonly WaitingHandoff[]) {
-  if (next.length === waiting.length && next.every((h, i) => handoffKey(h) === handoffKey(waiting[i])))
-    return
+  const same = (h: WaitingHandoff, i: number) =>
+    handoffKey(h) === handoffKey(waiting[i]) && h.until_ms === waiting[i].until_ms
+  if (next.length === waiting.length && next.every(same)) return
   waiting = next
   for (const key of arrived.keys()) if (!next.some((h) => handoffKey(h) === key)) arrived.delete(key)
   for (const listener of [...listeners]) listener()

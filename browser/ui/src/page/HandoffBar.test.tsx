@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { type BrowserHandoff, confirmBrowserHandoff, listBrowserSessions } from '../lib/browser'
 import { handoffKey } from '../lib/handoffs'
-import { HandoffBar, handoffBar, OtherTabBar } from './HandoffBar'
+import { answerHandoff, canExtend, HandoffBar, handoffBar, OtherTabBar } from './HandoffBar'
 
 vi.mock('@iii-dev/console-ui', () => ({
   Button: ({ children, disabled }: { children?: ReactNode; disabled?: boolean }) => (
@@ -81,6 +81,34 @@ describe('the bar over a tab that waits for a person', () => {
       ({ call: async () => ({ ok }) }) as unknown as Host['iii']
     expect(await confirmBrowserHandoff(answering(true), 'b1', 'h1')).toBe(true)
     expect(await confirmBrowserHandoff(answering(false), 'b1', 'h1')).toBe(false)
+  })
+
+  it('answers the request itself when the tab was lost before it was given back', async () => {
+    const asked: string[] = []
+    const host = (ok: boolean) =>
+      ({
+        iii: {
+          call: async (id: string) => {
+            asked.push(id)
+            return { ok }
+          },
+        },
+      }) as unknown as Host
+    // The hold was over: giving back does nothing, and says nothing.
+    const giveBack = async () => {
+      asked.push('give back')
+    }
+    expect(await answerHandoff(host(true), 'b1', 'h1', giveBack)).toBe(true)
+    expect(asked).toEqual(['give back', 'browser::handoff::confirm'])
+    // It still counted: the request went with the tab.
+    expect(await answerHandoff(host(false), 'b1', 'h1', giveBack)).toBe(true)
+    expect(await answerHandoff(host(false), 'b1', 'h1')).toBe(false)
+  })
+
+  it('offers more time only while the agent waits longer', () => {
+    expect(canExtend({ ...handoff('h1'), until_ms: 600_000, last_ms: 870_000 })).toBe(true)
+    expect(canExtend({ ...handoff('h1'), until_ms: 270_000, last_ms: 270_000 })).toBe(false)
+    expect(canExtend(handoff('h1'))).toBe(false)
   })
 
   it('names another tab that waits, with the way there', () => {

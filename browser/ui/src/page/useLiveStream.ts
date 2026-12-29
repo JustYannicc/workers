@@ -1,5 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { useEffect, useRef, useState } from 'react'
+import { holderWord } from '../lib/control'
 import { LiveStream, type LiveStreamStatus } from '../lib/live-stream'
 
 /**
@@ -48,6 +49,9 @@ export function useLiveStream(
   /** Bump when the tab's page was reopened (wake): a new stream is needed. */
   wakeToken = 0,
   onCursor?: (cursor: string) => void,
+  /** The person's first click or key on the picture takes the tab; absent on a
+   * worker without control. */
+  takeControl?: () => Promise<boolean>,
 ): LiveStreamState {
   const [state, setState] = useState<{ stream: LiveStream | null; status: LiveStreamStatus | 'off' }>({
     stream: null,
@@ -58,6 +62,8 @@ export function useLiveStream(
   )
   const onCursorRef = useRef(onCursor)
   onCursorRef.current = onCursor
+  const takeControlRef = useRef(takeControl)
+  takeControlRef.current = takeControl
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: wakeToken restarts the stream on purpose
   useEffect(() => {
@@ -78,6 +84,8 @@ export function useLiveStream(
       viewerId: viewerIdRef.current,
       scale: screenScale,
       onCursor: (cursor) => onCursorRef.current?.(cursor),
+      holder: () => (takeControlRef.current ? holderWord() : undefined),
+      takeControl: () => takeControlRef.current?.() ?? Promise.resolve(true),
       onStatus: (status, detail) => {
         if (status === 'unavailable' && detail && /set to screencast|not loaded/.test(detail)) {
           unavailableUntil.set(key, Date.now() + UNAVAILABLE_TTL_MS)

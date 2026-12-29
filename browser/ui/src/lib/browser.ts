@@ -1,6 +1,7 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { z } from 'zod'
+import { callTab, holderWord, noteTabs } from './control'
 
 /**
  * Control plane for the `browser` worker's own injected UI: typed wrappers
@@ -63,12 +64,25 @@ export function isBrowserFunction(functionId: string): boolean {
   return functionId.startsWith('browser::')
 }
 
+/** A person's control of a tab (`browser::sessions::hold`). */
+export const holdSchema = z.object({
+  since_ms: z.number(),
+  until_ms: z.number(),
+  /** It is this window's. */
+  yours: z.boolean(),
+})
+export type BrowserHold = z.infer<typeof holdSchema>
+
 /** A step the tab waits for a person to do (`browser::handoff`). */
 export const handoffSchema = z.object({
   handoff_id: z.string(),
   instructions: z.string(),
   confirm_label: z.string(),
   timestamp: z.number(),
+  /** When it gives up. Older workers don't say. */
+  until_ms: z.number().optional(),
+  /** The latest it can give up, however much time the person asks for. */
+  last_ms: z.number().optional(),
 })
 export type BrowserHandoff = z.infer<typeof handoffSchema>
 
@@ -97,6 +111,10 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
+  /** The person who has control of the tab. */
+  hold: holdSchema.optional(),
+  /** An agent works in the tab. Absent on a worker without control. */
+  agent_working: z.boolean().optional(),
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -466,15 +484,19 @@ const ROOT_TAGS = new Set(['html', 'body', 'head'])
 export async function listBrowserSessions(
   iii: ExtensionIii,
 ): Promise<BrowserSessionInfo[]> {
-  const res = await iii.call<unknown>(BROWSER_SESSIONS_LIST_FUNCTION_ID, {})
+  const res = await iii.call<unknown>(BROWSER_SESSIONS_LIST_FUNCTION_ID, {
+    holder: holderWord(),
+  })
   const parsed = sessionListSchema.safeParse(res)
   if (!parsed.success) return []
-  return (parsed.data.sessions ?? [])
+  const sessions = (parsed.data.sessions ?? [])
     .map((raw) => {
       const session = sessionInfoSchema.safeParse(raw)
       return session.success ? session.data : null
     })
     .filter((s): s is BrowserSessionInfo => s !== null)
+  noteTabs(sessions)
+  return sessions
 }
 
 export async function startBrowserSession(
@@ -497,7 +519,7 @@ export async function stopBrowserSession(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<void> {
-  await iii.call(BROWSER_SESSIONS_STOP_FUNCTION_ID, {
+  await callTab(iii, BROWSER_SESSIONS_STOP_FUNCTION_ID, {
     session_id: sessionId,
   })
 }
@@ -521,7 +543,7 @@ export async function navigateBrowser(
   sessionId: string,
   url: string,
 ): Promise<BrowserNavigateResult | null> {
-  const res = await iii.call<unknown>(BROWSER_NAVIGATE_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_NAVIGATE_FUNCTION_ID, {
     session_id: sessionId,
     url,
   })
@@ -534,7 +556,7 @@ export async function controlBrowserHistory(
   sessionId: string,
   action: 'back' | 'forward' | 'reload',
 ): Promise<BrowserHistoryResult | null> {
-  const res = await iii.call<unknown>(BROWSER_HISTORY_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_HISTORY_FUNCTION_ID, {
     session_id: sessionId,
     action,
   })
@@ -554,7 +576,7 @@ export async function takeBrowserScreenshot(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<BrowserScreenshot | null> {
-  const res = await iii.call<unknown>(BROWSER_SCREENSHOT_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_SCREENSHOT_FUNCTION_ID, {
     session_id: sessionId,
   })
   return parseScreenshotOutput(res)
@@ -572,7 +594,7 @@ export async function clickBrowserAt(
   y: number,
   options: BrowserClickOptions = {},
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await callTab(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'click',
     x,
@@ -589,7 +611,7 @@ export async function scrollBrowserAt(
   y: number,
   deltaY: number,
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await callTab(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'scroll',
     x,
@@ -603,7 +625,7 @@ export async function typeBrowserText(
   sessionId: string,
   text: string,
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await callTab(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'type',
     text,
@@ -615,7 +637,7 @@ export async function pressBrowserKey(
   sessionId: string,
   key: string,
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await callTab(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'press',
     key,
@@ -628,7 +650,7 @@ export async function hintBrowserPick(
   x: number,
   y: number,
 ): Promise<BrowserPickHint | null> {
-  const res = await iii.call<unknown>(BROWSER_PICK_HINT_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_PICK_HINT_FUNCTION_ID, {
     session_id: sessionId,
     x,
     y,
@@ -721,7 +743,7 @@ export async function readBrowserConsole(
   sessionId: string,
   options: BrowserConsoleReadOptions = {},
 ): Promise<BrowserConsoleRead | null> {
-  const res = await iii.call<unknown>(BROWSER_CONSOLE_READ_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_CONSOLE_READ_FUNCTION_ID, {
     session_id: sessionId,
     ...(options.pattern ? { pattern: options.pattern } : {}),
     ...(options.level ? { level: options.level } : {}),
@@ -744,7 +766,7 @@ export async function readBrowserNetwork(
   sessionId: string,
   options: BrowserNetworkReadOptions = {},
 ): Promise<BrowserNetworkRead | null> {
-  const res = await iii.call<unknown>(BROWSER_NETWORK_READ_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_NETWORK_READ_FUNCTION_ID, {
     session_id: sessionId,
     ...(options.pattern ? { pattern: options.pattern } : {}),
     ...(options.failedOnly ? { failed_only: true } : {}),
@@ -759,7 +781,7 @@ export async function startBrowserPick(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<void> {
-  await iii.call(BROWSER_PICK_START_FUNCTION_ID, {
+  await callTab(iii, BROWSER_PICK_START_FUNCTION_ID, {
     session_id: sessionId,
   })
 }
@@ -773,7 +795,7 @@ export async function resolveBrowserPick(
   x: number,
   y: number,
 ): Promise<void> {
-  await iii.call(BROWSER_PICK_RESOLVE_FUNCTION_ID, {
+  await callTab(iii, BROWSER_PICK_RESOLVE_FUNCTION_ID, {
     session_id: sessionId,
     x,
     y,
@@ -784,7 +806,7 @@ export async function stopBrowserPick(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<void> {
-  await iii.call(BROWSER_PICK_STOP_FUNCTION_ID, {
+  await callTab(iii, BROWSER_PICK_STOP_FUNCTION_ID, {
     session_id: sessionId,
   })
 }
@@ -809,7 +831,7 @@ export async function findInBrowserPage(
   action: BrowserFindAction = 'search',
   caseSensitive = false,
 ): Promise<BrowserFindResult> {
-  const res = await iii.call<unknown>(BROWSER_FIND_IN_PAGE_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_FIND_IN_PAGE_FUNCTION_ID, {
     session_id: sessionId,
     query,
     action,
@@ -833,7 +855,7 @@ export async function zoomBrowserPage(
   action: BrowserZoomAction,
   level?: number,
 ): Promise<number> {
-  const res = await iii.call<unknown>(BROWSER_ZOOM_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_ZOOM_FUNCTION_ID, {
     session_id: sessionId,
     action,
     ...(level !== undefined ? { level } : {}),
@@ -856,7 +878,7 @@ export async function printBrowserPageToPdf(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<BrowserPdf> {
-  const res = await iii.call<unknown>(BROWSER_PDF_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_PDF_FUNCTION_ID, {
     session_id: sessionId,
   })
   const parsed = pdfSchema.safeParse(res)
@@ -918,7 +940,7 @@ export async function listBrowserHistory(
   sessionId: string,
   query?: string,
 ): Promise<BrowserHistoryVisit[]> {
-  const res = await iii.call<unknown>(BROWSER_HISTORY_LIST_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_HISTORY_LIST_FUNCTION_ID, {
     session_id: sessionId,
     ...(query ? { query } : {}),
   })
@@ -936,7 +958,7 @@ export async function clearBrowserData(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<string[]> {
-  const res = await iii.call<unknown>(BROWSER_CLEAR_DATA_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_CLEAR_DATA_FUNCTION_ID, {
     session_id: sessionId,
   })
   return clearDataSchema.safeParse(res).success
@@ -957,7 +979,8 @@ export async function clearAllBrowserData(
   iii: ExtensionIii,
   profile?: string,
 ): Promise<{ closedPages: number; profileDir: string }> {
-  const res = await iii.call<unknown>(
+  const res = await callTab<unknown>(
+    iii,
     BROWSER_CLEAR_BROWSER_DATA_FUNCTION_ID,
     profile ? { profile } : {},
   )
@@ -984,7 +1007,7 @@ export async function listBrowserDownloads(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<BrowserDownload[]> {
-  const res = await iii.call<unknown>(BROWSER_DOWNLOADS_LIST_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_DOWNLOADS_LIST_FUNCTION_ID, {
     session_id: sessionId,
   })
   return downloadsListSchema.safeParse(res).success
@@ -1004,7 +1027,7 @@ export async function readBrowserDownload(
   sessionId: string,
   guid: string,
 ): Promise<{ file: File } | null> {
-  const res = await iii.call<unknown>(BROWSER_DOWNLOAD_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_DOWNLOAD_FUNCTION_ID, {
     session_id: sessionId,
     guid,
   })
@@ -1028,7 +1051,7 @@ export async function removeBrowserDownload(
   sessionId: string,
   guid: string,
 ): Promise<void> {
-  await iii.call(BROWSER_DOWNLOAD_REMOVE_FUNCTION_ID, {
+  await callTab(iii, BROWSER_DOWNLOAD_REMOVE_FUNCTION_ID, {
     session_id: sessionId,
     guid,
   })
@@ -1050,7 +1073,7 @@ export async function resizeBrowser(
   height: number,
   options: { deviceScaleFactor?: number; mobile?: boolean; fit?: boolean } = {},
 ): Promise<{ width: number; height: number } | null> {
-  const res = await iii.call<unknown>(BROWSER_RESIZE_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_RESIZE_FUNCTION_ID, {
     session_id: sessionId,
     width: Math.round(width),
     height: Math.round(height),
@@ -1087,7 +1110,7 @@ export async function listBrowserCookies(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<BrowserCookie[]> {
-  const res = await iii.call<unknown>(BROWSER_COOKIES_LIST_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_COOKIES_LIST_FUNCTION_ID, {
     session_id: sessionId,
   })
   return cookiesListSchema.safeParse(res).success
@@ -1100,7 +1123,7 @@ export async function setBrowserCookies(
   sessionId: string,
   cookies: BrowserCookie[],
 ): Promise<number> {
-  const res = await iii.call<unknown>(BROWSER_COOKIES_SET_FUNCTION_ID, {
+  const res = await callTab<unknown>(iii, BROWSER_COOKIES_SET_FUNCTION_ID, {
     session_id: sessionId,
     cookies,
   })
@@ -1112,7 +1135,7 @@ export async function clearBrowserCookies(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<void> {
-  await iii.call(BROWSER_COOKIES_CLEAR_FUNCTION_ID, {
+  await callTab(iii, BROWSER_COOKIES_CLEAR_FUNCTION_ID, {
     session_id: sessionId,
   })
 }

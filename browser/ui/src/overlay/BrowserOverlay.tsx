@@ -15,8 +15,9 @@ import {
   BROWSER_ON_SESSION_STOPPED_FUNCTION_ID,
 } from '../lib/browser'
 import { cn } from '../lib/cn'
+import { takeTab, useTakeable } from '../lib/control'
 import { useBrowserEvent } from '../lib/events'
-import { useWaitingHandoffs } from '../lib/handoffs'
+import { readBrowserSessions, useWaitingHandoffs } from '../lib/handoffs'
 import { shouldOpenBrowserSession } from '../lib/session-open'
 import { useLiveFrames } from '../page/useLiveFrames'
 import {
@@ -565,6 +566,12 @@ function PreviewCard({
     return () => onReady(sessionId, false)
   }, [onReady, sessionId, hasFrame])
 
+  // The list says whether the worker lets a person take this tab.
+  const takeable = useTakeable(sessionId)
+  useEffect(() => {
+    readBrowserSessions(host.iii).catch(() => {})
+  }, [host, sessionId])
+
   const isFront = depth === 0
   const aspectRatio = frame ? `${frame.width} / ${frame.height}` : '16 / 10'
   const cardWidth = frame
@@ -619,6 +626,20 @@ function PreviewCard({
           className="br-ui-pip-controls"
           data-open={expanded ? 'true' : 'false'}
         >
+          {takeable ? (
+            <IconButton
+              label="Take control"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                // The page it opens has the keys, and says who has the tab.
+                takeTab(host.iii, sessionId).catch(() => {})
+                onExpand()
+              }}
+            >
+              <Hand size={16} aria-hidden />
+            </IconButton>
+          ) : null}
           <IconButton
             label="Open in browser tab"
             onPointerDown={(event) => event.stopPropagation()}

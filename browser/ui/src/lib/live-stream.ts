@@ -89,6 +89,12 @@ export interface LiveStreamOptions {
   onCursor?: (cursor: string) => void
   /** The page viewport (input coordinate space) changed. */
   onSize?: (width: number, height: number) => void
+  /** This window's word for taking control of the tab. With it, the page takes
+   * a click or a key only once `takeControl` got the tab. */
+  holder?: () => string | undefined
+  /** The person's first click or key: false when the tab stays with whoever
+   * has it, or an agent is in the middle of a step. */
+  takeControl?: () => Promise<boolean>
 }
 
 export interface LiveSnapshot {
@@ -194,6 +200,11 @@ export class LiveStream {
   }
   /** False on a read-only tab: the picture streams, input is ignored. */
   input = false
+  /** Clicks and keys count now: this viewer has control of the tab, or the
+   * worker knows no control. The host says when that changes. */
+  private drives = true
+  /** What the person did while the tab is being taken for them, in order. */
+  private taking: object[] | null = null
   /** The page's selected text, kept current for the console's copy. */
   selection = ''
   /** Called with the page's CSS cursor under the pointer as it changes. */
@@ -251,6 +262,7 @@ export class LiveStream {
     const generation = ++this.generation
     this.closePeer()
     const { iii, sessionId, viewerId } = this.opts
+    const holder = this.opts.holder?.()
     let offer: StartResponse
     try {
       offer = (await iii.call(BROWSER_STREAM_START_FUNCTION_ID, {
@@ -258,6 +270,7 @@ export class LiveStream {
         viewer_id: viewerId,
         scale: this.opts.scale(),
         lease_ms: LEASE_MS,
+        ...(holder ? { holder } : {}),
         ...screenSize(),
       })) as StartResponse
     } catch (error) {
@@ -455,6 +468,7 @@ export class LiveStream {
           this.padFrame = { width: Number(pad.w), height: Number(pad.h), density: Number(pad.d) }
         }
         if (typeof message.input === 'boolean') this.input = message.input
+        if (typeof message.drives === 'boolean') this.drives = message.drives
         if (typeof message.mac === 'boolean') this.remoteMac = message.mac
         return
       }
@@ -522,6 +536,29 @@ export class LiveStream {
     if (channel?.readyState === 'open') channel.send(JSON.stringify({ t: 'pad' }))
   }
 
+  /** A click or a key before the person has control: it takes the tab first,
+   * and arrives with everything they did meanwhile once it is theirs. */
+  private act(message: object): void {
+    if (this.taking) {
+      this.taking.push(message)
+      return
+    }
+    const take = this.opts.takeControl
+    if (this.drives || !this.input || !take) {
+      this.send(message)
+      return
+    }
+    this.taking = [message]
+    const done = (taken: boolean) => {
+      const did = this.taking ?? []
+      this.taking = null
+      if (!taken || this.stopped) return
+      this.drives = true
+      for (const one of did) this.send(one)
+    }
+    take().then(done, () => done(false))
+  }
+
   private send(message: object, lossy = false): void {
     if (!this.input) return
     const channel = lossy && this.hover?.readyState === 'open' ? this.hover : this.control
@@ -536,7 +573,8 @@ export class LiveStream {
   move(x: number, y: number, buttons: number, modifiers: number): void {
     modifiers = remoteModifiers(modifiers, this.swapCommand)
     // A hover may be lost or overtaken; a drag's moves keep their order.
-    this.send({ t: 'm', x, y, b: buttons, m: modifiers }, buttons === 0)
+    if (buttons === 0) this.send({ t: 'm', x, y, b: buttons, m: modifiers }, true)
+    else if (this.drives || this.taking) this.act({ t: 'm', x, y, b: buttons, m: modifiers })
   }
 
   /** A button went down or up (`button`: DOM button index). */
@@ -550,7 +588,9 @@ export class LiveStream {
     modifiers: number,
   ): void {
     modifiers = remoteModifiers(modifiers, this.swapCommand)
-    this.send({ t: down ? 'd' : 'u', x, y, button, b: buttons, c: Math.max(1, clickCount), m: modifiers })
+    // A release alone takes nothing: its press was turned away.
+    if (!down && !this.drives && !this.taking) return
+    this.act({ t: down ? 'd' : 'u', x, y, button, b: buttons, c: Math.max(1, clickCount), m: modifiers })
   }
 
   wheel(x: number, y: number, dx: number, dy: number, modifiers: number): void {
@@ -563,10 +603,11 @@ export class LiveStream {
     modifiers: number,
     text?: string,
   ): void {
+    if (!down && !this.drives && !this.taking) return
     const swap = this.swapCommand
     const as = swap ? META_AS_CONTROL[e.code] : undefined
     if (swap) modifiers = remoteModifiers(modifiers, true)
-    this.send({
+    this.act({
       t: 'k',
       type: down ? 'down' : 'up',
       key: as?.key ?? e.key,
@@ -581,7 +622,7 @@ export class LiveStream {
 
   /** Insert text at the page's caret (paste, composed input). */
   text(text: string): void {
-    if (text) this.send({ t: 'i', text })
+    if (text) this.act({ t: 'i', text })
   }
 
   /** The frame on screen, as a still (annotate mode freezes on it). */

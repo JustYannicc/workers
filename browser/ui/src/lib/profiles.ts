@@ -8,6 +8,7 @@ import type { ExtensionIii } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useState } from 'react'
 import { z } from 'zod'
 import { type BrowserSessionInfo, tabProfileSchema } from './browser'
+import { callTab } from './control'
 
 export const DEFAULT_PROFILE_ID = 'default'
 export const PROFILE_NAME_MAX_LENGTH = 48
@@ -75,7 +76,7 @@ export async function tabsOfProfile(iii: ExtensionIii, profile: string): Promise
 }
 
 export async function removeBrowserProfile(iii: ExtensionIii, profile: string): Promise<void> {
-  await iii.call('browser::profiles::remove', { profile, confirm: true })
+  await callTab(iii, 'browser::profiles::remove', { profile, confirm: true })
 }
 
 /** "New profile", then "New profile 2": no two have the same name, in any case. */

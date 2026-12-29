@@ -78,6 +78,7 @@ import {
 } from '../lib/browser'
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
 import { cn } from '../lib/cn'
+import { controlRefusal, TAB_CLOSES } from '../lib/control'
 import { useBrowserSessionEvent } from '../lib/events'
 import type { WaitingHandoff } from '../lib/handoffs'
 import {
@@ -102,6 +103,7 @@ import {
 } from './annotations'
 import { saveAnnotationSet } from './annotations-store'
 import { ConsolePanel } from './ConsolePanel'
+import { ControlBar } from './ControlBar'
 import {
   type DevicePreset,
   type DeviceState,
@@ -116,6 +118,7 @@ import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
 import { useLiveStream } from './useLiveStream'
+import { useTabControl } from './useTabControl'
 import { Viewport } from './Viewport'
 
 const PICKED_FN = 'iii::browser-ui::picked'
@@ -253,6 +256,35 @@ export function SessionView({
   // Bumped when the tab wakes under us, so the screencast is started again
   // on the new page (see useLiveFrames).
   const [wakeToken, setWakeToken] = useState(0)
+  // Who has the tab: this person, somebody else, or an agent at work.
+  const control = useTabControl(host, session, enabled, onSessionsRefresh)
+  const { controller, take, takeByHand, giveBack } = control
+  const yours = controller === 'you'
+  /** A click was turned away: an agent is in the middle of a step. */
+  const [turnedAway, setTurnedAway] = useState(false)
+  useEffect(() => {
+    if (controller !== 'agent') setTurnedAway(false)
+  }, [controller])
+  const [actionError, setActionError] = useState<string | null>(null)
+  const showError = useCallback((err: unknown) => {
+    const why = errorMessage(err)
+    const refusal = controlRefusal(why)
+    // The bar over the page says who has the tab.
+    if (refusal === 'agent') setTurnedAway(true)
+    else if (refusal === 'closes') setActionError(TAB_CLOSES)
+    else if (!refusal) setActionError(why)
+  }, [])
+  const takeByClick = useCallback(async () => {
+    try {
+      const taken = await takeByHand()
+      if (!taken && controller !== 'somebody') setTurnedAway(true)
+      if (taken) setActionError(null)
+      return taken
+    } catch (err) {
+      showError(err)
+      return false
+    }
+  }, [takeByHand, controller, showError])
   // The WebRTC live view when the worker offers it (live_view: webrtc).
   // The screencast runs until its frames are on screen (the first paint,
   // and the fallback if it fails), then stands down.
@@ -261,6 +293,8 @@ export function SessionView({
     sessionId,
     enabled && !asleep && session.incognito !== true,
     wakeToken,
+    undefined,
+    controller === 'none' ? undefined : takeByClick,
   )
   const live = useLiveFrames(
     host,
@@ -272,15 +306,28 @@ export function SessionView({
   const streamRef = useRef(stream)
   streamRef.current = stream
 
-  const [actionError, setActionError] = useState<string | null>(null)
-  const runAction = useCallback(async (action: () => Promise<void>) => {
-    try {
-      await action()
-      setActionError(null)
-    } catch (err) {
-      setActionError(errorMessage(err))
-    }
-  }, [])
+  const runAction = useCallback(
+    async (action: () => Promise<void>) => {
+      try {
+        await action()
+        setActionError(null)
+      } catch (err) {
+        showError(err)
+      }
+    },
+    [showError],
+  )
+  // Clicks and keys the worker has not answered yet: a tab that goes back goes
+  // with everything they typed.
+  const inputsRef = useRef(new Set<Promise<void>>())
+  const runInput = useCallback(
+    (action: () => Promise<void>) => {
+      const inputs = inputsRef.current
+      const done: Promise<void> = runAction(action).finally(() => inputs.delete(done))
+      inputs.add(done)
+    },
+    [runAction],
+  )
 
   // Loads started here (address bar, back/forward/reload): the progress
   // line under the toolbar and the tab's spinner. Counted, so overlapping
@@ -601,16 +648,16 @@ export function SessionView({
 
   const handleClickAt = useCallback(
     (x: number, y: number, options?: BrowserClickOptions) => {
-      void runAction(() => clickBrowserAt(host.iii, sessionId, x, y, options))
+      runInput(() => clickBrowserAt(host.iii, sessionId, x, y, options))
     },
-    [host, sessionId, runAction],
+    [host, sessionId, runInput],
   )
 
   const handleScrollAt = useCallback(
     (x: number, y: number, deltaY: number) => {
-      void runAction(() => scrollBrowserAt(host.iii, sessionId, x, y, deltaY))
+      runInput(() => scrollBrowserAt(host.iii, sessionId, x, y, deltaY))
     },
-    [host, sessionId, runAction],
+    [host, sessionId, runInput],
   )
 
   // Printable characters batch into one type act per idle window; a special
@@ -628,8 +675,8 @@ export function SessionView({
   const flushTypeBuffer = useCallback(() => {
     const text = takeTypeBuffer()
     if (!text) return
-    void runAction(() => typeBrowserText(host.iii, sessionId, text))
-  }, [host, takeTypeBuffer, sessionId, runAction])
+    runInput(() => typeBrowserText(host.iii, sessionId, text))
+  }, [host, takeTypeBuffer, sessionId, runInput])
 
   const handleTextInput = useCallback(
     (text: string) => {
@@ -643,12 +690,21 @@ export function SessionView({
   const handlePressKey = useCallback(
     (key: string) => {
       const text = takeTypeBuffer()
-      void runAction(async () => {
+      runInput(async () => {
         if (text) await typeBrowserText(host.iii, sessionId, text)
         await pressBrowserKey(host.iii, sessionId, key)
       })
     },
-    [host, takeTypeBuffer, sessionId, runAction],
+    [host, takeTypeBuffer, sessionId, runInput],
+  )
+
+  const handleGiveBack = useCallback(
+    () =>
+      giveBack(() => {
+        flushTypeBuffer()
+        return Promise.all(inputsRef.current)
+      }),
+    [flushTypeBuffer, giveBack],
   )
 
   // Flush any buffered text before the component unmounts, so keystrokes
@@ -780,6 +836,10 @@ export function SessionView({
     lastSentSizeRef.current = null
     onSurfaceResize(pane.w, pane.h)
   }, [onSurfaceResize])
+  // Whoever has the tab sets its size.
+  useEffect(() => {
+    if (yours) refitPane()
+  }, [yours, refitPane])
   // A tab that just woke has a fresh page: start its screencast again and
   // fit the config-sized viewport to the pane.
   const wasAsleepRef = useRef(asleep)
@@ -1343,7 +1403,21 @@ export function SessionView({
             onReset={resetDevice}
           />
         ) : null}
-        <HandoffBar host={host} sessionId={sessionId} handoffs={handoffs} />
+        <HandoffBar
+          host={host}
+          sessionId={sessionId}
+          handoffs={handoffs}
+          giveBack={yours ? handleGiveBack : undefined}
+        />
+        <ControlBar
+          controller={controller}
+          busy={control.busy}
+          agentWorking={session.agent_working === true}
+          away={control.away}
+          asked={turnedAway}
+          onTake={() => void runAction(async () => void (await take()))}
+          onGiveBack={() => void handleGiveBack().catch((err) => setActionError(errorMessage(err)))}
+        />
         <input
           ref={cookieInputRef}
           type="file"
