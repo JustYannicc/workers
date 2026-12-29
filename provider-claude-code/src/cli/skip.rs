@@ -1093,9 +1093,10 @@ esac
         // Off when it is idle: stopped, forgotten by the daemon, resumed
         // with the new flags under the same Claude session id. A harness that
         // could not read the project's setting sends it off (`unresolved`,
-        // D10): the same as off. Its last reply ended with a question (the
-        // job `blocked`, waiting on nothing: QA-3), and an interactive
-        // `claude` is open in the same folder (QA-1): neither holds it.
+        // D10): then it asks (`chat_mode.rs`). Its last reply ended with a
+        // question (the job `blocked`, waiting on nothing: QA-3), and an
+        // interactive `claude` is open in the same folder (QA-1): neither
+        // holds it.
         std::fs::write(out.join("status"), "idle").unwrap();
         std::fs::write(out.join("state"), "blocked").unwrap();
         w.on_turn(turn_from("t3", &cwd, "third", false, "unresolved"))
@@ -1105,7 +1106,7 @@ esac
             lines(&starts),
             [
                 format!("--bg --settings {settings} --dangerously-skip-permissions"),
-                format!("--bg --resume {UUID} --settings {settings}"),
+                format!("--bg --resume {UUID} --settings {settings} --permission-mode default"),
             ]
         );
         let calls_now = lines(&calls);
@@ -1131,7 +1132,8 @@ esac
         );
 
         // The same again: nothing restarts.
-        w.on_turn(turn("t4", &cwd, "fourth", Some(false))).await;
+        w.on_turn(turn_from("t4", &cwd, "fourth", false, "unresolved"))
+            .await;
         eventually("the fourth message", || file(&typed).contains("fourth")).await;
         // A turn of an older harness asks nothing.
         w.on_turn(turn("t5", &cwd, "fifth", None)).await;

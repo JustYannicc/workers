@@ -239,7 +239,7 @@ mod tests {
         effort["thinking_level"] = json!("high");
         let now = run(effort).await;
         let kept = resumed("--effort high --permission-mode default");
-        assert_eq!(now[3..], [kept.clone()]);
+        assert_eq!(&now[3..], std::slice::from_ref(&kept));
 
         let now = run(picked("t9", &cwd, "full")).await;
         let skips = resumed("--effort high --dangerously-skip-permissions");
@@ -252,7 +252,7 @@ mod tests {
             payload["skip_permissions"] = json!({ "on": false, "source": "unresolved" });
             payload
         };
-        assert_eq!(run(unsure("t10")).await[5..], [kept.clone()]);
+        assert_eq!(&run(unsure("t10")).await[5..], std::slice::from_ref(&kept));
         assert_eq!(run(unsure("t11")).await.len(), 6);
         assert_eq!(run(turn("t12", &cwd, "t12", None)).await.len(), 6);
         let now = run(turn("t13", &cwd, "t13", Some(false))).await;
