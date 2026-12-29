@@ -12,6 +12,7 @@
  * `<repo>.<branch>` beside the repository.
  */
 import type { ChatProject } from '@/lib/backend/projects'
+import { diskSize } from '@/lib/worktree-list'
 
 export const WORKTREE_CREATE_FUNCTION_ID = 'shell::worktree::create'
 
@@ -92,6 +93,9 @@ export interface CreatedWorktree {
   branch: string
   /** What the branch started from, such as `origin/main`. */
   base?: string
+  /** What its files take on the disk; none of their own while they are
+      `shared` with another copy. */
+  disk?: { bytes: number; shared: boolean }
   /** One sentence the person should read, such as an unreachable remote. */
   note?: string
 }
@@ -102,6 +106,10 @@ export function worktreeNotice(made: CreatedWorktree): string {
   const said = [
     `this chat works in its own worktree ${made.folder}, on branch ${made.branch}${from}.`,
   ]
+  if (made.disk && !made.disk.shared)
+    said.push(
+      `Its files take ${diskSize(made.disk.bytes)} on the disk; packages and builds come on top.`,
+    )
   if (made.note) said.push(made.note)
   return said.join(' ')
 }

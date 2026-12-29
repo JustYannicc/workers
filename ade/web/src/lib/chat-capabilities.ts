@@ -60,6 +60,8 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `shell::worktree::sweep`: an IDE worker that takes unused ones away. */
   worktreeSweep: boolean
+  /** `shell::worktree::usage`: one that says what each of them takes. */
+  worktreeUsage: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -122,6 +124,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   worktreeSweep: 'shell::worktree::sweep',
+  worktreeUsage: 'shell::worktree::usage',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -142,6 +145,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   chatSettings: false,
   sideChats: false,
   worktreeSweep: false,
+  worktreeUsage: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -233,6 +237,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     worktreeSweep: ids.has(CAPABILITY_FUNCTIONS.worktreeSweep),
+    worktreeUsage: ids.has(CAPABILITY_FUNCTIONS.worktreeUsage),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
