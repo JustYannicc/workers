@@ -31,5 +31,6 @@ pub async fn handle(
 ) -> Result<MarkUnreadResponse, SessionError> {
     let ((meta, changed), events) = deps.service.mark_unread(&req.session_id).await?;
     deps.sink.publish_all(&events).await;
+    let meta = deps.told(meta);
     Ok(MarkUnreadResponse { meta, changed })
 }

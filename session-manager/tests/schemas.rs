@@ -223,6 +223,7 @@ fn the_answers_that_can_hold_a_draft_are_known() {
             "session::store::get-meta",
             "session::store::list-metas",
             "session::store::commit-append",
+            "session::store::changes",
             "session::create",
             "session::ensure",
             "session::get",
@@ -231,8 +232,18 @@ fn the_answers_that_can_hold_a_draft_are_known() {
             "session::patch-meta",
             "session::archive",
             "session::unarchive",
+            "session::settle",
+            "session::reopen",
+            "session::snooze",
+            "session::unsnooze",
+            "session::mark-read",
+            "session::mark-unread",
+            "session::pin",
+            "session::unpin",
             "session::set-harness",
             "session::fork",
+            "session::import",
+            "session::changes",
         ]
     );
 }

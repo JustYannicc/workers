@@ -43,5 +43,6 @@ pub async fn handle(deps: &Deps, req: PinRequest) -> Result<PinResponse, Session
     let pinned = deps.service.pin(req, &mut events).await;
     deps.sink.publish_all(&events).await;
     let (meta, changed) = pinned?;
+    let meta = deps.told(meta);
     Ok(PinResponse { meta, changed })
 }

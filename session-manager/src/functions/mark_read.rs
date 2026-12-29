@@ -32,5 +32,6 @@ pub struct MarkReadResponse {
 pub async fn handle(deps: &Deps, req: MarkReadRequest) -> Result<MarkReadResponse, SessionError> {
     let ((meta, changed), events) = deps.service.mark_read(&req.session_id, req.at).await?;
     deps.sink.publish_all(&events).await;
+    let meta = deps.told(meta);
     Ok(MarkReadResponse { meta, changed })
 }

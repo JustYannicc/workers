@@ -31,5 +31,6 @@ pub struct UnsnoozeResponse {
 pub async fn handle(deps: &Deps, req: UnsnoozeRequest) -> Result<UnsnoozeResponse, SessionError> {
     let ((meta, changed), events) = deps.service.unsnooze(&req.session_id, req.since).await?;
     deps.sink.publish_all(&events).await;
+    let meta = deps.told(meta);
     Ok(UnsnoozeResponse { meta, changed })
 }

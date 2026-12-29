@@ -57,5 +57,9 @@ impl ChangesResponse {
 }
 
 pub async fn handle(deps: &Deps, req: ChangesRequest) -> Result<ChangesResponse, SessionError> {
-    deps.service.changes(req).await
+    let mut resp = deps.service.changes(req).await?;
+    resp.sessions = (resp.sessions.into_iter())
+        .map(|meta| deps.told(meta))
+        .collect();
+    Ok(resp)
 }

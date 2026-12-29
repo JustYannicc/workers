@@ -38,5 +38,6 @@ pub struct SettleResponse {
 pub async fn handle(deps: &Deps, req: SettleRequest) -> Result<SettleResponse, SessionError> {
     let ((meta, changed), events) = deps.service.settle(&req.session_id, req.by).await?;
     deps.sink.publish_all(&events).await;
+    let meta = deps.told(meta);
     Ok(SettleResponse { meta, changed })
 }

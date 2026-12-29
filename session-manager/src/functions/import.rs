@@ -52,7 +52,8 @@ pub struct ImportResponse {
 }
 
 pub async fn handle(deps: &Deps, req: ImportRequest) -> Result<ImportResponse, SessionError> {
-    let (resp, events) = deps.service.import(req).await?;
+    let (mut resp, events) = deps.service.import(req).await?;
     deps.sink.publish_all(&events).await;
+    resp.meta = resp.meta.map(|meta| deps.told(meta));
     Ok(resp)
 }

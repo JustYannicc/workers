@@ -34,5 +34,7 @@ pub struct SnoozeResponse {
 pub async fn handle(deps: &Deps, req: SnoozeRequest) -> Result<SnoozeResponse, SessionError> {
     let (meta, events) = deps.service.snooze(&req.session_id, req.until).await?;
     deps.sink.publish_all(&events).await;
-    Ok(SnoozeResponse { meta })
+    Ok(SnoozeResponse {
+        meta: deps.told(meta),
+    })
 }

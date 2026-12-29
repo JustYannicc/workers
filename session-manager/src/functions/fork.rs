@@ -33,7 +33,8 @@ pub struct ForkResponse {
 }
 
 pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, SessionError> {
-    let (resp, events) = deps.service.fork(req).await?;
+    let (mut resp, events) = deps.service.fork(req).await?;
     deps.sink.publish_all(&events).await;
+    resp.meta = deps.told(resp.meta);
     Ok(resp)
 }

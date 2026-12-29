@@ -25,5 +25,6 @@ pub struct UnpinResponse {
 pub async fn handle(deps: &Deps, req: UnpinRequest) -> Result<UnpinResponse, SessionError> {
     let ((meta, changed), events) = deps.service.unpin(&req.session_id).await?;
     deps.sink.publish_all(&events).await;
+    let meta = deps.told(meta);
     Ok(UnpinResponse { meta, changed })
 }

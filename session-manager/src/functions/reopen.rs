@@ -26,5 +26,6 @@ pub struct ReopenResponse {
 pub async fn handle(deps: &Deps, req: ReopenRequest) -> Result<ReopenResponse, SessionError> {
     let ((meta, changed), events) = deps.service.reopen(&req.session_id).await?;
     deps.sink.publish_all(&events).await;
+    let meta = deps.told(meta);
     Ok(ReopenResponse { meta, changed })
 }
