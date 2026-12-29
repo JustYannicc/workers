@@ -161,6 +161,21 @@ impl TurnOpts {
 pub struct ReportedContext {
     pub used: u64,
     pub size: u64,
+    /// Until when the agent's provider has this window cached; absent when
+    /// the worker does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_expires_at_ms: Option<i64>,
+}
+
+fn sizes_only<S: serde::Serializer>(
+    context: &Option<ReportedContext>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let sizes = context.map(|context| ReportedContext {
+        cache_expires_at_ms: None,
+        ..context
+    });
+    sizes.serialize(serializer)
 }
 
 /// A session's foreign turn. `name` and `worker` are the described ones, for
@@ -180,7 +195,10 @@ pub struct ExtTurnRecord {
     pub started_at: i64,
     #[serde(default)]
     pub last_report_at: Option<i64>,
-    #[serde(default)]
+    /// Stored without `cache_expires_at_ms`, which `harness_context` keeps: a
+    /// harness from before it would rewrite the row without it, compare that
+    /// with what is stored, and never end or stop the turn again.
+    #[serde(default, serialize_with = "sizes_only")]
     pub context: Option<ReportedContext>,
     #[serde(default)]
     pub model: Option<String>,
@@ -644,9 +662,9 @@ pub(crate) async fn swap_record(
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
 /// Of the send's options only `thinking_level`, `require_existing_session`,
-/// `metadata.fs_scope.root`, `system_prompt` where the harness declares
-/// `instructions`, and a `functions` that asks the person apply; the rest
-/// belong to iii's loop. `person`: a person wrote it.
+/// `compact_first`, `metadata.fs_scope.root`, `system_prompt` where the harness
+/// declares `instructions`, and a `functions` that asks the person apply; the
+/// rest belong to iii's loop. `person`: a person wrote it.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -855,6 +873,52 @@ pub async fn send(
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
     }
+    // Compact first: the agent's own `/compact` is the turn, and the message
+    // waits behind it.
+    let compacts = options.compact_first == Some(true)
+        && target.compact
+        && behind.is_none()
+        && match &last {
+            Some(last) => {
+                let answered = last.status == TurnStatus::Completed;
+                let context = Box::pin(reported_context(deps, last)).await;
+                let now = AgentMessage::now_ms();
+                // One whose size the agent never told stays whole too.
+                context.is_some_and(|context| {
+                    !crate::autocompact::stays_whole(&context, answered, true, now)
+                })
+            }
+            None => false,
+        }
+        && crate::compaction::parse_message(&message).is_none();
+    let behind = if compacts {
+        let command =
+            super::send::normalize_message(crate::compaction::COMMAND.to_string().into())?;
+        let entry_id = format!("e_{}", uuid::Uuid::new_v4().simple());
+        Box::pin(start_turn_locked(
+            deps,
+            &target,
+            &session_id,
+            command,
+            entry_id,
+            opts.clone(),
+            None,
+        ))
+        .await?;
+        // A turn the worker did not take is over: the message starts its own,
+        // unless its end started one that waited already.
+        last = get_record(deps, &session_id).await?;
+        match last.as_mut().filter(|r| r.status == TurnStatus::Running) {
+            Some(record) => {
+                // That turn has what the send brings for the conversation.
+                keep_now(deps, record, &mut opts).await?;
+                Some(record.turn_id.clone())
+            }
+            None => None,
+        }
+    } else {
+        behind
+    };
     let steered = match last
         .as_ref()
         .filter(|r| was_running && !limits_begin && behind.as_ref() == Some(&r.turn_id))
@@ -2290,12 +2354,28 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
         prefix_divergences: Vec::new(),
         autocompact: None,
         inherited: None,
+        cache_expires_at_ms: context.cache_expires_at_ms,
         // The end's numbers are the newest: a reader keeps the later of two.
         timestamp: rec
             .ended_at
             .or(rec.last_report_at)
             .unwrap_or(rec.started_at),
     })
+}
+
+/// [`foreign_snapshot`] of a stored record, with the cache's end from the row
+/// [`store_context`] wrote for the same numbers.
+async fn reported_context(deps: &Deps, rec: &ExtTurnRecord) -> Option<ContextSnapshotV1> {
+    let mut snapshot = foreign_snapshot(rec)?;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let stored = crate::context_snapshot::get(&deps.iii, &rec.session_id, timeout).await;
+    if let Ok(Some(stored)) = stored
+        && stored.provider == snapshot.provider
+        && (stored.total, stored.usable) == (snapshot.total, snapshot.usable)
+    {
+        snapshot.cache_expires_at_ms = stored.cache_expires_at_ms;
+    }
+    Some(snapshot)
 }
 
 /// Stores a foreign turn's context where the ADE's meter reads it live, the
@@ -2654,7 +2734,10 @@ pub async fn status(
             .failure
             .clone()
             .filter(|_| record.status == TurnStatus::Failed),
-        context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
+        context: match req.verbose {
+            true => reported_context(deps, &record).await,
+            false => None,
+        },
         todo: None,
     }))
 }

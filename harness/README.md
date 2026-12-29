@@ -282,6 +282,9 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+compaction:                      # when conversations are compacted besides their size (harness::chat-settings::set changes it)
+  idle: never                    # over 200,000 tokens and no longer cached: on_return (clients offer it before the next message), before_cache_expires (and its summary is written while it still is) or never; absent: on_return
+  background: true               # a summary is written beside the turn, before it is due; absent: false
 ```
 
 ## Anonymous usage reporting
@@ -972,6 +975,71 @@ notice and drops the budget for the rest of the turn (so does one that
 gained less than 10 %). A context-manager without the echo is older: the
 turn runs without the budget, and the end of the turn still compacts.
 
+**When a person returns** to a conversation its provider no longer has cached,
+the next request reads all of it again. The snapshot's `cache_expires_at_ms`
+says until when the provider has the last request cached: the request's time
+plus the provider's declared `prompt_cache_ttl_ms`
+(`router::provider::list`), from 200,000 tokens on and only for a request that
+used the cache; another harness's worker reports it as
+`context.cache_expires_at_ms`. It is absent where nobody knows. With
+`compaction.idle: "on_return"` (the default) a client offers to compact once
+that has passed (the console an hour after the last answer at the earliest, so
+that a short pause costs no history), and sends `options.compact_first: true`. The turn's first step
+then compacts with `trigger: "return"` ("Compacted before sending · 216k → 34k
+tokens") and runs the message, which stays word for word; when no summary
+comes, the message runs on the whole conversation. A client's copy can be
+behind, so the harness checks once more: a conversation that is under 200,000
+tokens by now, that was answered within the last hour, that the same model still
+has cached, or whose size the harness doesn't know, stays whole and the message
+just runs. A harness that takes
+`/compact` gets it as a turn of its own, with the message queued behind it
+(the send answers `queued: true`): it waits, is taken back and is held there
+like any queued message.
+
+**Before the cache ends** (`compaction.idle: "before_cache_expires"`). As
+`on_return`, and two minutes before the provider's cache ends the harness has
+the summary of a conversation written whose last turn completed and that nobody
+went on with. It is asked for inside the conversation's last request
+(`options.chat_request`), to be read from the cache; when that gives no whole
+summary it costs what one written on the return would. The conversation stays
+whole: who returns before goes on with all of it, and who returns later
+compacts with that summary at once, or keeps everything. It is used while no
+more than a fifth of the conversation came after it, also when the conversation
+reaches the size it compacts at; after that a new one is written. It is kept in
+memory, for up to 32 conversations with a last request of up to 4 MB; without
+it, `compact_first` has one written as it does today. Its tokens count toward
+the account's usage whether or not it is used. Another harness's conversation
+is as with `on_return`.
+
+**In the background** (`compaction.background`, off by default). With the Chat
+setting on, nobody waits for the summary. Once a reply leaves the context at 85
+% of the size the conversation compacts at (the setting, or 95 % of the model's
+`usable` without one), the harness has the summary written beside the turn, by
+the same model, account and `instructions`, and keeps it in memory; no row,
+status or event tells of it. It sends the step's own request along
+(`options.chat_request`), so a context-manager that has the option asks for the
+summary inside it and the provider reads the conversation from its cache; what
+came after that request stays word for word. Not for a turn with an output
+contract. It becomes the `compaction` record when it is due:
+
+- before a step whose request would pass that size, with `trigger: "inline"`
+  (or `"limit"`). A step waits for one still being written only when its
+  request may not fit without it; the status then says "compacting context",
+  and a Stop ends the wait;
+- at the end of a turn past `effective_tokens`, with `trigger: "auto"`. While
+  it is still being written the turn ends without it, and the next turn's
+  first step takes it;
+- on a plain `/compact` or `harness::compact` (no guidance, no `force`), and
+  on `options.compact_first`, when the same model wrote it.
+
+What was written since it was started stays word for word after it. It is
+thrown away, and the conversation compacts as without it, when the messages
+it covers changed (an edit, another branch, a new order), when `instructions`
+did, when the conversation was compacted meanwhile, when it would gain an automatic compaction less than
+10 %, or when the setting is turned off. After a failed one, or one that gained
+too little, the next is written once the context grew by another 10 %. A restart loses it. Its tokens count toward the account's usage whether
+or not it is used.
+
 **Failures and the back-off.** A failed automatic compaction says why:
 "Auto-compact failed: <cause>. The conversation goes on and compacts at the
 model's limit." A usage limit names the account and no clock time
@@ -1554,12 +1622,12 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, compaction: { idle, background } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `compaction` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1576,6 +1644,14 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`compaction.idle` is `"on_return"`, `"before_cache_expires"` or `"never"` (see
+[Autocompact](#autocompact)); `null` goes back to the default, which is not
+stored. A stored value nobody can read (a typo by hand, a later harness's) counts
+as `"never"`. The key is always in the answer: a harness whose answer has no
+`compaction` does not know `options.compact_first` either.
+`compaction.background` is `true` or `false`; `false` and `null` are the
+default, which is not stored.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

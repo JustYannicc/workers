@@ -102,6 +102,25 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **Compact before a message** (`harness::send` `options.compact_first`). The
+  turn's first step compacts the conversation, then runs the message; another
+  harness that takes `/compact` gets it first, with the message queued behind
+  it. The context snapshot says until when the provider has the conversation
+  cached (`cache_expires_at_ms`), so a client can offer this to a person who
+  returns to a long one. `compaction.idle` in the Chat settings turns the offer
+  off (`never`). The harness looks once more before it compacts: a client that was
+  behind doesn't cost a conversation its history that another device went on with or
+  compacted meanwhile.
+- **The summary of a quiet chat, written before its cache ends**
+  (`compaction.idle: "before_cache_expires"`). Two minutes before the provider's
+  cache ends the summary is written from it, and the conversation stays whole:
+  who returns later compacts with it at once, or keeps everything.
+- **The summary written in the background** (`compaction.background` in the
+  Chat settings, off by default). When a conversation is nearly full, its
+  summary is written beside the turn and swapped in between two steps or
+  turns, so the turn no longer waits for "compacting context". An edit, a
+  branch switch or another compaction throws it away. Its tokens count toward
+  the account's usage whether or not it is used.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
