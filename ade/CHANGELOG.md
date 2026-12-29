@@ -187,6 +187,13 @@
 
 ### Added
 
+- **Settle a chat.** The check on its row, its menu or the command palette says that it is done. It goes to
+  "Settled" at the end of the list, folded, the last one on top, on every device; its files and its
+  history stay. Writing in it opens it again. One that still works stands in its place, "Settles when
+  it’s done" with "Keep open", and folds away after its turn. An open one says "Settled · Reopen" above
+  the message; looking at it changes nothing. Undo takes it back. A pinned chat has to be unpinned
+  first, and one that needs you dealt with. Archiving is in the menu now. Needs a session-manager with
+  `session::settle`; with an older one nothing changes.
 - **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
   of its chats with the symbol their rows use, and its card on hover the word: a question, an
   approval, a limit, a failure, work. So do folded folders and groups. Folded days and harnesses,
