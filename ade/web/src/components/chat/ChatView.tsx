@@ -1037,7 +1037,7 @@ export function ChatView({
       if (!workingDirEnabled || ref.path.endsWith('/')) return
       setFileOpenError(null)
       try {
-        openChatFile(ref, workingDirRef.current)
+        openChatFile({ ...ref, inFolder: true }, workingDirRef.current)
       } catch (error) {
         setFileOpenError(
           error instanceof Error ? error.message : 'Could not open this file.',
@@ -5029,6 +5029,7 @@ export function ChatView({
           conversationId={conversation.id}
         />
         <ChatFileNavigation
+          chatId={conversation.id}
           messages={conversation.messages}
           historyComplete={
             conversation.hydrated !== false &&

@@ -22,6 +22,18 @@
 
 ### Added
 
+- **A picture opened from a chat goes into the message with one click.** "Add to message" in the
+  viewer attaches it to the message of that chat, for you to send.
+- **A link to a picture opens the picture over the chat.** It has the viewer's zoom, "Download" and
+  "Show in IDE", and is read from the disk each time. Before, a click opened it in the IDE beside
+  the chat.
+- **Several pictures in one message can be stepped through.** The viewer has arrows, on the keyboard
+  too, and says which of how many it shows. `ImageViewer` takes `steps` for it, and `loading` while a
+  picture is still being fetched.
+- **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
+  on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
+  archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
+  show of them. A picture the agent names by its path on the machine is a link of this kind too.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -72,6 +84,9 @@
 
 ### Fixed
 
+- **A file in the home folder opens from a chat.** `~/.claude/CLAUDE.md` in a reply was looked for
+  inside the chat's folder. It now opens from the home folder of the machine the IDE runs on. Needs
+  the `ide` of this version.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

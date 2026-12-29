@@ -702,6 +702,7 @@ function UserMessage({
                     <AttachmentChip
                       key={a.id}
                       attachment={a}
+                      among={chips}
                       sessionId={sessionId}
                       uploading={message.upload?.pendingIds?.includes(a.id)}
                       className="bg-background"
@@ -1078,7 +1079,9 @@ function ReplyFooter({
   const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
   const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
   const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
-  const open = openFile ? (path: string) => void openFile({ path }) : undefined
+  const open = openFile
+    ? (path: string) => void openFile({ path, inFolder: true })
+    : undefined
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
       <span className="chat-reply-meta" data-reply-meta="">
