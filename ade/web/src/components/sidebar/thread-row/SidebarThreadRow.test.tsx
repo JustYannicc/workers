@@ -132,6 +132,17 @@ describe('a status and a title', () => {
     expect(icon('usage_limit')).not.toBe(icon(null))
   })
 
+  it('tells a question from an approval by its colour too', () => {
+    const colour = (thread: Partial<SidebarThreadSummary>) => {
+      draw({ thread: sample(thread) })
+      return host
+        .querySelector('[data-status]')
+        ?.className.match(/text-(?:person|warn-strong)/)?.[0]
+    }
+    expect(colour({ hasPendingUserInput: true })).toBe('text-person')
+    expect(colour({ hasPendingApprovals: true })).toBe('text-warn-strong')
+  })
+
   it('says it on one line too, but for a sub-agent’s, which has the sign alone', () => {
     draw({ variant: 'folder', thread: failed })
     expect(host.querySelector('[data-status="failed"]')?.textContent).toBe(

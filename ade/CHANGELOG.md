@@ -150,8 +150,8 @@
   opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
   a draft there, so that a click on its middle always opens the chat.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
-  list's view options goes back to one line per chat ("Compact"): the status is its sign there, and
-  the word stands in what opens on hover, so that the title keeps the room. The words replace the dot glyph.
+  list's view options goes back to one line per chat ("Compact"): the status stands beside the title
+  there, sign and word. A sub-agent's row has the sign alone. The words replace the dot glyph.
 - **A row in the chat says what happened in the worker's words, and links to the thing.** A
   renderer's `rowSummary` title now leads over the agent's description, which moves to the line under
   it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
@@ -363,8 +363,8 @@
   one in the dark theme, where there are two), else one or two letters from its name, in its colour.
   A logo in one dark or one light colour gets a ground in the theme in which it couldn't be seen.
   An SVG with colours for both themes follows the console's theme, not the computer's.
-  It takes the coloured folder's place in the sidebar, on a chat's row too, the chat header, "Move to project", Settings
-  and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
+  It takes the coloured folder's place in the sidebar and its rows, the chat header, "Move to
+  project", Settings and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
   or letters in the project's colour, an emoji, a picture, or "Only the colour" for the folder;
   "Automatic" takes the choice away. A picture (PNG, JPEG, WebP or SVG) is chosen with the button,
   dropped on the Picture tab or pasted while it is open, and scaled to at most 128 by 128 pixels in
