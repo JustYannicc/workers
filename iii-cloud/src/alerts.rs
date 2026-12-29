@@ -128,6 +128,7 @@ pub fn deployment_ids(ev: &SseEvent) -> Vec<String> {
 /// The alerts now, and the ones the person dismissed. Pure: the tests drive it without a cloud.
 #[derive(Default)]
 pub struct AlertBook {
+    signed_out: bool,
     /// Newest first.
     active: Vec<Alert>,
     dismissed: Vec<String>,
@@ -167,8 +168,32 @@ impl AlertBook {
         }
     }
 
+    pub(crate) fn restore(s: &crate::store::State) -> Self {
+        Self {
+            signed_out: s.connection.as_ref().and_then(account).is_none(),
+            ..Self::new(s.dismissed_alerts.clone())
+        }
+    }
+
+    pub(crate) fn connect(&mut self, s: &mut crate::store::State, c: &Connection) {
+        let owner = account(c);
+        self.signed_out = owner.is_none();
+        let saved = s.alert_account.take();
+        let last = saved.or_else(|| s.connection.as_ref().and_then(account));
+        if owner.is_some() && owner != last {
+            self.active.retain(|a| a.deployment.is_none());
+            self.dismissed.clear();
+            s.dismissed_alerts.clear();
+        }
+        s.alert_account = owner.or(last);
+    }
+
     pub fn list(&self) -> Vec<Alert> {
-        self.active.clone()
+        self.active
+            .iter()
+            .filter(|a| !self.signed_out || a.deployment.is_none())
+            .cloned()
+            .collect()
     }
 
     pub fn dismissed(&self) -> &[String] {
@@ -463,6 +488,7 @@ impl AlertBook {
         let gone: Vec<String> = self
             .active
             .iter()
+            .filter(|a| !self.signed_out || a.deployment.is_none())
             .filter(|a| all || Some(a.id.as_str()) == id)
             .map(|a| a.id.clone())
             .collect();
@@ -476,17 +502,26 @@ impl AlertBook {
 
 // ------------------------------------------------------------------ with the worker
 
-/// The book changed: keep what the person dismissed, and tell the page.
-fn changed(ctx: &Ctx) {
-    let (list, dismissed) = {
-        let book = ctx.alerts.lock().unwrap();
-        (book.list(), book.dismissed().to_vec())
+fn account(c: &Connection) -> Option<String> {
+    if c.status != ConnStatus::Connected {
+        return None;
+    }
+    let who = match (&c.user, &c.api_key) {
+        (Some(u), _) => format!("user:{}", u.id),
+        (_, Some(k)) => format!("key:{}:{}:{}", k.team_id, k.environment_id, k.secret),
+        _ => return None,
     };
-    ctx.store.update(|s| {
-        if s.dismissed_alerts != dismissed {
-            s.dismissed_alerts = dismissed;
-        }
-    });
+    Some(format!("{}:{who}", c.cloud_url))
+}
+
+/// The book changed: keep what the person dismissed, and tell the page.
+pub(crate) fn changed(ctx: &Ctx) {
+    let book = ctx.alerts.lock().unwrap();
+    let list = book.list();
+    if ctx.store.read(|s| s.dismissed_alerts != book.dismissed) {
+        ctx.store
+            .update(|s| s.dismissed_alerts.clone_from(&book.dismissed));
+    }
     let summary = match list.len() {
         0 => "no alerts from iii cloud".to_string(),
         n => format!("{n} from iii cloud: {}", list[0].title),

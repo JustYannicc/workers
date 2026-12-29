@@ -358,7 +358,9 @@ describe('board 11: chat cards', () => {
     ...extra,
   })
   const wrap = (details: unknown) => ({ content: [{ type: 'text', text: '{}' }], details })
-  async function registered(status = { ...base, check: ready, secrets: [secretRequests[0]], deploys: [following] }) {
+  async function registered(
+    status: Status | (() => Status) = { ...base, check: ready, secrets: [secretRequests[0]], deploys: [following] },
+  ) {
     const h = fakeHost(status)
     setup(h.host)
     const renderer = (h.host.functionCalls.register as ReturnType<typeof vi.fn>).mock.calls[0][0]
@@ -394,14 +396,37 @@ describe('board 11: chat cards', () => {
   })
 
   it('connect waiting and signed in', async () => {
-    const { renderer } = await registered()
+    let status = { ...base, connection: cardRecords.waiting }
+    const { h, renderer } = await registered(() => status)
     await show(renderer.tryRender(env(wrap(cardRecords.waiting), 'iii-cloud::connect')))
     expect(text()).toContain('iii-cloud::connect')
     expect(text()).toContain('Waiting for you')
     expect(text()).toContain('cloud.iii.dev/device')
     expect(text()).toContain('WXYZ-1234')
+    status = { ...base, connection: cardRecords.connect }
+    await act(async () => hubOf(h.host).refresh())
     await show(renderer.tryRender(env(JSON.stringify(wrap(cardRecords.connect)), 'iii-cloud::connect')))
     expect(text()).toContain('Signed in')
+  })
+
+  it('a connect card checks again after reconnecting or reopening', async () => {
+    let status = base
+    const { h, renderer } = await registered(() => status)
+    const card = () => renderer.tryRender(env(wrap(cardRecords.connect), 'iii-cloud::connect'))
+    await show(card())
+    expect(text()).toContain('Signed in')
+    h.connection('disconnected')
+    status = { ...base, connection: cardRecords.signedOut }
+    await act(async () => h.connection('connected'))
+    expect(text()).toContain('Signed out')
+    await show(null)
+    status = base
+    await show(card())
+    expect(text()).toContain('Signed in')
+    await show(null)
+    status = { ...base, connection: cardRecords.signedOut }
+    await show(card())
+    expect(text()).toContain('Signed out')
   })
 
   it('check not ready opens the check; ready opens the run, both on the check and deploy screen of the environment', async () => {
@@ -530,6 +555,24 @@ describe('the hub keeps what a page that is gone cannot', () => {
       environment: { ...base.project!.environment!, id: 'e-staging', name: 'staging' },
     },
   }
+
+  it('a status read that finds another account forgets the previous alerts', async () => {
+    let status = base
+    const h = fakeHost(() => status)
+    const hub = hubOf(h.host)
+    const off = hub.subscribe(() => undefined)
+    await hub.refresh()
+    h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
+      kind: 'alerts',
+      id: 'current',
+      record: { alerts: [{ id: 'old' }] },
+    })
+    expect(hub.record('alerts', 'current')).toBeDefined()
+    status = { ...base, connection: { ...base.connection, user: { id: 'other', name: null, email: 'other@b.c' } } }
+    await hub.refresh()
+    expect(hub.record('alerts', 'current')).toBeUndefined()
+    off()
+  })
 
   it("a check record of the environment replaces the refusal kept for it; another environment's record does not", async () => {
     const h = fakeHost(base)

@@ -64,30 +64,32 @@ export const usePhone = () => useSyncExternalStore(subscribePhone, onPhone, () =
 const onPhone = () => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches
 
 /**
- * The book, as the worker holds it: the first read, then every push (a push wins over a read that came later).
+ * Read the current book on every change, including after a missed push.
  * `as` names another listener, for a second reader of the same book (the header's bell).
  */
 export function useAlerts(host: Host, as = ''): CloudAlert[] {
   const [alerts, setAlerts] = useState<CloudAlert[]>([])
   const handler = as ? `${HANDLER}::${as}` : HANDLER
   useEffect(() => {
-    let pushed = false
-    const off = host.iii.on<{ record?: Alerts }>(handler, (ev) => {
-      if (!ev?.record || !Array.isArray(ev.record.alerts)) return
-      pushed = true
-      setAlerts(ev.record.alerts)
+    let seq = 0
+    const read = async () => {
+      const mine = ++seq
+      setAlerts([])
+      const r = await host.iii.call<Alerts>('iii-cloud::alerts', {}).catch(() => null)
+      if (mine === seq && r && Array.isArray(r.alerts)) setAlerts(r.alerts)
+    }
+    const off = host.iii.on(handler, read)
+    const reconnect = host.iii.addConnectionStateListener?.((state) => {
+      if (state === 'connected') void read()
     })
     const unobserve = host.iii.observe(
       { function_id: 'iii-cloud::on-change', filters: { 'input.kind': { $eq: 'alerts' } } },
       `${handler}::${host.iii.browserId}`,
     )
-    host.iii
-      .call<Alerts>('iii-cloud::alerts', {})
-      .then((r) => {
-        if (!pushed && Array.isArray(r?.alerts)) setAlerts(r.alerts)
-      })
-      .catch(() => undefined)
+    void read()
     return () => {
+      seq += 1
+      reconnect?.()
       unobserve()
       off()
     }

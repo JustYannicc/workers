@@ -101,6 +101,108 @@ fn alert_events(h: &Harness) -> Vec<Value> {
         .collect()
 }
 
+async fn book_with_deployments(server: &MockServer, user: Option<&str>) -> (Harness, Connection) {
+    let h = connected(server).await;
+    let mut conn = h.ctx.conn().await;
+    if let Some(id) = user {
+        conn.method = Some(Method::Browser);
+        conn.api_key = None;
+        conn.user = Some(User {
+            id: id.into(),
+            email: "person@example.com".into(),
+            name: None,
+        });
+        h.ctx.set_connection(conn.clone());
+    }
+    h.ctx.store.update(|s| s.recent_projects = vec![recent(1)]);
+    let (_, place) = iii_cloud::alerts::targets(&h.ctx).pop().unwrap();
+    for id in ["seen", "waiting"] {
+        let body = json!({
+            "id": id, "environment_id": place.environment_id, "number": 3, "status": "needs_action"
+        });
+        let d = iii_cloud::watch::to_deploy("", (None, None, ""), &body, None, false).unwrap();
+        iii_cloud::watch::record(&h.ctx, &d);
+    }
+    iii_cloud::alerts::dismiss(
+        &h.ctx,
+        AlertDismiss {
+            id: Some("needs_action:seen".into()),
+            all: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(h.ctx.store.read(|s| s.dismissed_alerts.len()), 1);
+    assert_eq!(h.ctx.alerts.lock().unwrap().list().len(), 1);
+    (h, conn)
+}
+
+#[tokio::test]
+async fn signed_out_only_engine_and_crash_alerts_are_served_and_dismissed() {
+    use iii_cloud::alerts::{Crash, EngineReading, alerts, dismiss, targets};
+
+    let server = MockServer::start().await;
+    let (h, conn) = book_with_deployments(&server, None).await;
+    let (_, place) = targets(&h.ctx).pop().unwrap();
+    let reading = EngineReading {
+        status: "down".into(),
+        at: "now".into(),
+        restarted_at: None,
+        serving: None,
+    };
+    let crash = Crash {
+        worker: "api".into(),
+        restarts: 7,
+    };
+    {
+        let mut book = h.ctx.alerts.lock().unwrap();
+        book.engine(&place, &reading, None);
+        book.crashloop(&place, "now", &[crash]);
+    }
+    h.ctx.set_connection(Connection::signed_out(&conn.cloud_url));
+    let rows = alerts(&h.ctx, AlertsRequest {}).await.unwrap().alerts;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|a| a.deployment.is_none()));
+    assert_eq!(alert_events(&h).last().unwrap()["alerts"], json!(rows));
+    let all = AlertDismiss {
+        id: None,
+        all: Some(true),
+    };
+    assert_eq!(dismiss(&h.ctx, all).await.unwrap().dismissed, 2);
+    h.ctx.set_connection(conn);
+    assert_eq!(h.ctx.alerts.lock().unwrap().list().len(), 1);
+}
+
+#[tokio::test]
+async fn signing_back_in_restores_the_wait_but_not_the_dismissed_one() {
+    let server = MockServer::start().await;
+    let (h, conn) = book_with_deployments(&server, None).await;
+    iii_cloud::connect::disconnect(&h.ctx, DisconnectRequest {})
+        .await
+        .unwrap();
+    assert_eq!(alert_events(&h).last().unwrap()["alerts"], json!([]));
+    h.ctx.set_connection(conn);
+    let event = alert_events(&h).pop().unwrap();
+    assert_eq!(event["alerts"][0]["id"], "needs_action:waiting");
+    assert_eq!(h.ctx.store.read(|s| s.dismissed_alerts.len()), 1);
+    let book = h.ctx.alerts.lock().unwrap();
+    assert_eq!(book.dismissed(), ["needs_action:seen"]);
+}
+
+#[tokio::test]
+async fn another_account_drops_old_deployments_and_dismissals() {
+    let server = MockServer::start().await;
+    let (h, conn) = book_with_deployments(&server, Some("first")).await;
+    let mut other = conn.clone();
+    other.user.as_mut().unwrap().id = "other".into();
+    h.ctx.set_connection(other);
+    assert!(h.ctx.alerts.lock().unwrap().list().is_empty());
+    assert!(h.ctx.alerts.lock().unwrap().dismissed().is_empty());
+    assert!(h.ctx.store.read(|s| s.dismissed_alerts.is_empty()));
+    h.ctx.set_connection(conn);
+    assert!(h.ctx.alerts.lock().unwrap().list().is_empty());
+}
+
 #[tokio::test]
 async fn one_stream_per_environment_however_often_it_is_asked_and_never_past_the_limit() {
     let server = MockServer::start().await;
@@ -154,7 +256,10 @@ async fn an_engine_restart_lights_an_alert_that_ready_puts_out_and_a_dismissed_o
         .mount(&server)
         .await;
     reconcile(&h.ctx);
-    until("the alert", || !alert_events(&h).is_empty()).await;
+    until("the alert", || {
+        alert_events(&h).iter().any(|e| e["alerts"][0].is_object())
+    })
+    .await;
     let alerts = iii_cloud::alerts::alerts(&h.ctx, AlertsRequest {})
         .await
         .unwrap()

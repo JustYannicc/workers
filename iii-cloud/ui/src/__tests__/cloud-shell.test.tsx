@@ -1,5 +1,6 @@
 // The cloud's frame around the worker's places: Home's tabs and their counts, an environment's tabs, Find, the bell,
 // the account menu (what the old top bar, sidebar and Home's Account panel offered, in one place).
+import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import { alerts } from '../fixtures/alerts'
 import { routeFromContext } from '../route'
@@ -97,6 +98,27 @@ describe('an environment', () => {
 })
 
 describe('the bell and the account', () => {
+  it('the mounted bell reads again after a missed push and ignores an older reply', async () => {
+    const status = (await import('../fixtures/index')).boards['manage-home'].status
+    let answer: unknown = { alerts }
+    const h = await mount(status, ctx({ at: 'env', env: '' }), { 'iii-cloud::alerts': () => answer })
+    await settle()
+    const bell = el.querySelector('.cl-head button[aria-label^="Alerts"]')
+    expect(bell?.textContent).toBe(String(alerts.length))
+    let finish: () => void = () => undefined
+    answer = new Promise((resolve) => {
+      finish = () => resolve({ alerts })
+    })
+    await act(async () => h.handlers.get('iii::iii-cloud-ui::alerts::bell::console-test')?.({}))
+    h.connection('disconnected')
+    answer = { alerts: [] }
+    await act(async () => h.connection('connected'))
+    await act(async () => finish())
+    expect(el.contains(bell)).toBe(true)
+    expect(bell?.getAttribute('aria-label')).toBe('Alerts: none')
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::alerts')).toHaveLength(3)
+  })
+
   it('the bell counts the alerts of the worker and lists them; the account menu has Sign out and Switch account', async () => {
     await mount((await import('../fixtures/index')).boards['manage-home'].status, ctx({ at: 'env', env: '' }), {
       'iii-cloud::alerts': { alerts },

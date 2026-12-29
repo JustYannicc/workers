@@ -12,11 +12,19 @@ export function fakeHost(
   const calls: Call[] = []
   const handlers = new Map<string, (e: unknown) => void>()
   const observed: { source: unknown; target: string }[] = []
+  const listeners = new Set<(state: string) => void>()
+  const connection = (state: string) => {
+    for (const listener of listeners) listener(state)
+  }
   const compose = vi.fn()
   const open = vi.fn()
   const host = {
     iii: {
       browserId: 'console-test',
+      addConnectionStateListener: (listener: (state: string) => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
       call: vi.fn(async (id: string, payload?: Record<string, unknown>) => {
         // The header's bell reads the alerts on every page: a suite that gave no answer for them did not ask.
         if (id !== 'iii-cloud::alerts' || id in answers) calls.push({ id, payload })
@@ -42,7 +50,7 @@ export function fakeHost(
     panels: { open },
     chat: { compose },
   } as unknown as Host
-  return { host, calls, handlers, observed, compose, open }
+  return { host, calls, handlers, observed, compose, open, connection }
 }
 
 /** What the worker's `on-stream` / `on-log` reach the page as: the observer the page opened for its follow gets the event. */

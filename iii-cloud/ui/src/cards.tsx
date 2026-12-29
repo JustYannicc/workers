@@ -229,11 +229,12 @@ function CallCard({ host, fid, initial }: { host: Host; fid: string; initial: Re
           ? 'secret'
           : 'deploy'
   const id = kind === 'connection' ? 'current' : String(initial.id)
-  const record = useRecord<Record<string, unknown>>(host, kind, id, initial)
+  const record = useRecord<Record<string, unknown>>(host, kind, id, kind === 'connection' ? {} : initial)
   const env = envSlug(
     useStatusSnapshot(host),
     typeof record.environment_id === 'string' ? record.environment_id : undefined,
   )
+  if (kind === 'connection' && !record.status) return <Card>Checking sign-in…</Card>
   const view =
     kind === 'connection'
       ? connectView(record as unknown as Connection)

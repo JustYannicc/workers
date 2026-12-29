@@ -204,6 +204,14 @@ export function hubOf(host: Host): Hub {
     version += 1
   }
   const revs = new Map<string, number>()
+  const account = (c: Connection) => JSON.stringify([c.cloud_url, c.user?.id, c.api_key])
+  const forget = () => {
+    records.clear()
+    checkErrors.clear()
+    revs.clear()
+    version += 1
+    seq += 1
+  }
   const newest = (key: string) => revs.get(key) ?? 0
   const onEvent = (arrived: ChangeEvent) => {
     let ev = arrived
@@ -217,6 +225,8 @@ export function hubOf(host: Host): Hub {
     // carries its run too: a run older than the last check's is dropped, and a check older than the last run keeps
     // its own fields (ready, problems) with the newer run. ponytail: a status read still replaces what events brought
     // since it was read.
+    if (typeof ev.rev === 'number' && ev.rev <= newest('connection:current')) return
+    if (ev.kind === 'connection') forget()
     if (typeof ev.rev === 'number') {
       if (ev.kind === 'run') {
         // By the run's own id: the check that carries it may be an earlier one's (a quick check carries the newest run).
@@ -247,6 +257,7 @@ export function hubOf(host: Host): Hub {
     const before = state.status
     const after = before ? applyChange(before, ev) : before
     set({ status: after })
+    if (ev.kind === 'connection' && !before) void hub.refresh(false)
     // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
     // says whether the new check is after them.
     if (before?.check_values_changed && after?.check && after.check.id !== before.check?.id) void hub.refresh(false)
@@ -271,10 +282,14 @@ export function hubOf(host: Host): Hub {
         timeoutMs: fresh ? 60_000 : 15_000,
       })
       if (mine !== seq) return
+      const before = state.status?.connection
+      if (next.connection.status === 'connected' && before && account(before) !== account(next.connection)) forget()
       if (next.check) remember('check', next.check.id, next.check)
       if (next.check?.run) remember('run', next.check.run.id, next.check.run)
       for (const d of next.deploys) remember('deploy', d.id, d)
       for (const r of next.secrets) remember('secret', r.id, r)
+      if (next.connection.status !== 'connected') forget()
+      remember('connection', 'current', next.connection)
       // The next status read after a `use` says what is selected, whatever it reports.
       if (mine > pendingSeq) pendingEnv = ''
       // A held refresh_error keeps the backoff growing; any other answer starts it over.
@@ -356,7 +371,7 @@ export function hubOf(host: Host): Hub {
       listeners.add(listener)
       if (listeners.size === 1) {
         // A card in the chat can mount before any page: it still needs the env names.
-        if (!state.loaded) void hub.refresh(false)
+        void hub.refresh(false)
         // Another tab stopped the agent or picked a file (`localStorage`): what this tab shows from it is read again.
         const onStorage = (e: StorageEvent) => {
           if (!e.key || e.key.startsWith('iii-cloud:')) emit()
@@ -364,7 +379,11 @@ export function hubOf(host: Host): Hub {
         window.addEventListener('storage', onStorage)
         const off = host.iii.on<ChangeEvent>(EVENTS_FN, onEvent)
         const unobserve = host.iii.observe('iii-cloud::on-change', `${EVENTS_FN}::${host.iii.browserId}`)
+        const reconnect = host.iii.addConnectionStateListener?.((state) => {
+          if (state === 'connected') void hub.refresh(false)
+        })
         dispose = () => {
+          reconnect?.()
           window.removeEventListener('storage', onStorage)
           unobserve()
           off()
@@ -373,6 +392,8 @@ export function hubOf(host: Host): Hub {
       return () => {
         listeners.delete(listener)
         if (listeners.size === 0) {
+          forget()
+          state = { ...state, status: null, loaded: false, error: null }
           stopRetry()
           dispose?.()
           dispose = null

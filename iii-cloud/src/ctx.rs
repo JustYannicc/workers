@@ -260,9 +260,7 @@ impl Ctx {
                 crate::cloud::FunctionsAt::Cloud
             }),
             link: Mutex::new(None),
-            alerts: Mutex::new(crate::alerts::AlertBook::new(
-                store.read(|s| s.dismissed_alerts.clone()),
-            )),
+            alerts: Mutex::new(store.read(crate::alerts::AlertBook::restore)),
             store,
             readings: tokio::sync::Semaphore::new(2),
             searches: tokio::sync::Semaphore::new(2),
@@ -348,7 +346,9 @@ impl Ctx {
             ConnStatus::SignedOut => "signed out of iii cloud".to_string(),
             ConnStatus::Error => "iii cloud sign-in failed".to_string(),
         };
+        let mut book = self.alerts.lock().unwrap();
         let changed_check = self.store.update(|s| {
+            book.connect(s, &connection);
             s.connection = Some(connection.clone());
             // The last refresh's error was about the connection it ran under.
             s.refresh_error = None;
@@ -370,6 +370,8 @@ impl Ctx {
             }
             changed_check.then(|| s.check.clone()).flatten()
         });
+        drop(book);
+        crate::alerts::changed(self);
         if let Some(check) = changed_check {
             self.emit(
                 EventKind::Check,
