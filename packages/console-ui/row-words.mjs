@@ -48,8 +48,7 @@ export function actionTitle(state, [base, running, done], thing) {
  * what the agent said it is for, else the plain sentence. Never what runs. While
  * a person decides, the agent's own claim is not the title either.
  */
-export function intentTitle(message, forms, thing) {
-  const state = callState(message)
+export function intentTitle(message, forms, thing, state = callState(message)) {
   const said = typeof message.description === 'string' ? message.description.trim() : ''
   return state !== 'waiting' && said ? said : actionTitle(state, forms, thing)
 }
@@ -75,4 +74,13 @@ export function namedFiles(paths) {
   const [file] = named
   const text = file.split(/[\\/]/).filter(Boolean).at(-1) ?? file
   return { thing: text, link: { text, to: { file } } }
+}
+
+/** Why a command or a script that ended did not succeed; undefined when it did. */
+export function commandFailure(output) {
+  const { exit_code: exit, timed_out: timedOut } = record(output) ?? {}
+  if (timedOut === true) return 'timed out'
+  // Null is one a signal ended; a code runner writes that as -1.
+  if (exit === null || exit === -1) return 'killed'
+  return typeof exit === 'number' && exit !== 0 ? `exit ${exit}` : undefined
 }

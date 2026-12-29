@@ -15,6 +15,7 @@ import {
   actionTitle,
   type CallState,
   callState,
+  commandFailure,
   failedEntries,
   intentTitle,
   namedFiles,
@@ -38,15 +39,6 @@ const EDIT: ActionForms = ['edit', 'editing', 'edited']
 const DELETE: ActionForms = ['delete', 'deleting', 'deleted']
 
 type Ending = Pick<FunctionCallRowSummary, 'subtitle' | 'failed'>
-
-/** Why a command that ended did not succeed; undefined when it did. */
-function commandFailure(output: Fields): string | undefined {
-  const { exit_code: exit, timed_out: timedOut } = output
-  if (timedOut === true) return 'timed out'
-  // Null is a command a signal ended.
-  if (exit === null) return 'killed'
-  return typeof exit === 'number' && exit !== 0 ? `exit ${exit}` : undefined
-}
 
 /** How a command or a search ended when it did not go well. An error can repeat
     what was asked for, so of one only the worker's code is said. */

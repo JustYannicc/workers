@@ -40,6 +40,7 @@ export declare function actionTitle(state: CallState, forms: ActionForms, thing?
  * screen without anyone opening it, and a command can hold a credential, so it
  * stays in the opened row. A call that waits for approval gets the plain
  * sentence: the description is the agent's claim, and the card shows what runs.
+ * `state` is for an answer that holds an error the call itself does not show.
  */
 export declare function intentTitle(
   message: {
@@ -50,6 +51,7 @@ export declare function intentTitle(
   },
   forms: ActionForms,
   thing: string,
+  state?: CallState,
 ): string
 
 /**
@@ -69,3 +71,11 @@ export declare function namedFiles(paths: readonly unknown[]):
       link?: { text: string; to: { file: string; line?: number } }
     }
   | undefined
+
+/**
+ * Why a command or a script that ended did not succeed (`exit 3`, `killed`,
+ * `timed out`), from an answer with `exit_code` and `timed_out`. Undefined when
+ * it did, or when nothing tells. Never what it printed: that can hold a
+ * credential, and stays in the opened row.
+ */
+export declare function commandFailure(output: unknown): string | undefined

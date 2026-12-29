@@ -261,7 +261,8 @@ rowSummary(message) {
   files". `failedEntries(results)` finds what failed in a batch that itself
   succeeded.
 - For calls that run a command or code, `intentTitle(message, forms, 'a command')`
-  gives what the agent said it is for, else "Ran a command". Keep the command and
+  gives what the agent said it is for, else "Ran a command", and
+  `commandFailure(output)` why one did not succeed. Keep the command and
   what it printed off the row: both can hold a credential, and a row is on screen
   without anyone opening it. The opened row shows them. While the call waits for
   approval the title stays "Run a command": the card shows what will run.
@@ -299,7 +300,7 @@ These subpaths **bundle** (React-free code the console itself uses):
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
 - `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `intentTitle`,
-  `namedFiles`, `failedEntries` (*Say what happened* above).
+  `namedFiles`, `failedEntries`, `commandFailure` (*Say what happened* above).
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
