@@ -872,6 +872,39 @@ async fn compact_goes_to_a_foreign_harness_that_takes_it() {
     );
 }
 
+// Prevents: a summary that keeps what somebody else asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_person_says_what_a_summary_keeps() {
+    for foreign in [false, true] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        if foreign {
+            foreign_session(&stack);
+            stack.data.lock().unwrap().describe.insert(
+                "acp-fake".into(),
+                json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+                    "capabilities":{"compact":true}}),
+            );
+        }
+        // No person's client: those send under a key.
+        let send = |message: &str| {
+            let sent = request(json!({ "session_id": "s1", "message": message }));
+            handle(&stack.deps, sent)
+        };
+        let error = send("/compact keep the plan").await.unwrap_err();
+        assert_eq!(
+            error.rejected_code().as_deref(),
+            Some("compact_refused"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("not_a_person"), "{error}");
+        assert!(stack.appended("s1").is_empty());
+        assert!(stack.calls("acp-fake::harness::turn").is_empty());
+        if foreign {
+            assert!(send("/compact").await.unwrap().accepted);
+        }
+    }
+}
+
 // Prevents: what a microphone heard run as a shell command or a slash command
 // in the terminal of the harness that runs the conversation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

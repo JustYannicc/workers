@@ -563,6 +563,18 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    let guided = command_of(&req).is_some_and(|command| command.instructions.is_some());
+    let by_a_person = || {
+        channel == DeliveryChannel::Direct
+            && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req)
+    };
+    if guided && !by_a_person() {
+        return Err(HarnessError::rejected(
+            "compact_refused",
+            "Only the person says what a summary keeps: send /compact with nothing behind it.",
+            json!({ "reason": "not_a_person", "session_id": req.session_id }),
+        ));
+    }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;

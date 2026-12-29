@@ -159,6 +159,9 @@
   and the docs call iii function calls function calls; the usage-report keys keep their names
   (`tool_calls_total`, `tool_call_errors_total`).
 
+- **Only the person says what a summary keeps.** Words behind `/compact` count in a
+  person's own message. In any other send they are refused (`compact_refused`), and a bare
+  `/compact` compacts as before.
 - Claude Code's accounts, with a tmux that knows these fields: a sign-in's code goes to
   `tmux::accounts::login_code` as `secret_code`, masked in iii's traces, unless tmux's schema
   says it takes only `code` (read once until tmux's functions change); with no schema to read,

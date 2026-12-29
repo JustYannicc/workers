@@ -875,6 +875,10 @@ Both run the summary on the conversation's Claude Code account, resolved at
 the call as a turn's would be (a side chat uses its lock's); see
 [Claude Code accounts](#claude-code-accounts).
 
+Guidance behind the command counts only in a person's own message. A send that is
+nobody's own is refused with it, `compact_refused { reason: "not_a_person",
+session_id }`, and compacts with a bare `/compact`.
+
 Every device watching the session learns about it, not only the one that asked:
 
 - the person's command stays as a `command` row under the send's
