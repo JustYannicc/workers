@@ -196,6 +196,7 @@ import {
   type ThinkingLevel,
   type ThoughtMessage,
 } from '@/types/chat'
+import { useDraftCatchUp } from './use-draft-catch-up'
 import {
   type OlderConversations,
   useOlderConversations,
@@ -2886,6 +2887,8 @@ export function useConversations(
     const loaded = conversationsRef.current.find((c) => c.id === id)?.draftText
     return typed !== (saved?.text ?? loaded ?? '')
   }, [])
+  /** Set where newer drafts are looked for, below. */
+  const catchUpRef = useRef<ReturnType<typeof useDraftCatchUp>>(null)
   /** Set where drafts are saved, below. */
   const saveDraftAgainRef = useRef((_id: string, _draft: DraftContent) => {})
   /**
@@ -5268,6 +5271,10 @@ export function useConversations(
         if ((!typed || typed === titleHint?.trim()) && attached === 0)
           letUnsentGo(id)
         retireChatDraftSeed(id)
+        // It begins without a draft. Else one that another browser writes
+        // later would look like words from here that were never saved.
+        if (!lastSavedDraftRef.current.has(id))
+          lastSavedDraftRef.current.set(id, { text: resp.meta.draft ?? '' })
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
@@ -5338,6 +5345,7 @@ export function useConversations(
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
         if (draftSaveIsRedundant(saved, pending)) return
+        catchUpRef.current?.noteSaved(pending.id, pending.text)
         await setSessionDraft(
           pending.id,
           pending.text || null,
@@ -5429,6 +5437,8 @@ export function useConversations(
     (id: string, text: string, places?: DraftPlaces) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
       const before = draftTextsRef.current.get(id) ?? conv?.draftText ?? ''
+      // Before this text is known: it compares what was there with it.
+      if (text !== before) catchUpRef.current?.beforeKey(id)
       const known = placedByServer(id)
       draftTextsRef.current.set(id, text)
       if (known) {
@@ -5576,6 +5586,8 @@ export function useConversations(
       change: DraftAttachmentChange = { reason: 'attach' },
     ) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
+      if (change.reason === 'attach' || change.reason === 'remove')
+        catchUpRef.current?.beforeKey(id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
       if (!draftAttachmentsRef.current.get(id))
@@ -5725,6 +5737,18 @@ export function useConversations(
       getDraftAttachments,
     ],
   )
+
+  catchUpRef.current = useDraftCatchUp({
+    enabled: serverEnabled === true && connectionState === 'connected',
+    watched: serverWatchedIds,
+    conversationsRef,
+    draftTextsRef,
+    draftAttachmentsRef,
+    lastSavedDraftRef,
+    isSaving: savesDraft,
+    setConversations,
+    save: queueDraftSave,
+  })
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */
