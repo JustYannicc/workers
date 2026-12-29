@@ -425,8 +425,9 @@ function useMentionItems(
   }))
   if (!scoped) {
     // A function's id is being typed and the list is not here yet: Enter
-    // waits, or the message would leave without its pill.
-    const waits = functionsLoading && query.includes('::')
+    // waits, or the message would leave without its pill. With a space in it
+    // the text is a sentence, and Enter sends it.
+    const waits = functionsLoading && /^\S*::\S*$/.test(query)
     const note =
       functionsLoading && (waits || items.length > 0)
         ? 'Loading functions…'

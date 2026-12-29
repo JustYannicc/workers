@@ -63,9 +63,9 @@ type Figure =
 const LIMITS: Record<Visit, Record<Figure, number>> = {
   first: {
     files: 155,
-    appKilobytes: 6_700,
+    appKilobytes: 2_300,
     workerFiles: 129,
-    workerKilobytes: 16_500,
+    workerKilobytes: 4_800,
     workerFilesInARow: 50,
     workerFilesAhead: 60,
   },

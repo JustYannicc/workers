@@ -421,6 +421,8 @@ removes it from the entry.
 | `GET /NOTICE.txt` | The notices of the logos in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
 | anything else | `404 Not Found` |
 
+Answers of a kilobyte and more are sent gzipped to a browser that takes it, except pictures, web fonts and other media, which are compressed already.
+
 The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `ade` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.
 
 ## Anonymous usage reporting

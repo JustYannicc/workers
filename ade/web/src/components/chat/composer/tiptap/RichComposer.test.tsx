@@ -810,6 +810,18 @@ it('reads the functions when the @ menu opens, and Enter waits for them', async 
   expect(onSubmit).toHaveBeenCalledTimes(1)
 })
 
+it('Enter sends a sentence with :: in it, also while the functions load', async () => {
+  functions.loading.mockReturnValue(true)
+  try {
+    await render()
+    await type('@bob please check std::vec')
+    await press('Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  } finally {
+    functions.loading.mockReturnValue(false)
+  }
+})
+
 it('picks with the chord that sends while a menu is open', async () => {
   await render({ functionEntries: [{ id: 'engine::echo', description: '' }] })
   await type('use @engine')
