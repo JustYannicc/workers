@@ -6,6 +6,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
+mod calling;
 mod calls;
 mod code;
 mod config;
@@ -19,10 +20,12 @@ mod functions;
 mod git_events;
 mod job_events;
 mod jobs;
+mod lost_jobs;
 mod observed;
 mod path;
 mod pty;
 mod scode;
+mod servers;
 mod target;
 mod telemetry;
 mod turn_events;
@@ -273,6 +276,9 @@ async fn main() -> Result<()> {
         );
     }
 
+    // Before any function is there that could start a job.
+    let lost = lost_jobs::open(&cfg.turns.resolved_data_dir().join("jobs")).await;
+
     // coder::* follows the same policy switch as shell::fs::*: with the
     // explicit unjailed opt-in (fs.allow_unjailed + empty fs.host_roots) the
     // resolver runs deny-only against the real filesystem, keeping the narrow
@@ -413,6 +419,40 @@ async fn main() -> Result<()> {
     );
 
     iii.register_function(
+        "shell::stop-job",
+        RegisterFunction::new_async(|req: functions::types::KillRequest| {
+            telemetry::record_call("shell::stop-job", async move {
+                functions::kill::handle_person(req)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: a person's Stop on a background job, by job_id. As shell::kill, and the \
+             job's record and shell::on-job-finished then say stopped_by: person.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+
+    iii.register_function(
+        "shell::list-session-jobs",
+        RegisterFunction::new_async(|req: functions::types::ListSessionJobsRequest| {
+            telemetry::record_call("shell::list-session-jobs", async move {
+                Ok::<_, Error>(functions::types::ListSessionJobsResponse {
+                    jobs: jobs::running_owned_by(&req.session_ids).await,
+                })
+            })
+        })
+        .description(
+            "Harness-internal: the running background jobs owned by the given harness \
+             session_ids, for what a chat waits for. Returns { jobs: [{ job_id, session_id, \
+             program, started_at_ms, group? }] }; program is a name, never the command line, \
+             and group is its process group as shell::servers::list names it.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+
+    iii.register_function(
         "shell::status",
         RegisterFunction::new_async(|req: StatusRequest| {
             telemetry::record_call("shell::status", async move {
@@ -476,6 +516,11 @@ async fn main() -> Result<()> {
 
     let pty_manager = pty::PtyManager::new(iii.clone(), watch_resolver.clone());
     pty::register(&iii, pty_manager.clone());
+    // The programs that listen on a port, by the chat they were started from.
+    servers::register(
+        &iii,
+        servers::Servers::new(Some(iii.clone()), Some(pty_manager.clone())),
+    );
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
 
@@ -510,6 +555,7 @@ async fn main() -> Result<()> {
 
     // The background-job completion feed: observers name a job_id in their
     // args and are notified once, without polling shell::status.
+    lost_jobs::restore(&lost).await;
     job_events::register_job_finished(&iii);
 
     // Durable per-session change history: harness hooks on shell/coder
@@ -525,6 +571,11 @@ async fn main() -> Result<()> {
     // job_retention_secs is honored. It is detached and does not block
     // shutdown: the process exits on signal regardless of where this loop is.
     spawn_job_reaper(state.clone());
+
+    if !lost.is_empty() {
+        let calls = std::sync::Arc::new(calls::IiiCallFwd::new(iii.clone()));
+        tokio::spawn(lost_jobs::tell(calls, lost));
+    }
 
     tracing::info!("shell registered all functions, ready");
     wait_for_shutdown_signal().await?;
