@@ -647,7 +647,10 @@ export function ChatPanel({
       setThinkingLevel(id, draft.thinkingLevel)
       // The dialog's folder choice is the default for the next new chat.
       if (draft.workingDir) {
-        setWorkingDir(id, draft.workingDir)
+        // A folder it only goes on in is not the next new chat's default.
+        const keep = draft.keepFolder === true
+        setWorkingDir(id, draft.workingDir, { keep, remember: !keep })
+        if (draft.projectId) void moveToProject(id, draft.projectId)
         saveNewChatNoProject(false)
       } else if (draft.noProject) {
         chooseNoProject(id)
@@ -670,8 +673,13 @@ export function ChatPanel({
       setThinkingLevel,
       setWorkingDir,
       chooseNoProject,
+      moveToProject,
       setDraftAttachments,
     ],
+  )
+  const openChatUnsent = useCallback(
+    (draft: NewChatDraft) => handleNewChat(draft, { send: false }),
+    [handleNewChat],
   )
 
   // Add folder: a new chat scoped to the folder just added, so the first
@@ -1016,7 +1024,7 @@ export function ChatPanel({
         modelOptions={modelOptions}
         catalogLoading={catalogLoading}
         onCreate={handleNewChat}
-        onOpenFull={(draft) => handleNewChat(draft, { send: false })}
+        onOpenFull={openChatUnsent}
       />
       <ConversationLoadNotice
         loading={conversationsLoading && connectionState === 'connected'}
@@ -1150,6 +1158,7 @@ export function ChatPanel({
             onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
             onStartNewChat={handleNewChat}
+            onOpenNewChat={openChatUnsent}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

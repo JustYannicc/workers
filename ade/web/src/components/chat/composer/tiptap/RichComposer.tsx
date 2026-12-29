@@ -378,8 +378,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           streaming={send.streaming}
           stopping={send.stopping}
           hasContent={state.hasContent}
-          // An answer doesn't queue: only Stop stands beside its buttons.
-          queues={send.queueWhileStreaming && !answering}
+          // An answer doesn't queue: only Stop stands beside its buttons. Nor
+          // does what can neither go nor wait, as while a chat starts.
+          queues={
+            send.queueWhileStreaming &&
+            !answering &&
+            (!send.submitBlocked || send.holdSubmit)
+          }
           disabled={chat.blocked || (!state.canSend && !send.holdSubmit)}
           waits={state.waits}
           lock={lock}
@@ -753,6 +758,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ) : null
         }
         controls={workers.projectControls}
+        worktree={folder.ownWorktree}
+        locked={locked}
         error={folder.error}
         permissions={permissionControl}
       >

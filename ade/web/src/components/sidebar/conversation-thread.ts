@@ -11,6 +11,7 @@ import { rowStatus, rowStatusSince } from '@/lib/chat-row-status'
 import {
   baseName,
   type ConversationGroup,
+  listedFolder,
   normalizeProjectPath,
 } from '@/lib/conversation-groups'
 import type { ConversationRows } from '@/lib/conversation-view'
@@ -289,9 +290,12 @@ export function rowProject(
       name: project.name,
       color: project.color,
       path: path ?? undefined,
+      chatProject: project,
     }
-  if (!path || path === normalizeProjectPath(defaultFolder)) return null
-  return { name: baseName(path), path }
+  const listed = listedFolder(conversation)
+  if (!path || !listed || listed === normalizeProjectPath(defaultFolder))
+    return null
+  return { name: baseName(listed), path }
 }
 
 /** Where a chat stands in the list. */

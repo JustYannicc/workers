@@ -44,6 +44,12 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  offeredWorktrees,
+  type ProjectWorktree,
+  parseProjectWorktree,
+  sentProjectWorktree,
+} from '@/lib/chat-worktree'
+import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
@@ -61,6 +67,7 @@ import { ProjectIconGlyph, ProjectIconPreview } from './ProjectIcon'
 import { ProjectIconSection } from './ProjectIconSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 import { useProjectFile } from './use-project-file'
+import { ProjectWorktreeSection } from './ProjectWorktreeSection'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -110,6 +117,8 @@ export async function saveProject(input: {
   skipPermissions?: ProjectSkipPermissions
   /** Edit: the icon picked; left out, the stored one stays. */
   icon?: ProjectIconWrite
+  /** New chats in git worktrees; left out on a harness without the setting. */
+  worktree?: ProjectWorktree
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -118,6 +127,7 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
+    worktree?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -138,6 +148,9 @@ export async function saveProject(input: {
           ? { skip_permissions: input.skipPermissions }
           : {}),
         ...(input.icon ? { icon: input.icon } : {}),
+        ...(input.worktree && input.changed?.worktree !== false
+          ? { worktree: input.worktree }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -152,6 +165,7 @@ export async function saveProject(input: {
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.worktree ? { worktree: input.worktree } : {}),
       })
   void refreshChatProjects()
   return result
@@ -172,6 +186,7 @@ interface Errors {
   autocompact?: string
   skipPermissions?: string
   icon?: string
+  worktree?: string
   form?: string
 }
 
@@ -228,6 +243,12 @@ export function ProjectDialog({
   // Only a harness that takes icons gets the row: another drops one silently.
   const iconKinds = useProjectIconKinds()
   const [icon, setIcon] = useState<ProjectIconWrite>()
+  const worktrees = offeredWorktrees(
+    chatSettings.worktrees,
+    caps.createWorktrees,
+    parseProjectWorktree(project?.worktree),
+  )
+  const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
   const [folders, setFolders] = useState<string[]>([])
   const [bring, setBring] = useState(true)
   const [errors, setErrors] = useState<Errors>({})
@@ -266,6 +287,7 @@ export function ProjectDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    setWorktree(parseProjectWorktree(project?.worktree))
     setErrors({})
     setSaving(false)
   }, [open])
@@ -390,6 +412,9 @@ export function ProjectDialog({
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
         ...(project && icon ? { icon } : {}),
+        ...(worktrees
+          ? { worktree: sentProjectWorktree(worktree, project?.worktree) }
+          : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -418,6 +443,13 @@ export function ProjectDialog({
                       skipMode !==
                       parseProjectSkipPermissions(project.skip_permissions)
                         .mode,
+                  }
+                : {}),
+              ...(worktrees
+                ? {
+                    worktree:
+                      JSON.stringify(worktree) !==
+                      JSON.stringify(parseProjectWorktree(project.worktree)),
                   }
                 : {}),
             }
@@ -651,6 +683,20 @@ export function ProjectDialog({
                 {`Bring the ${bringable} ${bringable === 1 ? 'conversation' : 'conversations'} already in these folders`}
               </label>
             </div>
+          ) : null}
+
+          {worktrees ? (
+            <ProjectWorktreeSection
+              value={worktree}
+              onChange={(next) => {
+                setWorktree(next)
+                if (errors.worktree) {
+                  setErrors((c) => ({ ...c, worktree: undefined }))
+                }
+              }}
+              global={worktrees}
+              error={errors.worktree}
+            />
           ) : null}
 
           {withAccounts ? (

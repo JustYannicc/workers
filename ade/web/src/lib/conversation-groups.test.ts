@@ -111,6 +111,23 @@ describe('groupConversationRoots — recent', () => {
 })
 
 describe('groupConversationRoots — project', () => {
+  // Prevents: a section `acme.chat-775215fd` for every chat with a worktree.
+  it("lists a chat in its own worktree under its repository's folder", () => {
+    const roots = buildConversationTree([
+      conv('own', {
+        workingDir: '/w/acme.chat-775215fd/web',
+        keepFolder: true,
+        updatedAt: NOW,
+      }),
+      conv('plain', { workingDir: '/w/acme/web', updatedAt: NOW - 1 }),
+      // A folder somebody named like that themselves stays what it is.
+      conv('named', { workingDir: '/w/b.chat-775215fd', updatedAt: NOW - 2 }),
+    ])
+    const groups = groupConversationRoots(roots, 'project', NOW)
+    expect(labels(groups)).toEqual(['web', 'b.chat-775215fd'])
+    expect(ids(groups[0].roots)).toEqual(['own', 'plain'])
+  })
+
   it('buckets by working directory, newest project first', () => {
     const roots = buildConversationTree([
       conv('web-a', { workingDir: '/home/me/web', updatedAt: NOW }),

@@ -1,10 +1,7 @@
 import { type ReactNode, useMemo, useState } from 'react'
 import type { ArchiveHold } from '@/lib/archive-hold'
 import { type ChatGroup, chatGroupsOf, groupErrorText } from '@/lib/chat-groups'
-import {
-  type ConversationGroup,
-  normalizeProjectPath,
-} from '@/lib/conversation-groups'
+import { type ConversationGroup, listedFolder } from '@/lib/conversation-groups'
 import { errText } from '@/lib/errors'
 import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
@@ -165,7 +162,8 @@ export function groupFolders(group: Pick<ConversationGroup, 'roots'>) {
   return [
     ...new Set(
       group.roots.flatMap(
-        (node) => normalizeProjectPath(node.conversation.workingDir) ?? [],
+        // Never another chat's own worktree: a new chat would work in it.
+        (node) => listedFolder(node.conversation) ?? [],
       ),
     ),
   ]

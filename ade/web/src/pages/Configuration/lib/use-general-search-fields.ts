@@ -3,6 +3,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { offeredWorktrees } from '@/lib/chat-worktree'
 import { parseNextPromptSetting } from '@/lib/next-prompt'
 import { generalSearchFields } from './general-settings-index'
 import type { SettingsSearchField } from './settings-search'
@@ -18,6 +19,8 @@ export function useGeneralSearchFields(
   const chatSettings = useChatSettings(live)
   const nextPrompt = parseNextPromptSetting(chatSettings.settings) !== null
   const carryOn = chatSettings.carryOn !== null
+  const worktrees =
+    offeredWorktrees(chatSettings.worktrees, caps.createWorktrees) !== null
   const { projects, harnesses, harnessRetry: claudeAccounts } = caps
   const descriptions = caps.chatSettings && caps.setDescription
   const autocompact = caps.autocompact && caps.chatSettings
@@ -30,6 +33,7 @@ export function useGeneralSearchFields(
         skipPermissions,
         nextPrompt,
         carryOn,
+        worktrees,
         autocompact,
         harnesses,
       }),
@@ -41,6 +45,7 @@ export function useGeneralSearchFields(
       skipPermissions,
       nextPrompt,
       carryOn,
+      worktrees,
       autocompact,
       harnesses,
     ],

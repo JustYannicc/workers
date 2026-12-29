@@ -182,6 +182,17 @@ describe('conversationRowView', () => {
       { ...context, rows },
     )
 
+  it('names a chat in its own worktree by the repository', () => {
+    const own = { workingDir: '/w/notes.chat-775215fd', keepFolder: true }
+    expect(view(own).project).toEqual({
+      name: 'notes',
+      path: '/w/notes.chat-775215fd',
+    })
+    // As every other chat of the default folder: it has no name to show.
+    const plain = { workingDir: '/home/u/stack.chat-775215fd' }
+    expect(view({ ...plain, keepFolder: true }).project).toBeNull()
+  })
+
   /** In a list that knows no harness. */
   const unnamed = (place: Partial<typeof root> = {}) =>
     conversationRowView(

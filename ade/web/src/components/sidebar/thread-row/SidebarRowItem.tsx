@@ -9,8 +9,6 @@
  */
 import { Bot, Monitor } from '@iii-workers/icons'
 import { Fragment, type ReactNode } from 'react'
-import { ProjectDot } from '@/components/projects/ProjectDot'
-import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   Tooltip,
   TooltipContent,
@@ -20,6 +18,7 @@ import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import type { SidebarRowToken } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
+import { SidebarProjectMark } from './SidebarProjectMark'
 import { currentProvider, SidebarProviderStack } from './SidebarProviderStack'
 import {
   namesHarness,
@@ -102,11 +101,7 @@ function SidebarRowItem({
         </span>
       )
     case 'projectIcon':
-      return row.project ? (
-        <ProjectIcon project={row.project} />
-      ) : (
-        <ProjectDot color={undefined} />
-      )
+      return <SidebarProjectMark project={row.project} />
     case 'projectName':
       return (
         <span

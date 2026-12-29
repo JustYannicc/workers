@@ -267,6 +267,8 @@ interface ChatContextPanelProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** What stands beside the folder; absent where the chat has none. */
   folder?: ChatFolderChoice
+  /** Open a new chat that works in this chat's folder, a worktree included. */
+  onNewChatHere?: () => void
   /** The palette asks for the branch, until the Project section has taken it. */
   branchAsked?: boolean
   onBranchAsked?: (asked: boolean) => void
@@ -404,6 +406,7 @@ export function ChatContextPanel({
   active = true,
   onAskAgent,
   folder,
+  onNewChatHere,
   branchAsked = false,
   onBranchAsked,
   onDismissPullRequest,
@@ -1138,7 +1141,8 @@ export function ChatContextPanel({
     sessionId: conversation.id,
     workingDir,
     status: conversation.status,
-    active,
+    // One that has not started yet, or was stopped before, has none to read.
+    active: active && !conversation.draft,
     connectionState,
   })
   const order = useContextSections()
@@ -1285,6 +1289,12 @@ export function ChatContextPanel({
                   />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
+                  {onNewChatHere ? (
+                    <DropdownMenuItem onSelect={onNewChatHere}>
+                      <Plus aria-hidden className="size-4 text-ink-faint" />
+                      New chat in this folder
+                    </DropdownMenuItem>
+                  ) : null}
                   <DropdownMenuItem
                     onSelect={() =>
                       requestPanelOpen({

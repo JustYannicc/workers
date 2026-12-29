@@ -86,6 +86,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     folderRow: files.folder.row,
     folderRequest: files.folder.request,
     openInHeadline: files.folder.openInHeadline,
+    ownWorktree: files.folder.ownWorktree,
 
     onSubmit: send.submit,
     onStop: send.stop,
