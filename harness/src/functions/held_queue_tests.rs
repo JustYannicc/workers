@@ -124,9 +124,8 @@ async fn resume_starts_one_turn_in_an_idle_chat() {
 async fn a_stop_holds_what_another_chat_sent() {
     let stack = Stack::new().await;
     stack.reset("s", TurnStatus::Running).await;
-    handle_call(&stack.deps, request("s", "Tests are green", Some("k1"), None))
-        .await
-        .unwrap();
+    let theirs = request("s", "Tests are green", Some("k1"), None);
+    handle_call(&stack.deps, theirs).await.unwrap();
     let mut row = rows(&stack).await.remove(0);
     assert!(!row.hold_on_restart);
     row.written_at = None;
@@ -666,7 +665,8 @@ async fn a_plain_stop_leaves_it_there_too() {
     let mut late = request("s", "late", Some("k4"), None);
     late.options.as_mut().unwrap().hold_on_restart = true;
     let direct = DeliveryChannel::Direct;
-    let late = handle_with_delivery_lock(&stack.deps, late, false, direct, false, Some(before));
+    let at = Some(before);
+    let late = handle_with_delivery_lock(&stack.deps, late, false, direct, false, at, None);
     Box::pin(late).await.unwrap();
     after_a_stop::step(&stack, after_a_stop::FIRST).await;
 
@@ -1314,6 +1314,7 @@ async fn a_task_that_meets_the_limit_is_refused() {
             message: &task,
             entry_id: None,
             origin: None,
+            sender: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: false,

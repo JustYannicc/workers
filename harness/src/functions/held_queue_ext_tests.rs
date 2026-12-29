@@ -275,7 +275,8 @@ async fn deliver_late(stack: &Stack, req: SendRequest, written_at: i64) -> SendR
     let Route::Foreign(target) = route else {
         panic!("another harness runs it");
     };
-    crate::functions::ext_turn::send(&stack.deps, req, target, stored, true, Some(written_at))
+    let at = Some(written_at);
+    crate::functions::ext_turn::send(&stack.deps, req, target, stored, true, at, None)
         .await
         .unwrap()
 }
@@ -320,7 +321,8 @@ async fn a_stop_that_waits_for_the_start_holds_what_came_before_it() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let message = AgentMessage::user_text("running");
         let (entry, opts) = ("e_idem_k1".to_string(), Default::default());
-        start_turn_locked(&stack.deps, &target, "s1", message, entry, opts, None)
+        let marks = Marks::default();
+        start_turn_locked(&stack.deps, &target, "s1", message, entry, opts, marks)
             .await
             .unwrap();
         drop(guard);
