@@ -1,7 +1,8 @@
 # chat-lists
 
 Choose how the ADE console lists your chats. **By what they do** groups
-them under Needs you, Failed, Working, Done, Waiting and Earlier. **Only
+them under Needs you, Failed, Working, Done, Waiting and Earlier. Click a
+heading to fold its chats away; this browser remembers it. **Only
 titles** puts them in one list without headings. Both use the console's
 usual chat rows and menus.
 

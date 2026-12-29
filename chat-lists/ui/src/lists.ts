@@ -18,14 +18,14 @@ export function visibleChats(chats: readonly ChatListItem[]) {
 export function sections(chats: readonly ChatListItem[]) {
   const groups = new Map<string, ChatListItem[]>()
   for (const chat of visibleChats(chats)) {
-    const name = headings[chat.state] ?? headings.idle
-    const group = groups.get(name)
+    const state = chat.state in headings ? chat.state : 'idle'
+    const group = groups.get(state)
     if (group) group.push(chat)
-    else groups.set(name, [chat])
+    else groups.set(state, [chat])
   }
-  return Object.values(headings).flatMap((name) => {
-    const group = groups.get(name)
-    return group ? [{ name, chats: group }] : []
+  return Object.entries(headings).flatMap(([state, title]) => {
+    const group = groups.get(state)
+    return group ? [{ state, title, chats: group }] : []
   })
 }
 

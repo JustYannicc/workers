@@ -15,7 +15,12 @@ export function Rows({ chats, Row, narrow }: Pick<ChatListProps, 'chats' | 'Row'
         <Row key={chat.id} chatId={chat.id} />
       ))}
       {remaining > 0 && (
-        <ShadcnButton type="button" variant="ghost" size={narrow ? 'touch' : 'sm'} onClick={() => setSteps((n) => n + 1)}>
+        <ShadcnButton
+          type="button"
+          variant="ghost"
+          size={narrow ? 'touch' : 'sm'}
+          onClick={() => setSteps((n) => n + 1)}
+        >
           {remaining} more
         </ShadcnButton>
       )}

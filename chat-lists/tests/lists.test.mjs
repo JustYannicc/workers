@@ -16,7 +16,7 @@ test('each chat state appears once, in the right section and in section order', 
   const states = ['idle', 'waiting', 'finished', 'working', 'failed', 'needs-you']
   const chats = states.map((state, index) => chat(state, 10 - index, { state }))
   assert.deepEqual(
-    sections(chats).map(({ name, chats }) => [name, chats.map((c) => c.id)]),
+    sections(chats).map(({ title, chats }) => [title, chats.map((c) => c.id)]),
     [
       ['Needs you', ['needs-you']],
       ['Failed', ['failed']],
@@ -30,7 +30,7 @@ test('each chat state appears once, in the right section and in section order', 
 
 test('other states go to Earlier and empty sections are omitted', () => {
   const chats = [chat('new', 1, { state: 'another-state' })]
-  assert.deepEqual(sections(chats), [{ name: 'Earlier', chats }])
+  assert.deepEqual(sections(chats), [{ state: 'idle', title: 'Earlier', chats }])
 })
 
 test('neither list shows archived chats or sub-agents, even when pinned', () => {
@@ -48,8 +48,8 @@ test('pins come first and each set is newest first, without changing the input',
   const chats = Object.freeze([middle, old, latest, failed, recent])
   assert.deepEqual(visibleChats(chats), [recent, old, latest, middle, failed])
   assert.deepEqual(sections(chats), [
-    { name: 'Failed', chats: [failed] },
-    { name: 'Earlier', chats: [recent, old, latest, middle] },
+    { state: 'failed', title: 'Failed', chats: [failed] },
+    { state: 'idle', title: 'Earlier', chats: [recent, old, latest, middle] },
   ])
 })
 

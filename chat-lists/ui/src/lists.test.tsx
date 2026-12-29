@@ -42,6 +42,14 @@ function render(List: typeof ByStatus, items: ChatListItem[]) {
     projects: [],
     actions: { open: vi.fn(), create: vi.fn() },
     Row: ({ chatId }) => <div data-chat={chatId} />,
+    Section: ({ id, title, chatIds, children }) => (
+      <section id={id} aria-label={title}>
+        <h2>
+          {title} {chatIds.length}
+        </h2>
+        {children}
+      </section>
+    ),
   }
   act(() => root?.render(<List {...props} />))
 }

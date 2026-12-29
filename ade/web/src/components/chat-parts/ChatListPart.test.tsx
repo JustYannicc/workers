@@ -314,6 +314,130 @@ describe('the place of the chat list', () => {
     expect(builtIn()).toBe(true)
   })
 
+  it("follows another tab after this one couldn't save its choice", async () => {
+    offer(() => <p>Mine</p>)
+    await draw()
+    const full = vi.spyOn(Storage.prototype, 'setItem')
+    full.mockImplementation(() => {
+      throw new Error('full')
+    })
+    await act(async () => chooseChatList('worker/mine'))
+    full.mockRestore()
+    expect(builtIn()).toBe(false)
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'iii-chat-list-part' }),
+      )
+    })
+    expect(builtIn()).toBe(true)
+  })
+
+  describe('a section', () => {
+    const heading = () =>
+      host.querySelector<HTMLButtonElement>('h2 [aria-expanded]')
+    const sectioned = (startsFolded?: boolean) =>
+      offer(({ chats: all, Section, Row }) => {
+        const main = all.filter((chat) => !chat.parentId)
+        return (
+          <Section
+            id="all"
+            title="Everything"
+            chatIds={main.map((chat) => chat.id)}
+            startsFolded={startsFolded}
+          >
+            {main.map((chat) => (
+              <Row key={chat.id} chatId={chat.id} />
+            ))}
+          </Section>
+        )
+      })
+
+    it('folds with a click, keeps its number, and is folded next time', async () => {
+      sectioned()
+      chooseChatList('worker/mine')
+      await draw()
+      expect(heading()?.textContent).toBe('Everything2')
+      expect(host.textContent).toContain('Chat a')
+      await act(async () => heading()?.click())
+      expect(heading()?.getAttribute('aria-expanded')).toBe('false')
+      expect(heading()?.textContent).toBe('Everything2')
+      expect(host.textContent).not.toContain('Chat a')
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await draw()
+      expect(heading()?.getAttribute('aria-expanded')).toBe('false')
+      await act(async () => heading()?.click())
+      expect(host.textContent).toContain('Chat a')
+    })
+
+    it('can start folded, and stays open once opened', async () => {
+      sectioned(true)
+      chooseChatList('worker/mine')
+      await draw()
+      expect(host.textContent).not.toContain('Chat a')
+      await act(async () => heading()?.click())
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await draw()
+      expect(host.textContent).toContain('Chat a')
+    })
+
+    it('says while folded that a chat in it needs the person, or its sub-agent', async () => {
+      const mark = () =>
+        host.querySelector('h2 [role="img"]')?.getAttribute('aria-label')
+      sectioned()
+      chooseChatList('worker/mine')
+      const asks = { status: 'done', statusReason: 'awaiting answer' } as const
+      await draw([
+        chat('a', asks),
+        chat('b'),
+        chat('kid', { ...asks, parentId: 'b' }),
+      ])
+      expect(mark()).toBeUndefined()
+      await act(async () => heading()?.click())
+      expect(mark()).toBe('2 need you')
+      await draw([chat('a', asks), chat('b')])
+      expect(mark()).toBe('1 needs you')
+      await draw([chat('a'), chat('b')])
+      expect(mark()).toBeUndefined()
+    })
+
+    it('folds for this visit when the browser keeps nothing', async () => {
+      sectioned()
+      chooseChatList('worker/mine')
+      await draw()
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('full')
+      })
+      await act(async () => heading()?.click())
+      expect(host.textContent).not.toContain('Chat a')
+      vi.restoreAllMocks()
+      await act(async () => heading()?.click())
+      expect(host.textContent).toContain('Chat a')
+    })
+
+    it('folds in one list only, and follows another tab', async () => {
+      sectioned()
+      chooseChatList('worker/mine')
+      localStorage.setItem(
+        'iii-chat-list-folds',
+        JSON.stringify([JSON.stringify(['worker/other', 'all'])]),
+      )
+      await draw()
+      expect(heading()?.getAttribute('aria-expanded')).toBe('true')
+      await act(async () => {
+        localStorage.setItem(
+          'iii-chat-list-folds',
+          JSON.stringify([JSON.stringify(['worker/mine', 'all'])]),
+        )
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: 'iii-chat-list-folds' }),
+        )
+      })
+      expect(heading()?.getAttribute('aria-expanded')).toBe('false')
+    })
+  })
+
   it("gives a sub-agent's row no archive and no project of its own", async () => {
     offer(({ Row }) => (
       <>
@@ -357,6 +481,88 @@ describe('the place of the chat list', () => {
     await act(async () => vi.advanceTimersByTime(1_600))
     expect(builtIn()).toBe(true)
     expect(host.textContent).toContain('Mine is still loading')
+  })
+
+  it('comes back by itself once a slow one is drawn', async () => {
+    let arrive = (_: string) => {}
+    const words = new Promise<string>((resolve) => {
+      arrive = resolve
+    })
+    offer(() => <p>{use(words)}</p>)
+    chooseChatList('worker/mine')
+    await draw()
+    await act(async () => vi.advanceTimersByTime(1_600))
+    expect(builtIn()).toBe(true)
+    await act(async () => arrive('Here at last'))
+    expect(builtIn()).toBe(false)
+    expect(host.textContent).toContain('Here at last')
+    expect(host.textContent).not.toContain('still loading')
+  })
+
+  it('keeps the mark of a draw until that very draw is done', async () => {
+    let arrive = (_: string) => {}
+    const words = new Promise<string>((resolve) => {
+      arrive = resolve
+    })
+    // Two panels: the narrow one waits, the other is drawn at once.
+    offer(({ narrow }) => <p>{narrow ? use(words) : 'Wide'}</p>)
+    chooseChatList('worker/mine')
+    const panel = (narrow: boolean) => (
+      <ChatListPart
+        conversations={chats}
+        activeId="a"
+        narrow={narrow}
+        onSelect={onSelect}
+        onRename={() => undefined}
+        onRemove={() => undefined}
+      />
+    )
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          {panel(true)}
+          {panel(false)}
+        </TooltipProvider>,
+      )
+    })
+    expect(host.textContent).toContain('Wide')
+    const later = Date.now() + 60_000
+    expect(partHung('worker/mine', '1', later)).toBe(true)
+    await act(async () => arrive('Narrow'))
+    expect(host.textContent).toContain('Narrow')
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+  })
+
+  it('leaves no mark of a draw that was given up', async () => {
+    const never = new Promise<string>(() => undefined)
+    offer(() => <p>{use(never)}</p>)
+    chooseChatList('worker/mine')
+    await draw()
+    await act(async () => chooseChatList(BUILT_IN_PART))
+    expect(partHung('worker/mine', '1', Date.now() + 60_000)).toBe(false)
+  })
+
+  it('keeps the newer of two offers that share their code', async () => {
+    const load = async () => ({ default: () => <p>Shared</p> })
+    const first = registerChatList({ id: 'mine', title: 'Mine', load })
+    offers.push(registerChatList({ id: 'mine', title: 'Mine', load }))
+    refreshChatLists('worker')
+    first()
+    chooseChatList('worker/mine')
+    await draw()
+    expect(host.textContent).toContain('Shared')
+  })
+
+  it("draws a chat's row again for what changed, not for a new copy of it", async () => {
+    offer(({ chats: all, Row }) =>
+      all.map((item) => <Row key={item.id} chatId={item.id} />),
+    )
+    chooseChatList('worker/mine')
+    const waits = chat('a', { waitingOn: { observers: 1, labels: ['CI'] } })
+    await draw([waits, chats[1]])
+    rowDraws.mockClear()
+    await draw([{ ...waits }, { ...chats[1], title: 'Goes on' }])
+    expect(rowDraws.mock.calls.map(([id]) => id)).toEqual(['b'])
   })
 
   it('loads again when a module of its worker has new code', async () => {
@@ -448,6 +654,12 @@ describe('what stands outside the part', () => {
     const waits = waitingChats(family, ['child', 'gone'])
     expect([...waits.mains]).toEqual(['main'])
     expect([...waits.all].sort()).toEqual(['child', 'deep', 'main'])
+    // Only the deepest asks: every chat above it needs the person too.
+    expect([...waitingChats(family, []).all].sort()).toEqual([
+      'child',
+      'deep',
+      'main',
+    ])
     expect(waitingChats(family.slice(0, 2), []).all.size).toBe(0)
   })
 
