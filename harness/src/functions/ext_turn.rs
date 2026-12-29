@@ -763,6 +763,7 @@ pub async fn send(
         limits: options.functions.filter(FunctionPolicy::asks),
         person,
         already_runs: from_own_worker(&target),
+        budget: None,
     };
     // Before a session is made, or anything is written in one.
     let mut last = match req.session_id.as_deref() {

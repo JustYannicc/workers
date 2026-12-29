@@ -724,26 +724,28 @@ closed with data retained. See [recovery, safety boundaries and tests](architect
 `options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
 one root session and the sub-agents it spawns.
 
-**A sub-agent in another harness** counts too (`harness::spawn { harness }`), but
-not as a hard limit: that harness makes its own calls to the model, so nothing is
-reserved before them. Each of its turns is charged when it ends, with the input
-and output tokens and the `cost_usd` its worker reports (`usage` of
+**A sub-agent in another harness** counts too (`harness::spawn { harness }`),
+but not as a hard limit: that harness makes its own calls to the model, so
+nothing is reserved before them. Each of its turns is charged when it ends, with
+the input and output tokens and the `cost_usd` its worker reports (`usage` of
 `harness::turn::report`). A turn may therefore go over a limit; once one is
 reached, no further sub-agent starts there, and a later turn of one ends with
 `harness.budget_exceeded`. With a cost limit, a worker that names tokens and no
-cost is charged the model catalog's price for them. As for iii's own models, that
-is the price per token, also where a subscription pays. What a worker doesn't name
-isn't charged but counted: `unreported_turns` of `harness::budget::get` and of the
-`harness_budget` row says how many such turns there were, and `used` is then at
-least that much. Claude Code's worker names nothing today.
+cost is charged the model catalog's price for them, also where a subscription
+pays. The catalog has no price for some models, Codex's own among them: a cost
+limit alone may not hold such a sub-agent, a token limit does. What a worker
+doesn't name isn't charged but counted: `unreported_turns` of
+`harness::budget::get` and of the `harness_budget` row says how many such turns
+there were, and `used` is then at least that much. Claude Code's worker names
+nothing today.
 
-A workflow run spans many root
-sessions, so the harness lets the workflow worker join each node session to
-one shared **ledger** instead. The workflow worker names it: `wf:<run_id>` is
-a **run ledger**, one per run, which the worker deletes when it collects the
-run; `wfo:<objective>` is an **objective ledger**, shared by every run that
-names the objective and kept across runs. The harness treats both alike,
-except for what a restart does (the table below). The request shape:
+A workflow run spans many root sessions, so the harness lets the workflow worker
+join each node session to one shared **ledger** instead. The workflow worker
+names it: `wf:<run_id>` is a **run ledger**, one per run, which the worker
+deletes when it collects the run; `wfo:<objective>` is an **objective ledger**,
+shared by every run that names the objective and kept across runs. The harness
+treats both alike, except for what a restart does (the table below). The request
+shape:
 
 ```json
 "options": { "budget_ledger": { "id": "wf:r_abc", "max_total_tokens": 200000, "max_cost_usd": 1.5 } }

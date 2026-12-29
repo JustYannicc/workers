@@ -1156,15 +1156,16 @@ fn maximum_cost_microusd(
 }
 
 /// What the catalog asks for `usage`; None without its tokens or a price.
-/// A cache rate the catalog doesn't name is the input's.
+/// A cache rate the catalog doesn't name is a tenth of the input's to read
+/// and 1.25 of it to write, as `accounts.rs` has it.
 fn catalog_cost_microusd(usage: &Usage, pricing: &Pricing) -> Option<u64> {
     let (input, output) = (usage.input?, usage.output?);
     let (input_rate, output_rate) = (pricing.input?, pricing.output?);
     // USD per million tokens, so token * rate is micro-USD.
     let cost = input as f64 * input_rate
         + output as f64 * output_rate
-        + usage.cache_read.unwrap_or(0) as f64 * pricing.cache_read.unwrap_or(input_rate)
-        + usage.cache_write.unwrap_or(0) as f64 * pricing.cache_write.unwrap_or(input_rate);
+        + usage.cache_read.unwrap_or(0) as f64 * pricing.cache_read.unwrap_or(input_rate * 0.1)
+        + usage.cache_write.unwrap_or(0) as f64 * pricing.cache_write.unwrap_or(input_rate * 1.25);
     observed_cost_microusd(cost / MICRO_USD_PER_USD).ok()
 }
 

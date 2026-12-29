@@ -1307,11 +1307,14 @@ async fn what_a_sub_agent_used_comes_off_its_parents_budget() {
             (550, 21_000),
             (0, 0),
         ),
-        // Codex names none: the catalog's price of its tokens.
+        // No cost named: the catalog's price of its tokens. It has none for
+        // what is written to the cache: 1.25 of the input's.
         (
-            json!({ "input": 400, "output": 50, "cache_read": 1_000 }),
+            json!({
+                "input": 400, "output": 50, "cache_read": 1_000, "cache_write": 200,
+            }),
             catalog.clone(),
-            (550, 1_000 + 800 + 500 + 500),
+            (550, 1_000 + 800 + 500 + 500 + 500),
             (0, 0),
         ),
         (
