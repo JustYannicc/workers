@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { stopChatStart } from '@/lib/chat-start'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import {
   resetFoldedGroups,
@@ -48,7 +49,13 @@ const mocks = vi.hoisted(() => ({
   ],
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: async () => null }),
+  getIiiClient: async () => ({
+    // A harness is there, which makes no worktrees: a new chat asks for it.
+    call: async (fn: string, payload?: { prefix?: string }) =>
+      fn === 'engine::functions::list' && payload?.prefix === 'harness::'
+        ? { functions: [{ function_id: 'harness::send' }] }
+        : null,
+  }),
 }))
 vi.mock('@/lib/backend/folders', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -259,6 +266,8 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  // One whose folder is never answered for starts on into the next test.
+  await act(async () => void stopChatStart('s-1'))
   await act(async () => root.unmount())
   host.remove()
   vi.useRealTimers()

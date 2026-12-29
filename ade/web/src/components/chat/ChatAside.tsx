@@ -212,6 +212,8 @@ interface ChatAsideProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** The chat's folder choice (see ChatContextPanel). */
   folder?: ChatFolderChoice
+  /** Open a new chat in this chat's folder (see ChatContextPanel). */
+  onNewChatHere?: () => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -259,6 +261,7 @@ export function ChatAside({
   onJumpToMessage,
   onAskAgent,
   folder,
+  onNewChatHere,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -997,6 +1000,7 @@ export function ChatAside({
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
       folder={folder}
+      onNewChatHere={onNewChatHere}
       branchAsked={branchAsked}
       onBranchAsked={setBranchAsked}
       onAutoFixChange={(key, seen) => {

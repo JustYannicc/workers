@@ -34,6 +34,7 @@
  */
 import type { ReactNode } from 'react'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
+import type { WorktreeChoice } from '@/hooks/use-worktree-choice'
 import type {
   DraftAttachmentChange,
   DraftPlaces,
@@ -194,6 +195,11 @@ export interface ComposerFilesHost {
     color?: ProjectColor
     noProject?: { selected: boolean; onSelect: () => void }
     worktrees?: WorktreePickerOptions
+    /**
+     * Whether this new chat gets a git worktree of its own. Absent where it
+     * can't: it has started, has no folder, or the workers for it are missing.
+     */
+    ownWorktree?: WorktreeChoice
     /** What is wrong with it (gone, can't be reached): the row says it. */
     error?: string | null
     /**
