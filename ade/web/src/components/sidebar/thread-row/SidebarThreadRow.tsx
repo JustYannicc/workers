@@ -17,7 +17,7 @@ import {
   useState,
 } from 'react'
 import { SnoozeWakeLabel } from '@/components/chat/SnoozeMenu'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
@@ -252,7 +252,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             'opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0',
         )}
       >
-        <ProjectDot color={project.color} />
+        <ProjectIcon project={project} />
       </span>
     ) : null
 

@@ -25,6 +25,13 @@ import {
   type ProjectSkipPermissions,
   SKIP_REJECTED,
 } from '@/lib/skip-permissions'
+import {
+  type ProjectIconKind,
+  type ProjectIconValue,
+  type ProjectIconWrite,
+  parseProjectIcon,
+  parseProjectIconKinds,
+} from './project-icon'
 
 export { patchSessionMeta } from '@/lib/sessions/api'
 
@@ -130,11 +137,15 @@ export interface ChatProject {
    * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
+  /** The icon a person set; absent is the automatic one. */
+  icon?: ProjectIconValue
 }
 
 export interface ProjectList {
   revision: number
   projects: ChatProject[]
+  /** The kinds of icon the harness takes; empty on one without icons. */
+  iconKinds: ProjectIconKind[]
 }
 
 export interface ProjectChange {
@@ -215,18 +226,28 @@ export function parseProject(raw: unknown): ChatProject | null {
   if ('autocompact' in record) project.autocompact = record.autocompact
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
+  const icon = parseProjectIcon(record.icon)
+  if (icon) project.icon = icon
   return project
 }
 
 export function parseProjectList(raw: unknown): ProjectList {
-  const record = (raw ?? {}) as { revision?: unknown; projects?: unknown }
+  const record = (raw ?? {}) as {
+    revision?: unknown
+    projects?: unknown
+    icon_kinds?: unknown
+  }
   const projects = Array.isArray(record.projects)
     ? record.projects.flatMap((p) => {
         const parsed = parseProject(p)
         return parsed ? [parsed] : []
       })
     : []
-  return { revision: num(record.revision), projects }
+  return {
+    revision: num(record.revision),
+    projects,
+    iconKinds: parseProjectIconKinds(record.icon_kinds),
+  }
 }
 
 async function client(provided?: IiiClient): Promise<IiiClient> {
@@ -278,6 +299,7 @@ export async function updateProject(input: {
   account?: ProjectAccount
   autocompact?: AutocompactSetting
   skip_permissions?: ProjectSkipPermissions
+  icon?: ProjectIconWrite
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -290,6 +312,7 @@ export async function updateProject(input: {
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
   if (input.skip_permissions !== undefined)
     payload.skip_permissions = input.skip_permissions
+  if (input.icon !== undefined) payload.icon = input.icon
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -329,6 +352,7 @@ export type ProjectErrorCode =
   | 'too_many_folders'
   | 'folder_not_absolute'
   | 'bad_color'
+  | 'bad_icon'
   | 'invalid_account'
   | 'bad_setting'
   | 'bad_tokens'
@@ -439,6 +463,7 @@ export interface ProjectErrorDisplay {
     | 'account'
     | 'autocompact'
     | 'skipPermissions'
+    | 'icon'
     | 'form'
   message: string
 }
@@ -500,6 +525,11 @@ export function describeProjectError(
       }
     case 'bad_color':
       return { field: 'form', message: said ?? 'Pick one of the six colours' }
+    case 'bad_icon':
+      return {
+        field: 'icon',
+        message: said ?? 'Choose an emoji, a symbol or a picture.',
+      }
     case 'invalid_account':
       return {
         field: 'account',

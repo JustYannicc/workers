@@ -16,7 +16,7 @@ import {
   Info,
 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { useClockValue } from '@/hooks/use-clock-value'
 import { tildePath } from '@/lib/backend/projects'
@@ -110,7 +110,7 @@ export function SidebarThreadTooltip({
     <ThreadHoverCard title={thread.title} footer={pullRequestList}>
       {project ? (
         <div className="flex min-w-0 items-center gap-2">
-          <ProjectDot color={project.color} />
+          <ProjectIcon project={project} />
           <div className="min-w-0 truncate" dir={textDirection(project.name)}>
             {project.name}
           </div>

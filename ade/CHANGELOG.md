@@ -346,6 +346,22 @@
 - **⌘K finds settings.** Type "theme", "clock" or "shared folders" and the row of Settings › General
   is among the results; Enter opens Settings at that row. Only rows this engine shows are listed.
   The filter "Settings" shows them alone.
+- **A project has an icon of its own**: the favicon, app icon or logo in its repository (the dark
+  one in the dark theme, where there are two), else one or two letters from its name, in its colour.
+  A logo in one dark or one light colour gets a ground in the theme in which it couldn't be seen.
+  An SVG with colours for both themes follows the console's theme, not the computer's.
+  It takes the coloured folder's place in the sidebar, the chat header, "Move to project", Settings
+  and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
+  or letters in the project's colour, an emoji, a picture, or "Only the colour" for the folder;
+  "Automatic" takes the choice away. A picture (PNG, JPEG, WebP or SVG) is chosen with the button,
+  dropped on the Picture tab or pasted while it is open, and scaled to at most 128 by 128 pixels in
+  the browser. The row shows only with a harness that takes icons, and the repository's icon needs
+  an `ide` with `shell::workspace::icon`.
+- **A new project starts with the name and colour its repository suggests**, from the
+  `iii.project.json` at the top of the first folder that has one, or its `t3.json`. What a person
+  types or picks stays, and a name another project has isn't suggested. A project that is there
+  already is never changed by the file. **Edit project** says in one line under the folders what in
+  the file doesn't count and why. Needs an `ide` with `shell::workspace::project-file`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
