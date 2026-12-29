@@ -99,6 +99,7 @@ it('keeps what another tab was told later, whichever of them writes last', async
   const [here, there] = [pageCopyOf('cron/page.js'), pageCopyOf('cron/page.js')]
   // Written here, refused there by a later read, and only then saved here.
   here.write('list', 'two jobs', NOW)
+  await vi.advanceTimersByTimeAsync(1)
   there.forget('list', NOW + 1)
   // Before anything was ever saved in this browser.
   await done()
