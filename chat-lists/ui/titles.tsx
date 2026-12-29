@@ -8,7 +8,7 @@ export default function OnlyTitles({ chats, Row, narrow }: ChatListProps) {
   if (!ordered.length) return <NoChats />
   return (
     <div className={uiClasses.list}>
-      <Rows chats={ordered} Row={Row} narrow={narrow} />
+      <Rows chats={ordered} Row={Row} narrow={narrow} compact />
     </div>
   )
 }

@@ -853,7 +853,11 @@ export interface ChatListProps {
    * The console's own row: title, state, age, and the menu with everything a
    * chat can do. Deleting asks first, as everywhere.
    */
-  Row: React.ComponentType<{ chatId: string }>
+  Row: React.ComponentType<{
+    chatId: string
+    /** One line, as the list's own option "Compact". */
+    compact?: boolean
+  }>
   /**
    * Chats under one of the console's headings: name, number, and a click folds
    * it. The person's folds are kept in this browser, and a folded one says so

@@ -332,6 +332,36 @@ describe('the place of the chat list', () => {
     expect(builtIn()).toBe(true)
   })
 
+  it('files a failed chat as failed until it was opened, as its row says', () => {
+    const of = {
+      unseen: undefined,
+      pinned: new Set<string>(),
+      archived: new Set<string>(),
+      waiting: new Set<string>(),
+    }
+    const failed = [chat('a', { status: 'error' })]
+    const toItems = createListItems()
+    expect(toItems(failed, of)[0].state).toBe('failed')
+    const seenFailures = new Set(['a'])
+    expect(toItems(failed, { ...of, seenFailures })[0].state).toBe('idle')
+  })
+
+  it('draws the row as a card, or as one line for a list that asks', async () => {
+    offer(({ chats: all, Row }) => (
+      <>
+        <Row chatId={all[0].id} />
+        <Row chatId={all[1].id} compact />
+      </>
+    ))
+    chooseChatList('worker/mine')
+    rowDraws.mockClear()
+    await draw()
+    const view = (id: string) =>
+      rowDraws.mock.calls.find(([drawn]) => drawn === id)?.[1].view.variant
+    expect(view('a')).toBe('card')
+    expect(view('b')).toBe('folder')
+  })
+
   describe('a section', () => {
     const heading = () =>
       host.querySelector<HTMLButtonElement>('h2 [aria-expanded]')

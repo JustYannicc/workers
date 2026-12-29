@@ -8,10 +8,12 @@ import {
   useState,
 } from 'react'
 import { ConversationRow } from '@/components/sidebar/ConversationRow'
+import { useUnsentTexts } from '@/hooks/use-unsent-rows'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import type { ListProps } from './ChatListPart'
+import { type RowViews, useRowViews } from './use-row-views'
 
 /** Everything a row draws. It redraws when one of these changed, not when any
  *  chat did: a reply being written touches one row. */
@@ -23,6 +25,10 @@ interface RowState {
   age: string
   active: boolean
   unseen: boolean
+  failureSeen: boolean
+  unsentText: string | undefined
+  card: RowViews['card']
+  line: RowViews['line']
   pinned: boolean
   /** Filed under Archived, by itself or with its project. */
   archived: boolean
@@ -37,7 +43,12 @@ interface Filing {
   archived: ReadonlySet<string>
   archivedChats: ReadonlySet<string>
   togglePin: (id: string) => void
-  toggleArchiveChat: (id: string) => void
+  toggleArchive: (id: string) => void
+}
+
+interface Looks {
+  viewsOf: ReturnType<typeof useRowViews>
+  unsent: ReadonlyMap<string, string>
 }
 
 interface Rows {
@@ -52,7 +63,13 @@ interface Rows {
 export const RowsContext = createContext<Rows | null>(null)
 
 /** The console's own row, with its menu, for any list to place. */
-export const Row = memo(function Row({ chatId }: { chatId: string }) {
+export const Row = memo(function Row({
+  chatId,
+  compact = false,
+}: {
+  chatId: string
+  compact?: boolean
+}) {
   const rows = useContext(RowsContext)
   if (!rows) throw new Error('Row belongs inside a chat list')
   const [, redraw] = useState(() => rows.state(chatId))
@@ -75,7 +92,6 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
     >
       <ConversationRow
         conversation={state.conversation}
-        conversations={list.conversations}
         active={state.active}
         onSelect={() => rows.list().onSelect(chatId)}
         onRename={(title) => rows.list().onRename(chatId, title)}
@@ -96,6 +112,19 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
         }
         agentSwitch={state.agentSwitch}
         finishedUnseen={state.unseen}
+        failureSeen={state.failureSeen}
+        view={compact ? state.line : state.card}
+        unsentText={state.unsentText}
+        onDiscardDraft={
+          list.onDiscardDraft
+            ? (keyboard) => rows.list().onDiscardDraft?.(chatId, keyboard)
+            : undefined
+        }
+        onDropFiles={
+          list.onDropFiles
+            ? (files) => rows.list().onDropFiles?.(chatId, files)
+            : undefined
+        }
         pinned={state.pinned}
         onTogglePin={state.archived ? undefined : () => rows.togglePin(chatId)}
         archived={state.archivedItself}
@@ -107,6 +136,10 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
 
 export function useRows(props: ListProps, filing: Filing): Rows {
   const now = useRef({ props, filing })
+  const looks: Looks = {
+    viewsOf: useRowViews(props),
+    unsent: useUnsentTexts(props.conversations, props.activeId),
+  }
   const [store] = useState(() => {
     const listeners = new Set<() => void>()
     let states: ReadonlyMap<string, RowState> = new Map()
@@ -118,18 +151,12 @@ export function useRows(props: ListProps, filing: Filing): Rows {
       state: (id) => states.get(id),
       list: () => now.current.props,
       togglePin: (id) => now.current.filing.togglePin(id),
-      toggleArchive(id) {
-        const { pinned, archivedChats, togglePin, toggleArchiveChat } =
-          now.current.filing
-        // An archived chat leaves Pinned too: it is out of the way.
-        if (!archivedChats.has(id) && pinned.has(id)) togglePin(id)
-        toggleArchiveChat(id)
-      },
+      toggleArchive: (id) => now.current.filing.toggleArchive(id),
     }
     return {
       rows,
       /** Draws may be thrown away: it only derives from what it is given. */
-      take(props: ListProps, filing: Filing) {
+      take(props: ListProps, filing: Filing, { viewsOf, unsent }: Looks) {
         const byId = new Map(props.conversations.map((c) => [c.id, c]))
         const next = new Map<string, RowState>()
         for (const given of props.conversations) {
@@ -144,6 +171,9 @@ export function useRows(props: ListProps, filing: Filing): Rows {
             age: shortAge(conversation.updatedAt),
             active: id === props.activeId,
             unseen: props.finishedUnseen?.has(id) ?? false,
+            failureSeen: props.seenFailures?.has(id) ?? false,
+            unsentText: unsent.get(id),
+            ...viewsOf(conversation, filing.archived.has(id)),
             pinned: filing.pinned.has(id),
             archived: filing.archived.has(id),
             archivedItself: filing.archivedChats.has(id),
@@ -160,7 +190,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
       },
     }
   })
-  store.take(props, filing)
+  store.take(props, filing, looks)
   useLayoutEffect(() => {
     now.current = { props, filing }
     store.tell()

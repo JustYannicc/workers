@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
 } from 'react'
+import { UndoNotice } from '@/components/sidebar/UndoNotice'
+import { useUndoableList } from '@/components/sidebar/use-undoable-list'
 import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import { markPartStarting, type RegisteredChatList } from '@/lib/chat-parts'
 import { projectGroupKeyOf } from '@/lib/conversation-groups'
@@ -41,9 +43,16 @@ export function WorkerList({
   onStuck: () => void
 }) {
   const pins = usePinnedConversations()
-  const { archivedChats, archivedGroups, toggleArchiveChat } =
-    useChatListArrangement()
-  const { conversations, finishedUnseen, activeId, chatProjects } = props
+  const arrangement = useChatListArrangement()
+  const { archivedChats, archivedGroups } = arrangement
+  const undoable = useUndoableList(pins, arrangement)
+  const {
+    conversations,
+    finishedUnseen,
+    seenFailures,
+    activeId,
+    chatProjects,
+  } = props
   /* As the ADE's own list files them: a chat by itself, or with its project.
      A sub-agent goes with its main chat. */
   const archived = useMemo(() => {
@@ -75,11 +84,20 @@ export function WorkerList({
     () =>
       toItems(conversations, {
         unseen: finishedUnseen,
+        seenFailures,
         pinned: pins.pinned,
         archived,
         waiting,
       }),
-    [toItems, conversations, finishedUnseen, pins.pinned, archived, waiting],
+    [
+      toItems,
+      conversations,
+      finishedUnseen,
+      seenFailures,
+      pins.pinned,
+      archived,
+      waiting,
+    ],
   )
   const projects = useMemo(
     () =>
@@ -95,8 +113,8 @@ export function WorkerList({
     pinned: pins.pinned,
     archived,
     archivedChats,
-    togglePin: pins.togglePin,
-    toggleArchiveChat,
+    togglePin: undoable.pin,
+    toggleArchive: undoable.archive,
   })
   const narrow = props.narrow ?? false
   const sections = useMemo(
@@ -121,31 +139,34 @@ export function WorkerList({
   // Gone before it was drawn: nothing hangs.
   useEffect(() => mark.end, [mark])
   return (
-    <ExtensionScopeProvider scope={part.scope}>
-      <div
-        data-iii-ui={part.scope}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-      >
-        <RowsContext.Provider value={rows}>
-          <SectionsContext.Provider value={sections}>
-            <Suspense
-              fallback={<Waits onAlive={mark.renew} onStuck={onStuck} />}
-            >
-              <Body
-                chats={chats}
-                activeId={activeId}
-                projects={projects}
-                narrow={narrow}
-                actions={actions}
-                Row={Row}
-                Section={Section}
-              />
-              <Drawn onDrawn={onDrawn} />
-            </Suspense>
-          </SectionsContext.Provider>
-        </RowsContext.Provider>
-      </div>
-    </ExtensionScopeProvider>
+    <>
+      <ExtensionScopeProvider scope={part.scope}>
+        <div
+          data-iii-ui={part.scope}
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+        >
+          <RowsContext.Provider value={rows}>
+            <SectionsContext.Provider value={sections}>
+              <Suspense
+                fallback={<Waits onAlive={mark.renew} onStuck={onStuck} />}
+              >
+                <Body
+                  chats={chats}
+                  activeId={activeId}
+                  projects={projects}
+                  narrow={narrow}
+                  actions={actions}
+                  Row={Row}
+                  Section={Section}
+                />
+                <Drawn onDrawn={onDrawn} />
+              </Suspense>
+            </SectionsContext.Provider>
+          </RowsContext.Provider>
+        </div>
+      </ExtensionScopeProvider>
+      <UndoNotice />
+    </>
   )
 }
 

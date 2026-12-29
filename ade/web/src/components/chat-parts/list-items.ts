@@ -10,9 +10,11 @@ const STATES: Record<RowActivity, ChatListItem['state']> = {
   pending: 'working',
   compacting: 'working',
   stopping: 'working',
+  approval: 'needs-you',
   question: 'needs-you',
   observer: 'waiting',
   error: 'failed',
+  limited: 'failed',
   finished: 'finished',
   stopped: 'idle',
   inactive: 'idle',
@@ -32,6 +34,8 @@ export function createListItems() {
     conversations: readonly Conversation[],
     of: {
       unseen: ReadonlySet<string> | undefined
+      /** Failed, and opened since: its row says nothing any more either. */
+      seenFailures?: ReadonlySet<string>
       pinned: ReadonlySet<string>
       archived: ReadonlySet<string>
       waiting: ReadonlySet<string>
@@ -42,9 +46,14 @@ export function createListItems() {
     const next = hideSideChats(conversations.filter((c) => !c.draft)).map(
       (c): ChatListItem => {
         const old = before.get(c.id)
+        const activity = rowActivity(c, {
+          finishedUnseen: of.unseen?.has(c.id),
+        })
         const state = of.waiting.has(c.id)
           ? 'needs-you'
-          : STATES[rowActivity(c, { finishedUnseen: of.unseen?.has(c.id) })]
+          : activity === 'error' && of.seenFailures?.has(c.id)
+            ? 'idle'
+            : STATES[activity]
         let updatedAt = c.updatedAt
         // By what it does itself: one that needs the person can go on writing.
         if (c.status === 'working') {
