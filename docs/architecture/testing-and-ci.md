@@ -90,7 +90,11 @@ a visit asks for more files or bytes than
 median of three rounds is compared with each limit, so one odd visit does not
 fail a run. The limits are counts and sizes, which the machine hardly moves;
 times are printed only. A change that makes opening the console cheaper lowers
-them ([README](../../ade/web/e2e/stress/README.md#cold-start)).
+them ([README](../../ade/web/e2e/stress/README.md#cold-start)). The same step
+checks that the chat list of the last visit is on screen before the engine is
+reached, never another project's, and sooner than without it. That last one is
+a time, but the difference between two pages that take turns on one machine.
+Its chats are the real session-manager's, which the step builds first.
 
 ### Rust reproducibility and caches
 
