@@ -552,13 +552,19 @@ async fn unheld_end(
     }
 }
 
-/// The end of a turn whose parent's budget has nothing left for it.
+/// The end of a turn whose parent's budget has nothing left for it. One that
+/// is gone (its workflow run ended) stops no message of a person's own, who
+/// would never get another answer here; what an agent sends stays refused.
 async fn over_budget(
     deps: &Deps,
     budget: &crate::budget::ParentBudget,
+    person: bool,
 ) -> Result<Option<TurnEnd>, HarnessError> {
-    let Some(rejection) = budget.refusal(deps).await? else {
-        return Ok(None);
+    use crate::budget::BudgetRejection::Unavailable;
+    let rejection = match budget.refusal(deps).await? {
+        None => return Ok(None),
+        Some(Unavailable(_)) if person => return Ok(None),
+        Some(rejection) => rejection,
     };
     let failure = TurnFailure {
         code: rejection.code().into(),
@@ -1469,7 +1475,7 @@ async fn launch(
         && !opts.already_runs
         && let Some(budget) = &opts.budget
     {
-        refused = over_budget(deps, budget).await?;
+        refused = over_budget(deps, budget, opts.person).await?;
     }
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;

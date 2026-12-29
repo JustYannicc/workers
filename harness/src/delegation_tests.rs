@@ -1452,3 +1452,44 @@ async fn an_end_told_twice_is_charged_once() {
     assert!(answer.unwrap().ok);
     assert_eq!(used(&stack)[0].0, 550);
 }
+
+// Prevents: a chat that a person can never go on with, because the workflow
+// run that paid for it has ended; and a sub-agent that goes on for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_goes_on_in_a_chat_whose_run_has_ended() {
+    let stack = stack().await;
+    let parent = on_a_budget(&stack, Some(10_000), None);
+    let child = started(spawn_from(&stack, &parent, task(json!({}))).await);
+    let usage = Some(json!({ "input": 400, "output": 50 }));
+    end_with(&stack, &child, ReportStatus::Completed, None, usage.clone()).await;
+    let ledger = ("harness_budget_ledger".to_string(), "wf:r1".to_string());
+    stack.data.lock().unwrap().state.remove(&ledger);
+    let next = async |message: Value| {
+        let send = crate::functions::ext_turn::tests::request(message);
+        crate::functions::send::handle(&stack.deps, send)
+            .await
+            .unwrap();
+        stack.record("s-new").await
+    };
+    let refused = next(json!({ "session_id": "s-new", "message": "go on" })).await;
+    assert_eq!(refused.status, TurnStatus::Failed);
+    assert_eq!(
+        refused.failure.expect("a failure").code,
+        "harness.budget_unavailable"
+    );
+    let asks = json!({ "session_id": "s-new", "message": "thanks", "idempotency_key": "k1" });
+    let asked = next(asks).await;
+    assert_eq!(asked.status, TurnStatus::Running);
+    let asked = ChildIds {
+        turn_id: asked.turn_id,
+        ..child
+    };
+    end_with(&stack, &asked, ReportStatus::Completed, None, usage).await;
+    let data = stack.data.lock().unwrap();
+    let own = &data.state[&("harness_budget".to_string(), "root".to_string())];
+    assert_eq!(own["used_tokens"], 1_000, "the parent's own still pays");
+    assert!(
+        !data.state.contains_key(&ledger),
+        "and the run's stays gone"
+    );
+}
