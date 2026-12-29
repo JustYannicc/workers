@@ -37,6 +37,7 @@ import {
 } from '@iii-workers/icons'
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { SwitchSizeProvider } from '@/components/shadcn/switch'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
@@ -526,133 +527,138 @@ export function Configuration({
     <MotionConfig reducedMotion="user">
       <SettingsCloseContext value={onClose}>
         <SettingsPageContext value={page}>
-          <div
-            ref={rootRef}
-            className={cn(
-              NEUTRAL_SURFACE,
-              'configuration-surface flex min-h-0 min-w-0 flex-1 bg-background font-inter text-sm text-foreground antialiased',
-              // A neutral focus stroke: the console's light accent ring is burnt
-              // orange, which the neutral settings page has no other use for.
-            )}
-          >
-            {showNavigation ? (
-              <SettingsNavigation
-                entries={navEntries}
-                groups={groups}
-                selectedKey={selectedKey}
-                searchIndex={searchIndex}
-                onSelectResult={selectSearchResult}
-                isLoading={settingsLoading}
-                isError={configurationsQuery.isError}
-                errorMessage={
-                  (configurationsQuery.error as Error | null)?.message
-                }
-                narrow={narrow}
-                onClose={onClose}
-              />
-            ) : null}
+          <SwitchSizeProvider value="sm">
+            <div
+              ref={rootRef}
+              className={cn(
+                NEUTRAL_SURFACE,
+                'configuration-surface flex min-h-0 min-w-0 flex-1 bg-background font-inter text-sm text-foreground antialiased',
+                // A neutral focus stroke: the console's light accent ring is burnt
+                // orange, which the neutral settings page has no other use for.
+              )}
+            >
+              {showNavigation ? (
+                <SettingsNavigation
+                  entries={navEntries}
+                  groups={groups}
+                  selectedKey={selectedKey}
+                  searchIndex={searchIndex}
+                  onSelectResult={selectSearchResult}
+                  isLoading={settingsLoading}
+                  isError={configurationsQuery.isError}
+                  errorMessage={
+                    (configurationsQuery.error as Error | null)?.message
+                  }
+                  narrow={narrow}
+                  onClose={onClose}
+                />
+              ) : null}
 
-            {showContent ? (
-              <main
-                // The dialog parks its initial focus here, so opening settings
-                // paints no focus ring; Tab moves on to the first control.
-                data-settings-focus-root
-                tabIndex={-1}
-                className="@container flex min-h-0 min-w-0 flex-1 flex-col outline-none"
-                aria-label={
-                  route.configurationId
-                    ? `${route.configurationId} settings`
-                    : `${SETTINGS_PAGE_LABELS[page]} settings`
-                }
-              >
-                <SettingsPageTransition pageKey={paneKey}>
-                  {workersOpen ? (
-                    <WorkersPage
-                      entries={otherWorkers}
-                      isLoading={settingsLoading}
-                      errorMessage={
-                        (configurationsQuery.error as Error | null)?.message
-                      }
-                      onOpen={selectWorker}
-                      onBack={narrow ? showMobileNavigation : undefined}
-                    />
-                  ) : !route.open ? (
-                    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
-                      <SettingsPageHeader
-                        title={SETTINGS_PAGE_LABELS[page]}
+              {showContent ? (
+                <main
+                  // The dialog parks its initial focus here, so opening settings
+                  // paints no focus ring; Tab moves on to the first control.
+                  data-settings-focus-root
+                  tabIndex={-1}
+                  className="@container flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+                  aria-label={
+                    route.configurationId
+                      ? `${navEntries.find((entry) => entry.id === selectedId)?.label ?? 'Worker'} settings`
+                      : `${SETTINGS_PAGE_LABELS[page]} settings`
+                  }
+                >
+                  <SettingsPageTransition pageKey={paneKey}>
+                    {workersOpen ? (
+                      <WorkersPage
+                        entries={otherWorkers}
+                        isLoading={settingsLoading}
+                        errorMessage={
+                          (configurationsQuery.error as Error | null)?.message
+                        }
+                        onOpen={selectWorker}
                         onBack={narrow ? showMobileNavigation : undefined}
                       />
-                      <ConsoleSettingsTab
-                        theme={theme}
-                        onThemeChange={onThemeChange}
-                        onClose={onClose}
+                    ) : !route.open ? (
+                      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+                        <SettingsPageHeader
+                          title={SETTINGS_PAGE_LABELS[page]}
+                          onBack={narrow ? showMobileNavigation : undefined}
+                        />
+                        <ConsoleSettingsTab
+                          theme={theme}
+                          onThemeChange={onThemeChange}
+                          onClose={onClose}
+                        />
+                      </div>
+                    ) : settingsLoading ? (
+                      <ConfigurationLoading
+                        onBack={narrow ? showMobileNavigation : undefined}
                       />
-                    </div>
-                  ) : settingsLoading ? (
-                    <ConfigurationLoading
-                      onBack={narrow ? showMobileNavigation : undefined}
-                    />
-                  ) : configurationsQuery.isError ? (
-                    <ConfigurationUnavailable
-                      onBack={narrow ? showMobileNavigation : undefined}
-                      headerTitle="Worker settings"
-                      title="Could not load worker settings"
-                      description={
-                        (configurationsQuery.error as Error | null)?.message ??
-                        'The configuration worker did not return the registered workers.'
-                      }
-                    />
-                  ) : selectedEntry && !hasForm(selectedEntry) ? (
-                    <ConfigurationUnavailable
-                      onBack={narrow ? showMobileNavigation : undefined}
-                      headerTitle={configurationName(selectedEntry)}
-                      headerDescription={selectedEntry.description}
-                      title={
-                        uiAssetsStatus === 'unavailable'
-                          ? 'Worker interfaces unavailable'
-                          : 'No settings form'
-                      }
-                      description={
-                        uiAssetsStatus === 'unavailable'
-                          ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
-                          : 'This configuration is registered, but no form is available to edit it in Settings.'
-                      }
-                    />
-                  ) : selectedEntry ? (
-                    <WorkerEditor
-                      key={selectedEntry.id}
-                      entry={selectedEntry}
-                      title={
-                        topics.get(selectedEntry.id) ??
-                        configurationName(selectedEntry)
-                      }
-                      parent={
-                        topics.has(selectedEntry.id)
-                          ? undefined
-                          : {
-                              label: 'Workers',
-                              onOpen: () => selectPage('workers'),
-                            }
-                      }
-                      onDirtyChange={onDirtyChange}
-                      requestCloseSettings={hasWorkspace ? onClose : undefined}
-                      onBack={narrow ? showMobileNavigation : undefined}
-                    />
-                  ) : route.configurationId ? (
-                    <ConfigurationUnavailable
-                      onBack={narrow ? showMobileNavigation : undefined}
-                      headerTitle={configurationName({
-                        id: route.configurationId,
-                        name: route.configurationId,
-                      })}
-                      title="Worker settings unavailable"
-                      description={`No configurable worker named “${route.configurationId}” is available. Start or enable its worker, then try again.`}
-                    />
-                  ) : null}
-                </SettingsPageTransition>
-              </main>
-            ) : null}
-          </div>
+                    ) : configurationsQuery.isError ? (
+                      <ConfigurationUnavailable
+                        onBack={narrow ? showMobileNavigation : undefined}
+                        headerTitle="Worker settings"
+                        title="Could not load worker settings"
+                        description={
+                          (configurationsQuery.error as Error | null)
+                            ?.message ??
+                          'The configuration worker did not return the registered workers.'
+                        }
+                      />
+                    ) : selectedEntry && !hasForm(selectedEntry) ? (
+                      <ConfigurationUnavailable
+                        onBack={narrow ? showMobileNavigation : undefined}
+                        headerTitle={configurationName(selectedEntry)}
+                        headerDescription={selectedEntry.description}
+                        title={
+                          uiAssetsStatus === 'unavailable'
+                            ? 'Worker interfaces unavailable'
+                            : 'No settings form'
+                        }
+                        description={
+                          uiAssetsStatus === 'unavailable'
+                            ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
+                            : 'This configuration is registered, but no form is available to edit it in Settings.'
+                        }
+                      />
+                    ) : selectedEntry ? (
+                      <WorkerEditor
+                        key={selectedEntry.id}
+                        entry={selectedEntry}
+                        title={
+                          topics.get(selectedEntry.id) ??
+                          configurationName(selectedEntry)
+                        }
+                        parent={
+                          topics.has(selectedEntry.id)
+                            ? undefined
+                            : {
+                                label: 'Workers',
+                                onOpen: () => selectPage('workers'),
+                              }
+                        }
+                        onDirtyChange={onDirtyChange}
+                        requestCloseSettings={
+                          hasWorkspace ? onClose : undefined
+                        }
+                        onBack={narrow ? showMobileNavigation : undefined}
+                      />
+                    ) : route.configurationId ? (
+                      <ConfigurationUnavailable
+                        onBack={narrow ? showMobileNavigation : undefined}
+                        headerTitle={configurationName({
+                          id: route.configurationId,
+                          name: route.configurationId,
+                        })}
+                        title="Worker settings unavailable"
+                        description={`No configurable worker named “${route.configurationId}” is available. Start or enable its worker, then try again.`}
+                      />
+                    ) : null}
+                  </SettingsPageTransition>
+                </main>
+              ) : null}
+            </div>
+          </SwitchSizeProvider>
         </SettingsPageContext>
       </SettingsCloseContext>
     </MotionConfig>
