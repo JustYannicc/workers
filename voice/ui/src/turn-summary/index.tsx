@@ -53,7 +53,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
         .catch(() => {
           // Keep the last report. The worker still checks every request.
         })
-    }, [host])
+    }, [])
     useEffect(() => {
       refresh()
       return () => { asks.current++ }
@@ -64,7 +64,10 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     // What was pressed for this chat; until then the person's setting holds.
     const [press, setPress] = useState<{ session: string; to: 'on' | 'off' } | null>(null)
     const pressed = press?.session === sessionId ? press.to : null
-    const setPressed = (to: 'on' | 'off' | null) => setPress(to && { session: sessionId, to })
+    const setPressed = useCallback(
+      (to: 'on' | 'off' | null) => setPress(to && { session: sessionId, to }),
+      [sessionId],
+    )
     const [autoError, setAutoError] = useState<string | null>(null)
     const route = report && readingRoute(report.tts)
     const voice = report !== null && maySpeak(report) && route?.canSpeak === true
@@ -99,7 +102,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
       reading.leave(sessionId)
     }, [moved])
     const wanted = willing && way !== null && !moved
-    useEffect(() => { if (taken && pressed === 'on') setPressed(null) }, [taken, pressed])
+    useEffect(() => { if (taken && pressed === 'on') setPressed(null) }, [taken, pressed, setPressed])
     const stops = useRef(reading.stopsOf(sessionId))
     const stopped = reading.stopsOf(sessionId) !== stops.current
     useEffect(() => {
@@ -136,7 +139,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
         release(latest.current.sessionId !== sessionId || !latest.current.silent)
         setTurn(false)
       }
-    }, [wanted, byHand, sessionId])
+    }, [wanted, byHand, sessionId, setPressed])
     const turnRef = useRef(turn)
     turnRef.current = turn
     const autoRead = wanted && !stopped && turn
@@ -167,7 +170,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
       const update = () => setSelected(selectedChatText(window.getSelection(), sessionId))
       document.addEventListener('selectionchange', update)
       return () => document.removeEventListener('selectionchange', update)
-    }, [sessionId])
+    }, [sessionId, setPressed])
 
     useEffect(() => {
       if (!autoRead) return
@@ -198,7 +201,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
       } catch (error) {
         setAutoError(errorMessage(error))
       }
-    }, [sessionId, autoRead])
+    }, [sessionId, autoRead, setPressed])
 
     useEffect(() => {
       if (isStreaming) return

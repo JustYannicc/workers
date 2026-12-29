@@ -15,6 +15,7 @@ export interface RouterModelsState {
 
 export function useRouterSpeechModels(iii: ExtensionIii, modality: 'stt' | 'tts', enabled: boolean, refreshSignal = 0): RouterModelsState {
   const [state, setState] = useState<RouterModelsState>({ models: null, error: null })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshSignal requests a new model list for the same router.
   useEffect(() => {
     if (!enabled) return
     let cancelled = false
