@@ -79,8 +79,7 @@ export function estimateRowSlot(row: FlatTimelineRow | undefined): number {
   const { message } = row
   if (message.role === 'thought') return CALL_LINE + ROW_GAP
   if (message.role !== 'assistant' && message.role !== 'user') return TALL_ROW
-  const files =
-    message.role === 'user' ? message.attachments : message.pictures
+  const files = message.role === 'user' ? message.attachments : message.pictures
   if (files?.length) return TALL_ROW
   const lines = Math.ceil(message.content.length / CHARS_PER_LINE)
   return Math.min(TALL_ROW, lines * TEXT_LINE + REPLY_FOOT + ROW_GAP)

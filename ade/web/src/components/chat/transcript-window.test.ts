@@ -323,7 +323,10 @@ describe('estimateRowSlot', () => {
   it('takes a line about a call for a line, however many calls it counts', () => {
     const [one, five] = slots(
       groupRow('g', [call('c1')]),
-      groupRow('h', ['d1', 'd2', 'd3', 'd4', 'd5'].map((id) => call(id))),
+      groupRow(
+        'h',
+        ['d1', 'd2', 'd3', 'd4', 'd5'].map((id) => call(id)),
+      ),
     )
     expect(one).toBe(52)
     expect(five).toBe(80)
