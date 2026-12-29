@@ -879,6 +879,14 @@
   display: none;
 }
 
+/* Nor for controls that are all in the menu, at their default. */
+.composer-shell[data-composer="rich"]
+.composer-fold:has(> [data-composer-control]):not(
+  :has(> [data-composer-control]:not([hidden]) > :not([data-iii-ui]:empty))
+) {
+  display: none;
+}
+
 /* The harness in the composer's own line is its mark, at any width: its
    name took the room of the model's. In the tray above it keeps both. */
 :is(.composer-desktop-toolbar, .composer-mobile-toolbar)

@@ -689,6 +689,15 @@ export interface ComposerControlProps {
    * none, and on consoles that predate it; then read `metadata.agent_profile`.
    */
   agentProfile?: { id: string; name?: string; icon?: string; color?: string }
+  /**
+   * Tells the console whether there is nothing to see here: the chat follows
+   * the default, and nothing is wrong. The console may then list the control in
+   * the composer's menu, under its `label`, instead of showing it. One that
+   * never reports stays in view. Report from an effect, on every change, but
+   * not while the control has something open. Absent where the console always
+   * shows the control, and on consoles that predate it.
+   */
+  reportAtDefault?(atDefault: boolean): void
 }
 
 /**

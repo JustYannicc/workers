@@ -41,6 +41,11 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import {
+  openQuietControl,
+  QuietControlsContext,
+  useQuietControls,
+} from '../quiet-controls'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -165,6 +170,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   }, [request, tray, openSettings])
 
   const { menu } = options
+  const quiet = useQuietControls(chat.sessionId, menu.shown)
+  const showQuietControl = (id: string) => {
+    quiet.keep(id)
+    // After the menu has given the focus back.
+    requestAnimationFrame(() => openQuietControl(shellRef.current, id))
+  }
   const handledOpen = useRef(menu.openRequest)
   useEffect(() => {
     if (handledOpen.current === menu.openRequest) return
@@ -312,6 +323,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       attachDisabled={state.blocked}
       // On a desktop these stay in the toolbar: they hold state, so once.
       controls={phone ? workers.controls : undefined}
+      quietControls={quiet.list}
+      onQuietControl={showQuietControl}
       agent={
         agentPicker && agentName !== null
           ? { name: agentName, pageRef: setAgentPage }
@@ -470,7 +483,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 {tray ? null : models.harnessPicker}
                 {modelPicker}
                 {!phone && workers.controls ? (
-                  <Fold name="controls">{workers.controls}</Fold>
+                  <QuietControlsContext.Provider value={quiet}>
+                    <Fold name="controls">{workers.controls}</Fold>
+                  </QuietControlsContext.Provider>
                 ) : null}
                 {agentPicker ? <Fold name="agent">{agentPicker}</Fold> : null}
                 {!phone && memory.shown && memory.bank !== null ? (

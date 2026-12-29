@@ -51,6 +51,7 @@ export function ChatOptionsMenu({
   open,
   hidden,
   onOpenChange,
+  onClosed,
   atList,
   keepMounted,
   className,
@@ -60,6 +61,8 @@ export function ChatOptionsMenu({
   /** Without its button, only what it keeps mounted. */
   hidden: boolean
   onOpenChange: (open: boolean) => void
+  /** Its closing animation is over: it no longer holds the focus. */
+  onClosed?: () => void
   /** The list of choices is shown, not one choice's page. */
   atList: boolean
   keepMounted?: boolean
@@ -87,7 +90,13 @@ export function ChatOptionsMenu({
   }, [atList, open])
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClosed?.()
+      }}
+    >
       {/* Not over the open page, when the focus comes from the keyboard. */}
       <Tooltip disabled={open}>
         <TooltipTrigger

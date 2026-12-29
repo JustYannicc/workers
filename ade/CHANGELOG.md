@@ -44,7 +44,9 @@
   while it has something to list. A
   button of its own is left for the memory while a bank is set, and for the agent while a new chat
   has more than one to choose from or the chat runs another than the default. What can't be changed
-  while the agent works is off there and says why. The palette opens it as "Chat options". On a
+  while the agent works is off there and says why. A worker's control that says it is at its default,
+  such as the decision model's, is listed there too. Its row brings it back beside the model and
+  opens it; so does a change, or something that is wrong with it. The palette opens it as "Chat options". On a
   phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
