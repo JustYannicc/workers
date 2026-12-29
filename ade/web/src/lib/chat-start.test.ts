@@ -23,9 +23,11 @@ import {
   startingMessage,
   startNewChat,
   stopChatStart,
+  whatStopLeft,
 } from './chat-start'
 
 const CREATE = 'shell::worktree::create'
+const CANCEL = 'shell::worktree::setup::cancel'
 const HARNESS = ['harness::chat-settings::get', 'harness::projects::create']
 const made = {
   path: '/w/acme.chat-1',
@@ -65,6 +67,7 @@ beforeEach(() => {
     if (id === 'harness::chat-settings::get') return settings
     if (id === 'harness::projects::list')
       return { version: 2, revision: 1, projects: [project] }
+    if (id === CANCEL) return { cancelled: true, setup: null }
     return create()
   })
 })
@@ -239,4 +242,174 @@ it('says so when a picked worktree can not be made of a plain folder', async () 
   expect((await startNewChat(chat({ ownWorktree: true })))?.notice).toMatch(
     /without a worktree: \/w is not in a git repository\.$/,
   )
+})
+
+/** What Stop does with a worktree on its way. The worker's answers are its own:
+    `create` ends with S225 when the cancel came in time, else as it would. */
+const go: UserMessage = { id: 'm', role: 'user', content: 'Go', createdAt: 1 }
+const cancels = () => mocks.call.mock.calls.filter(([id]) => id === CANCEL)
+const failed = (code: string, message: string) =>
+  Object.assign(new Error(message), { code })
+/** A start that has asked the worker, with a way to let `create` answer. */
+async function onItsWay(chat: Parameters<typeof startNewChat>[0]) {
+  let answer = (_: unknown) => {}
+  let fail = (_: unknown) => {}
+  create = () =>
+    new Promise((resolve, reject) => {
+      answer = resolve
+      fail = reject
+    })
+  const before = created().length
+  const begun = beginChatStart(chat.id, go)
+  const start = startNewChat(chat)
+  start.catch(() => undefined)
+  await vi.waitFor(() => expect(created()).toHaveLength(before + 1))
+  return {
+    start,
+    done: () => answer(made),
+    fail: (error: unknown) => fail(error),
+    stop: () => {
+      stopChatStart(chat.id)
+      begun?.end()
+    },
+  }
+}
+
+it('has a worktree taken back that is still being made, and makes another', async () => {
+  mocks.functions.push(CANCEL)
+  const first = chat()
+  const one = await onItsWay(first)
+  const { setup, ...asked } = created()[0][1] as { setup: string }
+  // Never a branch: a folder somebody else could ask for as well.
+  expect(asked).toEqual({ path: '/w/acme/web', from_remote: true })
+  one.stop()
+  await vi.waitFor(() => expect(cancels()).toHaveLength(1))
+  expect(cancels()[0][1]).toEqual({ id: setup })
+  // Sent again at once: not before it is said what became of the first.
+  beginChatStart(first.id, go)
+  const left = whatStopLeft(first.id)
+  const again = startNewChat(first)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(created()).toHaveLength(1)
+  one.fail(failed('S225', 'it was cancelled'))
+  create = async () => made
+  expect(await again).toMatchObject({ worktree: made })
+  expect(await left).toBeNull()
+  expect(created()).toHaveLength(2)
+  expect((created()[1][1] as { setup: string }).setup).not.toBe(setup)
+  expect(cancels()).toHaveLength(1)
+})
+
+it('takes one that was done in the moment of the Stop', async () => {
+  mocks.functions.push(CANCEL)
+  const first = chat()
+  const one = await onItsWay(first)
+  one.stop()
+  one.done()
+  expect(await whatStopLeft(first.id)).toBeNull()
+  expect(await startNewChat(first)).toMatchObject({ worktree: made })
+  expect(created()).toHaveLength(1)
+})
+
+it('never takes back one that was handed out, sent or not', async () => {
+  mocks.functions.push(CANCEL)
+  const first = chat()
+  const one = await onItsWay(first)
+  one.done()
+  await one.start
+  one.stop()
+  chatStarted(first.id)
+  // What deleting a chat does.
+  stopChatStart(first.id)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(cancels()).toHaveLength(0)
+})
+
+it('says what a Stop left on the disk, and takes none of it', async () => {
+  mocks.functions.push(CANCEL)
+  const first = chat()
+  const one = await onItsWay(first)
+  one.stop()
+  const left = whatStopLeft(first.id)
+  one.fail(failed('S226', '/w/acme.chat-1 could not be removed'))
+  expect(await left).toContain('could not be removed')
+  create = async () => made
+  expect(await startNewChat(first)).toMatchObject({ worktree: made })
+  expect(created()).toHaveLength(2)
+})
+
+it.each([
+  ['is refused', () => Promise.reject(new Error('gone'))],
+  ['is never answered', () => new Promise(() => {})],
+])('goes by the call itself when the cancel %s', async (_, cancel) => {
+  mocks.functions.push(CANCEL)
+  const answer = mocks.call.getMockImplementation()
+  mocks.call.mockImplementation(async (id, payload) =>
+    id === CANCEL ? cancel() : answer?.(id, payload),
+  )
+  const first = chat()
+  const one = await onItsWay(first)
+  one.stop()
+  const again = startNewChat(first)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(created()).toHaveLength(1)
+  one.done()
+  expect(await again).toMatchObject({ worktree: made })
+  expect(created()).toHaveLength(1)
+})
+
+it('makes no second one unsaid when the call itself gets no answer', async () => {
+  mocks.functions.push(CANCEL)
+  const first = chat()
+  const one = await onItsWay(first)
+  one.stop()
+  const left = whatStopLeft(first.id)
+  const again = startNewChat(first)
+  // It waits for the first one by now.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  one.fail(failed('TIMEOUT', 'the connection was lost'))
+  await expect(again).rejects.toThrow('the connection was lost')
+  // Said also when nobody had sent again yet.
+  expect(await left).toContain('the connection was lost')
+  expect(created()).toHaveLength(1)
+  create = async () => made
+  expect(await startNewChat(first)).toMatchObject({ worktree: made })
+  expect(created()).toHaveLength(2)
+})
+
+it('asks an IDE worker without a cancel for nothing new', async () => {
+  const first = chat()
+  const one = await onItsWay(first)
+  expect(created()[0][1]).toEqual({ path: '/w/acme/web', from_remote: true })
+  one.stop()
+  one.done()
+  expect(await startNewChat(first)).toMatchObject({ worktree: made })
+  expect(cancels()).toHaveLength(0)
+  expect(created()).toHaveLength(1)
+})
+
+it('makes none when it is stopped before the worker was asked', async () => {
+  mocks.functions.push(CANCEL)
+  let list = (_: unknown) => {}
+  const answer = mocks.call.getMockImplementation()
+  mocks.call.mockImplementation(async (id, payload) => {
+    if (id === 'harness::projects::list')
+      await new Promise((resolve) => (list = resolve))
+    return answer?.(id, payload)
+  })
+  const first = chat()
+  const begun = beginChatStart(first.id, go)
+  const start = startNewChat(first)
+  start.catch(() => undefined)
+  await vi.waitFor(() =>
+    expect(mocks.call.mock.calls.map(([id]) => id)).toContain(
+      'harness::projects::list',
+    ),
+  )
+  stopChatStart(first.id)
+  begun?.end()
+  list(null)
+  await expect(start).rejects.toThrow()
+  expect(created()).toHaveLength(0)
+  expect(cancels()).toHaveLength(0)
 })

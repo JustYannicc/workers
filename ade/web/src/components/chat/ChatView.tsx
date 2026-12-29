@@ -165,6 +165,7 @@ import {
   isChatStarting,
   startNewChat,
   stopChatStart,
+  whatStopLeft,
 } from '@/lib/chat-start'
 import { citeOf } from '@/lib/cites/cite'
 import { writeCites } from '@/lib/cites/message'
@@ -3620,8 +3621,22 @@ export function ChatView({
               startNewChat(conversationNowRef.current),
               begun.stopped,
             ])
-            // Stopped without a Stop here: the chat was deleted.
-            if (made === 'stopped') return void stopped()
+            if (made === 'stopped') {
+              // Stopped without a Stop here: the chat was deleted.
+              if (!stopped()) return
+              // Nobody waits for it, a send right after this neither.
+              void whatStopLeft(conversationId).then((left) => {
+                if (left)
+                  onAppendMessage(
+                    conversationId,
+                    makeSystemNotice(
+                      `the worktree was not made: ${left}`,
+                      'warn',
+                    ),
+                  )
+              })
+              return
+            }
             start = made
           } catch (err) {
             giveBack()

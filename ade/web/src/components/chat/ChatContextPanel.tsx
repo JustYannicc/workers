@@ -1019,7 +1019,8 @@ export function ChatContextPanel({
     sessionId: conversation.id,
     workingDir,
     status: conversation.status,
-    active,
+    // One that has not started yet, or was stopped before, has none to read.
+    active: active && !conversation.draft,
     connectionState,
   })
   const order = useContextSections()

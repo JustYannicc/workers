@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   none: [] as never[],
   order: [] as string[],
   start: vi.fn<(chat: unknown) => Promise<ChatStart | null>>(),
+  /** What a Stop could not take back. */
+  left: vi.fn<(id: string) => Promise<string | null>>(async () => null),
   session: vi.fn(),
   setDraftText: vi.fn(),
   setDraftAttachments: vi.fn(),
@@ -52,6 +54,7 @@ vi.mock('@/lib/iii-client', () => ({
 vi.mock('@/lib/chat-start', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   startNewChat: mocks.start,
+  whatStopLeft: mocks.left,
 }))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -304,6 +307,19 @@ it('gives the message and its files back when it is stopped, from any view', asy
   mocks.start.mockResolvedValue(inWorktree)
   await send()
   expect(mocks.stream).toHaveBeenCalledOnce()
+})
+
+it('says it when a Stop leaves something of the worktree', async () => {
+  mocks.left.mockResolvedValueOnce('S226: /w/x could not be removed')
+  const wait = await sendAndWait()
+  await act(async () => mocks.composer?.onStop())
+  await wait.sent()
+  expect(mocks.append).toHaveBeenCalledWith(
+    'c-new',
+    expect.objectContaining({
+      content: expect.stringContaining('/w/x could not be removed'),
+    }),
+  )
 })
 
 it('gives the message back when Stop comes while the session is made', async () => {
