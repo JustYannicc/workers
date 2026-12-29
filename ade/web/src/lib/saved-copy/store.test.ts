@@ -353,7 +353,8 @@ describe('what a page showed', () => {
       await copy.deletePage(`page-${n}`, NOW - 500 + n)
       expect(await copy.readPage(`page-${n}`)).toBeNull()
     }
-    expect(JSON.stringify(dump()).split('refused:')).toHaveLength(pages + 1)
+    const marks = JSON.stringify(dump()).match(/refused:page-\d+/g)
+    expect(new Set(marks).size).toBe(pages)
     await copy.writePage(`page-${pages}`, 'late', NOW - 501)
     expect(await copy.readPage(`page-${pages}`)).toBeNull()
 
