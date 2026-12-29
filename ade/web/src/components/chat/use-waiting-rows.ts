@@ -23,7 +23,7 @@ type Edits = Pick<
 
 const STAYS: Record<StaysBecause, string> = {
   wentOn: 'Somebody wrote here since. Send it?',
-  unknown: 'Could not check what happened here since. Send it?',
+  unknown: 'Something may have happened here since. Send it?',
   behind: 'The one before it is back in the message box. Send it?',
   stopped: 'You pressed Stop. Send it?',
   edited: 'You were changing it. Send it?',

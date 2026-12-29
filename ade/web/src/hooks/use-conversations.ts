@@ -4857,8 +4857,9 @@ export function useConversations(
     const isRedundant = () =>
       !draftAttemptsRef.current.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
-    if (isRedundant()) return
     const chain = draftSaveChainRef.current
+    // Not while another save is out: that one may be about to change it.
+    if (!chain.has(pending.id) && isRedundant()) return
     const runs = draftSaveRunRef.current
     const run = runs.get(pending.id)
     /** What a break left behind says and saves nothing any more. */
