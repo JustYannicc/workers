@@ -5,6 +5,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -669,7 +671,10 @@ async fn a_link_that_does_not_open_says_why_and_another_talk_takes_the_first_ove
 
 async fn switches_voice_chat_off(engine: &Engine) {
     engine.seen.lock().unwrap().is_off = true;
-    let changed = json!({ "id": "voice" });
+    let changed = common::observed(
+        "configuration::on-updated",
+        &json!({ "id": "voice", "event_type": "configuration:updated" }),
+    );
     engine.call("voice::on-config-change", changed).await;
 }
 

@@ -1052,8 +1052,7 @@ async fn nobody_hears_the_rest_once_listening_is_turned_off() {
 /// Voice chat is switched off, on whatever screen.
 async fn switches_voice_chat_off(harness: &Harness) {
     harness.seen.lock().unwrap().configuration["parts"] = json!({ "voice_chat": false });
-    let changed = json!({ "id": "voice" });
-    harness.call("voice::on-config-change", changed).await;
+    harness.configuration_changed().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
