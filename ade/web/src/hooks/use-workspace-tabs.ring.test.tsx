@@ -134,11 +134,12 @@ describe('workspace layout ring', () => {
 
   it('observes again after the client bootstrap fails', async () => {
     vi.useFakeTimers()
-    vi.mocked(getIiiClient).mockRejectedValueOnce(new Error('runtime failed'))
+    vi.mocked(getIiiClient).mockRejectedValue(new Error('runtime failed'))
     await mount()
     await settle()
     expect(observers).toHaveLength(0)
 
+    vi.mocked(getIiiClient).mockResolvedValue(client() as never)
     await settle(1_000)
     expect(observers).toEqual([
       expect.objectContaining({ source: 'ade::workspace::on-changed' }),
@@ -215,17 +216,65 @@ describe('workspace layout ring', () => {
     expect(api.tabs[0]).toMatchObject({ id: 'tab-home', name: 'Mine' })
   })
 
-  it('recovers when the first read finds no store, also without focus', async () => {
-    vi.useFakeTimers()
-    vi.mocked(document.hasFocus).mockReturnValue(false)
+  it.each(['finds no store', 'fails'])(
+    'waits for the ring when the first read %s, also without focus',
+    async (first) => {
+      vi.useFakeTimers()
+      vi.mocked(document.hasFocus).mockReturnValue(false)
+      const read = vi.mocked(fetchWorkspaceLayout)
+      if (first === 'fails') read.mockRejectedValue(new Error('away'))
+      else read.mockResolvedValue(null)
+      await mount()
+      await settle(5_000)
+      expect(api.layoutSource).toBe('local')
+      const reads = read.mock.calls.length
+      await settle(120_000)
+      expect(read).toHaveBeenCalledTimes(reads)
+
+      // The ADE worker is there, and rings its new observer.
+      server = home(['workers'])
+      read.mockImplementation(async () => structuredClone(server))
+      await ring()
+      await settle()
+      expect(api.layoutSource).toBe('server')
+      expect(api.tabs[0].screens).toEqual(['workers'])
+      // Not the window used last: from here on it asks nothing.
+      expect(handlers.has(RING_FN)).toBe(false)
+    },
+  )
+
+  it('reads again on the ring while the first read is never answered', async () => {
+    server = home(['workers'])
+    vi.mocked(fetchWorkspaceLayout).mockReturnValueOnce(new Promise(() => {}))
+    await mount()
+    await settle()
+    expect(api.layoutSource).toBe('pending')
+    await ring()
+    await settle()
+    expect(api.layoutSource).toBe('server')
+    expect(api.tabs[0].screens).toEqual(['workers'])
+  })
+
+  it('asks for a missing layout when it comes back on screen', async () => {
     vi.mocked(fetchWorkspaceLayout).mockResolvedValueOnce(null)
     server = home(['workers'])
     await mount()
     await settle()
     expect(api.layoutSource).toBe('local')
-    await settle(6_000)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+    })
+    await settle()
     expect(api.layoutSource).toBe('server')
-    expect(api.tabs[0].screens).toEqual(['workers'])
+    const reads = vi.mocked(fetchWorkspaceLayout).mock.calls.length
+
+    // With a layout it doesn't: that is up to the ring.
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+    })
+    await settle()
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads)
   })
 
   it('stores a change again whose write failed, also without focus', async () => {
