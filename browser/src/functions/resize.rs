@@ -39,6 +39,10 @@ pub struct ResizeInput {
     #[serde(default)]
     #[allow(dead_code)]
     pub fit: Option<bool>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

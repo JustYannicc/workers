@@ -27,6 +27,10 @@ pub struct UploadInput {
     pub selector: String,
     /// Up to eight files, each at most 25 MB decoded.
     pub files: Vec<UploadFile>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

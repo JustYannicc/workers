@@ -1,6 +1,6 @@
 {
   "function_id": "browser::handoff",
-  "description": "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): ask for it beside the tab's live view and block until the human presses the button there, a browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the expected page state after it returns.",
+  "description": "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): ask for it beside the tab's live view and block until it is answered, with the button there or by giving back the tab they took control of, or the time is over (ten minutes where the caller waits that long, and they can ask for more). Human acknowledgment is not proof — verify the expected page state after it returns, with fresh refs.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "HandoffInput",
@@ -26,7 +26,7 @@
         "type": "string"
       },
       "timeout_ms": {
-        "description": "Give up after this many ms and return `via: \"timeout\"` (clamped to `max_timeout_ms`); set generously, a human is slow.",
+        "description": "Give up after this many ms and return `via: \"timeout\"`. An agent leaves it out: the human has ten minutes then, or as long as the harness waits for the call, and can ask for more. Without a harness it defaults to `default_timeout_ms`, and the call itself needs a longer limit.",
         "default": null,
         "type": [
           "integer",
@@ -49,18 +49,18 @@
     ],
     "properties": {
       "confirmed": {
-        "description": "True when a human confirmed; false when the wait timed out.",
+        "description": "True when it was answered: by a confirm call, which no agent in a chat can make, by the button in the page, or with the tab that was given back. No proof that a person did it, or what was asked. False when the time was over or the wait was cancelled.",
         "type": "boolean"
       },
       "handoff_id": {
         "type": "string"
       },
       "url": {
-        "description": "The page URL when the wait ended, so the caller can verify the step actually landed (human acknowledgment is not proof).",
+        "description": "The page URL when the wait ended, so the caller can verify the step actually landed (human acknowledgment is not proof). Empty while a person has control of the tab.",
         "type": "string"
       },
       "via": {
-        "description": "How the confirmation arrived: `in_page`, `confirm_call`, or `timeout`.",
+        "description": "How the wait ended: `in_page`, `confirm_call`, `given_back` (whoever had control of the tab gave it back), `timeout`, or `cancelled`.",
         "type": "string"
       }
     }

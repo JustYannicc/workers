@@ -727,6 +727,11 @@ fn forbidden_unprefixed_step(
                 | "browser::profiles::rename"
                 | "browser::profiles::set-agents"
                 | "browser::profiles::remove"
+                // Control of a tab, the answer to what an agent asked a person to
+                // do, and more time for it.
+                | "browser::sessions::hold"
+                | "browser::handoff::confirm"
+                | "browser::handoff::extend"
         )
     {
         return Some(
@@ -1896,6 +1901,7 @@ mod tests {
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("browser::profiles::set-agents", "policy denies"),
+            ("browser::sessions::hold", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),
             ("security-scan::execute", "policy denies"),

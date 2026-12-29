@@ -15,6 +15,10 @@ pub struct ScreenshotInput {
     /// (lossless; what pixel comparisons need).
     #[serde(default)]
     pub format: Option<String>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 /// One block of a viewable response: an image block plus a text line.

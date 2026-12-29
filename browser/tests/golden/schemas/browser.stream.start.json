@@ -10,6 +10,14 @@
       "viewer_id"
     ],
     "properties": {
+      "holder": {
+        "description": "The viewer's word for browser::sessions::hold. With it, what the viewer does on the picture counts only while they have control of the tab; without it, only while nobody has.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "lease_ms": {
         "description": "How long the stream lives without a renew (ms; default 20000, held to 5000..120000).",
         "default": null,

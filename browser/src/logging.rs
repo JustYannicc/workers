@@ -16,6 +16,17 @@
 
 use tracing_subscriber::EnvFilter;
 
+/// Keeps what a call was given and answered off its span, whatever the
+/// environment says: that is what people type into pages, and what pages show.
+/// iii-sdk 0.27 records it for a whole process or not at all.
+///
+/// # Safety
+/// The entire process must be single-threaded.
+pub unsafe fn keep_payloads_off_spans() {
+    // SAFETY: the caller guarantees the process is single-threaded.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+}
+
 /// The worker's env filter: RUST_LOG (default `info`), with
 /// `chromiumoxide::handler` demoted to `error` unless RUST_LOG mentions
 /// chromiumoxide — an explicit operator directive always wins.

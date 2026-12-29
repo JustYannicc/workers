@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use browser::config::BrowserEngine;
 use browser::events::EventKind;
+use browser::functions::handoff::Patience;
 use browser::session::{AsleepBecause, OpenRequest, Sessions};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -85,7 +86,10 @@ async fn a_sign_in_is_in_its_own_profile_only_and_stays_there() {
 
     // Signed in to the default one too, then only "Work" is cleared.
     let tab_in_default = open(&sessions, None, format!("{site}/as/paul")).await;
-    let closed = sessions.clear_browser_data(&work.id).await.expect("clear");
+    let closed = sessions
+        .clear_browser_data(&work.id, None)
+        .await
+        .expect("clear");
     assert_eq!(closed, 1, "the one live tab of that profile");
     assert!(sessions.get(&tab_in_default.id).is_some(), "still open");
     assert_eq!(who(&sessions, Some("Work"), &site).await, "nobody");
@@ -94,7 +98,7 @@ async fn a_sign_in_is_in_its_own_profile_only_and_stays_there() {
 
     // And without a name it is the default one that is cleared.
     sessions
-        .clear_browser_data(browser::profiles::DEFAULT_ID)
+        .clear_browser_data(browser::profiles::DEFAULT_ID, None)
         .await
         .expect("clear the default one");
     assert_eq!(who(&sessions, None, &site).await, "nobody");
@@ -122,18 +126,21 @@ async fn a_removed_profile_takes_its_tabs_and_data_and_no_others() {
         let own = folder.parent().unwrap();
         let mode = |mode| std::fs::set_permissions(own, std::fs::Permissions::from_mode(mode));
         mode(0o500).unwrap();
-        let error = sessions.remove_profile(&work.id).await.unwrap_err();
+        let error = sessions.remove_profile(&work.id, None).await.unwrap_err();
         mode(0o700).unwrap();
         assert!(error.contains("the profile stays"), "{error}");
         assert!(sessions.profiles.get(&work.id).unwrap().is_some());
     }
-    sessions.remove_profile(&work.id).await.expect("remove it");
+    sessions
+        .remove_profile(&work.id, None)
+        .await
+        .expect("remove it");
     assert!(sessions.profiles.get(&work.id).unwrap().is_none());
     assert!(!folder.exists());
     assert!(sessions.tab(&gone.id).is_none());
     assert_eq!(title(&stays).await, "nobody", "its page is still open");
     assert_eq!(who(&sessions, None, &site).await, "paul");
-    assert!(sessions.remove_profile("default").await.is_err());
+    assert!(sessions.remove_profile("default", None).await.is_err());
     sessions.stop_all().await;
 }
 
@@ -207,7 +214,8 @@ async fn one_browser_too_many_puts_the_oldest_unwatched_profile_to_sleep() {
     assert!(sessions.get(&private.id).is_none(), "asleep");
 
     // Somebody is busy in both: neither is taken away.
-    let _request = sessions.register_handoff(&oldest.id, "Sign in", "Done");
+    let patience = Patience::new(60_000, 60_000);
+    let _request = sessions.register_handoff(&oldest.id, "Sign in", "Done", patience, None);
     let Err(error) = sessions.activate(&private.id).await else {
         panic!("a third browser started");
     };

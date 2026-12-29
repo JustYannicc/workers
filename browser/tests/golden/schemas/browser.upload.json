@@ -18,6 +18,14 @@
           "$ref": "#/definitions/UploadFile"
         }
       },
+      "holder": {
+        "description": "The word of whoever has control of the tab (browser::sessions::hold). An agent leaves it out.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "selector": {
         "description": "CSS selector that must match exactly one input[type=file].",
         "type": "string"

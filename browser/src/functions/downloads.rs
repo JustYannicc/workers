@@ -11,6 +11,10 @@ use crate::session::DownloadRecord;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DownloadsListInput {
     pub session_id: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -28,6 +32,10 @@ pub struct DownloadInput {
     pub session_id: String,
     /// The download's CDP guid, from `browser::downloads::list`.
     pub guid: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -44,6 +52,10 @@ pub struct DownloadRemoveInput {
     pub session_id: String,
     /// The download to forget, and delete from disk.
     pub guid: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

@@ -17,6 +17,14 @@
           "null"
         ]
       },
+      "holder": {
+        "description": "The word of whoever has control of the tab (browser::sessions::hold). An agent leaves it out.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "limit": {
         "description": "Maximum entries returned, newest kept (default 100).",
         "default": null,
@@ -128,6 +136,10 @@
           },
           "url": {
             "type": "string"
+          },
+          "while_held": {
+            "description": "It was recorded while a person had control of the tab: only a person is told of it, then or later.",
+            "type": "boolean"
           }
         }
       }

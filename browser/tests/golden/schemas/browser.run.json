@@ -313,6 +313,13 @@
             ]
           },
           {
+            "description": "A person took control of the tab: the run ended before its next step. `steps` are the ones it took, `page` is what it last read before that.",
+            "type": "string",
+            "enum": [
+              "person_took_control"
+            ]
+          },
+          {
             "description": "No usable judge (not deployed, no provider, or failing). Drive with `browser::elements` + `browser::act`; `page` is the current table.",
             "type": "string",
             "enum": [

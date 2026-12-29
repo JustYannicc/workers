@@ -9,6 +9,14 @@
       "session_id"
     ],
     "properties": {
+      "holder": {
+        "description": "The word of whoever has control of the tab (browser::sessions::hold). An agent leaves it out.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "level": {
         "description": "Only entries at this level: `log`, `info`, `warning`, `error`, `debug`, `exception`. `error` also matches `exception`.",
         "default": null,
@@ -113,6 +121,10 @@
           "timestamp": {
             "type": "integer",
             "format": "int64"
+          },
+          "while_held": {
+            "description": "It was recorded while a person had control of the tab: only a person is told of it, then or later.",
+            "type": "boolean"
           }
         }
       }

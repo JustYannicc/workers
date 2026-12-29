@@ -7,6 +7,8 @@
 use std::time::Duration;
 
 use browser::events::{EventKind, ON_HANDOFF_RESOLVED_FN, ON_SESSION_STOPPED_FN};
+use browser::functions::control::HANDOFF_EXTEND_ID;
+use browser::functions::handoff::Patience;
 use browser::functions::{CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_STOP_ID};
 use browser::profiles::DEFAULT_ID;
 use browser::session::OpenRequest;
@@ -176,7 +178,7 @@ async fn closing_a_profile_to_agents_stops_its_recordings() {
     let video = video.to_str().unwrap();
     for tab in [&in_work, &plain] {
         sessions
-            .start_recording(tab, video, "libvpx")
+            .start_recording(tab, video, "libvpx", false)
             .await
             .expect("record");
     }
@@ -191,7 +193,7 @@ async fn closing_a_profile_to_agents_stops_its_recordings() {
 
     // It is closed already: this one is a person's.
     sessions
-        .start_recording(&in_work, video, "libvpx")
+        .start_recording(&in_work, video, "libvpx", false)
         .await
         .expect("record again");
     let (_, ended) = sessions.set_agents(&work.id, false).await.unwrap();
@@ -265,14 +267,22 @@ async fn a_handoff_is_as_hidden_as_the_tab_it_waits_in() {
     let scratch = Scratch::new();
     one_open_and_one_closed(&scratch);
     let (sessions, _) = worker(&scratch, |_| {});
-    let hidden = |input| sessions.hidden_from_agents(HANDOFF_CONFIRM_ID, &input);
-    let waiting = |tab: &str| sessions.register_handoff(tab, "Sign in", "Done");
+    let hidden = |input| {
+        let answers = sessions.hidden_from_agents(HANDOFF_CONFIRM_ID, &input);
+        let prolongs = sessions.hidden_from_agents(HANDOFF_EXTEND_ID, &input);
+        assert_eq!(answers, prolongs, "{input}");
+        answers
+    };
+    let waiting = |tab: &str| {
+        let patience = Patience::new(60_000, 60_000);
+        sessions.register_handoff(tab, "Sign in", "Done", patience, None)
+    };
     let of = |id: &str| json!({ "handoff_id": id });
 
     // Confirmed, and left behind: before it is over, and afterwards.
     for confirmed in [true, false] {
-        let (open, _heard) = waiting("b1");
-        let (closed, _heard_too) = waiting("b2");
+        let (open, _heard, _) = waiting("b1");
+        let (closed, _heard_too, _) = waiting("b2");
         for over in [false, true] {
             assert!(!hidden(of(&open.handoff_id)), "{confirmed} {over}");
             assert!(hidden(of(&closed.handoff_id)), "{confirmed} {over}");

@@ -23,6 +23,10 @@ pub struct ConsoleReadInput {
     /// Maximum entries returned, newest kept (default 100).
     #[serde(default)]
     pub limit: Option<u64>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

@@ -39,7 +39,7 @@
         ]
       },
       "proxy": {
-        "description": "Incognito only: send this tab's traffic through a proxy, `scheme://host:port` with scheme http, https, socks4 or socks5 (no credentials: a proxy login is refused, and call inputs are traced). Other tabs keep their own network path. Chromium sends WebRTC UDP direct, and with socks4 resolves hostnames locally; use socks5 or http(s) when DNS must go through the proxy. The operator lists the proxies a tab may use in `allowed_proxies`; with that list empty (the default) every proxy is refused. Use it to browse from another network or region in one tab, or to keep one identity's traffic apart from the rest.",
+        "description": "Incognito only: send this tab's traffic through a proxy, `scheme://host:port` with scheme http, https, socks4 or socks5 (no credentials: a proxy login is refused). Other tabs keep their own network path. Chromium sends WebRTC UDP direct, and with socks4 resolves hostnames locally; use socks5 or http(s) when DNS must go through the proxy. The operator lists the proxies a tab may use in `allowed_proxies`; with that list empty (the default) every proxy is refused. Use it to browse from another network or region in one tab, or to keep one identity's traffic apart from the rest.",
         "default": null,
         "type": [
           "string",

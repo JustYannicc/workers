@@ -15,6 +15,10 @@ pub struct PickHintInput {
     pub x: f64,
     /// Viewport y of the cursor.
     pub y: f64,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

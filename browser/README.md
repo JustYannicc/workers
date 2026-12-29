@@ -66,6 +66,75 @@ a native viewer (details in
 - `browser::act` for a person's own taps and drags (the worker draws
   nothing into the page; `ghost_cursor` is accepted and ignored).
 
+## Taking control of a tab
+
+A person who watches a tab in the Browser page, in its preview or in the iii app
+can take it from the agents (`browser::sessions::hold`): with "Take control", or
+with their first click or key while no agent is in the middle of a step. Until
+they give it back, **only they act there, and only they read it**: every other
+call that would act in the tab, read its page, its logs, its cookies or its
+downloads, or close it is refused at once with `busy: a person has control of
+this tab`, be it an agent, a script or another person. What they type is not for
+others, so `browser::screenshot` and `browser::snapshot` are refused alike. The live
+picture stays for other people.
+
+An agent gets nothing of the tab meanwhile: no frame of the live picture (one it had
+already ends) or in its recording, and neither the tab's address nor its title from
+`browser::sessions::list`, `browser::tabs::list` and `browser::sessions::attach`; a
+tab in an attached browser can't be adopted. What was recorded meanwhile, in the
+console, the network log, the history and the downloads, is marked `while_held` and
+stays from agents afterwards too. In an attached browser, Lightpanda and Obscura an
+agent doesn't see the console and network lines of the first 2 seconds after the tab
+was given back either. What is for people is refused to workers that call
+for others too, as `iii-cloud` does: all of this counts for them as for agents, and
+so it does for calls through an observer and calls without a name (see
+[Which profiles agents may use](#which-profiles-agents-may-use)).
+
+Of what happens in the tab, its events and the calls made there, only the person's
+own screens hear, the console's page and the iii app: every other observer's target
+is told nothing until it is given back. Nor is it told of the calls those two screens
+make about a tab, whether somebody has it or not.
+
+A step under way when the tab is taken ends first, or 5 seconds pass; `hold` then
+names the function that goes on (`still_running`), since a script in a page can't
+be stopped: also a `browser::execute` that outlived its call, until the page is
+through with it. (What `browser::evaluate` left pending in the page is not known.) Such
+a script keeps nobody from taking the tab. A call that waited its turn behind another does nothing any more. What a step read is
+not told once the tab was taken. Listeners and timers an agent's script left in the
+page before are the page's own from then on: they go on, and the agent can read what
+they kept after the tab was given back.
+`browser::run` stops before its next step and says how far it got
+(`person_took_control`). A tab an agent is still opening can be taken too: the
+opening goes no further, and `browser::sessions::start` answers without an address.
+
+Whoever has the tab says so with the `holder` of each call, a word their page made
+up; from an agent not even that word passes, and no agent can take, renew or end a
+hold. The word tells one window from another and is no password.
+Somebody else can't take the tab away: they see that it is taken, and the one who
+has it sets its size.
+
+Giving it back releases the keys and buttons still held in the video view, and refs
+from before no longer count: the agent reads the page again. A `browser::handoff`
+that waits in the tab is answered with it. What begins only after the tab was given
+back isn't the person's any more: wait until a download shows up. The hold also ends by itself, at most 60
+seconds after the last page that showed the tab renewed it (a console page in the
+background doesn't), and with the worker; a handoff goes on waiting then. A tab
+somebody has control of doesn't sleep, is not the one put to sleep to make room, and
+outlives its `ttl_ms`: it closes once they gave it back. Its profile can't be cleared
+or removed by anybody else, and while a profile is, none of its tabs can be taken. `browser::sessions::list`
+says that it is taken (`hold`, and `yours` for the `holder` who asks) and whether an
+agent works in it (`agent_working`); `browser::on-session-updated` is called with
+`control: true` when that changes, for the person's own screens alone.
+
+**It keeps out agents of a chat, not programs on this machine.** The engine says for
+which conversation a call is made and by which connection. Any call without a
+conversation, from a connection that isn't known to call for others, is taken for a
+person's: a name is no proof of one. So whatever can run `iii call` here, an agent with a shell
+too, can take a tab nobody has, and it can look on while somebody has one: the live
+picture (`browser::frame`), and the address and title in `browser::sessions::list`.
+Nor does control of a tab stop whoever reaches the browser another way: the other tabs
+share its sign-ins, and a browser you attached has its own window.
+
 ## Tabs, sleep, and incognito
 
 A session is a tab in the worker's browser. Tabs share one Chromium process
@@ -139,8 +208,7 @@ visited pages, back/forward stack) and come back after a worker restart.
   listed in `allowed_proxies` are accepted, and the list is empty by
   default. Proxies that need a login are not supported (the worker does not
   answer a proxy's login), and a `proxy` with a user or password in it is
-  refused; never put one there anyway, since iii traces record a call's
-  input. Point the tab at a proxy that needs none, such as a local
+  refused; never put one there anyway. Point the tab at a proxy that needs none, such as a local
   forwarder. Chromium engine only.
 - **Clearing data.** `browser::clear-data` clears the *site* a tab is on
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
@@ -187,8 +255,8 @@ Beside it there may be 24, with names of up to 48 characters, no two the same.
   why.
 - **Each profile in use runs a Chromium of its own**, since Chromium locks the
   profile it runs on. `max_browsers` (3) caps them. One more puts the profile
-  used longest ago to sleep, unless somebody watches or records one of its tabs
-  or a tab waits for a person; `asleep_because: "make_room"` on its tabs says
+  used longest ago to sleep, unless somebody watches, records or has control of one
+  of its tabs or a tab waits for a person; `asleep_because: "make_room"` on its tabs says
   why. Incognito tabs run in the default profile's Chromium and can't sleep:
   they close with it (`make_room` as the reason on `browser::on-session-stopped`),
   so that profile is the last choice while it has any. `max_sessions` caps the
@@ -634,9 +702,17 @@ browser's tabs. Attach reaches logged-in state, so it is off unless
 `browser::handoff` pauses a session for a step only a human can do (CAPTCHA,
 2FA, payment, sign-in). The Browser page shows `instructions` in a bar above
 the live view with one button (`confirm_label`, by default `Continue`), and
-the call blocks until the human presses it, a `browser::handoff::confirm`
-call resolves it, or the timeout elapses. `browser::on-handoff-requested`
-announces it, `browser::on-handoff-resolved` its end, and
+the call blocks until it is answered, with that button
+(`browser::handoff::confirm`) or by giving back the tab the human took control of
+(`via: "given_back"`), or the time is over. An agent in a chat can't answer one, its
+own or another's; a call that carries no conversation is no proof of a person either.
+Answering ends no control of a tab: only giving it back does. It waits no longer than its caller does, so nobody is
+asked for something no one hears: an agent's handoff waits ten minutes, the human
+sees how long is left and can ask for more (`browser::handoff::extend`), up to 14
+and a half (the harness waits 15; an older one waits 5, and the handoff 4 and a
+half), and it goes when the turn ends. Anybody else's waits `timeout_ms`, or
+`default_timeout_ms` without it, and can't be prolonged.
+`browser::on-handoff-requested` announces it, `browser::on-handoff-resolved` its end, and
 `browser::sessions::list` carries the ones still waiting, for a viewer that
 opens later. A tab with a window of its own (`headful`, or attached) also
 gets a banner in the page; a headless one does not, so nothing covers the
@@ -695,11 +771,9 @@ dropping the local render future stops the draw. Context creation and
 disposal can finish afterwards.
 An iii-sdk 0.27 caller timing out does not cancel the remote handler.
 
-With tracing enabled, the [Rust SDK](https://docs.rs/crate/iii-sdk/0.27.0/source/src/dispatch.rs)
-can record invocation payloads, including PDF bytes and the returned image.
-Set `III_DISABLE_TRACE_PAYLOADS=1` in the browser worker's environment to
-disable these SDK payload events. Configure other workers that handle the
-same content separately.
+The PDF and the image are on no span of this worker (see
+[Traces](#traces)). Configure other workers that handle the same content
+separately.
 
 - `page` is 1-based; 0 is refused. A page past the end draws the last page
   again, so a caller walking pages stops when two captures repeat.
@@ -834,10 +908,16 @@ for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
 It draws with Chromium whatever engine the tabs run on.
 
 The function is registered with `observable: false`, so no observer sees a
-document or a picture and the engine's log doesn't show them. The SDK's traces
-are another matter: they record payloads for a whole worker or for none, as
-told for [PDFs](#rendering-a-pdf-from-bytes). Set `III_DISABLE_TRACE_PAYLOADS=1`
-in this worker's environment, and in the caller's, to keep them out.
+document or a picture and the engine's log doesn't show them. They are on no span
+of this worker either (see [Traces](#traces)). Set `III_DISABLE_TRACE_PAYLOADS=1`
+in the caller's environment to keep them off its own.
+
+## Traces
+
+A span of this worker has the function's name, how long it took and an error's
+message. What the call was given and what it answered is not on it, whatever
+`III_DISABLE_TRACE_PAYLOADS` says: that is what people type, and what pages show.
+Who calls a function may record both on a span of its own.
 
 ## Scraping and HTML parsing (`browser::*`)
 
@@ -1265,15 +1345,15 @@ with `iii.observe`:
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "make_room", timestamp }` |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its profile was renamed | `{ session_id, active, url, title, profile?: { id, name? }, asleep_because?: "make_room" \| "crashed", timestamp }`; `profile` only when it isn't the default one |
-| `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its profile was renamed, or who works in it changed (`control: true`): a person took control or gave it back, an agent began or stopped, a handoff got more time | `{ session_id, active, url, title, profile?: { id, name? }, asleep_because?: "make_room" \| "crashed", timestamp, control? }`; `profile` only when it isn't the default one |
+| `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp, while_held? }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
 | `browser::on-picked` | none; filter on `input.session_id` | The human picked an element in inspect mode | `{ session_id, element, timestamp }` |
-| `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
-| `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
+| `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp, until_ms, last_ms }` |
+| `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "given_back" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
-| `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
+| `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp, while_held? }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
 
@@ -1428,10 +1508,16 @@ only carry the handshake:
 
 | Function | Input | Output |
 |---|---|---|
-| `browser::stream::start` | `{ session_id, viewer_id, scale?, lease_ms?, screen_width?, screen_height? }` | `{ stream_id, sdp, width, height, frame_width, frame_height, input, ice_servers }` (the offer) |
+| `browser::stream::start` | `{ session_id, viewer_id, scale?, lease_ms?, screen_width?, screen_height?, holder? }` | `{ stream_id, sdp, width, height, frame_width, frame_height, input, ice_servers }` (the offer) |
 | `browser::stream::answer` | `{ session_id, viewer_id, sdp }` | `{ ok }` |
 | `browser::stream::renew` | `{ session_id, viewer_id, scale?, lease_ms? }` | `{ alive }` |
 | `browser::stream::stop` | `{ session_id, viewer_id }` | `{ ok }` (idempotent) |
+
+What a viewer does on the video never passes the worker, so the extension holds it
+to [who has control of the tab](#taking-control-of-a-tab): the worker tells it on
+every change. A viewer that gives a `holder` clicks and types only while the tab is
+theirs (the console takes it with the first click); one without, an older page, only
+while nobody has it. Scrolling and hovering go on while nobody has it.
 
 A stream holds a lease like a named screencast viewer (renew inside
 `lease_ms`; a lapsed one is closed by the same reaper), counts as watching

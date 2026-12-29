@@ -4,7 +4,17 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "ListInput",
-    "type": "object"
+    "type": "object",
+    "properties": {
+      "holder": {
+        "description": "Who asks, as they say it to browser::sessions::hold: `hold.yours` is true for them.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -41,10 +51,35 @@
           }
         ]
       },
+      "HoldTold": {
+        "description": "A person's control of a tab, as it is told.",
+        "type": "object",
+        "required": [
+          "since_ms",
+          "until_ms",
+          "yours"
+        ],
+        "properties": {
+          "since_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "until_ms": {
+            "description": "It ends then, unless it is renewed.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "yours": {
+            "description": "It is the hold of the `holder` who asks.",
+            "type": "boolean"
+          }
+        }
+      },
       "SessionInfo": {
         "type": "object",
         "required": [
           "active",
+          "agent_working",
           "console_entries",
           "created_ms",
           "handoffs",
@@ -58,6 +93,10 @@
         "properties": {
           "active": {
             "description": "True while the tab has its page open. A sleeping tab (false) is listed and usable; the next call on it reopens the page at `url`.",
+            "type": "boolean"
+          },
+          "agent_working": {
+            "description": "An agent's step is under way in the tab, or ended a few seconds ago.",
             "type": "boolean"
           },
           "asleep_because": {
@@ -97,6 +136,17 @@
           },
           "headless": {
             "type": "boolean"
+          },
+          "hold": {
+            "description": "The person who has control of the tab: until it ends, nobody else acts in it or reads it. Absent when nobody has.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/HoldTold"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "incognito": {
             "description": "Private tab: nothing persisted, closes instead of sleeping.",
@@ -139,6 +189,7 @@
             "minimum": 0.0
           },
           "url": {
+            "description": "Only a person gets it while a person has control of the tab; empty for everybody else.",
             "type": "string"
           }
         }
@@ -169,7 +220,9 @@
           "confirm_label",
           "handoff_id",
           "instructions",
-          "timestamp"
+          "last_ms",
+          "timestamp",
+          "until_ms"
         ],
         "properties": {
           "confirm_label": {
@@ -184,8 +237,18 @@
             "description": "What the human must do.",
             "type": "string"
           },
+          "last_ms": {
+            "description": "The latest it can give up, however much time the person asks for: its caller waits no longer.",
+            "type": "integer",
+            "format": "int64"
+          },
           "timestamp": {
             "description": "When it was requested.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "until_ms": {
+            "description": "When it gives up, unless the person asks for more time (`browser::handoff::extend`).",
             "type": "integer",
             "format": "int64"
           }

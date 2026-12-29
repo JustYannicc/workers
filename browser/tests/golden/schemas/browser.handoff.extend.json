@@ -1,0 +1,39 @@
+{
+  "function_id": "browser::handoff::extend",
+  "description": "Give a waiting browser::handoff ten more minutes from now, or as long as its caller still waits. For the person who was asked, not for agents.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HandoffExtendInput",
+    "type": "object",
+    "required": [
+      "handoff_id"
+    ],
+    "properties": {
+      "handoff_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HandoffExtendOutput",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
+    "properties": {
+      "ok": {
+        "description": "False when nothing waits under this id any more.",
+        "type": "boolean"
+      },
+      "until_ms": {
+        "description": "When it gives up now.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "int64"
+      }
+    }
+  }
+}

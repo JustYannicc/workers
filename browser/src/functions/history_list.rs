@@ -16,6 +16,10 @@ pub struct HistoryListInput {
     /// Cap on returned entries. Default 100.
     #[serde(default)]
     pub limit: Option<usize>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

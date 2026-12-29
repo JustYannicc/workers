@@ -8,6 +8,10 @@ pub struct HistoryInput {
     pub session_id: String,
     /// `back`, `forward`, or `reload`.
     pub action: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

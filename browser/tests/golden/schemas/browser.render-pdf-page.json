@@ -1,6 +1,6 @@
 {
   "function_id": "browser::render-pdf-page",
-  "description": "Draw one page of a PDF given as base64 bytes and return it as an image, like browser::screenshot. Uses a separate Chromium context without a session or file URL. Page numbers start at 1. A page past the end draws the last page again. SDK traces may include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.",
+  "description": "Draw one page of a PDF given as base64 bytes and return it as an image, like browser::screenshot. Uses a separate Chromium context without a session or file URL. Page numbers start at 1. A page past the end draws the last page again.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RenderPdfPageInput",

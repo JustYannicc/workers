@@ -56,6 +56,8 @@ async fn wait_for_shutdown_signal() -> Result<()> {
 fn main() -> Result<()> {
     // Before anything else: this may be the start of a Chromium, not a worker.
     browser::own_group::init();
+    // SAFETY: no thread but this one runs yet.
+    unsafe { browser::logging::keep_payloads_off_spans() };
     run()
 }
 
@@ -185,6 +187,7 @@ async fn run() -> Result<()> {
     let sessions = Sessions::new(shared.clone(), emitter, iii.clone());
     events::keep_to_screens(&iii, &sessions);
     functions::register_all(&iii, &sessions);
+    functions::observers::observe_turn_ends(&iii, &sessions);
 
     // Scrapling owns a private HTTP/dynamic/stealthy registry. Its ids never
     // enter or control the interactive browser::sessions::* registry.

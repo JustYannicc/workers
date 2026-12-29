@@ -34,6 +34,14 @@
         "format": "uint32",
         "minimum": 0.0
       },
+      "holder": {
+        "description": "The word of whoever has control of the tab (browser::sessions::hold). An agent leaves it out.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "mobile": {
         "description": "Emulate a phone: the mobile viewport (viewport meta, overlay scrollbars), touch input (`navigator.maxTouchPoints`, `(pointer: coarse)`, an `act` left click arrives as a tap) and an Android Chrome user agent with matching client hints. Default false, which restores the desktop browser. The user agent reaches the page on its next load: reload once when `mode_changed`. The device toolbar sets this for phone presets.",
         "default": null,

@@ -20,6 +20,10 @@ pub struct ZoomInput {
     /// Explicit level in percent (50–200); snapped to the ladder.
     #[serde(default)]
     pub level: Option<u32>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

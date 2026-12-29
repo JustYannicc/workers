@@ -183,6 +183,7 @@ fn frame(session_id: &str, frame_seq: u64) -> FrameEventPayload {
         height: 1,
         frame_seq,
         timestamp: 0,
+        while_held: false,
     }
 }
 

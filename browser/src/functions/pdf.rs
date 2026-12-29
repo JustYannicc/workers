@@ -23,6 +23,10 @@ pub struct PdfInput {
     /// Page scale, 0.1–2. Default 1.
     #[serde(default)]
     pub scale: Option<f64>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

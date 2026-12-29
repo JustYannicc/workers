@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{
-    AsleepBecause, Backing, CLOSE_GRACE, Session, SessionKind, Sessions, SharedBrowser,
+    AsleepBecause, Backing, CLOSE_GRACE, Session, SessionKind, Sessions, SharedBrowser, Tab,
     lock_if_no_tabs,
 };
 use crate::config::BrowserEngine;
+use crate::control::{Caller, Closing};
 use crate::profiles::DEFAULT_ID;
 
 /// One profile's browser while it runs. Locked while it launches and until its
@@ -225,18 +226,42 @@ impl Sessions {
     }
 
     async fn is_held(&self, session: &Session) -> bool {
-        session.watched()
+        // The one that waits comes first: the others are as of now.
+        session.recording.lock().await.is_some()
+            || session.watched()
             || !self.waiting_handoffs(&session.id).is_empty()
-            || session.recording.lock().await.is_some()
+    }
+
+    /// Begin to close every tab of the profile, whatever kind it is; refused when
+    /// somebody other than `by` has one. None is taken before this is dropped.
+    fn close_tabs_of(
+        &self,
+        profile: &str,
+        by: Option<&Caller>,
+    ) -> Result<Vec<(Arc<Tab>, Closing)>, String> {
+        let mut closing = Vec::new();
+        for tab in self.list_tabs() {
+            if tab.profile_id() == profile {
+                let begun = tab.control.close(by)?;
+                closing.push((tab, begun));
+            }
+        }
+        Ok(closing)
     }
 
     /// Only the tabs that run in the profile's browser: closing an attached one,
     /// which runs in somebody else's, would make no room. Incognito tabs cannot
-    /// sleep and close.
+    /// sleep and close. It ends at one that somebody needs by now.
     async fn sleep_profile(self: &Arc<Self>, profile: &str) {
         let mut live = self.live_sessions_of(profile);
         live.retain(|session| session.kind == SessionKind::Launched);
         for session in live {
+            let Ok(_closing) = session.tab.control.close(None) else {
+                return;
+            };
+            if self.is_held(&session).await {
+                return;
+            }
             session.tab.slept_because(Some(AsleepBecause::MakeRoom));
             self.sleep_inner(&session.id, "make_room", false).await;
         }
@@ -253,9 +278,17 @@ impl Sessions {
     /// browser, and delete its sign-ins and downloads on disk. The tabs stay
     /// (asleep) and reopen signed out. For the default one, what the other
     /// engines keep goes too, and incognito and attached tabs are closed.
-    /// Returns how many tabs were live.
-    pub async fn clear_browser_data(self: &Arc<Self>, profile: &str) -> Result<usize, String> {
+    /// Returns how many tabs were live. Refused while a person other than `by`
+    /// has one of its tabs.
+    pub async fn clear_browser_data(
+        self: &Arc<Self>,
+        profile: &str,
+        by: Option<&Caller>,
+    ) -> Result<usize, String> {
+        // Now, and once it is this one's turn, which can take a while.
+        drop(self.close_tabs_of(profile, by)?);
         let _guard = self.activate_lock.lock().await;
+        let _closing = self.close_tabs_of(profile, by)?;
         if self.profiles.get(profile)?.is_none() {
             return Err("that browser profile is gone".to_string());
         }
@@ -287,21 +320,27 @@ impl Sessions {
 
     /// Remove a profile: close its tabs, then delete its data, then its name.
     /// When its data cannot be deleted the profile stays. Returns how many tabs
-    /// were closed.
-    pub async fn remove_profile(self: &Arc<Self>, profile: &str) -> Result<usize, String> {
+    /// were closed. Refused while a person other than `by` has one of them.
+    pub async fn remove_profile(
+        self: &Arc<Self>,
+        profile: &str,
+        by: Option<&Caller>,
+    ) -> Result<usize, String> {
         if profile == DEFAULT_ID {
             return Err(
                 "the default browser profile cannot be removed; clear its data instead".to_string(),
             );
         }
+        // Now, and once it is this one's turn, which can take a while.
+        drop(self.close_tabs_of(profile, by)?);
         // Held to the end: a tab opened meanwhile waits, and then finds the
         // profile gone.
         let _guard = self.activate_lock.lock().await;
+        let closing = self.close_tabs_of(profile, by)?;
         let Some(entry) = self.profiles.get(profile)? else {
             return Err("that browser profile is gone".to_string());
         };
-        let tabs = self.tabs_of(profile);
-        for tab in &tabs {
+        for (tab, _) in &closing {
             self.stop_inner(&tab.id, "stopped", false).await;
         }
         self.close_browser(profile).await;
@@ -313,13 +352,14 @@ impl Sessions {
             )
         })?;
         self.profiles.forget(profile)?;
-        Ok(tabs.len())
+        Ok(closing.len())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::Taken;
 
     #[test]
     fn only_chromium_has_other_profiles() {
@@ -353,5 +393,89 @@ mod tests {
         std::fs::create_dir_all(dir.join("chromium/Default")).unwrap();
         assert_eq!(remove_dir(&dir).await, Ok(()));
         assert!(!dir.exists());
+    }
+
+    /// A worker on this folder, with nobody on the bus and no browser.
+    fn worker(data_dir: &std::path::Path) -> Arc<Sessions> {
+        let config = crate::config::WorkerConfig {
+            data_dir: data_dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let options = iii_sdk::InitOptions::default();
+        let nobody = Arc::new(iii_sdk::register_worker("ws://127.0.0.1:9", options));
+        let emitter = Arc::new(crate::events::Emitter::for_iii(nobody.clone()));
+        Sessions::new(config.into_shared(), emitter, nobody)
+    }
+
+    #[tokio::test]
+    async fn a_profile_keeps_its_sign_ins_when_a_tab_is_taken_before_its_turn_comes() {
+        let dir = std::env::temp_dir().join(format!("browser-taken-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let work = worker(&dir).profiles.create("Work", true, 0).unwrap();
+        // A sleeping tab in it, as an earlier worker left it.
+        let tab = serde_json::json!({
+            "id": "b1", "url": "https://a.test/", "title": "A", "created_ms": 1, "profile": work.id
+        });
+        let saved = serde_json::json!({ "next_slot": 1, "tabs": [tab] }).to_string();
+        std::fs::write(dir.join("profile-tabs.json"), saved).unwrap();
+        let sessions = worker(&dir);
+        let tab = sessions.tab("b1").expect("the tab");
+        let sign_ins = sessions.chromium_dir(&work.id).join("Cookies");
+        std::fs::create_dir_all(sign_ins.parent().unwrap()).unwrap();
+        std::fs::write(&sign_ins, "anna").unwrap();
+
+        for remove in [false, true] {
+            // Another tab is waking up, and holds them up.
+            let waking = sessions.activate_lock.lock().await;
+            let ends = async {
+                if remove {
+                    sessions.remove_profile(&work.id, None).await
+                } else {
+                    sessions.clear_browser_data(&work.id, None).await
+                }
+            };
+            tokio::pin!(ends);
+            assert!(futures::poll!(&mut ends).is_pending());
+            tab.control.take(60, "desk", false);
+            drop(waking);
+            let why = ends.await.unwrap_err();
+            assert!(why.contains("a person has control"), "{why}");
+            assert!(sign_ins.exists(), "remove: {remove}");
+            assert!(sessions.tab("b1").is_some(), "remove: {remove}");
+            tab.control.end(tab.control.now().unwrap());
+        }
+        assert_eq!(sessions.clear_browser_data(&work.id, None).await, Ok(0));
+        assert!(!sign_ins.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[tokio::test]
+    async fn a_tab_that_closed_is_not_held_up_by_another_ones_launch() {
+        let dir = std::env::temp_dir().join(format!("browser-closed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tab = |id: &str| serde_json::json!({ "id": id, "url": "https://a.test/", "title": "A", "created_ms": 1 });
+        let saved = serde_json::json!({ "next_slot": 2, "tabs": [tab("b1"), tab("b2")] });
+        std::fs::write(dir.join("tabs.json"), saved.to_string()).unwrap();
+        let sessions = worker(&dir);
+        let launching = sessions.activate_lock.lock().await;
+        let (stops, sleeps) = (sessions.tab("b1").unwrap(), sessions.tab("b2").unwrap());
+        let person = Caller {
+            from: crate::person::Caller::Other,
+            holder: None,
+        };
+        let stop = sessions.stop_for(&person, "b1");
+        let closing = sleeps.control.close(None).unwrap();
+        let sleep = sessions.sleep_with(closing, &sleeps, "idle");
+        tokio::pin!(stop, sleep);
+        // The page is gone, and only the browser waits for its turn.
+        assert!(futures::poll!(&mut stop).is_pending());
+        assert!(futures::poll!(&mut sleep).is_pending());
+        assert!(sessions.tab("b1").is_none());
+        for tab in [&stops, &sleeps] {
+            assert_eq!(tab.control.take(60, "desk", false), Taken::Fresh);
+        }
+        drop(launching);
+        assert_eq!(stop.await, Ok(true));
+        sleep.await;
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

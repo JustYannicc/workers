@@ -19,6 +19,10 @@ pub struct FindInput {
     /// Match case. Default false.
     #[serde(default)]
     pub case_sensitive: Option<bool>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

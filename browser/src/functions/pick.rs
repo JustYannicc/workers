@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PickStartInput {
     pub session_id: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -18,12 +22,20 @@ pub struct PickResolveInput {
     pub x: f64,
     /// Viewport y of the click.
     pub y: f64,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PickStopInput {
     /// Cancelling pick mode on an unknown session succeeds.
     pub session_id: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 /// Neutral acknowledgement returned by the fire-and-forget internal

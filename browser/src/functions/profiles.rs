@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{FunctionSpec, handler_err, spec};
+use crate::control::Caller;
 use crate::person::Asking;
 use crate::profiles::{DEFAULT_ID, MAX_PROFILES, Profile};
 use crate::session::{Sessions, now_ms};
@@ -107,6 +108,10 @@ pub struct RemoveInput {
     /// Really remove it. Default false, which only names what would close.
     #[serde(default)]
     pub confirm: bool,
+    /// The word of whoever has control of a tab (browser::sessions::hold): it is
+    /// not removed while somebody else has one of its tabs.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -284,8 +289,9 @@ async fn remove(
         })
         .collect();
     if req.confirm {
+        let caller = Caller::calling(&by, &sessions.iii, req.holder.as_deref()).await;
         sessions
-            .remove_profile(&profile.id)
+            .remove_profile(&profile.id, Some(&caller))
             .await
             .map_err(handler_err)?;
     }

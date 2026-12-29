@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::functions::observers;
 use crate::profiles::TabProfile;
 use crate::screen;
 use crate::session::{AsleepBecause, Sessions};
@@ -116,7 +117,7 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 or its page's title changed. Returns the SessionUpdatedEvent it is called with. \
+                 its page's title changed, or a person took control of it or gave it back. Returns the SessionUpdatedEvent it is called with. \
                  No args; filter on input.session_id. Private: only the browser worker calls it."
             }
             EventKind::Navigated => {
@@ -228,9 +229,8 @@ fn event_source<E: JsonSchema>() -> RegisterFunction {
         .private()
 }
 
-/// Whether only the person's screens may be told of a call of this function with
-/// this input.
-type Hidden = dyn Fn(&str, &Value) -> bool + Send + Sync;
+/// Whether only the person's screens may be told of a call.
+type Hidden = dyn Fn(&Call) -> bool + Send + Sync;
 
 /// `browser::on-frame-event`: an observer with a `session_id` is filed under
 /// it, one without under [`ALL_SESSIONS`]; a frame matches both its tab's
@@ -252,7 +252,7 @@ fn frame_match(hidden: Arc<Hidden>) -> Match {
             let mut keys = vec![ALL_SESSIONS.to_string()];
             let session = call.input.get("session_id").and_then(Value::as_str);
             keys.extend(session.map(str::to_string));
-            if !hidden(ON_FRAME_EVENT_FN, &call.input) {
+            if !hidden(call) {
                 keys.push(ALL_OPEN_SESSIONS.to_string());
                 keys.extend(session.map(others));
             }
@@ -261,15 +261,16 @@ fn frame_match(hidden: Arc<Hidden>) -> Match {
     )
 }
 
-/// What happens in a profile that is closed to agents is told to the person's
-/// own screens and to nobody else, whoever set the observer up. Asked anew for
-/// every call, so a profile that is closed or opened counts from the next one on.
+/// What happens in a profile that is closed to agents, or in a tab a person has
+/// control of, is told to the person's own screens and to nobody else, whoever
+/// set the observer up. Asked anew for every call, so what the profile or the tab
+/// is when it happens counts.
 pub fn keep_to_screens(iii: &IIIClient, sessions: &Arc<Sessions>) {
     let sessions = Arc::downgrade(sessions);
-    let hidden: Arc<Hidden> = Arc::new(move |function_id: &str, input: &Value| {
+    let hidden: Arc<Hidden> = Arc::new(move |call: &Call| {
         sessions
             .upgrade()
-            .is_none_or(|sessions| sessions.hidden_from_agents(function_id, input))
+            .is_none_or(|sessions| observers::is_a_persons(&sessions, call))
     });
     iii.on_observation_match_for(ON_FRAME_EVENT_FN, frame_match(hidden.clone()));
     let events = EventKind::all().into_iter().map(|kind| kind.function_id());
@@ -283,9 +284,7 @@ pub fn keep_to_screens(iii: &IIIClient, sessions: &Arc<Sessions>) {
         let hidden = hidden.clone();
         iii.on_observation_match_for(
             id,
-            Match::predicate(move |obs, call| {
-                screen::is_a_screens(obs.target()) || !hidden(id, &call.input)
-            }),
+            Match::predicate(move |obs, call| screen::is_a_screens(obs.target()) || !hidden(call)),
         );
     }
 }
@@ -293,10 +292,7 @@ pub fn keep_to_screens(iii: &IIIClient, sessions: &Arc<Sessions>) {
 /// Register the event functions. The frame function's match hook is set by
 /// id first, so it files every observer.
 pub fn register_event_functions(iii: &IIIClient) {
-    iii.on_observation_match_for(
-        ON_FRAME_EVENT_FN,
-        frame_match(Arc::new(|_: &str, _: &Value| false)),
-    );
+    iii.on_observation_match_for(ON_FRAME_EVENT_FN, frame_match(Arc::new(|_: &Call| false)));
     for kind in EventKind::all() {
         iii.register_function(kind.function_id(), kind.registration());
         tracing::debug!(
@@ -334,9 +330,10 @@ pub struct SessionStoppedEvent {
 }
 
 /// `browser::on-session-updated` — a tab woke up (`active: true`, its page is
-/// open again), went to sleep (`active: false`, page closed, tab kept), or
+/// open again), went to sleep (`active: false`, page closed, tab kept),
 /// its live page's title changed (`active: true`; reported by an in-page
-/// title watcher the page cannot see). The tab strip re-reads
+/// title watcher the page cannot see), or who works in it did: a person took
+/// control or gave it back, an agent began or stopped. The tab strip re-reads
 /// `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -354,6 +351,10 @@ pub struct SessionUpdatedEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asleep_because: Option<AsleepBecause>,
     pub timestamp: i64,
+    /// Only who works in the tab changed. Told to the person's own
+    /// screens alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub control: bool,
 }
 
 /// `browser::on-navigated` — the session's page committed a navigation.
@@ -362,6 +363,10 @@ pub struct NavigatedEvent {
     pub session_id: String,
     pub url: String,
     pub timestamp: i64,
+    /// The page came up while a person had control of the tab. Told to the
+    /// person's own screens alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_held: bool,
 }
 
 /// `browser::on-download-changed` — a download in the session started,
@@ -390,6 +395,10 @@ pub struct FrameEventPayload {
     /// one it painted.
     pub frame_seq: u64,
     pub timestamp: i64,
+    /// It shows the tab while a person had control of it. Told to the person's
+    /// own screens alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_held: bool,
 }
 
 /// `browser::on-console-event` — one console/log/exception entry was
@@ -436,11 +445,15 @@ pub struct HandoffRequestedEvent {
     /// The words on the button that confirms.
     pub confirm_label: String,
     pub timestamp: i64,
+    /// When it gives up, unless the human asks for more time.
+    pub until_ms: i64,
+    /// The latest it can give up.
+    pub last_ms: i64,
 }
 
 /// `browser::on-handoff-resolved` — a paused handoff finished, however it
 /// finished. The console clears its banner on this; `via` is `in_page`,
-/// `confirm_call`, `timeout`, or `cancelled`.
+/// `confirm_call`, `given_back`, `timeout`, or `cancelled`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffResolvedEvent {
     pub session_id: String,
@@ -621,6 +634,7 @@ mod tests {
             session_id: session_id.to_string(),
             url: "http://localhost:3000".to_string(),
             timestamp: 0,
+            while_held: false,
         }
     }
 
@@ -735,6 +749,7 @@ mod tests {
                         height: 1,
                         frame_seq: 1,
                         timestamp: 0,
+                        while_held: false,
                     },
                 )
                 .await;

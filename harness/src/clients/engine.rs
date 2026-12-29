@@ -110,6 +110,22 @@ impl std::fmt::Display for DispatchError {
 /// `metadata`, sees the session id.
 pub const SESSION_STAMP: &str = "__harness_session";
 
+/// The function that waits for a person, and how long it is waited for (ms):
+/// they have ten minutes, and can ask for more. Under the turn's own limit.
+const WAITS_FOR_A_PERSON: (&str, u64) = ("browser::handoff", 900_000);
+
+/// Where a call says how long it is waited for, so that nobody is asked for
+/// something no one hears any more.
+const WAITS_STAMP: &str = "__harness_timeout_ms";
+
+/// How long a call of `function_id` is waited for.
+fn call_timeout_ms(function_id: &str, configured: u64) -> u64 {
+    match WAITS_FOR_A_PERSON {
+        (waits, most) if waits == function_id => most.max(configured),
+        _ => configured,
+    }
+}
+
 /// The call metadata of a call made for `session_id`.
 pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
@@ -168,17 +184,22 @@ impl EngineClient {
         // the wait still wakes it.
         let changes = crate::engine_events::subscribe_changes();
         let baseline = engine_epoch_ms(&self.iii).await;
+        let timeout_ms = call_timeout_ms(function_id, self.timeout_ms);
         let request: CallRequestWithMetadata = CallRequest {
             function_id: function_id.to_string(),
             payload,
             action: None,
-            timeout_ms: Some(self.timeout_ms),
+            timeout_ms: Some(timeout_ms),
         }
         .into();
         // Target the resolved namespace; the SDK defaults it when none is named.
         let mut request = request.namespace(target_namespace);
-        if let Some(session) = &self.session {
-            request = request.metadata(session_stamp(session));
+        let mut metadata = self.session.as_deref().map(session_stamp);
+        if function_id == WAITS_FOR_A_PERSON.0 {
+            metadata.get_or_insert_with(|| json!({}))[WAITS_STAMP] = json!(timeout_ms);
+        }
+        if let Some(metadata) = metadata {
+            request = request.metadata(metadata);
         }
         let call = self.iii.call(request);
         let result = match baseline {
@@ -1126,7 +1147,9 @@ mod tests {
                 if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
                     continue;
                 }
-                let result = if msg["function_id"] == "svc::work" {
+                let result = if msg["function_id"] == "svc::work"
+                    || msg["function_id"] == WAITS_FOR_A_PERSON.0
+                {
                     seen.lock().unwrap().push(msg.clone());
                     json!({})
                 } else {
@@ -1154,12 +1177,25 @@ mod tests {
             .await
             .unwrap();
         engine.dispatch("svc::work", None, json!({})).await.unwrap();
+        // What waits for a person says how long it is waited for.
+        engine
+            .dispatch(WAITS_FOR_A_PERSON.0, None, json!({}))
+            .await
+            .unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent.len(), 3, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
+        assert_eq!(sent[2]["metadata"], json!({ WAITS_STAMP: 900_000 }));
+    }
+
+    #[test]
+    fn only_what_waits_for_a_person_is_waited_for_longer() {
+        assert_eq!(call_timeout_ms("browser::act", 300_000), 300_000);
+        assert_eq!(call_timeout_ms("browser::handoff", 300_000), 900_000);
+        assert_eq!(call_timeout_ms("browser::handoff", 1_200_000), 1_200_000);
     }
 }

@@ -1,14 +1,20 @@
 //! `browser::handoff` and `browser::handoff::confirm` — pause a session for
 //! a step only a human can do (CAPTCHA, 2FA, payment). The handoff call
-//! parks until a human confirms it or the timeout elapses. A headless tab is
+//! parks until it is answered or the timeout elapses. A headless tab is
 //! seen only through a viewer, which shows the request beside the page and
 //! answers with a confirm call. A tab with a window of its own also gets an
 //! in-page banner, whose button reports itself through a CDP binding
 //! (`Runtime.addBinding` + `Runtime.bindingCalled`), so the parked call wakes
 //! on the click instead of re-reading the page.
 
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use crate::session::now_ms;
 
 /// The page-global function (`Runtime.addBinding`) the continue control
 /// calls with its handoff id; each call arrives as `Runtime.bindingCalled`.
@@ -16,6 +22,95 @@ pub const BINDING: &str = "__iiiHandoffDone";
 
 /// The words on the confirm button when the caller names none.
 pub const DEFAULT_CONFIRM_LABEL: &str = "Continue";
+
+/// How long a person has when the caller names no time, and what "more time"
+/// gives them, counted from then: both as long as the caller waits at all.
+pub const WAIT_MS: u64 = 10 * 60 * 1000;
+/// How long the harness waits for a call when it doesn't say.
+const HARNESS_WAITS_MS: u64 = 300_000;
+/// Where the harness says how long it waits, on the call itself.
+const WAITS_STAMP: &str = "__harness_timeout_ms";
+/// The handoff ends this long before its caller gives up, who hears the answer.
+const ANSWERS_BEFORE_MS: u64 = 30_000;
+
+/// How long the harness waits for the call being served, less the time the
+/// answer needs. Read it in the handler's own task.
+pub fn caller_waits_ms() -> u64 {
+    let said = iii_sdk::current_invocation()
+        .and_then(|call| call.metadata?.get(WAITS_STAMP)?.as_u64())
+        .unwrap_or(HARNESS_WAITS_MS);
+    said.saturating_sub(ANSWERS_BEFORE_MS)
+}
+
+/// How long a handoff waits at first, and at most: nobody is asked for a caller
+/// that has gone. An agent's waits as long as its harness does (`harness_waits`).
+/// Nobody knows how long anybody else waits, so theirs is what they say, or the
+/// configured default, and can't be prolonged. `config`: that default, and the
+/// longest a caller may ask for.
+pub fn waits(asked: Option<u64>, harness_waits: Option<u64>, config: (u64, u64)) -> (u64, u64) {
+    match harness_waits {
+        Some(most) => (asked.unwrap_or(WAIT_MS).min(most), most),
+        None => {
+            let wait = asked.unwrap_or(config.0).min(config.1.max(WAIT_MS));
+            (wait, wait)
+        }
+    }
+}
+
+/// When a handoff gives up, and how far the person can move that.
+pub struct Patience {
+    until: watch::Sender<Instant>,
+    last: Instant,
+}
+
+impl Patience {
+    pub fn new(wait_ms: u64, most_ms: u64) -> Self {
+        let now = Instant::now();
+        Self {
+            until: watch::Sender::new(now + Duration::from_millis(wait_ms)),
+            last: now + Duration::from_millis(most_ms),
+        }
+    }
+
+    /// [`WAIT_MS`] from now, or as long as the caller waits. One that has
+    /// longer anyway keeps that. By a clock nobody sets.
+    pub fn more(&self) {
+        let until = (Instant::now() + Duration::from_millis(WAIT_MS)).min(self.last);
+        self.until.send_if_modified(|at| {
+            let longer = until > *at;
+            if longer {
+                *at = until;
+            }
+            longer
+        });
+    }
+
+    /// When it gives up, and when it does at the latest, by the clock people see.
+    pub fn told(&self) -> (i64, i64) {
+        let (clock, now) = (now_ms(), Instant::now());
+        let ms = |at: Instant| clock + at.saturating_duration_since(now).as_millis() as i64;
+        (ms(*self.until.borrow()), ms(self.last))
+    }
+
+    pub fn until(&self) -> watch::Receiver<Instant> {
+        self.until.subscribe()
+    }
+}
+
+/// Returns once the time in `until` is over, however often it was moved.
+pub async fn over(mut until: watch::Receiver<Instant>) {
+    loop {
+        let at = *until.borrow_and_update();
+        tokio::select! {
+            _ = tokio::time::sleep_until(at) => return,
+            moved = until.changed() => {
+                if moved.is_err() {
+                    return tokio::time::sleep_until(at).await;
+                }
+            }
+        }
+    }
+}
 
 /// The words for the confirm button: the caller's, or the default for none.
 pub fn confirm_label(asked: Option<&str>) -> &str {
@@ -35,21 +130,28 @@ pub struct HandoffInput {
     /// to `Continue`.
     #[serde(default)]
     pub confirm_label: Option<String>,
-    /// Give up after this many ms and return `via: "timeout"` (clamped to
-    /// `max_timeout_ms`); set generously, a human is slow.
+    /// Give up after this many ms and return `via: "timeout"`. An agent leaves
+    /// it out: the human has ten minutes then, or as long as the harness waits
+    /// for the call, and can ask for more. Without a harness it defaults to
+    /// `default_timeout_ms`, and the call itself needs a longer limit.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HandoffOutput {
-    /// True when a human confirmed; false when the wait timed out.
+    /// True when it was answered: by a confirm call, which no agent in a chat can
+    /// make, by the button in the page, or with the tab that was given back. No
+    /// proof that a person did it, or what was asked. False when the time was
+    /// over or the wait was cancelled.
     pub confirmed: bool,
     pub handoff_id: String,
-    /// How the confirmation arrived: `in_page`, `confirm_call`, or `timeout`.
+    /// How the wait ended: `in_page`, `confirm_call`, `given_back` (whoever had
+    /// control of the tab gave it back), `timeout`, or `cancelled`.
     pub via: String,
     /// The page URL when the wait ended, so the caller can verify the step
-    /// actually landed (human acknowledgment is not proof).
+    /// actually landed (human acknowledgment is not proof). Empty while a person
+    /// has control of the tab.
     pub url: String,
 }
 
@@ -65,11 +167,31 @@ pub struct WaitingHandoff {
     pub confirm_label: String,
     /// When it was requested.
     pub timestamp: i64,
+    /// When it gives up, unless the person asks for more time
+    /// (`browser::handoff::extend`).
+    pub until_ms: i64,
+    /// The latest it can give up, however much time the person asks for: its
+    /// caller waits no longer.
+    pub last_ms: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct HandoffExtendInput {
+    pub handoff_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HandoffExtendOutput {
+    /// False when nothing waits under this id any more.
+    pub ok: bool,
+    /// When it gives up now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HandoffConfirmInput {
-    /// Confirm a specific handoff by id. Omit to confirm the oldest
+    /// Answer a specific handoff by id. Omit to answer the oldest
     /// pending handoff of `session_id`.
     #[serde(default)]
     pub handoff_id: Option<String>,
@@ -156,6 +278,42 @@ mod tests {
         assert_eq!(confirm_label(Some(" I'm signed in ")), "I'm signed in");
         assert_eq!(confirm_label(Some("  ")), DEFAULT_CONFIRM_LABEL);
         assert_eq!(confirm_label(None), DEFAULT_CONFIRM_LABEL);
+    }
+
+    #[test]
+    fn a_person_is_asked_only_as_long_as_somebody_hears_the_answer() {
+        let config = (30_000, 120_000);
+        // A harness that waits a quarter of an hour, and one that says nothing.
+        assert_eq!(waits(None, Some(870_000), config), (WAIT_MS, 870_000));
+        assert_eq!(waits(None, Some(270_000), config), (270_000, 270_000));
+        assert_eq!(waits(Some(u64::MAX), Some(870_000), config).0, 870_000);
+        assert_eq!(waits(Some(5_000), Some(870_000), config), (5_000, 870_000));
+        // A script.
+        assert_eq!(waits(None, None, config), (30_000, 30_000));
+        assert_eq!(waits(Some(200_000), None, config), (200_000, 200_000));
+        assert_eq!(waits(Some(u64::MAX), None, config).1, WAIT_MS);
+        // Outside of a call nobody said anything.
+        assert_eq!(caller_waits_ms(), 270_000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_person_who_asks_for_more_time_gets_what_there_is() {
+        let begun = Instant::now();
+        let patience = Patience::new(10_000, WAIT_MS + 5_000);
+        let waits = tokio::spawn(over(patience.until()));
+        tokio::time::advance(Duration::from_secs(4)).await;
+        patience.more();
+        let (until, last) = patience.told();
+        assert_eq!(last - until, 1_000);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        // No further than the caller waits.
+        patience.more();
+        waits.await.unwrap();
+        let waited = begun.elapsed().as_millis() as u64;
+        assert!(
+            (WAIT_MS + 5_000..WAIT_MS + 5_100).contains(&waited),
+            "{waited}"
+        );
     }
 
     #[test]

@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::browsers::engine_check;
 use super::{Sessions, Tab};
+use crate::functions::control::HANDOFF_EXTEND_ID;
 use crate::functions::{
     CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
 };
@@ -197,7 +198,8 @@ impl Sessions {
     /// Tell viewers again what the profile's tabs look like.
     pub async fn announce_tabs_of(&self, profile: &str) {
         for tab in self.tabs_of(profile) {
-            self.emit_updated(&tab, self.get(&tab.id).is_some()).await;
+            self.emit_updated(&tab, self.get(&tab.id).is_some(), false)
+                .await;
         }
     }
 }
@@ -224,14 +226,21 @@ impl Sessions {
         }
     }
 
-    /// A handoff is over: the same for a tab's that is closed to agents.
+    /// A handoff is over: the same for a tab's that is closed to agents, or that a
+    /// person has.
     pub(super) fn remember_unseen_handoff(&self, handoff_id: &str, session_id: &str) {
-        if self.unseen_tab(session_id) {
-            self.unseen_by_agents
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(handoff_id.to_string());
+        let held = self.tab(session_id).is_some_and(|tab| tab.control.held());
+        if held || self.unseen_tab(session_id) {
+            self.remember_theirs(handoff_id);
         }
+    }
+
+    /// Nobody but the person's screens hears of this handoff any more.
+    pub(super) fn remember_theirs(&self, handoff_id: &str) {
+        self.unseen_by_agents
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(handoff_id.to_string());
     }
 
     fn remembered_unseen(&self, id: &str) -> bool {
@@ -263,7 +272,7 @@ impl Sessions {
     /// is hidden when any of them is.
     pub fn hidden_from_agents(&self, function_id: &str, input: &Value) -> bool {
         let named = |name: &str| input.get(name).and_then(Value::as_str);
-        if function_id == HANDOFF_CONFIRM_ID
+        if [HANDOFF_CONFIRM_ID, HANDOFF_EXTEND_ID].contains(&function_id)
             && let Some(id) = named("handoff_id")
             && self.unseen_handoff(id)
         {

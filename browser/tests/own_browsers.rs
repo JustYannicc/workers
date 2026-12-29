@@ -91,7 +91,7 @@ async fn no_tab_attaches_to_the_workers_own_browser() {
             panic!("attached through {cdp}");
         };
         assert!(error.contains("own browser"), "{cdp}: {error}");
-        let Err(error) = sessions.remote_tabs(&cdp).await else {
+        let Err(error) = sessions.remote_tabs(&cdp, false).await else {
             panic!("listed through {cdp}");
         };
         assert!(error.contains("own browser"), "{cdp}: {error}");

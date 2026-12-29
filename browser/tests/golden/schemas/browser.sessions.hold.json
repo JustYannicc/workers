@@ -1,0 +1,90 @@
+{
+  "function_id": "browser::sessions::hold",
+  "description": "Take control of a tab for a while (at most 60 s; renew it to keep it): until it is given back, only calls that say the same `holder` act in the tab or read it, and everything else is refused with `busy`. A tab somebody else has stays theirs. Answers once a step under way ended, or 5 s passed. seconds: 0 gives it back. For people, not agents.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HoldInput",
+    "type": "object",
+    "required": [
+      "holder",
+      "seconds",
+      "session_id"
+    ],
+    "properties": {
+      "holder": {
+        "description": "A word of the caller's own making that nobody can guess. Whoever says it has control; it is never told.",
+        "type": "string"
+      },
+      "if_idle": {
+        "description": "Take it only while no agent's step is under way, as a person's first click does.",
+        "default": false,
+        "type": "boolean"
+      },
+      "renew": {
+        "description": "Go on with a hold that is still this holder's, and change nothing when it is not.",
+        "default": false,
+        "type": "boolean"
+      },
+      "seconds": {
+        "description": "How long to keep control (at most 60). Renew it before it ends to go on; it is given back by itself otherwise. 0 gives it back now, when it is this holder's: a waiting browser::handoff is answered with it.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "session_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HoldOutput",
+    "type": "object",
+    "properties": {
+      "hold": {
+        "description": "Who has control now (`yours` says whether you do); absent when nobody has it.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/HoldTold"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "still_running": {
+        "description": "The function of a step that has not ended: it goes on in the tab for a while, or, with `if_idle`, is why the tab was not taken.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "definitions": {
+      "HoldTold": {
+        "description": "A person's control of a tab, as it is told.",
+        "type": "object",
+        "required": [
+          "since_ms",
+          "until_ms",
+          "yours"
+        ],
+        "properties": {
+          "since_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "until_ms": {
+            "description": "It ends then, unless it is renewed.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "yours": {
+            "description": "It is the hold of the `holder` who asks.",
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

@@ -404,6 +404,55 @@ async function pulseDamage(debuggee) {
  */
 const IN_FLIGHT = 3
 
+/** Who has control of a tab (`browser::sessions::hold`), by target id: the
+ * streams whose input counts meanwhile. A tab nobody has is not in here. */
+const driving = new Map()
+
+/** Whether what this stream's viewer does counts now. A viewer that can take
+ * control (`asks`) acts only once it has; one that can't, while nobody has. */
+function mayAct(stream) {
+  if (!stream.inputAllowed) return false
+  const drivers = driving.get(stream.targetId)
+  return drivers ? drivers.has(stream.id) : !stream.asks
+}
+
+/** A look around (hover, scroll) takes nothing, and goes on while nobody has
+ * the tab; whoever has it is not scrolled away. */
+function mayLook(stream, message) {
+  const looks = message.t === 'w' || (message.t === 'm' && !message.b)
+  return looks && stream.inputAllowed && !driving.has(stream.targetId)
+}
+
+/** Somebody took control of a tab, or gave it back. */
+function controlTab({ target_id: targetId, held, stream_ids: ids = [] }) {
+  const mine = [...streams.values()].filter((s) => s.targetId === targetId)
+  const before = new Map(mine.map((s) => [s, mayAct(s)]))
+  if (held) driving.set(targetId, new Set(ids))
+  else driving.delete(targetId)
+  for (const stream of mine) {
+    if (mayAct(stream) === before.get(stream)) continue
+    if (before.get(stream)) letGo(stream)
+    sendSize(stream)
+  }
+  return mine.length
+}
+
+/** Release the keys and buttons a viewer still holds down: nothing else would
+ * once its input no longer arrives. */
+function letGo(stream) {
+  const { keys, buttons, point } = stream.pressed
+  const send = (method, params) =>
+    chrome.debugger.sendCommand({ tabId: stream.tabId }, method, params).catch(() => {})
+  for (const button of buttons) {
+    send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', ...point, button, buttons: 0, clickCount: 1,
+    })
+  }
+  for (const key of keys.values()) send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+  buttons.clear()
+  keys.clear()
+}
+
 /**
  * The input pump of one stream. Ordered events (buttons, keys, text) are
  * dispatched at once and never awaited one by one: chrome.debugger keeps
@@ -465,7 +514,8 @@ function inputPump(stream) {
   }
 
   return (message) => {
-    if (!stream.inputAllowed) return
+    if (!mayAct(stream) && !mayLook(stream, message)) return
+    const { pressed } = stream
     const modifiers = message.m | 0
     switch (message.t) {
       case 'm':
@@ -484,6 +534,8 @@ function inputPump(stream) {
       case 'u':
         // A press makes any waiting move stale: the press carries its point.
         move.drop()
+        pressed.point = { x: message.x, y: message.y }
+        pressed.buttons[message.t === 'd' ? 'add' : 'delete'](BUTTONS[message.button] ?? 'left')
         send('Input.dispatchMouseEvent', {
           type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',
           x: message.x,
@@ -507,6 +559,17 @@ function inputPump(stream) {
         return
       case 'k': {
         const down = message.type === 'down'
+        if (down) {
+          const code = message.kc | 0
+          pressed.keys.set(message.code, {
+            key: message.key,
+            code: message.code,
+            windowsVirtualKeyCode: code,
+            nativeVirtualKeyCode: code,
+          })
+        } else {
+          pressed.keys.delete(message.code)
+        }
         const text = down ? message.text || undefined : undefined
         send('Input.dispatchKeyEvent', {
           type: down ? (text ? 'keyDown' : 'rawKeyDown') : 'keyUp',
@@ -589,6 +652,7 @@ function closeStream(id, reason) {
   const stream = streams.get(id)
   if (!stream) return false
   streams.delete(id)
+  if (stream.debugger) letGo(stream)
   stopPad(stream)
   try {
     stream.pc.close()
@@ -614,6 +678,7 @@ async function openStream(options) {
     codecs = ['H264', 'VP8'],
     ice_servers: iceServers = [],
     input = true,
+    asks = false,
     screen = null,
   } = options
   if (streams.has(id)) closeStream(id, 'replaced')
@@ -630,6 +695,9 @@ async function openStream(options) {
     pc: null,
     track: capture.track.clone(),
     inputAllowed: !!input,
+    asks: !!asks,
+    /** What its viewer holds down now, and where the pointer was. */
+    pressed: { keys: new Map(), buttons: new Set(), point: { x: 0, y: 0 } },
     debugger: false,
     viewport: { width, height },
     density,
@@ -772,6 +840,7 @@ function sendSize(stream) {
       ? { w: stream.pad.width, h: stream.pad.height, d: stream.pad.density }
       : false,
     input: stream.inputAllowed,
+    drives: mayAct(stream),
     mac: isMac,
   })
 }
@@ -1003,6 +1072,7 @@ globalThis.iiiLive = {
   open: openStream,
   answer: answerStream,
   resize: resizeTab,
+  control: controlTab,
   close: ({ stream_id: id, reason }) => closeStream(id, reason ?? 'stopped'),
   stats: streamStats,
   list: () => [...streams.values()].map((s) => ({ stream_id: s.id, target_id: s.targetId })),

@@ -128,7 +128,7 @@ impl Asking {
     }
 
     /// What the call says by itself; None when only its name is missing.
-    fn says(&self) -> Option<Caller> {
+    pub(crate) fn says(&self) -> Option<Caller> {
         if self.agent {
             return Some(Caller::Agent);
         }

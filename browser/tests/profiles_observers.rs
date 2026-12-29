@@ -86,6 +86,7 @@ async fn use_tab(world: &World, tab: &Value, url: &str) {
         height: 1,
         frame_seq: 1,
         timestamp: 0,
+        while_held: false,
     };
     Emitter::for_iii(world.worker.clone())
         .emit(EventKind::FrameEvent, id, &frame)

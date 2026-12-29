@@ -7,6 +7,7 @@ pub mod caller;
 pub mod chromium;
 pub mod config;
 pub mod configuration;
+pub mod control;
 pub mod deadline;
 pub mod events;
 pub mod functions;

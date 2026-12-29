@@ -14,6 +14,14 @@
         "description": "The download's CDP guid, from `browser::downloads::list`.",
         "type": "string"
       },
+      "holder": {
+        "description": "The word of whoever has control of the tab (browser::sessions::hold). An agent leaves it out.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }

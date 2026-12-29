@@ -41,7 +41,7 @@ pub struct StartInput {
     pub profile: Option<String>,
     /// Incognito only: send this tab's traffic through a proxy,
     /// `scheme://host:port` with scheme http, https, socks4 or socks5 (no
-    /// credentials: a proxy login is refused, and call inputs are traced).
+    /// credentials: a proxy login is refused).
     /// Other tabs keep their own network path. Chromium sends WebRTC UDP
     /// direct, and with socks4 resolves hostnames locally; use socks5 or
     /// http(s) when DNS must go through the proxy. The operator lists the
@@ -94,11 +94,18 @@ pub struct StartOutput {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct ListInput {}
+pub struct ListInput {
+    /// Who asks, as they say it to browser::sessions::hold: `hold.yours` is true
+    /// for them.
+    #[serde(default)]
+    pub holder: Option<String>,
+}
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionInfo {
     pub session_id: String,
+    /// Only a person gets it while a person has control of the tab; empty for
+    /// everybody else.
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -132,6 +139,12 @@ pub struct SessionInfo {
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.
     pub handoffs: Vec<super::handoff::WaitingHandoff>,
+    /// The person who has control of the tab: until it ends, nobody else acts in
+    /// it or reads it. Absent when nobody has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<crate::control::HoldTold>,
+    /// An agent's step is under way in the tab, or ended a few seconds ago.
+    pub agent_working: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -143,6 +156,10 @@ pub struct ListOutput {
 pub struct StopInput {
     /// Tab to close. Closing an unknown or already-closed id succeeds.
     pub session_id: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

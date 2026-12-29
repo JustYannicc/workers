@@ -13,6 +13,10 @@ pub struct NavigateInput {
     /// Upper bound on the navigation wait; clamped to `max_timeout_ms`.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

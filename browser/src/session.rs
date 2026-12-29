@@ -41,12 +41,14 @@ use crate::config::{
     BrowserEngine, LiveView, SharedConfig, WorkerConfig, origin_label,
     origin_policy_config_key_for, origin_policy_for,
 };
+use crate::control::step::{self, for_the_tab, go_on};
+use crate::control::{Caller, Closing, Control};
 use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
 use crate::functions::frame::ViewerLease;
-use crate::functions::handoff::WaitingHandoff;
+use crate::functions::handoff::{Patience, WaitingHandoff};
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
@@ -85,6 +87,8 @@ const FRESH_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 /// that frame while the page has not laid out its new size yet.
 const FRESH_FRAME_ATTEMPTS: u32 = 10;
 const FRESH_FRAME_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long the live-view host has to follow a change of who has the tab.
+const CONTROL_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long `Session::capture_frame` waits for Chromium's screenshot: 2 s,
 /// plus 100 ms per megapixel of the JPEG it asks for, at most 30 s. Chromium
@@ -178,6 +182,10 @@ pub struct ConsoleEntry {
     /// `url:line` of the emitting frame, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// It was recorded while a person had control of the tab: only a person is
+    /// told of it, then or later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_held: bool,
 }
 
 /// One open tab reported by `browser::tabs::list`.
@@ -206,6 +214,10 @@ pub struct NetworkEntry {
     pub failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// It was recorded while a person had control of the tab: only a person is
+    /// told of it, then or later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_held: bool,
 }
 
 /// One entry in a tab's navigation history.
@@ -214,6 +226,10 @@ pub struct HistoryVisit {
     pub url: String,
     pub title: String,
     pub timestamp: i64,
+    /// It was recorded while a person had control of the tab: only a person is
+    /// told of it, then or later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_held: bool,
 }
 
 /// How many navigations a tab keeps for the history panel.
@@ -277,6 +293,10 @@ pub struct DownloadRecord {
     pub received_bytes: u64,
     pub total_bytes: u64,
     pub started_ms: i64,
+    /// It was recorded while a person had control of the tab: only a person is
+    /// told of it, then or later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_held: bool,
 }
 
 pub struct RingBuffer<T> {
@@ -319,6 +339,11 @@ impl<T> RingBuffer<T> {
     }
 }
 
+/// Whether any entry kept is one `of` that kind.
+pub fn any_in_ring<T>(buf: &Mutex<RingBuffer<T>>, of: impl Fn(&T) -> bool) -> bool {
+    buf.lock().unwrap_or_else(|p| p.into_inner()).iter().any(of)
+}
+
 /// The shared read pipeline behind `console::read` and `network::read`:
 /// take entries past `since` that `keep` accepts, newest `limit` retained,
 /// plus the drop counter and the next-cursor `last_seq`. `seq_of` reads the
@@ -354,6 +379,8 @@ pub struct LatestFrame {
     pub frame: Arc<ScreencastFrameEvent>,
     pub seq: u64,
     pub timestamp: i64,
+    /// It shows the tab while a person had control of it.
+    pub while_held: bool,
 }
 
 type ScreencastFrameEvent = cdp_page::EventScreencastFrame;
@@ -387,6 +414,11 @@ struct StreamViewer {
     /// Frame pixels it wants per CSS pixel, already held to the browser's
     /// `frame_density`.
     density: f64,
+    /// Its word for taking control of the tab, if it gave one.
+    holder: Option<String>,
+    /// It was opened for an agent, or by a worker that calls for others: it ends
+    /// when a person takes the tab.
+    for_others: bool,
 }
 
 /// Refs kept per session before the safety valve clears the table. Only
@@ -423,6 +455,9 @@ pub struct Recording {
     pub frames: Arc<AtomicU64>,
     pub path: String,
     pub started_ms: i64,
+    /// It was started for an agent, or by a worker that calls for others: it gets
+    /// no frame while a person has the tab.
+    pub for_others: bool,
 }
 
 /// Bounded frame queue depth: a few frames of slack so a brief ffmpeg stall
@@ -573,6 +608,10 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+    /// Who has the tab: a person who took control, and the steps under way.
+    pub control: Arc<Control>,
+    /// Held by the call that wakes it, until its page is there.
+    waking: tokio::sync::Mutex<()>,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -669,8 +708,9 @@ impl Tab {
     }
 
     /// The live page's title changed: keep it, and name the newest history
-    /// visit with it when that visit is the current page. False when the
-    /// title is what the tab already had.
+    /// visit with it when that visit is the current page. One from before a
+    /// person had the tab keeps its own title: the new one is theirs. False when
+    /// the title is what the tab already had.
     pub fn retitle(&self, title: &str) -> bool {
         {
             let mut current = self.title.lock().unwrap_or_else(|p| p.into_inner());
@@ -681,7 +721,9 @@ impl Tab {
         }
         let url = self.url();
         let mut history = self.history.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(last) = history.last_mut().filter(|last| last.url == url) {
+        let last = history.last_mut().filter(|last| last.url == url);
+        let theirs = self.control.theirs_at(None);
+        if let Some(last) = last.filter(|last| last.while_held || !theirs) {
             last.title = title.to_string();
         }
         true
@@ -703,8 +745,14 @@ impl Tab {
     }
 
     /// A top-document navigation arrived: address and back/forward stack move
-    /// together, so a tab saved or put to sleep now reopens where it was.
-    fn arrive(&self, url: &str) {
+    /// together, so a tab saved or put to sleep now reopens where it was. With a
+    /// `new_page` the title and the icon of a person's last one go at once: the
+    /// new page may take a while to say its own.
+    fn arrive(&self, url: &str, new_page: bool) {
+        if new_page && self.control.theirs_at(None) {
+            self.set_location("", Some(""));
+            self.set_favicon("");
+        }
         self.set_location(url, None);
         self.nav
             .lock()
@@ -718,25 +766,31 @@ impl Tab {
     }
 
     /// Record a committed navigation. Consecutive visits to the same URL
-    /// collapse (a reload is not a new entry); the buffer is capped.
+    /// collapse (a reload is not a new entry), but never one of a person who had
+    /// the tab with one from before or after; the buffer is capped.
     pub fn record_visit(&self, url: &str, title: &str) {
+        self.note_visit(url, title, self.control.held() || step::theirs());
+    }
+
+    /// [`Self::record_visit`] of a page that came up `while_held` or not.
+    fn note_visit(&self, url: &str, title: &str, while_held: bool) {
         if url.is_empty() || url == "about:blank" {
             return;
         }
         let mut history = self.history.lock().unwrap_or_else(|p| p.into_inner());
-        if history.last().is_some_and(|last| last.url == url) {
-            if let Some(last) = history.last_mut() {
-                if !title.is_empty() {
-                    last.title = title.to_string();
-                }
-                last.timestamp = now_ms();
+        let last = history.last_mut();
+        if let Some(last) = last.filter(|v| v.url == url && v.while_held == while_held) {
+            if !title.is_empty() {
+                last.title = title.to_string();
             }
+            last.timestamp = now_ms();
             return;
         }
         history.push(HistoryVisit {
             url: url.to_string(),
             title: title.to_string(),
             timestamp: now_ms(),
+            while_held,
         });
         let len = history.len();
         if len > HISTORY_CAP {
@@ -758,6 +812,7 @@ impl Tab {
             received_bytes: 0,
             total_bytes: 0,
             started_ms: now_ms(),
+            while_held: self.control.held(),
         });
         if downloads.len() > DOWNLOADS_CAP {
             let overflow = downloads.len() - DOWNLOADS_CAP;
@@ -1369,6 +1424,8 @@ impl Session {
     /// navigation keeps the tab until chromiumoxide lets go of it.
     async fn navigate_page(&self, url: &str) -> Result<Option<String>, CdpError> {
         let held = self.page_navigation.clone().lock_owned().await;
+        // It may have waited for an earlier one that hung.
+        go_on().map_err(CdpError::msg)?;
         let page = self.page.clone();
         let params = cdp_page::NavigateParams::new(url);
         let navigation = tokio::spawn(async move {
@@ -1572,9 +1629,12 @@ impl Session {
     }
 
     /// Someone is watching the tab (a screencast consumer, a recording, or
-    /// a WebRTC live-view stream): it must not be put to sleep.
+    /// a WebRTC live-view stream) or has control of it: it must not be put to
+    /// sleep.
     pub fn watched(&self) -> bool {
-        self.screencast_on() || self.stream_viewers.load(Ordering::Relaxed) > 0
+        self.screencast_on()
+            || self.stream_viewers.load(Ordering::Relaxed) > 0
+            || self.tab.control.held()
     }
 
     /// At least one WebRTC live-view stream watches the tab.
@@ -1614,17 +1674,33 @@ impl Session {
         )
     }
 
+    /// Whether an event with this time, in milliseconds since 1970, may be from
+    /// while a person had control of the tab.
+    fn is_theirs(&self, epoch_ms: &f64) -> bool {
+        self.tab.control.theirs_at(self.happened(*epoch_ms))
+    }
+
+    /// A time the browser gives an event, when its clock is this worker's: only
+    /// a Chromium it runs itself is known to be on this machine.
+    fn happened(&self, epoch_ms: f64) -> Option<i64> {
+        let ours = matches!(self.backing, Backing::Shared(_));
+        (ours && self.engine() == BrowserEngine::Chromium).then_some(epoch_ms as i64)
+    }
+
     /// Hand a frame to viewers as the newest: the next `frame_seq`, the
     /// `browser::frame` slot, and the `browser::on-frame-event` push. The one
     /// way a frame goes out, for the screencast pump and the worker's own
     /// capture alike; numbered under the slot's lock so the slot and the
     /// push only ever move forward.
     fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>) -> LatestFrame {
+        let shot = frame.metadata.timestamp.as_ref();
+        let shot_ms = shot.and_then(|at| self.happened(*at.inner() * 1_000.0));
         let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
         let latest = LatestFrame {
             frame,
             seq: self.tab.frame_seq.fetch_add(1, Ordering::Relaxed) + 1,
             timestamp: now_ms(),
+            while_held: self.tab.control.theirs_at(shot_ms),
         };
         *slot = Some(latest.clone());
         self.frames.send_replace(Some(latest.clone()));
@@ -1915,10 +1991,10 @@ impl Session {
             .insert(r, backend_node_id);
     }
 
-    /// Navigation invalidation: refs die, the diff baseline dies, and the
-    /// document generation advances. `exec_state` survives — it is session
+    /// Navigation invalidation, and a person giving the tab back: refs die, the
+    /// diff baseline dies, and the document generation advances. `exec_state` survives — it is session
     /// state, not document state.
-    fn clear_refs(&self) {
+    pub(crate) fn clear_refs(&self) {
         self.refs.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.dom_names
             .lock()
@@ -1936,15 +2012,7 @@ impl Session {
     }
 
     fn recent_errors(&self) -> Vec<String> {
-        let buf = self.console.lock().unwrap_or_else(|p| p.into_inner());
-        let mut errors: Vec<String> = buf
-            .iter()
-            .filter(|e| e.level == "error" || e.level == "exception")
-            .map(|e| e.text.clone())
-            .collect();
-        let keep = errors.len().saturating_sub(RECENT_ERRORS_IN_PICK);
-        errors.drain(..keep);
-        errors
+        errors_for_a_pick(&self.console.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     /// Release what the worker holds for this page without talking to
@@ -2051,6 +2119,81 @@ impl Session {
     }
 }
 
+/// The newest errors of a page, for the chat a picked element goes to: without
+/// what a person had on the page while the tab was theirs.
+fn errors_for_a_pick(console: &RingBuffer<ConsoleEntry>) -> Vec<String> {
+    let mut errors: Vec<String> = console
+        .iter()
+        .filter(|e| !e.while_held && (e.level == "error" || e.level == "exception"))
+        .map(|e| e.text.clone())
+        .collect();
+    let keep = errors.len().saturating_sub(RECENT_ERRORS_IN_PICK);
+    errors.drain(..keep);
+    errors
+}
+
+/// Most requests a page may have open before some are forgotten.
+const REQUESTS_CAP: usize = 2_048;
+
+/// The requests a page has not finished, by id.
+#[derive(Default)]
+struct Requests {
+    open: HashMap<String, Request>,
+    /// Requests of a tab a person had were forgotten with the others: one
+    /// nobody knows may be one of them.
+    forgot: bool,
+    /// How far the clock people see is ahead of the one that times what comes of
+    /// a request, in milliseconds: only its beginning is told by both.
+    ahead_ms: Option<f64>,
+}
+
+struct Request {
+    method: String,
+    url: String,
+    /// A person had the tab when it began, or at one of its redirects.
+    while_held: bool,
+}
+
+impl Requests {
+    /// A request began at these two times, in seconds.
+    fn began_at(&mut self, wall: f64, monotonic: f64) {
+        if wall > 0.0 {
+            self.ahead_ms = Some((wall - monotonic) * 1_000.0);
+        }
+    }
+
+    /// The time people see, in milliseconds since 1970; None while nothing began.
+    fn epoch_ms(&self, monotonic: f64) -> Option<f64> {
+        self.ahead_ms.map(|ahead| monotonic * 1_000.0 + ahead)
+    }
+
+    /// A request began, or `goes_on` at another address: a redirect keeps its
+    /// id, and what it was marked with.
+    fn began(&mut self, id: &str, method: &str, url: &str, goes_on: bool, held: bool) {
+        let marked = goes_on && self.marked(id);
+        if self.open.len() >= REQUESTS_CAP {
+            self.open.retain(|_, request| request.while_held);
+        }
+        if self.open.len() >= REQUESTS_CAP {
+            self.open.clear();
+            self.forgot = true;
+        }
+        let request = Request {
+            method: method.to_string(),
+            url: url.to_string(),
+            while_held: held || marked,
+        };
+        self.open.insert(id.to_string(), request);
+    }
+
+    /// Whether what comes of the request is a person's.
+    fn marked(&self, id: &str) -> bool {
+        self.open
+            .get(id)
+            .map_or(self.forgot, |request| request.while_held)
+    }
+}
+
 /// A paused handoff waiting for confirmation: the sender resolves the
 /// `browser::handoff` call that parked on it. `session_id` lets a confirm
 /// addressed to a session find its pending handoff, and `waiting` is what a
@@ -2060,7 +2203,12 @@ pub struct PendingHandoff {
     pub waiting: WaitingHandoff,
     /// Registration order.
     seq: u64,
-    pub confirm: tokio::sync::oneshot::Sender<()>,
+    /// Says how it was answered.
+    pub confirm: tokio::sync::oneshot::Sender<&'static str>,
+    /// When it gives up; moved when the human asks for more time.
+    patience: Patience,
+    /// The conversation whose turn asks.
+    asker: Option<String>,
 }
 
 /// A per-tab proxy is set on a CDP browser context, which only Chromium
@@ -2090,6 +2238,8 @@ pub struct OpenRequest {
     pub ttl_ms: Option<u64>,
     /// Incognito tabs only; checked by `sessions::check_proxy`.
     pub proxy: Option<TabProxy>,
+    /// Who has the tab. Whoever opens it can begin a step there first.
+    pub control: Arc<Control>,
 }
 
 /// The browser: the tab list, the live pages, the Chromium process of each
@@ -2112,9 +2262,9 @@ pub struct Sessions {
     unseen_by_agents: Mutex<std::collections::HashSet<String>>,
     /// Serializes wake-ups so two calls on one sleeping tab open one page.
     activate_lock: tokio::sync::Mutex<()>,
-    /// Target ids of user tabs currently adopted by a session. Adoption is
-    /// exclusive: a tab in this set cannot be adopted again until its
-    /// session stops.
+    /// Target ids of the pages in attached browsers that a session has, adopted
+    /// or opened by it. Adoption is exclusive: a page in this set cannot be
+    /// adopted again until its session stops.
     adopted_targets: Mutex<std::collections::HashSet<String>>,
     /// Handoffs currently paused, keyed by handoff id. A confirm removes and
     /// fires the sender; the parked `browser::handoff` handler then returns.
@@ -2220,15 +2370,25 @@ impl Sessions {
             + std::time::Duration::from_millis(due_ms.saturating_sub(now_ms()).max(0) as u64);
         let sessions = Arc::downgrade(self);
         let id = tab.id.clone();
+        let control = tab.control.clone();
         let timer = runtime.spawn(async move {
             tokio::time::sleep_until(at).await;
+            // Not under the hands of a person: once they gave it back.
+            let closing = loop {
+                control.free().await;
+                if let Ok(closing) = control.close(None) {
+                    break closing;
+                }
+            };
             let Some(sessions) = sessions.upgrade() else {
                 return;
             };
             tracing::info!(session_id = %id, "closing expired tab");
             // On its own task: closing the tab aborts this timer.
             tokio::spawn(async move {
-                sessions.stop(&id, "expired").await;
+                if let Some(tab) = sessions.tab(&id) {
+                    sessions.stop_with(closing, &tab, "expired").await;
+                }
             });
         });
         if let Some(previous) = tab
@@ -2340,6 +2500,8 @@ impl Sessions {
                 downloads: Mutex::new(Vec::new()),
                 downloads_dir: Some(downloads_dir),
                 proxy: None,
+                control: Arc::default(),
+                waking: tokio::sync::Mutex::new(()),
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2461,6 +2623,8 @@ impl Sessions {
             downloads: Mutex::new(Vec::new()),
             downloads_dir,
             proxy: request.proxy,
+            control: request.control,
+            waking: tokio::sync::Mutex::new(()),
         });
         self.tabs
             .lock()
@@ -2472,13 +2636,13 @@ impl Sessions {
         let session = match self.wake(&tab, request.headful).await {
             Ok(session) => session,
             Err(error) => {
-                self.stop(&id, "stopped").await;
+                self.give_up(&tab).await;
                 return Err(error);
             }
         };
         let mut open_error = None;
         let mut timed_out = false;
-        if let Some(url) = request.url.as_deref() {
+        if let Some(url) = request.url.as_deref().filter(|_| !step::overtaken()) {
             session.clear_navigation_error();
             // Before the navigation: the page that opens reports its own address.
             tab.set_location(url, None);
@@ -2488,8 +2652,12 @@ impl Sessions {
             let navigation = session
                 .navigate_like_a_browser(url, allow_http, budget)
                 .await;
+            // It is theirs, whatever became of the page it was opened for.
+            if step::overtaken() {
+                return Ok((session, None, false));
+            }
             if let Some(policy_error) = session.take_navigation_error() {
-                self.stop(&id, "stopped").await;
+                self.give_up(&tab).await;
                 return Err(policy_error);
             }
             match navigation {
@@ -2498,12 +2666,52 @@ impl Sessions {
                     timed_out = outcome.timed_out;
                 }
                 Err(error) => {
-                    self.stop(&id, "stopped").await;
+                    self.give_up(&tab).await;
                     return Err(error);
                 }
             }
         }
         Ok((session, open_error, timed_out))
+    }
+
+    /// The opening of `tab` failed: close it again. Not when it was opened as a
+    /// step in it, and a person has taken it since.
+    async fn give_up(self: &Arc<Self>, tab: &Tab) {
+        if step::current().is_none() {
+            self.stop(&tab.id, "stopped").await;
+            return;
+        }
+        let closing = tab.control.close(None);
+        if let (Ok(closing), false) = (closing, step::overtaken()) {
+            self.stop_with(closing, tab, "stopped").await;
+        }
+    }
+
+    /// [`Self::stop`] for whoever calls; refused when somebody else has the tab.
+    pub async fn stop_for(self: &Arc<Self>, by: &Caller, id: &str) -> Result<bool, String> {
+        let Some(tab) = self.tab(id) else {
+            return Ok(false);
+        };
+        let closing = tab.control.close(Some(by))?;
+        Ok(self.stop_with(closing, &tab, "stopped").await)
+    }
+
+    /// [`Self::stop`] with `closing` begun. That is over with the page: the
+    /// browser may have to wait for another tab's launch before it closes.
+    async fn stop_with(self: &Arc<Self>, closing: Closing, tab: &Tab, reason: &str) -> bool {
+        let stopped = self.stop_inner(&tab.id, reason, false).await;
+        drop(closing);
+        if stopped {
+            self.shutdown_browser_if_idle(tab.profile_id(), None).await;
+        }
+        stopped
+    }
+
+    /// [`Self::sleep`], the same way.
+    async fn sleep_with(self: &Arc<Self>, closing: Closing, tab: &Tab, reason: &str) {
+        self.sleep_inner(&tab.id, reason, false).await;
+        drop(closing);
+        self.shutdown_browser_if_idle(tab.profile_id(), None).await;
     }
 
     /// The live session for a tab, opening its page again if it sleeps.
@@ -2521,12 +2729,20 @@ impl Sessions {
                 "session '{id}' was attached to an external browser and has closed"
             ));
         }
+        // One call wakes it and loads its page, the others find it there: loading
+        // it again would take the page from under whoever came first.
+        let _waking = tab.waking.lock().await;
+        if let Some(session) = self.get(id) {
+            session.touch();
+            return Ok(session);
+        }
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
         let session = self.wake(&tab, None).await?;
         if url != "about:blank" && !url.is_empty() {
             session.clear_navigation_error();
-            let navigation = session.navigate(&url).await;
+            // The tab's own page: it comes up whoever has the tab by now.
+            let navigation = for_the_tab(session.navigate(&url)).await;
             let _ = session.take_navigation_error();
             // The caller is about to act on the page: give the load the
             // default navigation budget before handing the tab over.
@@ -2712,7 +2928,7 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
         tab.slept_because(None);
-        self.emit_updated(tab, true).await;
+        self.emit_updated(tab, true, false).await;
         Ok(session)
     }
 
@@ -2741,8 +2957,16 @@ impl Sessions {
                      with browser::sessions::stop or raise max_sessions"
                 ));
             };
+            // Looked at again: the ones after it had to be waited for.
+            let Ok(closing) = victim.tab.control.close(None) else {
+                continue;
+            };
+            if victim.recording.lock().await.is_some() || victim.watched() {
+                continue;
+            }
             tracing::info!(session_id = %victim.id, "sleeping tab to make room");
             self.sleep_inner(&victim.id.clone(), "idle", false).await;
+            drop(closing);
             // The tab that opens keeps its own browser running, no other.
             if victim.tab.profile_id() != tab.profile_id() {
                 self.close_browser_if_idle(victim.tab.profile_id(), None)
@@ -2952,7 +3176,7 @@ impl Sessions {
             session.detach().await;
             if session.tab.persists() {
                 session.tab.slept_because(Some(AsleepBecause::Crashed));
-                self.emit_updated(&session.tab, false).await;
+                self.emit_updated(&session.tab, false, false).await;
             } else {
                 self.remove_tab(&session.id);
                 self.emit_stopped(&session.id, "crashed").await;
@@ -2985,7 +3209,8 @@ impl Sessions {
         Ok((shared, guard))
     }
 
-    async fn emit_updated(&self, tab: &Tab, active: bool) {
+    /// Tell what a tab looks like now, or with `control` only who works in it.
+    pub(crate) async fn emit_updated(&self, tab: &Tab, active: bool, control: bool) {
         self.emitter
             .emit(
                 EventKind::SessionUpdated,
@@ -2998,6 +3223,7 @@ impl Sessions {
                     profile: self.profile_of(tab),
                     asleep_because: tab.asleep_because(),
                     timestamp: now_ms(),
+                    control,
                 },
             )
             .await;
@@ -3048,7 +3274,7 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         session.shutdown().await;
-        self.emit_updated(&session.tab, false).await;
+        self.emit_updated(&session.tab, false, false).await;
         if close_browser {
             self.shutdown_browser_if_idle(session.tab.profile_id(), None)
                 .await;
@@ -3123,6 +3349,13 @@ impl Sessions {
             }
         };
 
+        // One session per page: a second one on it would be a way around whoever
+        // has control of the first.
+        self.adopted_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(page.target_id().as_ref().to_string());
+
         let _ = page.execute(cdp_log::EnableParams::default()).await;
         let _ = page.execute(cdp_network::EnableParams::default()).await;
 
@@ -3153,6 +3386,8 @@ impl Sessions {
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
             proxy: None,
+            control: Arc::default(),
+            waking: tokio::sync::Mutex::new(()),
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -3226,10 +3461,12 @@ impl Sessions {
             let navigation = session.navigate(url).await;
             let policy_error = session.take_navigation_error();
             if let Some(error) = policy_error {
+                self.release_adopted_page(&session);
                 session.shutdown().await;
                 return Err(error);
             }
             if let Err(error) = navigation {
+                self.release_adopted_page(&session);
                 session.shutdown().await;
                 return Err(format!("failed to open tab: {error}"));
             }
@@ -3250,7 +3487,12 @@ impl Sessions {
     /// and whether a session already adopted each). Read-only: opens a
     /// throwaway CDP connection, lists, and drops it without touching any
     /// tab. Used by `browser::tabs::list`.
-    pub async fn remote_tabs(&self, cdp_url: &str) -> Result<Vec<TabInfo>, String> {
+    /// `for_others`: without the address and title of one a person has control of.
+    pub async fn remote_tabs(
+        &self,
+        cdp_url: &str,
+        for_others: bool,
+    ) -> Result<Vec<TabInfo>, String> {
         self.refuse_own_address(cdp_url).await?;
         let (browser, mut handler) = Browser::connect(cdp_url.to_string())
             .await
@@ -3265,14 +3507,20 @@ impl Sessions {
         let pages = discovered_pages(&browser).await?;
         let mut tabs = Vec::new();
         for page in pages {
-            let url = page.url().await.ok().flatten().unwrap_or_default();
-            let title = page.get_title().await.ok().flatten();
             let target = page.target_id().as_ref().to_string();
+            let held = self.held_target(&target);
+            let mut url = page.url().await.ok().flatten().unwrap_or_default();
+            let mut title = page.get_title().await.ok().flatten();
             let adopted = self
                 .adopted_targets
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains(&target);
+            // And again: they may have taken it while the page answered.
+            if for_others && (held || self.held_target(&target)) {
+                url.clear();
+                title = None;
+            }
             tabs.push(TabInfo {
                 url,
                 title,
@@ -3283,6 +3531,13 @@ impl Sessions {
         Ok(tabs)
     }
 
+    /// Whether a person has control of a tab whose page is this CDP target.
+    fn held_target(&self, target: &str) -> bool {
+        let live = self.live_sessions();
+        live.iter()
+            .any(|session| session.tab.control.held() && session.target_id() == target)
+    }
+
     /// Resolve a user tab by URL substring for adoption. Exactly one match
     /// is required; zero or several fail closed with the candidate list so
     /// the caller can narrow the substring. A tab already adopted by another
@@ -3291,6 +3546,7 @@ impl Sessions {
         let pages = discovered_pages(browser).await?;
         let mut candidates = Vec::new();
         let mut urls = Vec::new();
+        let mut used = 0;
         for page in pages {
             let url = page.url().await.ok().flatten().unwrap_or_default();
             let target = page.target_id().as_ref().to_string();
@@ -3299,11 +3555,27 @@ impl Sessions {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains(&target);
+            let held = self.held_target(&target);
+            used += usize::from(taken || held);
+            // Where a person is stays theirs: not even whether it matches is said.
+            if held {
+                continue;
+            }
             if url.contains(needle) && !taken && self.refuse_own_file(&url, None).is_ok() {
                 candidates.push((page, target));
             }
             urls.push(url);
         }
+        let none = || {
+            let left_out = match used {
+                0 => String::new(),
+                n => format!("; {n} can't be adopted: already used by another session"),
+            };
+            format!(
+                "no adoptable tab matches '{needle}' (open tabs: {}{left_out})",
+                urls.join(", ")
+            )
+        };
         match candidates.len() {
             1 => {
                 let (page, target) = candidates.into_iter().next().expect("one candidate");
@@ -3316,18 +3588,12 @@ impl Sessions {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
                 if adopted.contains(&target) {
-                    return Err(format!(
-                        "no adoptable tab matches '{needle}' (open tabs: {})",
-                        urls.join(", ")
-                    ));
+                    return Err(none());
                 }
                 adopted.insert(target);
                 Ok(page)
             }
-            0 => Err(format!(
-                "no adoptable tab matches '{needle}' (open tabs: {})",
-                urls.join(", ")
-            )),
+            0 => Err(none()),
             n => Err(format!(
                 "'{needle}' matches {n} tabs; use a longer substring (open tabs: {})",
                 urls.join(", ")
@@ -3336,7 +3602,7 @@ impl Sessions {
     }
 
     fn release_adopted_page(&self, session: &Session) {
-        if let SessionKind::Attached { owns_page: false } = session.kind {
+        if let SessionKind::Attached { .. } = session.kind {
             let target = session.page.target_id().as_ref().to_string();
             self.adopted_targets
                 .lock()
@@ -3394,17 +3660,24 @@ impl Sessions {
         true
     }
 
-    /// Register a paused handoff and return what a viewer shows of it plus
-    /// the receiver the caller awaits. A confirm addressed to the same
-    /// session (or its id) fires the sender.
+    /// Register a paused handoff and return what a viewer shows of it, the
+    /// receiver the caller awaits, and when to give up. A confirm addressed to
+    /// the same session (or its id) fires the sender.
     pub fn register_handoff(
         &self,
         session_id: &str,
         instructions: &str,
         confirm_label: &str,
-    ) -> (WaitingHandoff, tokio::sync::oneshot::Receiver<()>) {
+        patience: Patience,
+        asker: Option<String>,
+    ) -> (
+        WaitingHandoff,
+        tokio::sync::oneshot::Receiver<&'static str>,
+        tokio::sync::watch::Receiver<tokio::time::Instant>,
+    ) {
         let seq = self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let timestamp = now_ms();
+        let (until_ms, last_ms) = patience.told();
         let waiting = WaitingHandoff {
             // The time keeps a restarted worker from giving an id again: an
             // answer to the earlier request must not count for this one.
@@ -3412,8 +3685,11 @@ impl Sessions {
             instructions: instructions.to_string(),
             confirm_label: confirm_label.to_string(),
             timestamp,
+            until_ms,
+            last_ms,
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let gives_up = patience.until();
         self.pending_handoffs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -3424,9 +3700,63 @@ impl Sessions {
                     waiting: waiting.clone(),
                     seq,
                     confirm: tx,
+                    patience,
+                    asker,
                 },
             );
-        (waiting, rx)
+        (waiting, rx, gives_up)
+    }
+
+    /// Give the person of a pending handoff more time: its session, and when it
+    /// gives up now. None when nothing waits under the id.
+    pub fn extend_handoff(&self, handoff_id: &str) -> Option<(String, i64)> {
+        let mut pending = self
+            .pending_handoffs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let handoff = pending.get_mut(handoff_id)?;
+        handoff.patience.more();
+        let (until_ms, last_ms) = handoff.patience.told();
+        handoff.waiting.until_ms = until_ms;
+        handoff.waiting.last_ms = last_ms;
+        Some((handoff.session_id.clone(), until_ms))
+    }
+
+    /// The turn of `conversation` is over: nobody hears what it asked for.
+    pub(crate) fn drop_handoffs_of(&self, conversation: &str) {
+        let over: Vec<String> = {
+            let pending = self
+                .pending_handoffs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let of_it = pending
+                .iter()
+                .filter(|(_, h)| h.asker.as_deref() == Some(conversation));
+            of_it.map(|(id, _)| id.clone()).collect()
+        };
+        for id in over {
+            self.drop_handoff(&id);
+        }
+    }
+
+    /// The person who had control of the tab gave it back: whatever waited for
+    /// them there goes on.
+    pub(crate) fn handoffs_given_back(&self, session_id: &str) {
+        let mut pending = self
+            .pending_handoffs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let done: Vec<String> = pending
+            .iter()
+            .filter(|(_, h)| h.session_id == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in done {
+            if let Some(handoff) = pending.remove(&id) {
+                self.remember_theirs(&id);
+                let _ = handoff.confirm.send("given_back");
+            }
+        }
     }
 
     /// The handoffs a session waits on, oldest first.
@@ -3480,7 +3810,7 @@ impl Sessions {
         drop(pending);
         self.remember_unseen_handoff(&key, &handoff.session_id);
         // A closed receiver: the parked call is gone, and nobody hears it.
-        handoff.confirm.send(()).ok()?;
+        handoff.confirm.send("confirm_call").ok()?;
         Some(key)
     }
 
@@ -3493,6 +3823,7 @@ impl Sessions {
         session: &Arc<Session>,
         path: &str,
         codec: &str,
+        for_others: bool,
     ) -> Result<(), String> {
         // Hold the recording lock across the whole check-and-set so two
         // concurrent starts cannot both spawn ffmpeg and overwrite each
@@ -3546,6 +3877,7 @@ impl Sessions {
             frames,
             path: path.to_string(),
             started_ms: now_ms(),
+            for_others,
         });
         Ok(())
     }
@@ -3563,6 +3895,7 @@ impl Sessions {
             frames,
             path,
             started_ms,
+            ..
         } = recording;
         // Closing the sender ends the writer, which drains queued frames and
         // shuts ffmpeg's stdin so ffmpeg finalizes the file.
@@ -4013,6 +4346,7 @@ impl Sessions {
         self: &Arc<Self>,
         session: &Arc<Session>,
         request: &crate::functions::stream::StreamRequest,
+        for_others: bool,
     ) -> Result<crate::functions::stream::StreamStartOutput, String> {
         if let Some(refusal) = self.stream_refusal(session) {
             return Err(format!("webrtc live view unavailable: {refusal}"));
@@ -4060,6 +4394,8 @@ impl Sessions {
                     "max_bitrate_kbps": cfg.live_view_max_kbps(),
                     "ice_servers": ice_servers,
                     "input": !session.read_only,
+                    // One that can take control acts only once it has.
+                    "asks": request.holder.is_some(),
                     "screen": request.screen.map(|(width, height)| {
                         serde_json::json!({ "width": width, "height": height })
                     }),
@@ -4107,6 +4443,8 @@ impl Sessions {
                     stream_id,
                     expires_at,
                     density,
+                    holder: request.holder.clone().filter(|_| !for_others),
+                    for_others,
                 },
             )
             .is_none();
@@ -4129,6 +4467,8 @@ impl Sessions {
         if session.viewport() != (output.width, output.height) {
             self.resize_streams(session).await;
         }
+        // Somebody may have the tab already.
+        self.streams_follow_control(&session.tab).await;
         Ok(output)
     }
 
@@ -4186,6 +4526,7 @@ impl Sessions {
         };
         if alive {
             session.touch();
+            self.streams_follow_control(&session.tab).await;
         }
         if let Some(density) = moved {
             self.resize_streams_at(session, Some(density)).await;
@@ -4258,6 +4599,62 @@ impl Sessions {
         if let Err(error) = host.call("resize", args).await {
             tracing::debug!(session_id = %session.id, %error, "live-view resize failed");
         }
+    }
+
+    /// Tell the live-view host whose input counts now: only that of whoever
+    /// has control of the tab, while somebody has. It lets go of the keys and
+    /// buttons the others still held, and what is watched for an agent ends.
+    /// Saying it again changes nothing, so every renewal does: a host too busy
+    /// to follow in time does later.
+    pub(crate) async fn streams_follow_control(&self, tab: &Tab) {
+        let Some(session) = self.get(&tab.id).filter(|session| session.streamed()) else {
+            return;
+        };
+        // With the wait for a stream that is just being opened, which asks for
+        // this itself once it is.
+        let told = tokio::time::timeout(CONTROL_WITHIN, self.tell_streams(&session)).await;
+        if let Err(error) = told.map_err(|_| "timed out".to_string()).flatten() {
+            tracing::warn!(session_id = %session.id, %error, "the live view did not follow who has control");
+        }
+    }
+
+    async fn tell_streams(&self, session: &Session) -> Result<(), String> {
+        let Some(shared) = session.shared_browser() else {
+            return Ok(());
+        };
+        let host = shared.live_host.lock().await.clone();
+        let Some(host) = host else {
+            return Ok(());
+        };
+        let control = &session.tab.control;
+        // Under the lock, so that two changes reach the host in their order.
+        let mut streams = session.streams.lock().await;
+        let held = control.held();
+        let drivers: Vec<&str> = streams
+            .values()
+            .filter(|viewer| viewer.holder.as_deref().is_some_and(|h| control.drives(h)))
+            .map(|viewer| viewer.stream_id.as_str())
+            .collect();
+        tracing::debug!(session_id = %session.id, held, drivers = drivers.len(), "the live view follows who has control");
+        let args = serde_json::json!({
+            "target_id": session.target_id(),
+            "held": held,
+            "stream_ids": drivers,
+        });
+        host.call("control", args).await?;
+        let not_theirs: Vec<(String, String)> = streams
+            .iter()
+            .filter(|(_, viewer)| held && viewer.for_others)
+            .map(|(id, viewer)| (id.clone(), viewer.stream_id.clone()))
+            .collect();
+        for (viewer_id, stream_id) in not_theirs {
+            let close = serde_json::json!({ "stream_id": stream_id, "reason": "taken" });
+            host.call("close", close).await?;
+            streams.remove(&viewer_id);
+            let left = streams.len();
+            session.stream_viewers.store(left, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     /// Drop every stream whose lease lapsed: its viewer went away without a
@@ -5127,7 +5524,13 @@ fn origin_access_denial(config: &WorkerConfig, url: &str) -> Option<String> {
 /// panel learns about it, observers of `browser::on-navigated` hear it, and
 /// regular tabs are saved. The tab already has the address (`Tab::arrive`):
 /// set here, after the awaits, it could land behind a later move.
-async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: &str) {
+async fn note_navigation(
+    sessions: &Arc<Sessions>,
+    session: &Arc<Session>,
+    url: &str,
+    while_held: bool,
+) {
+    let turns = session.tab.control.turns();
     // A wedged renderer must not stall the navigation pump on a title read;
     // after a short wait the visit records untitled.
     let title = tokio::time::timeout(std::time::Duration::from_secs(2), session.page.get_title())
@@ -5136,8 +5539,15 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
         .and_then(|r| r.ok())
         .flatten()
         .unwrap_or_default();
-    session.tab.set_location("", Some(&title)); // the title alone
-    session.tab.record_visit(url, &title);
+    // Of a person's page only while the tab still shows it.
+    if !while_held || session.tab.url() == url {
+        session.tab.set_location("", Some(&title)); // the title alone
+    }
+    // The tab changed hands meanwhile: it may be that of another page.
+    let control = &session.tab.control;
+    let theirs = !while_held && (control.held() || control.turns() != turns);
+    let title = if theirs { "" } else { &title };
+    session.tab.note_visit(url, title, while_held);
     if session.tab.persists() {
         sessions.persist();
     }
@@ -5150,6 +5560,7 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
                 session_id: session.id.clone(),
                 url: url.to_string(),
                 timestamp: now_ms(),
+                while_held,
             },
         )
         .await;
@@ -5158,13 +5569,25 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
 /// The page's title changed (reported by the title watcher): keep it on the
 /// tab and tell the tab strip (`browser::on-session-updated`).
 async fn note_title(sessions: &Arc<Sessions>, session: &Arc<Session>, title: &str) {
-    if !session.tab.retitle(title) {
+    let control = &session.tab.control;
+    let mut title = title.to_string();
+    // It waited in line since a person had the tab, who may have left that page:
+    // ask the one that is there now.
+    if !control.held() && control.theirs_at(None) {
+        let wait = std::time::Duration::from_secs(2);
+        let read = tokio::time::timeout(wait, session.page.get_title()).await;
+        let Ok(Ok(Some(now))) = read else {
+            return;
+        };
+        title = now;
+    }
+    if !session.tab.retitle(&title) {
         return;
     }
     if session.tab.persists() {
         sessions.persist();
     }
-    sessions.emit_updated(&session.tab, true).await;
+    sessions.emit_updated(&session.tab, true, false).await;
 }
 
 /// A handler error that means the CDP socket itself is gone (closed, reset,
@@ -5182,7 +5605,7 @@ async fn note_favicon(sessions: &Arc<Sessions>, session: &Arc<Session>, icon: &s
     if session.tab.persists() {
         sessions.persist();
     }
-    sessions.emit_updated(&session.tab, true).await;
+    sessions.emit_updated(&session.tab, true, false).await;
 }
 
 /// Largest icon the tab keeps: a `data:` URL past this (a multi-size .ico)
@@ -5248,10 +5671,20 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
             let still_this_page = sessions
                 .get(&session.id)
                 .is_some_and(|live| Arc::ptr_eq(&live, &session));
-            if still_this_page {
-                tracing::info!(session_id = %session.id, "sleeping idle tab");
-                sessions.sleep(&session.id, "idle").await;
+            if !still_this_page {
+                return;
             }
+            if let Ok(closing) = session.tab.control.close(None)
+                && !session.watched()
+            {
+                tracing::info!(session_id = %session.id, "sleeping idle tab");
+                sessions.sleep_with(closing, &session.tab, "idle").await;
+                return;
+            }
+            // Somebody came just now: count again.
+            let timer = spawn_idle_timer(sessions, session.clone());
+            let mut tasks = session.tasks.lock().unwrap_or_else(|p| p.into_inner());
+            tasks.push(timer);
         });
     })
 }
@@ -5537,6 +5970,7 @@ async fn spawn_event_pumps(
                     level: console_level(&event.r#type),
                     text: truncate(&text, MAX_TEXT_LEN),
                     source: None,
+                    while_held: s.is_theirs(event.timestamp.inner()),
                 };
                 push_and_emit(&sx, &s, entry).await;
             }
@@ -5565,6 +5999,7 @@ async fn spawn_event_pumps(
                     level: "exception".to_string(),
                     text: truncate(&description, MAX_TEXT_LEN),
                     source,
+                    while_held: s.is_theirs(event.timestamp.inner()),
                 };
                 push_and_emit(&sx, &s, entry).await;
             }
@@ -5588,6 +6023,7 @@ async fn spawn_event_pumps(
                     level: log_level(&entry.level),
                     text: truncate(&entry.text, MAX_TEXT_LEN),
                     source,
+                    while_held: s.is_theirs(event.entry.timestamp.inner()),
                 };
                 push_and_emit(&sx, &s, entry).await;
             }
@@ -5659,24 +6095,26 @@ async fn spawn_event_pumps(
         let s = session.clone();
         let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
-            // request id → (method, url)
-            let mut requests: HashMap<String, (String, String)> = HashMap::new();
+            let mut requests = Requests::default();
+            let theirs = |requests: &Requests, monotonic: &f64| {
+                let at = requests.epoch_ms(*monotonic);
+                let at = at.and_then(|epoch_ms| s.happened(epoch_ms));
+                s.tab.control.theirs_at(at)
+            };
             loop {
                 tokio::select! {
                     biased;
                     Some(event) = started.next() => {
-                        if requests.len() >= 2_048 {
-                            requests.clear();
-                        }
-                        requests.insert(
-                            event.request_id.inner().to_string(),
-                            (event.request.method.clone(), event.request.url.clone()),
-                        );
+                        let (id, request) = (event.request_id.inner(), &event.request);
+                        let goes_on = event.redirect_response.is_some();
+                        requests.began_at(*event.wall_time.inner(), *event.timestamp.inner());
+                        let held = theirs(&requests, event.timestamp.inner());
+                        requests.began(id, &request.method, &request.url, goes_on, held);
                     }
                     Some(event) = responded.next() => {
-                        let method = requests
-                            .get(event.request_id.inner())
-                            .map(|(method, _)| method.clone());
+                        let id = event.request_id.inner();
+                        let method = requests.open.get(id).map(|r| r.method.clone());
+                        let marked = requests.marked(id);
                         let entry = NetworkEntry {
                             seq: s.next_seq(),
                             timestamp: now_ms(),
@@ -5686,15 +6124,20 @@ async fn spawn_event_pumps(
                             mime_type: Some(event.response.mime_type.clone()),
                             failed: event.response.status >= 400,
                             error: None,
+                            while_held: marked || theirs(&requests, event.timestamp.inner()),
                         };
                         push_network_and_emit(&sx, &s, entry).await;
                     }
                     Some(event) = finished.next() => {
-                        requests.remove(event.request_id.inner());
+                        requests.open.remove(event.request_id.inner());
                     }
                     Some(event) = failed.next() => {
+                        let id = event.request_id.inner();
+                        let marked = requests.marked(id);
                         let (method, url) = requests
-                            .remove(event.request_id.inner())
+                            .open
+                            .remove(id)
+                            .map(|request| (request.method, request.url))
                             .unwrap_or_else(|| ("GET".to_string(), String::new()));
                         if event.canceled.unwrap_or(false) {
                             continue;
@@ -5708,6 +6151,7 @@ async fn spawn_event_pumps(
                             mime_type: None,
                             failed: true,
                             error: Some(event.error_text.clone()),
+                            while_held: marked || theirs(&requests, event.timestamp.inner()),
                         };
                         push_network_and_emit(&sx, &s, entry).await;
                     }
@@ -5722,7 +6166,7 @@ async fn spawn_event_pumps(
     // later `browser::history` move land first. The slow part runs on its own
     // task, in arrival order; a page that outruns it by 256 navigations loses
     // visits and `on-navigated` events, never its place.
-    let (noted, mut to_note) = tokio::sync::mpsc::channel::<String>(256);
+    let (noted, mut to_note) = tokio::sync::mpsc::channel::<(String, bool)>(256);
 
     // committed navigations: drop stale element refs
     if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
@@ -5739,9 +6183,9 @@ async fn spawn_event_pumps(
                 // Chromium reports the `#fragment` apart from the url.
                 let fragment = event.frame.url_fragment.as_deref().unwrap_or_default();
                 let url = format!("{}{fragment}", event.frame.url);
-                s.tab.arrive(&url);
+                s.tab.arrive(&url, true);
                 let _ = recast.try_send(());
-                let _ = noted.try_send(url);
+                let _ = noted.try_send((url, s.tab.control.held()));
             }
         }));
         let s = session.clone();
@@ -5781,8 +6225,8 @@ async fn spawn_event_pumps(
                 if main_frame.is_some_and(|id| id != event.frame_id) {
                     continue;
                 }
-                s.tab.arrive(&event.url);
-                let _ = noted.try_send(event.url.clone());
+                s.tab.arrive(&event.url, false);
+                let _ = noted.try_send((event.url.clone(), s.tab.control.held()));
             }
         }));
     }
@@ -5791,8 +6235,8 @@ async fn spawn_event_pumps(
         let s = session.clone();
         let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
-            while let Some(url) = to_note.recv().await {
-                note_navigation(&sx, &s, &url).await;
+            while let Some((url, while_held)) = to_note.recv().await {
+                note_navigation(&sx, &s, &url, while_held).await;
             }
         }));
     }
@@ -5833,6 +6277,7 @@ async fn spawn_event_pumps(
                                     height: frame.height(),
                                     frame_seq: frame.seq,
                                     timestamp: frame.timestamp,
+                                    while_held: frame.while_held,
                                 },
                             )
                             .await;
@@ -5904,13 +6349,15 @@ async fn spawn_event_pumps(
                 // Offer it to the pusher (the console observes
                 // `browser::on-frame-event`); the in-memory slot stays as the
                 // seed for a fresh viewer's first paint.
-                s.publish_frame(event);
+                let shown = s.publish_frame(event);
                 // Feed the recorder the same capped frame flow through a
                 // bounded queue with try_send: the pump never awaits ffmpeg
                 // I/O, and frames are dropped rather than backing up if the
                 // encoder falls behind.
                 let rec = s.recording.lock().await;
-                if let Some(recording) = rec.as_ref() {
+                if let Some(recording) = rec.as_ref()
+                    && !(recording.for_others && shown.while_held)
+                {
                     let _ = recording.tx.try_send(bytes);
                 }
             }
@@ -6639,6 +7086,8 @@ mod tests {
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
             proxy: None,
+            control: Arc::default(),
+            waking: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -6684,6 +7133,158 @@ mod tests {
         assert!(!tab.retitle("Inbox (3)"));
     }
 
+    #[test]
+    fn a_redirect_keeps_the_mark_of_the_request_it_goes_on_with() {
+        let mut requests = Requests::default();
+        requests.began("7", "POST", "https://a.test/login", false, true);
+        // Given back before the site answered.
+        requests.began("7", "GET", "https://a.test/?code=4711", true, false);
+        requests.began("8", "GET", "https://a.test/next", false, false);
+        assert!(requests.marked("7"));
+        assert_eq!(requests.open["7"].url, "https://a.test/?code=4711");
+        assert!(!requests.marked("8"));
+        assert!(!requests.marked("nobody knows it"));
+    }
+
+    #[test]
+    fn what_comes_of_a_request_is_timed_by_the_clock_people_see() {
+        let mut requests = Requests::default();
+        assert_eq!(requests.epoch_ms(12.5), None);
+        requests.began_at(0.0, 12.0);
+        assert_eq!(
+            requests.epoch_ms(12.5),
+            None,
+            "an engine that gives no time"
+        );
+        requests.began_at(1_000.0, 12.0);
+        assert_eq!(requests.epoch_ms(12.5), Some(1_000_500.0));
+    }
+
+    #[test]
+    fn a_full_table_forgets_no_mark() {
+        let mut requests = Requests::default();
+        requests.began("theirs", "GET", "https://a.test/?code=4711", false, true);
+        for n in 0..REQUESTS_CAP * 2 {
+            requests.began(&format!("a{n}"), "GET", "https://a.test/", false, false);
+        }
+        assert!(requests.open.len() <= REQUESTS_CAP);
+        assert!(requests.marked("theirs"), "the others went first");
+
+        // Nothing but marked ones: all go, and one that goes on may be theirs.
+        for n in 0..REQUESTS_CAP {
+            requests.began(&format!("b{n}"), "GET", "https://a.test/", false, true);
+        }
+        assert!(!requests.open.contains_key("theirs"));
+        requests.began("theirs", "GET", "https://a.test/home", true, false);
+        assert!(requests.marked("theirs"));
+        requests.began("new", "GET", "https://a.test/", false, false);
+        assert!(!requests.marked("new"));
+    }
+
+    #[test]
+    fn a_pick_carries_no_error_of_a_page_a_person_had() {
+        let mut console = RingBuffer::new(8);
+        for (seq, while_held) in [(1, false), (2, true), (3, false)] {
+            console.push(ConsoleEntry {
+                seq,
+                timestamp: 1,
+                level: "error".to_string(),
+                text: format!("error {seq}"),
+                source: None,
+                while_held,
+            });
+        }
+        assert_eq!(errors_for_a_pick(&console), ["error 1", "error 3"]);
+    }
+
+    #[tokio::test]
+    async fn what_happens_while_a_person_has_the_tab_is_marked() {
+        let tab = tab("https://a.test/", "");
+        tab.record_visit("https://a.test/", "A");
+        tab.control.take(60, "desk", false);
+        tab.record_visit("https://a.test/", "A");
+        tab.record_visit("https://a.test/?code=1", "Signed in");
+        tab.download_begin("g1", "statement.pdf", "https://a.test/statement");
+        tab.control.end(tab.control.now().unwrap());
+        // Its page was up before they gave the tab back.
+        tab.note_visit("https://a.test/?code=2", "", true);
+        tab.record_visit("https://b.test/", "B");
+        let history = tab.history.lock().unwrap().clone();
+        let marks: Vec<_> = history.iter().map(|visit| visit.while_held).collect();
+        assert_eq!(marks, [false, true, true, true, false], "{history:?}");
+        assert!(tab.downloads.lock().unwrap()[0].while_held);
+        // It is still theirs after a restart.
+        let saved = serde_json::to_string(&history[1]).unwrap();
+        let read: HistoryVisit = serde_json::from_str(&saved).unwrap();
+        assert!(read.while_held, "{saved}");
+    }
+
+    /// The visits that agents are told of too, as `history` has them.
+    fn unmarked(history: &[HistoryVisit]) -> Vec<(&str, &str)> {
+        let told = history.iter().filter(|visit| !visit.while_held);
+        told.map(|visit| (visit.url.as_str(), visit.title.as_str()))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_title_a_person_saw_names_no_visit_from_before_or_after() {
+        const MAIL: &str = "https://mail.test/";
+        const INBOX: &str = "Inbox (3) - anna@mail.test";
+        let tab = tab(MAIL, "");
+        tab.record_visit(MAIL, "Sign in");
+        tab.control.take(60, "desk", false);
+        assert!(tab.retitle(INBOX));
+        tab.record_visit(MAIL, INBOX);
+        tab.control.end(tab.control.now().unwrap());
+        // Reported a moment before, and read only now.
+        assert!(tab.retitle("Inbox (4) - anna@mail.test"));
+        // An agent loads it again, and the page says no title yet.
+        tab.record_visit(MAIL, "");
+        let whole = [(MAIL, "Sign in"), (MAIL, "")];
+        let history = tab.history.lock().unwrap().clone();
+        assert_eq!(unmarked(&history), whole);
+        let marks: Vec<_> = history.iter().map(|visit| visit.while_held).collect();
+        assert_eq!(marks, [false, true, false], "{history:?}");
+        // Nor in the file, or after a restart.
+        let saved = serde_json::to_string(&tab.record()).unwrap();
+        let read: TabRecord = serde_json::from_str(&saved).unwrap();
+        assert_eq!(unmarked(&read.history), whole, "{saved}");
+    }
+
+    #[tokio::test]
+    async fn a_persons_own_step_leaves_a_mark_also_when_it_ends_after_the_hand_back() {
+        let tab = tab("https://a.test/", "");
+        let person = Caller {
+            from: crate::person::Caller::Other,
+            holder: Some("desk".to_string()),
+        };
+        tab.control.take(60, "desk", false);
+        let (step, _) = tab.control.begin(&person, "browser::navigate").unwrap();
+        tab.control.end(tab.control.now().unwrap());
+        let ends = async { tab.record_visit("https://a.test/?code=4711", "Account") };
+        step::run(Arc::new(step), ends).await;
+        tab.record_visit("https://b.test/", "B");
+        let history = tab.history.lock().unwrap().clone();
+        assert_eq!(unmarked(&history), [("https://b.test/", "B")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_a_person_left_gives_its_title_and_icon_to_no_other() {
+        let icon = "data:image/png;base64,AAAA";
+        let tab = tab("https://a.test/", "Before");
+        tab.arrive("https://b.test/", true);
+        assert_eq!(tab.title(), "Before", "until the page says its own");
+        tab.control.take(60, "desk", false);
+        tab.retitle("Account 4711");
+        tab.set_favicon(icon);
+        tab.arrive("https://b.test/#more", false);
+        assert_eq!(tab.title(), "Account 4711", "the same page");
+        tab.control.end(tab.control.now().unwrap());
+        // On its way when they gave the tab back.
+        tab.arrive("https://c.test/", true);
+        assert_eq!((tab.title(), tab.favicon()), (String::new(), String::new()));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn touching_a_tab_wakes_its_idle_timer() {
         let tab = Arc::new(tab("about:blank", ""));
@@ -6715,6 +7316,7 @@ mod tests {
                 url: "https://a.test/".to_string(),
                 title: "A".to_string(),
                 timestamp: 1,
+                while_held: true,
             }],
             nav: NavStack {
                 urls: vec!["https://a.test/".to_string()],

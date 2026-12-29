@@ -96,6 +96,48 @@ pub fn wrap_code(code: &str, state_json: &str) -> String {
     )
 }
 
+/// `run` (an expression that is a promise), noted in the page while it runs: a
+/// script that outlives its call is found there ([`still_runs`]).
+pub fn noted(run: &str) -> String {
+    format!(
+        r#"((run) => {{
+  const runs = (globalThis.__iiiRuns ||= new Set());
+  const over = () => runs.delete(run);
+  runs.add(run);
+  run.then(over, over);
+  return run;
+}})({run})"#
+    )
+}
+
+/// Answers true once the page is through with every noted script, false when
+/// it is not after 20 s: a CDP command waits 30 s at most.
+const THROUGH: &str = "Promise.race([\
+     Promise.allSettled([...(globalThis.__iiiRuns ?? [])]).then(() => true), \
+     new Promise((done) => setTimeout(() => done(false), 20000))])";
+
+/// Whether a noted script still runs after a while. A page that moved on, or is
+/// gone, runs none; one too busy to answer still does.
+pub async fn still_runs(page: &chromiumoxide::Page) -> bool {
+    use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
+    use chromiumoxide::error::CdpError;
+    let through = EvaluateParams::builder()
+        .expression(THROUGH)
+        .await_promise(true)
+        .return_by_value(true)
+        .build();
+    let Ok(through) = through else {
+        return false;
+    };
+    match page.execute(through).await {
+        Ok(answer) => {
+            let value = answer.result.result.value.as_ref();
+            value.and_then(|value| value.as_bool()) == Some(false)
+        }
+        Err(error) => matches!(error, CdpError::Timeout),
+    }
+}
+
 /// The envelope shape produced by `wrap_code` in the page.
 #[derive(Debug, Deserialize)]
 pub struct Envelope {
@@ -121,6 +163,14 @@ mod tests {
         assert!(wrapped.contains("let state = {\"n\":7};"));
         assert!(wrapped.contains("return state.n;"));
         assert!(wrapped.starts_with("(async () => {"));
+    }
+
+    #[test]
+    fn a_noted_script_is_the_same_promise() {
+        let noted = noted(&wrap_code("return 1;", "{}"));
+        assert!(noted.contains("runs.add(run)"));
+        assert!(noted.contains("(async () => {"));
+        assert!(noted.ends_with(')'));
     }
 
     #[test]

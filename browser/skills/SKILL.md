@@ -85,7 +85,8 @@ on navigation; re-snapshot before acting after any page change.
   Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
   traffic through a proxy the operator listed in `allowed_proxies`.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
-  current URL and whether it is incognito.
+  current URL and whether it is incognito. `hold` is there while a person has
+  control of the tab.
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
   session closes only a tab it opened and releases an adopted user tab
   untouched.
@@ -134,7 +135,8 @@ on navigation; re-snapshot before acting after any page change.
   worker picks each step (click, type, select, scroll, wait) from the element
   table and the worker executes it, until done, blocked, a field needs text
   you did not pass in `inputs` (`needs_text`), no progress, or the budget
-  runs out. Returns the steps and the final page table. Without a judge
+  runs out, or a person takes the tab (`person_took_control`). Returns the steps
+  and the final page table. Without a judge
   worker it returns `judge_unavailable` plus the table, and changes nothing.
 - `browser::screenshot` — viewable JPEG of the viewport, for when layout or
   rendering matters.
@@ -157,11 +159,13 @@ on navigation; re-snapshot before acting after any page change.
   replaces a chain of act/evaluate round-trips.
 - `browser::handoff` — pause the session for a human-only step (CAPTCHA,
   2FA, payment, sign-in): show `instructions` beside the live view with one
-  button (`confirm_label`, by default `Continue`) and block until the human
-  presses it, a `browser::handoff::confirm` call resolves it, or the timeout
-  elapses. Verify the expected page state after it returns.
-- `browser::handoff::confirm` — resolve a paused handoff from outside the
-  page (by handoff_id, or the oldest pending handoff of a session_id).
+  button (`confirm_label`, by default `Continue`) and block until it is
+  answered, with that button or by giving back the tab they took control of, or
+  the time is over (ten minutes, and they can ask for more). Leave `timeout_ms`
+  out. `confirmed` is no proof: verify the expected page state after it returns,
+  with fresh refs.
+- `browser::handoff::confirm` — not for you: the console and the app answer a
+  waiting handoff with it. It is refused to every agent in a chat.
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast
@@ -310,6 +314,14 @@ while `browser::screenshot` is the interactive-session function.
    automate it. After it returns confirmed, re-read the page and verify the
    step actually landed — a human clicking Continue is not proof the step
    succeeded.
+
+6. `busy: a person has control of this tab` means that they are at work in it:
+   nobody else acts there or reads it, and no function changes that. Don't
+   retry in a loop and don't go round it in another tab. Say that you wait, do
+   something else, or end your turn; `hold` is gone from
+   `browser::sessions::list` once they gave it back. Then read the page again:
+   every ref from before is void. If you need them to do a step, ask for it with
+   `browser::handoff` before they take the tab: it returns when they give it back.
 
 ## Workflow: drive a goal with browser::run
 

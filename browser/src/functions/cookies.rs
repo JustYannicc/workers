@@ -46,6 +46,10 @@ pub struct CookiesListInput {
     #[serde(default, deserialize_with = "url_list")]
     #[schemars(length(min = 1, max = 32))]
     pub urls: Option<Vec<String>>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -59,6 +63,10 @@ pub struct CookiesSetInput {
     /// Cookies to set. A cookie without a domain is scoped to the current
     /// page's URL.
     pub cookies: Vec<CookieSpec>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -79,6 +87,10 @@ pub struct CookiesClearInput {
     #[serde(default, deserialize_with = "url_list")]
     #[schemars(length(min = 1, max = 32))]
     pub urls: Option<Vec<String>>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

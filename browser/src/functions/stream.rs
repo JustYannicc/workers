@@ -37,6 +37,11 @@ pub struct StreamStartInput {
     pub screen_width: Option<u32>,
     #[serde(default)]
     pub screen_height: Option<u32>,
+    /// The viewer's word for browser::sessions::hold. With it, what the viewer
+    /// does on the picture counts only while they have control of the tab;
+    /// without it, only while nobody has.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 /// A start's validated request.
@@ -47,6 +52,8 @@ pub struct StreamRequest {
     pub scale: f64,
     /// The viewer's screen (CSS px), held to the viewport limits.
     pub screen: Option<(u32, u32)>,
+    /// The viewer's word for taking control, if it has one.
+    pub holder: Option<String>,
 }
 
 impl StreamStartInput {
@@ -61,6 +68,7 @@ impl StreamStartInput {
                 }
                 _ => None,
             },
+            holder: crate::control::word(self.holder.as_deref()),
         })
     }
 }
@@ -158,6 +166,7 @@ mod tests {
             lease_ms,
             screen_width: None,
             screen_height: None,
+            holder: None,
         };
         let request = start(None, None).request().unwrap();
         assert_eq!(request.viewer_id, "pane-1");
@@ -181,6 +190,7 @@ mod tests {
             lease_ms: None,
             screen_width: width,
             screen_height: height,
+            holder: None,
         };
         assert_eq!(
             start(Some(1512), Some(982)).request().unwrap().screen,

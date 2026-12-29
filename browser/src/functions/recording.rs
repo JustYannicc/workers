@@ -12,6 +12,10 @@ pub struct RecordingStartInput {
     /// `webm` (VP9) or `mp4` (H.264). Defaults to webm.
     #[serde(default)]
     pub format: Option<String>,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -24,6 +28,10 @@ pub struct RecordingStartOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordingStopInput {
     pub session_id: String,
+    /// The word of whoever has control of the tab (browser::sessions::hold). An
+    /// agent leaves it out.
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

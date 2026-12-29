@@ -18,6 +18,14 @@
           "null"
         ]
       },
+      "holder": {
+        "description": "The word of whoever has control of the tab (browser::sessions::hold). An agent leaves it out.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "path": {
         "description": "Output file path. The extension should match `format`.",
         "type": "string"

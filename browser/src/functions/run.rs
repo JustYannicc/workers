@@ -103,6 +103,9 @@ pub enum RunStatus {
     NeedsText,
     MaxSteps,
     Deadline,
+    /// A person took control of the tab: the run ended before its next step.
+    /// `steps` are the ones it took, `page` is what it last read before that.
+    PersonTookControl,
     /// No usable judge (not deployed, no provider, or failing). Drive with
     /// `browser::elements` + `browser::act`; `page` is the current table.
     JudgeUnavailable,

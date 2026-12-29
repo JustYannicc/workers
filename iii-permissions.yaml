@@ -458,7 +458,14 @@ rules:
   - '!browser::profiles::rename'
   - '!browser::profiles::set-agents'
   - '!browser::profiles::remove'
+  # A person's own: control of a tab (an agent holding it would lock its owner
+  # out), the answer to what an agent asked them to do, and more time for it. The
+  # worker refuses all three to agents itself.
+  - '!browser::sessions::hold'
+  - '!browser::handoff::confirm'
+  - '!browser::handoff::extend'
   - '!browser::on-config-change'
+  - '!browser::on-turn-ended'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
   # build page URLs from it instead of assuming port 3111.
