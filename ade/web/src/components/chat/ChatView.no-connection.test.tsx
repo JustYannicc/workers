@@ -240,12 +240,13 @@ it('is changed in the message box while it waits, in its place', async () => {
   await press('send message')
   await press('Edit')
   expect(box()).toBe('And the plums')
-  await write(', two')
+  // What is inserted stands on a line of its own.
+  await write('Two of them')
   await press('send message')
-  expect(queue()).toContain('And the plums, two')
+  expect(queue()).toMatch(/And the plums\s+Two of them/)
   await comeBack()
   expect(stream.mock.calls.map(([text]) => text)).toEqual([
-    'And the plums, two',
+    expect.stringMatching(/^And the plums\s+Two of them$/),
   ])
 })
 
