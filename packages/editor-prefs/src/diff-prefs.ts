@@ -51,7 +51,7 @@ const store = createPrefStore<DiffPrefs>({
 export const readDiffPrefs = store.read
 export const writeDiffPrefs = store.write
 export const subscribeDiffPrefs = store.subscribe
-export const useDiffPrefs = store.use
+export const useDiffPrefs = store.useValue
 export const isDiffPrefSet = store.isSet
 
 /** What `git diff -w` ignores, wherever it stands in the line. Unicode

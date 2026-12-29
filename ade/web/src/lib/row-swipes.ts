@@ -53,7 +53,7 @@ function save(swipes: RowSwipes): void {
 const rowSwipes = browserListState(ROW_SWIPES_KEY, load, save)
 
 /** This browser's swipes, live: for the chat list and for Settings. */
-export const useRowSwipes = rowSwipes.use
+export const useRowSwipes = rowSwipes.useValue
 
 /** Choose one. The two stay different: the other takes the place of this one. */
 export function changeRowSwipe(slot: keyof RowSwipes, swipe: RowSwipe): void {

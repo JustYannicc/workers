@@ -8,7 +8,7 @@ const prefs = createPrefStore<{ openItemsHere: boolean }>({
   defaults: { openItemsHere: true },
   parse: (value) => ({ openItemsHere: value.openItemsHere !== false }),
 })
-export const useOpenItemsHere = prefs.use
+export const useOpenItemsHere = prefs.useValue
 
 /**
  * May be the address of a pull request or an issue: it has a number. What they

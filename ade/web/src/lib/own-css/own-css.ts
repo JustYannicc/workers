@@ -45,7 +45,7 @@ const store = createPrefStore<OwnCssPrefs>({
 
 export const readOwnCss = store.read
 export const writeOwnCss = store.write
-export const useOwnCss = store.use
+export const useOwnCss = store.useValue
 
 /** Whether the browser keeps it for the next opening. */
 export function ownCssIsKept(): boolean {

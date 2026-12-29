@@ -101,4 +101,4 @@ const store = createPrefStore<EditorPrefs>({
 
 export const readEditorPrefs = store.read
 export const writeEditorPrefs = store.write
-export const useEditorPrefs = store.use
+export const useEditorPrefs = store.useValue
