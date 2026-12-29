@@ -221,27 +221,14 @@ fn built_in(name: &str, i: &Value, ctx: &LabelCtx) -> Option<String> {
             short_path(i.get("notebook_path"), ctx).unwrap_or_default()
         ))
         .to_string(),
-        "Glob" => {
+        // What was searched for stays in the opened call, as a command does.
+        "Glob" => format!("Finding files{}", within(short_path(i.get("path"), ctx))),
+        "Grep" => {
             let place = short_path(i.get("path"), ctx);
-            match text(i, "pattern") {
-                None => "Finding files".into(),
-                Some(pattern) => format!("Finding files {}{}", clip(&pattern, 50), within(place)),
-            }
+            let kind = text(i, "glob")
+                .or_else(|| text(i, "type").map(|_| format!("*.{}", raw(i, "type"))));
+            format!("Searching the code{}{}", within(kind), within(place))
         }
-        "Grep" => match text(i, "pattern") {
-            None => "Searching the code".into(),
-            Some(pattern) => {
-                let place = short_path(i.get("path"), ctx);
-                let kind = text(i, "glob")
-                    .or_else(|| text(i, "type").map(|_| format!("*.{}", raw(i, "type"))));
-                format!(
-                    "Searching for \"{}\"{}{}",
-                    clip(&pattern, 50),
-                    within(kind),
-                    within(place)
-                )
-            }
-        },
         "WebSearch" | "web_search" => match text(i, "query") {
             Some(query) => format!("Searching the web: {}", clip(&query, 70)),
             None => "Searching the web".into(),
@@ -783,6 +770,12 @@ pub fn plain(tool: &str, input: &Value, ctx: &LabelCtx, project: &str, exists: b
             "Bash" => match text(i, "command") {
                 Some(command) => format!("Run {} in {project}", clip(&first_line(&command), 70)),
                 None => format!("Run a command in {project}"),
+            },
+            "Monitor" => match text(i, "command") {
+                Some(command) => {
+                    format!("Watch {} in {project}", clip(&first_line(&command), 70))
+                }
+                None => format!("Watch a process in {project}"),
             },
             "Edit" | "MultiEdit" => {
                 format!(
@@ -1340,14 +1333,13 @@ mod tests {
         ("NotebookEdit", r#"{}"#, Some("Editing the notebook")),
         ("NotebookEdit", r#"{"notebook_path":"/home/u/proj/n.ipynb"}"#, Some("Editing the notebook n.ipynb")),
         ("Glob", r#"{}"#, Some("Finding files")),
-        ("Glob", r#"{"pattern":"**/*.rs"}"#, Some("Finding files **/*.rs")),
-        ("Glob", r#"{"pattern":"**/*.rs","path":"/home/u/proj/src"}"#, Some("Finding files **/*.rs in src")),
+        ("Glob", r#"{"pattern":"**/*.rs"}"#, Some("Finding files")),
+        ("Glob", r#"{"pattern":"**/*.rs","path":"/home/u/proj/src"}"#, Some("Finding files in src")),
         ("Glob", r#"{"path":"/home/u/proj/src"}"#, Some("Finding files")),
         ("Grep", r#"{}"#, Some("Searching the code")),
-        ("Grep", r#"{"pattern":"fn main"}"#, Some("Searching for \"fn main\"")),
-        ("Grep", r#"{"pattern":"TODO","glob":"*.ts","path":"/home/u/proj/web"}"#, Some("Searching for \"TODO\" in *.ts in web")),
-        ("Grep", r#"{"pattern":"x","type":" rs "}"#, Some("Searching for \"x\" in *. rs")),
-        ("Grep", r#"{"pattern":"pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"}"#, Some("Searching for \"ppppppppppppppppppppppppppppppppppppppppppppppppp…\"")),
+        ("Grep", r#"{"pattern":"fn main"}"#, Some("Searching the code")),
+        ("Grep", r#"{"pattern":"TODO","glob":"*.ts","path":"/home/u/proj/web"}"#, Some("Searching the code in *.ts in web")),
+        ("Grep", r#"{"pattern":"x","type":" rs "}"#, Some("Searching the code in *. rs")),
         ("WebSearch", r#"{}"#, Some("Searching the web")),
         ("WebSearch", r#"{"query":"rust tokio timeout"}"#, Some("Searching the web: rust tokio timeout")),
         ("web_search", r#"{"query":"x"}"#, Some("Searching the web: x")),
@@ -1710,6 +1702,14 @@ mod tests {
         assert_eq!(
             plain("Bash", json!({ "command": "npm ci\nnpm test" })),
             "Run npm ci … in acme-web"
+        );
+        // The person decides by the command, not by what the agent says of it.
+        assert_eq!(
+            plain(
+                "Monitor",
+                json!({ "command": "tail -f log", "description": "Look" })
+            ),
+            "Watch tail -f log in acme-web"
         );
         assert_eq!(
             plain(

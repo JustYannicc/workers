@@ -22,7 +22,7 @@
   notice. A file over `max_read_bytes` is not checked, and on Windows no
   file is.
 - **A shell call's row says what happened.** "Read a.ts" with the file to click, and for a command
-  what the agent said it is for, else "Ran a command"; the command is one click away. One that
+  what the agent said it is for, else "Ran a command"; the details are one click away. One that
   exited nonzero, was killed or timed out shows as failed with its exit code, where it had a green
   tick.
 - **No polling in the IDE page.** Two new observable functions replace

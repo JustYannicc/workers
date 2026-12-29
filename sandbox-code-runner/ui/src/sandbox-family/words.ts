@@ -81,7 +81,10 @@ export function sandboxRowSummary(message: FunctionCallMessage): FunctionCallRow
     called === 'done' && parseSandboxErrorDisplay(message.output)?.variant === 'wire' ? 'failed' : called
   const done = state === 'done'
   const say = (forms: ActionForms, thing: string, ended: CallState = state): FunctionCallRowSummary => {
-    const line = state === 'failed' || state === 'stopped' ? failureLine(message) : undefined
+    // The error of a replacement quotes the pattern.
+    const quotes = message.functionId === 'sandbox::fs::sed'
+    const line =
+      state === 'failed' || state === 'stopped' ? (quotes ? failureCode(message) : failureLine(message)) : undefined
     return {
       title: actionTitle(ended, forms, thing),
       ...(line ? { subtitle: line } : {}),
@@ -136,7 +139,7 @@ export function sandboxRowSummary(message: FunctionCallMessage): FunctionCallRow
       const thing = namedFiles(list(input.files))?.thing ?? (folder ? `files in ${folder}` : undefined)
       if (!thing) return null
       // A replacement can fail inside a call that succeeded.
-      const failure = done ? failedEntries(output.results) : undefined
+      const failure = done ? failedEntries(output.results, { quote: false }) : undefined
       if (done && !failure && output.total_replacements === 0)
         return { title: `Found nothing to change in ${thing} in a sandbox` }
       return {

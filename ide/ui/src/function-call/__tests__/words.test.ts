@@ -122,6 +122,8 @@ describe('what runs, what it printed and what was searched for', () => {
     ['shell::exec', { command: secret, args: ['--password', secret] }],
     ['shell::exec_bg', { command: `login ${secret}` }],
     ['shell::fs::grep', { pattern: secret, path: 'src' }],
+    ['shell::fs::sed', { pattern: secret, path: 'src' }],
+    ['shell::fs::sed', { pattern: secret, files: ['a.ts'] }],
   ]
 
   it.each(outputs)('are nowhere on the row of a call that %s', (_, extra) => {
@@ -191,7 +193,14 @@ describe('shell::fs', () => {
         { files: ['/r/a.bin'], pattern: 'a', replacement: 'b' },
         { output: ok({ results, total_replacements: 0 }) },
       ),
-    ).toEqual({ title: 'Failed to edit a.bin', subtitle: 'binary', failed: true })
+    ).toEqual({ title: 'Failed to edit a.bin', subtitle: 'failed', failed: true })
+  })
+
+  it('does not claim to have edited what it left as it was', () => {
+    const output = ok({ results: [], total_replacements: 0 })
+    expect(
+      words('shell::fs::sed', { files: ['/r/a.ts'], pattern: 'a' }, { output }),
+    ).toEqual({ title: 'Found nothing to change in a.ts' })
   })
 
   it('a replacement in a folder that failed everywhere failed', () => {
@@ -210,6 +219,13 @@ describe('shell::fs', () => {
       subtitle: '2 of 2 failed',
       failed: true,
     })
+  })
+
+  it('does not claim to have made a folder that was there', () => {
+    const output = ok({ created: false, already_existed: true, path: '/r/a' })
+    expect(
+      words('shell::fs::mkdir', { path: '/r/a', parents: true }, { output }),
+    ).toEqual({ title: 'Found the folder /r/a already there' })
   })
 
   it('says where a search looked', () => {

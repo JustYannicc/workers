@@ -82,11 +82,12 @@ function jobEnd(job: Fields): Ending {
 /** A batch can fail inside a call that succeeded. */
 function batchState(
   message: FunctionCallMessage,
+  quote = true,
 ): { state: CallState; failed?: true; subtitle?: string } {
   const state = callState(message)
   const failure =
     state === 'done'
-      ? failedEntries(fields(unwrapEnvelope(message.output)).results)
+      ? failedEntries(fields(unwrapEnvelope(message.output)).results, { quote })
       : undefined
   if (!failure) return { state }
   return {
@@ -104,7 +105,7 @@ function aboutFiles(
 ): FunctionCallRowSummary | null {
   const files = namedFiles(paths)
   if (!files) return null
-  const { state, ...failure } = batchState(message)
+  const { state, ...failure } = batchState(message, forms !== EDIT)
   const title = actionTitle(state, forms, files.thing)
   if (failure.failed) return { title, ...failure }
   // A sandbox's file is not one the IDE can open; a deleted one is gone.
@@ -134,7 +135,10 @@ export function shellRowSummary(
   const state = callState(message)
   const subtitle =
     state === 'failed' || state === 'stopped' || state === 'declined'
-      ? failureLine(message)
+      ? // Its error quotes the pattern.
+        message.functionId === 'shell::fs::sed'
+        ? commandEnd(message).subtitle
+        : failureLine(message)
       : undefined
   return subtitle ? { ...summary, subtitle } : summary
 }
@@ -210,6 +214,9 @@ function wordsFor(
         [input.path],
       )
     case 'shell::fs::mkdir':
+      if (folder && state === 'done' && output.already_existed === true) {
+        return { title: `Found the folder ${folder} already there` }
+      }
       return folder
         ? say(['create', 'creating', 'created'], `the folder ${folder}`)
         : null
@@ -228,9 +235,13 @@ function wordsFor(
       }
     case 'shell::fs::sed': {
       const files = list(input.files)
+      const { state: ended, ...failure } = batchState(message, false)
+      if (state === 'done' && !failure.failed && output.total_replacements === 0) {
+        const thing = namedFiles(files)?.thing ?? (folder && `files in ${folder}`)
+        return thing ? { title: `Found nothing to change in ${thing}` } : null
+      }
       if (files.length > 0) return aboutFiles(message, EDIT, input, files)
       if (!folder) return null
-      const { state: ended, ...failure } = batchState(message)
       return { title: actionTitle(ended, EDIT, `files in ${folder}`), ...failure }
     }
     default:

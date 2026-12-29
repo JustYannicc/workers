@@ -121,6 +121,38 @@ describe('coder::*', () => {
   })
 })
 
+describe('a search of the engine', () => {
+  it('leaves the words it looked for to the opened row', () => {
+    const listed = (input: unknown) =>
+      engineRowSummary(call('engine::functions::list', input))?.title
+    expect(listed({ search: 'hunter2' })).toBe('Searched functions')
+    expect(listed({})).toBe('Listed functions')
+  })
+})
+
+describe('an edit that did not work', () => {
+  it('says so without the text it looked for', () => {
+    const error = { code: 'C210', message: 'replace pattern "hunter2" matched 0 times' }
+    const one = [{ path: 'a.ts', success: false, error }]
+    const edit = (results: unknown[]) =>
+      coderRowSummary(
+        call(
+          'coder::update-file',
+          { files: [{ path: 'a.ts' }] },
+          { output: ok({ results }) },
+        ),
+      )
+    expect(edit(one)).toEqual({
+      title: 'Failed to edit a.ts',
+      subtitle: 'failed',
+      failed: true,
+    })
+    expect(edit([...one, { path: 'b.ts', success: true }])?.subtitle).toBe(
+      '1 of 2 failed',
+    )
+  })
+})
+
 describe('coder::search', () => {
   const input = { query: 'hunter2', path: 'src' }
 
@@ -203,6 +235,21 @@ describe('web::fetch, beyond a page', () => {
   ])('links no address of a call that %s', (_, extra) => {
     const url = 'https://example.com/a?confirm=1'
     expect(fetched({ url }, {}, extra)?.link).toBeUndefined()
+  })
+
+  it.each(['https://me:hunter2', 'https://me:pa#hunter2@host/'])(
+    'has no words for %s, which is no address',
+    (url) => {
+      expect(webRowSummary(call('web::fetch', { url }))).toBeNull()
+    },
+  )
+
+  it('links no page that could not be read', () => {
+    const url = 'https://example.com/a'
+    expect(fetched({ url }, { ok: false, message: 'no' })?.link).toBeUndefined()
+    expect(fetched({ url, method: 'options' }, { ok: true })?.title).toBe(
+      'Sent an OPTIONS to example.com/a',
+    )
   })
 
   it('names an address in the reason without its query', () => {

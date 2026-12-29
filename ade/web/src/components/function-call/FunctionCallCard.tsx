@@ -615,29 +615,6 @@ function FunctionCallRowFooter({
   )
 }
 
-/**
- * One-line `key: value` digest of the request args for a settled row with
- * no description — what separates three calls to the same function without
- * expanding them. Long strings truncate, nested values collapse to `[N]` /
- * `{…}`.
- */
-function argsPreview(input: unknown): string | null {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
-  const entries = Object.entries(input as Record<string, unknown>).filter(
-    ([k]) => k !== '_streaming',
-  )
-  if (entries.length === 0) return null
-  const fmt = (v: unknown): string => {
-    if (typeof v === 'string')
-      return JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v)
-    if (v === null || typeof v === 'number' || typeof v === 'boolean')
-      return String(v)
-    if (Array.isArray(v)) return `[${v.length}]`
-    return '{…}'
-  }
-  return entries.map(([k, v]) => `${k}: ${fmt(v)}`).join(', ')
-}
-
 export function FunctionCallCard({
   message,
   defaultOpen,
@@ -677,7 +654,7 @@ export function FunctionCallCard({
       : { rawInput: message.input, rawOutput: message.output }
   }, [renderers, message.functionId, message.input, message.output])
   // The collapsed row's words from the claiming renderer, read from the same
-  // redacted values as the args digest. A placeholder with no input yet keeps
+  // redacted values as the opened row. A placeholder with no input yet keeps
   // the host's row; one that only lacks its result has its words already.
   const summary = useMemo(
     () =>
@@ -808,11 +785,6 @@ export function FunctionCallCard({
   // A browser call that failed for want of Chromium offers the fix inline.
   const chromiumMissing =
     errored && isChromiumMissingCall(message.functionId, message.output)
-  // `rawInput`, not `message.input`: the collapsed row digests the request
-  // args inline, so it is a display exit like the raw pane and the clipboard —
-  // a claimed card's `redactRaw` has to cover it or a secret shows up in the
-  // one line that renders without anyone expanding the card.
-  const preview = argsPreview(rawInput)
   const description = message.description?.trim() || undefined
   // `message.input`, not `rawInput`: the observed function id is the title's
   // meaning, not a payload exit (and a redactor would not hide a function id).
@@ -831,15 +803,15 @@ export function FunctionCallCard({
           : 'done'
   // The line under the title: what the row needs from the reader, or why
   // it failed. A gate denial reads as a denial, not as a failed execution.
-  // A renderer's summary line replaces the error digest, never a denial. One
-  // without a line keeps the digest: a failed row always says why.
+  // A renderer's summary line replaces the error's, never a denial. One without
+  // a line keeps it: a failed row always says that it did.
   const denied = errored && isDeniedOutput(message.output)
   const subtitle = pending
     ? filesystemAccess
       ? 'Needs filesystem access to run'
       : 'Waiting for your approval'
     : errored && (denied || !summary?.subtitle)
-      ? errorSubtitle(rawOutput)
+      ? errorSubtitle(rawOutput, message.functionId)
       : // A sub-agent's call held here has its result in the sub-agent's own
         // chat, and a placeholder has not been read.
         status === 'unanswered' &&
@@ -892,18 +864,11 @@ export function FunctionCallCard({
     clip(description) !== summary.title
       ? description
       : null
-  // An observe row's title already says what it watches; the args digest
-  // under it would only repeat the function id.
-  const digest =
-    !summary && !description && !observeTitle && !pending && !running
-      ? preview
-      : null
   const line =
     linkError ??
     (pending && subtitle && intent ? `${subtitle} · ${intent}` : subtitle) ??
     summaryLine ??
-    intent ??
-    digest
+    intent
   const mono =
     linkError === null &&
     subtitle === null &&

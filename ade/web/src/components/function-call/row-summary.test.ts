@@ -99,7 +99,33 @@ describe('errorSubtitle', () => {
           details: { status: 'denied', denied_by: 'user', reason: 'no' },
         },
       }),
-    ).toBe('Denied by user · no')
+    ).toBe('Denied by user')
+  })
+
+  it('says who refused a call without quoting the reason', () => {
+    const said = (error: string) =>
+      errorSubtitle({
+        error: { message: 'on command equals "login hunter2"', details: { error } },
+      })
+    expect(said('denied_by_person')).toBe('Denied by user')
+    expect(said('hook_denied')).toBe('Denied by a hook')
+    expect(said('policy_denied')).toBe('Denied by policy')
+  })
+
+  it.each([
+    'claude-code::Bash',
+    'claude-code::Grep',
+    'agent::execute',
+    'shell::exec',
+    'shell::fs::grep',
+    'sandbox::run',
+    'code-runner::run',
+    'coder::update-file',
+  ])('only says how %s ended', (functionId) => {
+    for (const error of ['hunter2', { message: 'bad pattern hunter2' }])
+      expect(errorSubtitle({ error }, functionId)).toBe('Failed')
+    const message = 'Exit code 127\nlogin: hunter2 not found'
+    expect(errorSubtitle({ error: { message } }, functionId)).toBe('exit 127')
   })
 
   it('returns null without an error envelope', () => {

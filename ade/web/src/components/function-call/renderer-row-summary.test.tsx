@@ -306,6 +306,31 @@ describe('rowSummary', () => {
         expect(collapsedHtml({ input, ...extra })).not.toContain('hunter2')
     })
 
+    it('has it nowhere when it went wrong, or without the words of its page', () => {
+      const said = `on command equals "${command}"`
+      const details = { status: 'denied', denied_by: 'permissions', reason: said }
+      const outputs = [
+        { error: { message: `Exit code 1\n${command}` } },
+        { error: command },
+        { error: { message: said, details } },
+        { error: { message: said, details: { error: 'hook_denied' } } },
+      ]
+      for (const worded of [true, false]) {
+        if (!worded) injected.length = 0
+        for (const output of outputs)
+          expect(collapsedHtml({ input, output })).not.toContain('hunter2')
+        expect(collapsedHtml({ input })).not.toContain('hunter2')
+        expect(
+          collapsedHtml({
+            input: undefined,
+            output: undefined,
+            unloaded: true,
+            failed: true,
+          }),
+        ).not.toContain('hunter2')
+      }
+    })
+
     it('says a long description once, cut at its end', () => {
       const html = collapsedHtml({ input, description: 'word '.repeat(60) })
       expect(titleOf(html)).toMatch(/^word .*…$/)
@@ -333,7 +358,7 @@ describe('rowSummary', () => {
     })
     const html = collapsedHtml()
     expect(titleOf(html)).toContain('execute')
-    expect(html).toContain('kind: &quot;execute&quot;')
+    expect(html).not.toContain('kind: &quot;execute&quot;')
     expect(
       error.mock.calls.some((call) =>
         String(call[0]).includes('rowSummary of'),
@@ -352,7 +377,7 @@ describe('rowSummary', () => {
     })
     const html = collapsedHtml()
     expect(titleOf(html)).toContain('execute')
-    expect(html).toContain('kind: &quot;execute&quot;')
+    expect(html).not.toContain('kind: &quot;execute&quot;')
     expect(
       error.mock.calls.some((call) =>
         String(call[0]).includes('rowSummary of'),

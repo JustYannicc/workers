@@ -57,9 +57,13 @@ export declare function intentTitle(
 /**
  * What failed among the entries of a batch (`{ success: false, error }`)
  * inside a call that itself succeeded. `all`: nothing worked. `line`: the
- * reason, or `1 of 3 failed`. Undefined when nothing failed.
+ * reason, or `1 of 3 failed`. Undefined when nothing failed. `quote: false` for
+ * a call whose error repeats what was searched for or written: `failed` alone.
  */
-export declare function failedEntries(results: unknown): { all: boolean; line?: string } | undefined
+export declare function failedEntries(
+  results: unknown,
+  options?: { quote?: boolean },
+): { all: boolean; line?: string } | undefined
 
 /**
  * The files a sentence names: one by its name, with the link that opens it,

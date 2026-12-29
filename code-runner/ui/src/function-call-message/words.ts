@@ -62,7 +62,7 @@ export function runnerRowSummary(message: FunctionCallMessage): FunctionCallRowS
   switch (message.functionId) {
     case 'code-runner::run': {
       const thing = LANGUAGES.get(input.lang) ?? 'code'
-      const words = { ...say(RUN, thing), title: intentTitle(message, RUN, thing, state) }
+      const words = { ...say(RUN, thing), title: intentTitle({ ...message, description: text(message.description) }, RUN, thing, state) }
       if (state === 'stopped') return { ...words, subtitle: 'stopped before it ended' }
       const reason = done ? runFailure(output) : undefined
       return reason ? { ...words, subtitle: reason, failed: true } : words

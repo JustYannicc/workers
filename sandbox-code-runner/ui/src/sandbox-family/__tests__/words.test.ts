@@ -63,6 +63,7 @@ describe('commands and scripts', () => {
     ['exec', { argv: ['login', 'hunter2'] }],
     ['run', { code: 'login("hunter2")', lang: 'node' }],
     ['fs::grep', { pattern: 'hunter2', path: '/app' }],
+    ['fs::sed', { pattern: 'hunter2', path: '/app' }],
     ['create', { image: 'https://me:hunter2@x.dev/node' }],
   ])('%s leaves what was asked for and what came back to the opened row', (op, input) => {
     const printed = { stdout: 'hunter2', stderr: 'Error: hunter2' }
@@ -127,7 +128,7 @@ describe('files have no link: they are not on this machine', () => {
       'fs::sed',
       { files: [path] },
       { results: [{ path, success: false, error: 'binary' }] },
-      { title: 'Failed to edit a.ts in a sandbox', subtitle: 'binary', failed: true },
+      { title: 'Failed to edit a.ts in a sandbox', subtitle: 'failed', failed: true },
     ],
     [
       'fs::sed',

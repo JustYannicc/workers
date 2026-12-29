@@ -60,7 +60,8 @@ function aboutFiles(
   // A batch can fail inside a call that succeeded.
   const failure =
     callState(message) === 'done'
-      ? failedEntries(outputOf(message).results)
+      ? // The error of an edit repeats the text it looked for.
+        failedEntries(outputOf(message).results, { quote: forms !== EDIT })
       : undefined
   const state = failure?.all ? 'failed' : callState(message)
   const done = state === 'done'
@@ -148,12 +149,14 @@ export function coderRowSummary(message: FunctionCallMessage): Words {
 /** An address without what may be a secret: its sign-in and its query. */
 function shownAddress(url: string): string {
   try {
-    const { host, pathname } = new URL(url)
-    if (host) return `${host}${pathname === '/' ? '' : pathname}`
+    const { host, pathname } = new URL(
+      /^\w+:\/\//.test(url) ? url : `https://${url}`,
+    )
+    return `${host}${pathname === '/' ? '' : pathname}`
   } catch {
-    // Still being written, or never one.
+    // Still being written, or never one: no telling which part is what.
+    return ''
   }
-  return url.replace(/[?#].*$/s, '').replace(/^(\w+:\/\/)?[^/@]*@/, '$1')
 }
 
 export function webRowSummary(message: FunctionCallMessage): Words {
@@ -163,10 +166,11 @@ export function webRowSummary(message: FunctionCallMessage): Words {
   const shown = shownAddress(url)
   if (!shown) return null
   const method = text(input.method)?.toUpperCase() ?? 'GET'
+  const a = `${/^[AEIOU]/.test(method) ? 'an' : 'a'} ${method}`
   const forms: ActionForms =
     method === 'GET'
       ? FETCH
-      : [`send a ${method} to`, `sending a ${method} to`, `sent a ${method} to`]
+      : [`send ${a} to`, `sending ${a} to`, `sent ${a} to`]
   const answer = callState(message) === 'done' ? outputOf(message) : {}
   // Its own errors come back as an answer, and so does a server's "no".
   const failed = answer.ok === false
@@ -180,14 +184,17 @@ export function webRowSummary(message: FunctionCallMessage): Words {
   const line = refused
     ? `HTTP ${answer.status} ${text(answer.status_text) ?? ''}`.trim()
     : // It can name the address again, query and all.
-      reason?.replace(/https?:\/\/[^\s)]+/g, shownAddress)
+      reason?.replace(
+        /https?:\/\/[^\s)]+/g,
+        (address) => shownAddress(address) || 'an address',
+      )
   return {
     title: actionTitle(failed ? 'failed' : callState(message), forms, shown),
     ...(line ? { subtitle: line } : {}),
     ...(failed || refused ? { failed: true } : {}),
     // A click fetches it as a page, query and all: only what was read that
     // way, never what a person refused or was not asked about yet.
-    ...(method === 'GET' && callState(message) === 'done'
+    ...(method === 'GET' && !failed && callState(message) === 'done'
       ? { link: { text: shown, to: { url } } }
       : {}),
   }
@@ -197,11 +204,14 @@ export function webRowSummary(message: FunctionCallMessage): Words {
 
 export function engineRowSummary(message: FunctionCallMessage): Words {
   const input = inputOf(message)
-  const search = text(input.search)
-  const about = search ? ` for “${search}”` : ''
+  // What it looked for stays in the opened row.
+  const find = (thing: string) =>
+    text(input.search)
+      ? { title: intentTitle(message, SEARCH, thing) }
+      : say(message, LIST, thing)
   switch (message.functionId) {
     case 'engine::functions::list':
-      return say(message, LIST, `functions${about}`)
+      return find('functions')
     case 'engine::functions::info': {
       const ids = [input.function_id, ...list(input.function_ids)].flatMap(
         (id) => text(id) ?? [],
@@ -228,7 +238,7 @@ export function engineRowSummary(message: FunctionCallMessage): Words {
           }
         : say(message, REMOVE, 'an observer')
     case 'engine::workers::list':
-      return say(message, LIST, `workers${about}`)
+      return find('workers')
     case 'engine::workers::info': {
       const name = text(input.name)
       return name ? say(message, LOOK_UP, `the worker ${name}`) : null

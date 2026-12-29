@@ -20,6 +20,8 @@ export function callState(message) {
   // of the gate or another hook, and the chat's own policy.
   if (details?.status === 'denied' && 'denied_by' in details) return 'declined'
   if (details?.error === 'hook_denied' || details?.error === 'policy_denied') return 'declined'
+  // A person's answer on a card of the harness (call_card.rs).
+  if (details?.error === 'denied_by_person') return 'declined'
   // The harness's `stopped_result` and `interrupted_result`.
   if (details?.error === 'interrupted') return 'stopped'
   if (details?.error === 'cancelled' && 'cancelled_by' in details) return 'stopped'
@@ -54,13 +56,14 @@ export function intentTitle(message, forms, thing, state = callState(message)) {
 }
 
 /** What failed among a batch's entries inside a call that succeeded. */
-export function failedEntries(results) {
+export function failedEntries(results, { quote = true } = {}) {
   const entries = Array.isArray(results) ? results.map(record) : []
   const failed = entries.filter((entry) => entry?.success === false)
   if (failed.length === 0) return undefined
   if (entries.length > 1) {
     return { all: failed.length === entries.length, line: `${failed.length} of ${entries.length} failed` }
   }
+  if (!quote) return { all: true, line: 'failed' }
   const { error } = failed[0]
   const line = typeof error === 'string' ? error : record(error)?.message
   return { all: true, ...(typeof line === 'string' && line.trim() ? { line } : {}) }
