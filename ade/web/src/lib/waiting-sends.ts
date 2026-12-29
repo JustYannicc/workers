@@ -10,7 +10,11 @@
 
 import { useSyncExternalStore } from 'react'
 import { chatWentOn } from '@/lib/chat-went-on'
-import { isConnectionGone, onEngineReturned } from '@/lib/engine-return'
+import {
+  isConnectionGone,
+  onEngineReturned,
+  watchConnectionGone,
+} from '@/lib/engine-return'
 import type { Attachment } from '@/types/chat'
 
 export interface WaitingContent {
@@ -19,8 +23,14 @@ export interface WaitingContent {
 }
 
 /** Why it does not go by itself: somebody wrote in the chat, nobody can tell, the one
- *  before it is back in the message box, or the person left while they were changing it. */
-export type StaysBecause = 'wentOn' | 'unknown' | 'behind' | 'edited'
+ *  before it is back in the message box, the person pressed Stop, or they left while they
+ *  were changing it. */
+export type StaysBecause =
+  | 'wentOn'
+  | 'unknown'
+  | 'behind'
+  | 'stopped'
+  | 'edited'
 
 /** The harness has it, it is back in the message box, or it never left this page. */
 export type SendOutcome = 'sent' | 'back' | 'notConnected'
@@ -33,11 +43,15 @@ export interface WaitingSend extends WaitingContent {
   editing?: boolean
   /** It is on its way: nothing about it can be changed any more. */
   going?: boolean
+  /** One sent before it is still on its way. */
+  waitsForOther?: boolean
 }
 
 export interface NewWaitingSend extends WaitingContent {
   id: string
   conversationId: string
+  /** Its place among all that was sent from this page (`sendStarts`). */
+  place: number
   /** The last entry of the chat this page showed. */
   seen: string | null
   /** What else it showed: no news on return. */
@@ -60,7 +74,10 @@ interface Entry {
 }
 
 interface Chat {
+  /** In the order they were sent in. */
   entries: Entry[]
+  /** The places of those that went out without waiting and aren't settled. */
+  out: Set<number>
   /** Those that went out: no news for the ones behind them. */
   sent: Set<string>
   running: boolean
@@ -70,6 +87,28 @@ const chats = new Map<string, Chat>()
 const listeners = new Set<() => void>()
 const rowsOf = new Map<string, readonly WaitingSend[]>()
 const NONE: readonly WaitingSend[] = []
+let waitingChats: ReadonlySet<string> = new Set()
+
+/** False from a break until the same engine is certain to be back: a page that reloads
+ *  instead, because the engine was started anew, sends nothing by itself. */
+let isBack = true
+
+function chatOf(conversationId: string): Chat {
+  const chat = chats.get(conversationId) ?? {
+    entries: [],
+    out: new Set<number>(),
+    sent: new Set<string>(),
+    running: false,
+  }
+  chats.set(conversationId, chat)
+  return chat
+}
+
+function forgetEmpty(conversationId: string): void {
+  const chat = chats.get(conversationId)
+  if (chat && chat.entries.length === 0 && chat.out.size === 0)
+    chats.delete(conversationId)
+}
 
 function changed(conversationId: string): void {
   const entries = chats.get(conversationId)?.entries ?? []
@@ -79,20 +118,31 @@ function changed(conversationId: string): void {
       entries.map(({ row }) => row),
     )
   else rowsOf.delete(conversationId)
+  if (rowsOf.size !== waitingChats.size) waitingChats = new Set(rowsOf.keys())
   for (const listener of [...listeners]) listener()
 }
 
 export const waitingSends = (conversationId: string): readonly WaitingSend[] =>
   rowsOf.get(conversationId) ?? NONE
 
+const watch = (listener: () => void) => {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+/** The chats in which something waits. */
+export const useWaitingChats = (): ReadonlySet<string> =>
+  useSyncExternalStore(
+    watch,
+    () => waitingChats,
+    () => waitingChats,
+  )
+
 export function useWaitingSends(
   conversationId: string,
 ): readonly WaitingSend[] {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
+    watch,
     () => waitingSends(conversationId),
     () => NONE,
   )
@@ -117,22 +167,56 @@ function drop(conversationId: string, entry: Entry): void {
   const chat = chats.get(conversationId)
   if (!chat) return
   chat.entries = chat.entries.filter((other) => other !== entry)
-  if (chat.entries.length === 0) chats.delete(conversationId)
+  forgetEmpty(conversationId)
   changed(conversationId)
 }
 
-/** Puts the message behind those that wait in its chat already. */
-export function waitForConnection(message: NewWaitingSend): void {
-  const { id, conversationId, text, attachments } = message
-  const chat = chats.get(conversationId) ?? {
-    entries: [],
-    sent: new Set<string>(),
-    running: false,
+let places = 0
+
+/**
+ * A message is sent. What waits behind it in the chat goes only once `settled` says what
+ * became of it, and not by itself when it is back in the message box.
+ */
+export function sendStarts(conversationId: string): {
+  place: number
+  settled: (outcome: SendOutcome) => void
+} {
+  places += 1
+  const place = places
+  chatOf(conversationId).out.add(place)
+  return {
+    place,
+    settled: (outcome) => {
+      const chat = chats.get(conversationId)
+      if (!chat?.out.delete(place)) return
+      const next = chat.entries.find(({ message }) => message.place > place)
+      if (outcome === 'back' && next && !next.row.going && !next.row.stays)
+        patch(conversationId, next, { stays: 'behind' })
+      forgetEmpty(conversationId)
+      void run(conversationId)
+    },
   }
-  chats.set(conversationId, chat)
+}
+
+/** Whether what is sent in the chat now has to go behind one that is about to go out. */
+export function goesBehindWaiting(conversationId: string): boolean {
+  const first = waitingSends(conversationId)[0]
+  return first !== undefined && !first.stays && !first.editing
+}
+
+/** Puts the message among those that wait in its chat already, in the order of their sends. */
+export function waitForConnection(message: NewWaitingSend): void {
+  const { id, conversationId, text, attachments, place } = message
+  const chat = chatOf(conversationId)
+  const entry = { row: { id, text, attachments }, message, anyway: false }
+  const behind = chat.entries.findIndex(
+    (other) => !other.row.going && other.message.place > place,
+  )
+  const at = behind < 0 ? chat.entries.length : behind
   chat.entries = [
-    ...chat.entries,
-    { row: { id, text, attachments }, message, anyway: false },
+    ...chat.entries.slice(0, at),
+    entry,
+    ...chat.entries.slice(at),
   ]
   changed(conversationId)
   // It came back in the very moment of the send.
@@ -150,13 +234,22 @@ async function run(conversationId: string): Promise<void> {
       if (!entry || isConnectionGone()) return
       const { row, message, anyway } = entry
       if (row.editing || (row.stays && !anyway)) return
+      if (!isBack && !anyway) {
+        patch(conversationId, entry, { stays: 'unknown' })
+        return
+      }
+      const waitsForOther =
+        !anyway && [...chat.out].some((place) => place < message.place)
+      if (waitsForOther !== Boolean(row.waitsForOther))
+        patch(conversationId, entry, { waitsForOther })
+      if (waitsForOther) return
       const isFirstOfNew = message.newChat && chat.sent.size === 0
       if (!anyway && !isFirstOfNew) {
         const known = new Set([...message.known, ...chat.sent])
         const answer = await chatWentOn(conversationId, message.seen, known)
         // Changed, sent on or taken out meanwhile, or the connection went again.
         if (chat.entries[0] !== entry || isConnectionGone()) continue
-        if (entry.row.editing || entry.anyway) continue
+        if (entry.row.editing || entry.row.stays || entry.anyway) continue
         if (answer !== 'no') {
           patch(conversationId, entry, {
             stays: answer === 'yes' ? 'wentOn' : 'unknown',
@@ -170,7 +263,9 @@ async function run(conversationId: string): Promise<void> {
         .send({ text, attachments }, chat.sent.size > 0)
         .catch(() => 'back' as const)
       if (outcome === 'notConnected') {
-        // On return it goes; where nobody says that it is back, the person does.
+        // On return it goes; where nobody says that it is back, the person does. What they
+        // said of the chat holds for the moment they said it.
+        entry.anyway = false
         const stays = isConnectionGone() ? undefined : ('unknown' as const)
         patch(conversationId, entry, { going: false, stays })
         return
@@ -188,7 +283,25 @@ async function run(conversationId: string): Promise<void> {
   }
 }
 
+watchConnectionGone(() => {
+  if (isConnectionGone()) {
+    isBack = false
+    return
+  }
+  // Said in the same moment where the page stays (`onEngineReturned`). Else it reloads, or
+  // the person kept it from that.
+  setTimeout(() => {
+    if (isBack || isConnectionGone()) return
+    for (const [conversationId, { entries }] of [...chats]) {
+      const first = entries[0]
+      if (first && !first.row.going && !first.row.stays)
+        patch(conversationId, first, { stays: 'unknown' })
+    }
+  }, 0)
+})
+
 onEngineReturned(() => {
+  isBack = true
   for (const [conversationId, { entries }] of [...chats]) {
     const first = entries[0]
     // Nobody could tell last time.
@@ -234,11 +347,13 @@ export function changeWaitingSend(
 ): boolean {
   const entry = find(conversationId, id)
   if (!entry) return false
+  // Finished now, one that they left half-changed goes on.
+  const stays = entry.row.stays === 'edited' ? undefined : entry.row.stays
   patch(conversationId, entry, {
     text,
     attachments,
     editing: false,
-    ...(leaves ? { stays: 'edited' as const } : {}),
+    stays: leaves ? 'edited' : stays,
   })
   entry.message.onChange?.({ text, attachments })
   if (!leaves) void run(conversationId)
@@ -259,12 +374,19 @@ export function removeWaitingSend(conversationId: string, id: string): boolean {
 export function sendWaitingAnyway(conversationId: string, id: string): void {
   const entry = find(conversationId, id)
   const chat = chats.get(conversationId)
-  if (!entry || !chat || isConnectionGone()) return
+  if (!entry || !chat || entry.row.editing || isConnectionGone()) return
   entry.anyway = true
   // It is the one they chose, so it goes before those that stay.
   chat.entries = [entry, ...chat.entries.filter((other) => other !== entry)]
-  patch(conversationId, entry, { stays: undefined, editing: false })
+  patch(conversationId, entry, { stays: undefined, waitsForOther: false })
   void run(conversationId)
+}
+
+/** The person pressed Stop: what waits starts no new turn by itself. */
+export function stopWaitingSends(conversationId: string): void {
+  for (const entry of chats.get(conversationId)?.entries ?? [])
+    if (!entry.row.going)
+      patch(conversationId, entry, { stays: entry.row.stays ?? 'stopped' })
 }
 
 /** The chat is deleted. */
@@ -276,4 +398,6 @@ export function forgetWaitingSends(conversationId: string): void {
 export function resetWaitingSendsForTests(): void {
   chats.clear()
   rowsOf.clear()
+  waitingChats = new Set()
+  isBack = true
 }

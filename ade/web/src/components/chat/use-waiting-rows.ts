@@ -25,6 +25,7 @@ const STAYS: Record<StaysBecause, string> = {
   wentOn: 'Somebody wrote here since. Send it?',
   unknown: 'Could not check what happened here since. Send it?',
   behind: 'The one before it is back in the message box. Send it?',
+  stopped: 'You pressed Stop. Send it?',
   edited: 'You were changing it. Send it?',
 }
 
@@ -36,8 +37,9 @@ function noteOf(
   if (row.going) return { note: 'Sending', canSend: false }
   if (gone)
     return { note: 'Goes out once the connection is back', canSend: false }
+  if (row.editing) return { note: 'Being changed', canSend: false }
   if (row.stays) return { note: STAYS[row.stays], canSend: true }
-  if (first.stays || first.editing)
+  if (row.waitsForOther || first.stays || first.waitsForOther || first.editing)
     return { note: 'Waits for the one before it', canSend: true }
   return { note: 'Sending', canSend: false }
 }
@@ -76,8 +78,10 @@ export function useWaitingRows(conversationId: string, edits: Edits) {
       has: (id: string) => find(id) !== undefined,
       edit: (id: string, payload: QueuedEditPayload | null) => {
         if (!find(id)) edit(id, payload)
-        else if (payload) changeWaitingSend(conversationId, id, payload)
-        else removeWaitingSend(conversationId, id)
+        else if (!payload) removeWaitingSend(conversationId, id)
+        // Another view of the chat sent it meanwhile: the new words are not lost.
+        else if (!changeWaitingSend(conversationId, id, payload))
+          abandon(id, payload, true, true)
       },
       reserve: (id: string) =>
         find(id)

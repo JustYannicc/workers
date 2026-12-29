@@ -166,7 +166,7 @@ import {
   saveLastThinkingLevel,
   saveNewChatDraft,
 } from '@/lib/storage'
-import { forgetWaitingSends } from '@/lib/waiting-sends'
+import { forgetWaitingSends, waitingSends } from '@/lib/waiting-sends'
 import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
@@ -383,6 +383,12 @@ export function hasOnlyNotices({
 }: Pick<Conversation, 'messages'>): boolean {
   return messages.every((message) => message.role === 'system')
 }
+
+/** Nothing was said in it yet, nor is anything on its way: sent, and only the
+    connection is missing. */
+export const nothingSaid = (
+  c: Pick<Conversation, 'id' | 'messages'>,
+): boolean => hasOnlyNotices(c) && waitingSends(c.id).length === 0
 
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the

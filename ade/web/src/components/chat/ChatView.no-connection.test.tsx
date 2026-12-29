@@ -18,6 +18,7 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
   went: 'no',
+  asked: null as Promise<string> | null,
   working: false,
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -28,7 +29,9 @@ vi.mock('@/lib/iii-client', () => ({
         : null,
   }),
 }))
-vi.mock('@/lib/chat-went-on', () => ({ chatWentOn: async () => mocks.went }))
+vi.mock('@/lib/chat-went-on', () => ({
+  chatWentOn: async () => (await mocks.asked) ?? mocks.went,
+}))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => mocks.ctx,
@@ -73,6 +76,7 @@ beforeEach(() => {
   draft = {}
   said = []
   mocks.went = 'no'
+  mocks.asked = null
   mocks.working = false
   mocks.ctx = {
     conversations: [],
@@ -267,4 +271,52 @@ it('one that never left the page waits, instead of failing', async () => {
   expect(box()).toBe('')
   await comeBack()
   expect(stream).toHaveBeenCalledTimes(2)
+})
+
+it('one written right after the return goes behind the one that waited', async () => {
+  let answer: (went: string) => void = () => {}
+  const stream = answers()
+  await open({ stream } as never)
+  await lose()
+  await write('And the plums')
+  await press('send message')
+  mocks.asked = new Promise((resolve) => {
+    answer = resolve
+  })
+  await comeBack()
+  await write('And the pears')
+  await press('send message')
+  expect(stream).not.toHaveBeenCalled()
+  await act(async () => answer('no'))
+  await settle()
+  expect(stream.mock.calls.map(([text]) => text)).toEqual([
+    'And the plums',
+    'And the pears',
+  ])
+})
+
+it('goes with the model and effort it was written with', async () => {
+  const stream = vi.fn(async function* (
+    _text: string,
+    _model: string,
+    _options: object,
+  ) {
+    yield { kind: 'turn-status', phase: 'waiting' } as const
+  })
+  const before = { ...chat, thinkingLevel: 'high' as const }
+  await open({ stream } as never, before)
+  await lose()
+  await write('And the plums')
+  await press('send message')
+  mocks.went = 'yes'
+  await comeBack()
+  // Another one is picked while it stays.
+  await open({ stream } as never, {
+    ...before,
+    model: 'openai::gpt-6-luna',
+    thinkingLevel: 'low',
+  })
+  await press('Send')
+  expect(stream.mock.calls[0][1]).toBe(MODEL)
+  expect(stream.mock.calls[0][2]).toMatchObject({ thinkingLevel: 'high' })
 })
