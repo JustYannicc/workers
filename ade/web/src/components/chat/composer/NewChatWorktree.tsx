@@ -26,7 +26,7 @@ export function NewChatWorktree({
         sheetTitle="Where the chat works"
         leading={<Icon className="size-4" />}
         appearance="pill"
-        popupClassName="min-w-72"
+        popupClassName="min-w-80"
         options={[
           {
             value: 'checkout',
@@ -36,7 +36,7 @@ export function NewChatWorktree({
           {
             value: 'worktree',
             label: 'New worktree',
-            description: `Its own folder and branch, from ${
+            description: `Own folder and branch, from ${
               choice.fromRemote ? 'the remote' : 'what is here'
             }.`,
           },
