@@ -89,6 +89,9 @@
 - **A phone's keyboard leaves names, commands and addresses as typed.** The one-line field
   the console and the worker pages share no longer starts with a capital or gets corrected: `npx`
   became `Npx`, and the command failed. Answers, notes and other sentences keep both.
+- **A chat's header shows a sign only when it says something.** An empty chat has no context meter;
+  it appears with the first message. The status dot shows while the chat works and after a turn
+  failed; an idle chat has none. Screen readers still hear every change.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -144,6 +147,14 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A new chat's message box has one quiet row under it,** on a phone too, as in T3 Code: the
+  machine when there are several, the branch, and the permissions. The folder's strip above the box
+  is gone there, since the headline names the project, and the permissions are back in the box with
+  the first message. The empty box says what it takes: "Ask anything. @ files, $ skills, / commands".
+- **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
+  logo, the headline and the line under it. The project's name opens the project picker, on a phone
+  too, and "or start without a project" stands under it. The composer starts a little over the
+  middle and keeps its place whatever appears under it.
 - **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
   the default folder, and the next message then worked there. Now nothing is sent, the text stays in
   the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
@@ -162,6 +173,8 @@
 
 ### Added
 
+- **The folder picker works with the arrow keys.** They walk from the search field through the
+  folders and back, and Enter takes the first match.
 - **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
   keeps the place while the person types on, sends or opens another chat, and puts the text there in
   one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.
@@ -217,6 +230,16 @@
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.
+- **A new chat says what waits for you.** Under the message box: chats that need an approval or an
+  answer, runs and chats that failed, and answers not read yet; then where you left off, the
+  project's changed files and chats written but not sent. Four rows at most, each opens with one
+  click and can be put away, on every device. "See what iii can do" stays for somebody new.
+- **A new chat says which pull requests wait for you.** With the `github` worker: one whose checks
+  failed, one with changes asked for, a question to you, a review asked of you. One row for each
+  reason, only of the chosen project and the one it was forked from. It opens the chat it is linked to, else its page.
+- **A new chat suggests how iii can help,** from what you really do: a chat that stopped at a usage
+  limit and can go on, or a schedule for what you asked by hand on three different days. One
+  suggestion at most, last. The words you repeat are kept in this browser only.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
   five seconds to undo.

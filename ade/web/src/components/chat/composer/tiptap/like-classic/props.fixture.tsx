@@ -26,6 +26,8 @@ export function RichComposerFromProps({
       autoFocus: props.autoFocus ?? false,
       compact: props.compact,
       showSuggestions: props.showSuggestions ?? false,
+      agentExample: props.agentExample,
+      renderSuggestions: props.renderSuggestions,
       header: props.header,
     },
     draft: {
@@ -75,6 +77,7 @@ export function RichComposerFromProps({
         error: props.workingDirError,
         row: props.folderRow ?? true,
         request: props.folderRequest,
+        openInHeadline: props.openInHeadline,
         onChange: props.onWorkingDirChange ?? nothing,
       },
     },
@@ -90,6 +93,7 @@ export function RichComposerFromProps({
       onHeldDropped: (why) => props.onHeldDropped?.(why),
       heldSends: props.heldSends ?? OWN_HELD_SENDS,
       claimDraftSend: props.claimDraftSend ?? (() => undefined),
+      onSentByHand: props.onSentByHand,
       answerActions: props.answerActions,
     },
     queue: props.onEditQueued

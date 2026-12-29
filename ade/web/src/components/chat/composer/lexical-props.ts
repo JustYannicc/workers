@@ -36,6 +36,8 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     autoFocus: chat.autoFocus,
     compact: chat.compact,
     showSuggestions: chat.showSuggestions,
+    renderSuggestions: chat.renderSuggestions,
+    agentExample: chat.agentExample,
     header: chat.header,
 
     initialText: draft.initialText,
@@ -83,6 +85,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     workingDirError: files.folder.error,
     folderRow: files.folder.row,
     folderRequest: files.folder.request,
+    openInHeadline: files.folder.openInHeadline,
 
     onSubmit: send.submit,
     onStop: send.stop,
@@ -95,6 +98,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     onHeldDropped: send.onHeldDropped,
     heldSends: send.heldSends,
     claimDraftSend: send.claimDraftSend,
+    onSentByHand: send.onSentByHand,
     answerActions: send.answerActions,
 
     queuedForEdit: queue?.messages,

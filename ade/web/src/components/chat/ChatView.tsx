@@ -57,6 +57,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
 import { useNextPrompt } from '@/hooks/use-next-prompt'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
@@ -65,6 +66,7 @@ import { useUsageLimits } from '@/hooks/use-usage-limits'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { chatAccountOf } from '@/lib/account-limits'
+import { type FirstMessage, rememberAsked } from '@/lib/asked-again'
 import { expandAttachments } from '@/lib/attachments'
 import type {
   DraftAttachmentChange,
@@ -375,6 +377,7 @@ import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { NewChatRows } from './NewChatRows'
 import { OpenFolderPicker } from './OpenFolderPicker'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
@@ -564,6 +567,13 @@ interface ChatViewProps {
   takesCaret?: boolean
   /** Somebody has written, attached or sent something here. */
   onUsed?: () => void
+  /**
+   * For an empty new chat of somebody who has used iii: what the rows under
+   * the box are made of. `null` while that isn't known; absent for somebody
+   * new, who gets the first steps.
+   */
+  newChatFacts?: NewChatFacts | null
+  onOpenChat?: (id: string) => void
 }
 
 /**
@@ -676,6 +686,8 @@ export function ChatView({
   asideSide = 'right',
   takesCaret = true,
   onUsed,
+  newChatFacts,
+  onOpenChat,
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
@@ -2342,27 +2354,6 @@ export function ChatView({
    * with id `context` supersedes the estimate-based ContextUsage meter —
    * workers with real per-turn numbers own the surface. */
   const extSessionChips = useExtSessionChips()
-  const sessionChips = useMemo(() => {
-    if (extSessionChips.length === 0) return null
-    return [...extSessionChips].sort(compareChips).map((chip) => {
-      const Chip = chip.render
-      return (
-        <Chip
-          key={chip.id}
-          sessionId={conversation.id}
-          modelId={effectiveModel ?? undefined}
-          contextWindow={contextWindow}
-          isStreaming={streamingIndicator}
-        />
-      )
-    })
-  }, [
-    extSessionChips,
-    conversation.id,
-    effectiveModel,
-    contextWindow,
-    streamingIndicator,
-  ])
   const hasInjectedContextChip = extSessionChips.some(
     (chip) => chip.id === 'context',
   )
@@ -2424,6 +2415,35 @@ export function ChatView({
     contextReport.harness === conversation.harness
       ? contextReport.report
       : undefined
+  // An empty chat has nothing to count, whoever draws the meter. One without
+  // rows but with a report keeps it.
+  const hasContext =
+    conversation.messages.length > 0 || reportedContext !== undefined
+  const sessionChips = useMemo(() => {
+    const shown = extSessionChips.filter(
+      (chip) => chip.id !== 'context' || hasContext,
+    )
+    if (shown.length === 0) return null
+    return shown.sort(compareChips).map((chip) => {
+      const Chip = chip.render
+      return (
+        <Chip
+          key={chip.id}
+          sessionId={conversation.id}
+          modelId={effectiveModel ?? undefined}
+          contextWindow={contextWindow}
+          isStreaming={streamingIndicator}
+        />
+      )
+    })
+  }, [
+    extSessionChips,
+    hasContext,
+    conversation.id,
+    effectiveModel,
+    contextWindow,
+    streamingIndicator,
+  ])
   /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
    * engine resolves it (conversation, project, global; a side chat follows
    * its conversation, read from the engine when it isn't loaded here),
@@ -2808,14 +2828,23 @@ export function ChatView({
   // the patch so an explicit pick or the first send racing this fetch wins).
   // Visible immediately in the picker chip — a default, not a silent one.
   const prefillWorkingDir = conversationsCtx?.prefillWorkingDir
-  // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the prefill once the harness's functions register.
+  // The draft whose lookup has answered, whatever it found.
+  const [folderLookedUpFor, setFolderLookedUpFor] = useState<string | null>(
+    null,
+  )
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
     let cancelled = false
-    void fetchNewChatWorkingDir().then((dir) => {
-      if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
-    })
+    void fetchNewChatWorkingDir()
+      .catch(() => null)
+      .then((dir) => {
+        if (cancelled) return
+        if (dir) prefillWorkingDir(conversation.id, dir)
+        // Before the harness's functions are there nothing can be found: the
+        // lookup runs again with them, and only then has it answered.
+        if (dir || harnessFolders) setFolderLookedUpFor(conversation.id)
+      })
     return () => {
       cancelled = true
     }
@@ -2828,6 +2857,14 @@ export function ChatView({
     conversation.workingDir,
     conversation.id,
   ])
+
+  const draftFolderPending =
+    conversation.draft === true &&
+    !conversation.workingDir &&
+    !conversation.noProject &&
+    prefillWorkingDir !== undefined &&
+    (workingDirPending ||
+      (workingDirEnabled && folderLookedUpFor !== conversation.id))
 
   // A chat whose folder is gone is never moved to another one behind the
   // person's back: its next message would work in the wrong place. Only a new
@@ -3068,6 +3105,11 @@ export function ChatView({
       conversationsCtx?.setDraftText(conversation.id, text, places)
     },
     [conversationsCtx, conversation.id, onUsed],
+  )
+  const noteFirstMessage = useCallback(
+    (sent: Omit<FirstMessage, 'folder'>) =>
+      rememberAsked({ ...sent, folder: conversation.workingDir ?? null }),
+    [conversation.workingDir],
   )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
@@ -5263,6 +5305,11 @@ export function ChatView({
   // Behind the message box's "+", in every chat but a side chat.
   const offersOptions = !side && !readOnly
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
+  const [headlineRequest, setHeadlineRequest] = useState(0)
+  const openInHeadline = useCallback(
+    () => setHeadlineRequest((seq) => seq + 1),
+    [],
+  )
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
       if (folderRow) {
@@ -5863,6 +5910,9 @@ export function ChatView({
           conversation.agentProfile,
           conversation.messages.length > 0,
         ),
+      agentExample:
+        conversation.agentProfile?.composerPlaceholder !== undefined &&
+        conversation.agentProfile.id !== DEFAULT_AGENT_ID,
       suggestion,
       inputLabel: side?.placeholder,
       autoFocus:
@@ -5872,6 +5922,22 @@ export function ChatView({
         !harnessBlocked,
       compact: side?.compact,
       showSuggestions: welcome,
+      renderSuggestions:
+        newChatFacts === undefined
+          ? undefined
+          : ({ dormant, fill }) =>
+              newChatFacts && onOpenChat ? (
+                <NewChatRows
+                  facts={newChatFacts}
+                  chatId={conversation.id}
+                  folder={
+                    workingDirEnabled ? (conversation.workingDir ?? null) : null
+                  }
+                  dormant={dormant}
+                  onOpenChat={onOpenChat}
+                  onFill={fill}
+                />
+              ) : null,
       header:
         startsFreshNext || side?.quote ? (
           <>
@@ -5951,6 +6017,7 @@ export function ChatView({
         error: folderError,
         row: folderRow,
         request: folderRequest,
+        openInHeadline,
         onChange: handleWorkingDirChange,
       },
     },
@@ -5975,6 +6042,7 @@ export function ChatView({
       onHeldDropped: tellNotSent,
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
+      onSentByHand: welcome ? noteFirstMessage : undefined,
     },
     sent: side ? undefined : sentHost,
     queue: backend.removeQueued
@@ -6075,6 +6143,13 @@ export function ChatView({
     [awaitingQuestions],
   )
 
+  const showsMeter = hasContext && !hasInjectedContextChip
+  const statusWord = streamingIndicator
+    ? 'working'
+    : conversation.status === 'error'
+      ? 'error'
+      : 'ready'
+
   const section = (
     <section
       ref={viewRef}
@@ -6094,6 +6169,40 @@ export function ChatView({
           actions={
             readOnly ? undefined : (
               <div className="flex items-center gap-1.5 font-sans text-sm">
+                {/* Status sits OUTSIDE the group: it is state, not a control.
+                    A dot shows only when it says something (pulsing accent
+                    working, red error); a chat that is simply ready has no
+                    light. The sr-only word stays mounted while the dot comes
+                    and goes, so every change is still announced. It stands
+                    first: the buttons after it keep their place.
+                    `self-stretch px-1` turns a 6px dot into a full-height
+                    hover target. */}
+                <span role="status" className="sr-only">
+                  {statusWord}
+                </span>
+                {statusWord === 'ready' ? null : (
+                  <Tooltip>
+                    {/* viewport: phone chrome — hidden from the phone header, touch size */}
+                    <TooltipTrigger
+                      render={
+                        <div
+                          data-chat-status-dot=""
+                          className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4"
+                        >
+                          <StatusDot
+                            tone={statusWord === 'error' ? 'alert' : 'accent'}
+                            pulse={streamingIndicator}
+                          />
+                        </div>
+                      }
+                    />
+                    <TooltipContent side="bottom">
+                      {statusWord === 'error' && conversation.statusReason
+                        ? `error — ${conversation.statusReason}`
+                        : statusWord}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
                 {/* Header read-outs share ONE surface. This system draws no
  lines (index.css:44-52 — rule/rule-2 are transparent in both
  themes), so a group is a fill, not a run of dividers. It also
@@ -6106,17 +6215,19 @@ export function ChatView({
  back arrow and the title come first: the meter keeps its ring
  alone, the group and the status dot tighten, and nothing in
  here ever slides over the title side. */}
-                <div className="flex h-7 items-center gap-3 px-1 @max-[24rem]:gap-2 @max-[24rem]:px-0.5">
-                  {sessionChips}
-                  {hasInjectedContextChip ? null : (
-                    <ContextUsage
-                      messages={conversation.messages}
-                      contextWindow={contextWindow}
-                      reported={reportedContext}
-                      autocompact={autocompact ?? undefined}
-                    />
-                  )}
-                </div>
+                {sessionChips || showsMeter ? (
+                  <div className="flex h-7 items-center gap-3 px-1 @max-[24rem]:gap-2 @max-[24rem]:px-0.5">
+                    {sessionChips}
+                    {showsMeter ? (
+                      <ContextUsage
+                        messages={conversation.messages}
+                        contextWindow={contextWindow}
+                        reported={reportedContext}
+                        autocompact={autocompact ?? undefined}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
                 {asideEnabled ? (
                   /* The pane button (§1.3.4): panel-right, panel-right-close
                      while the pane is open beside the chat; on a phone it
@@ -6147,45 +6258,6 @@ export function ChatView({
                     )}
                   </IconButton>
                 ) : null}
-                {/* Status sits OUTSIDE the group — it is state, not a control.
- The dot alone carries it (green ready, pulsing accent
- working, red error); the word lives in the tooltip and in an
- sr-only role="status" span so transitions still announce.
-                `self-stretch px-1` turns a 6px dot into a full-height hover
- target without letting an error widen the header. */}
-                <Tooltip>
-                  {/* viewport: phone chrome — hidden from the phone header, touch size */}
-                  <TooltipTrigger
-                    render={
-                      <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
-                        <StatusDot
-                          tone={
-                            conversation.status === 'error'
-                              ? 'alert'
-                              : streamingIndicator
-                                ? 'accent'
-                                : 'ok'
-                          }
-                          pulse={streamingIndicator}
-                        />
-                        <span role="status" className="sr-only">
-                          {streamingIndicator
-                            ? 'working'
-                            : conversation.status === 'error'
-                              ? 'error'
-                              : 'ready'}
-                        </span>
-                      </div>
-                    }
-                  />
-                  <TooltipContent side="bottom">
-                    {conversation.status === 'error'
-                      ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
-                      : streamingIndicator
-                        ? 'working'
-                        : 'ready'}
-                  </TooltipContent>
-                </Tooltip>
               </div>
             )
           }
@@ -6365,6 +6437,7 @@ export function ChatView({
           bodyRef={conversationBodyRef}
           welcome={welcome}
           sent={shownMessages.length > 0 || isThinking}
+          draft={conversation.draft === true}
           conversationId={conversation.id}
         />
         <ChatFileNavigation
@@ -6454,6 +6527,12 @@ export function ChatView({
                           }
                           defaultWorkingDir={defaultWorkingDir}
                           worktreePicker={worktreePicker}
+                          workingDirNoProject={workingDirNoProject}
+                          workingDirOpenRequest={headlineRequest}
+                          workingDirPending={draftFolderPending}
+                          welcome={
+                            !readOnly && freshChat && !transcriptLoadFailed
+                          }
                           observersById={observersById}
                           awaitingQuestionIds={awaitingQuestionIds}
                           onQuestionsOffscreen={handleQuestionsOffscreen}

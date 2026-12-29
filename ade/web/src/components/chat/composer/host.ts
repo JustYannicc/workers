@@ -98,6 +98,15 @@ export interface ComposerChatHost {
   compact?: boolean
   /** Offer starter prompts under an empty composer. */
   showSuggestions: boolean
+  /** `idlePlaceholder` is the chosen agent's own example. */
+  agentExample?: boolean
+  /** What stands under the box instead of the first steps. */
+  renderSuggestions?: (box: {
+    /** Something is written or attached: they keep their place, out of reach. */
+    dormant: boolean
+    /** Put this into the empty box. Nothing is sent. */
+    fill: (text: string) => void
+  }) => ReactNode
   /** Shown at the top of the card: a side chat's quote. */
   header?: ReactNode
 }
@@ -194,6 +203,8 @@ export interface ComposerFilesHost {
     row: boolean
     /** An ask from the palette to change the folder or the branch here. */
     request?: FolderRequest
+    /** Open the picker in a new chat's headline, where its folder stands. */
+    openInHeadline?: () => void
     onChange: (next: string) => void
   }
 }
@@ -248,6 +259,14 @@ export interface ComposerSendHost {
    * asking uses the claim up, and send only if the draft still is that text.
    */
   claimDraftSend: () => string | undefined
+  /** The person sent this themselves, with Enter or the button; told before
+   *  `submit`, which gets every message. */
+  onSentByHand?: (sent: {
+    text: string
+    /** They wrote in the box: the page did not put all of it there. */
+    typed: boolean
+    withFiles: boolean
+  }) => void
   /**
    * Given while what is written here answers the agent's question instead of
    * being a message: these stand in Send's place, with Stop beside them while a

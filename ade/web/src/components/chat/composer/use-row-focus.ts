@@ -1,7 +1,8 @@
 import { type RefObject, useEffect, useRef } from 'react'
 import { DESKTOP_POINTER_QUERY } from '@/hooks/use-media-query'
 
-const ROW = '.composer-desktop-toolbar, .composer-mobile-toolbar'
+const ROW =
+  '.composer-desktop-toolbar, .composer-mobile-toolbar, .composer-context-row'
 /** What a control of the row opens is drawn outside the message box. */
 const POPUP = '[role="dialog"], [role="listbox"], [role="menu"]'
 const PLUS =

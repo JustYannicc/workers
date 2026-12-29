@@ -240,6 +240,12 @@ interface MessageListProps {
   workingDirError?: string | null
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
+  workingDirNoProject?: EmptyStateProps['workingDirNoProject']
+  /** Open the headline's picker (the palette's "Change folder"). */
+  workingDirOpenRequest?: number
+  workingDirPending?: boolean
+  /** The chat has nothing in it yet and is the person's to start. */
+  welcome?: boolean
   /**
    * Render every function-call card (and group) already expanded. Off in the
    * product, where a turn's calls collapse to one line each; on for showcase
@@ -672,6 +678,10 @@ export function MessageList({
   workingDirError,
   defaultWorkingDir,
   worktreePicker,
+  workingDirNoProject,
+  workingDirOpenRequest,
+  workingDirPending,
+  welcome,
   defaultOpenCalls,
   foldTurns = !defaultOpenCalls,
   observersById,
@@ -2058,6 +2068,10 @@ export function MessageList({
             workingDirError,
             defaultWorkingDir,
             worktreePicker,
+            workingDirNoProject,
+            workingDirOpenRequest,
+            workingDirPending,
+            welcome,
           },
           ownModelList,
         )}
@@ -3134,6 +3148,10 @@ export function resolveEmptyState(
     | 'workingDirError'
     | 'defaultWorkingDir'
     | 'worktreePicker'
+    | 'workingDirNoProject'
+    | 'workingDirOpenRequest'
+    | 'workingDirPending'
+    | 'welcome'
   >,
   ownModelList = false,
 ): EmptyStateProps {

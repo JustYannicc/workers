@@ -257,7 +257,10 @@ export function useDraftState(
   )
 
   const submit = useCallback(
-    (beforeSend?: () => void, held?: readonly string[]) => {
+    (
+      beforeSend?: (message: ComposerSubmitPayload) => void,
+      held?: readonly string[],
+    ) => {
       if (sendLockedRef.current) return
       const { send: now, queue } = hostRef.current
       const payload = read(held)
@@ -288,7 +291,7 @@ export function useDraftState(
         browse(null)
       } else {
         if (empty) return
-        beforeSend?.()
+        beforeSend?.(payload)
         now.submit(payload)
         if (recalled.current) setNotice(null)
         recalled.current = null
@@ -925,6 +928,7 @@ export function useDraftState(
     say: setNotice,
     files,
     hasContent: hasText || files.length > 0,
+    hasText,
     blocked,
     canSend,
     waits,

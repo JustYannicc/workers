@@ -168,7 +168,8 @@ async function open(chat: Conversation, backend: Partial<ChatBackend> = {}) {
   await settle()
 }
 
-const row = () => host.querySelector('.composer-tray')
+/** On top of the box; under it in the new box's new chat. */
+const row = () => host.querySelector('.composer-tray, .composer-context-row')
 const notice = () => host.querySelector('[data-missing-folder]')
 const editor = () => host.querySelector<HTMLElement>('.composer-editor')
 const popup = () =>
@@ -321,6 +322,20 @@ describe('the folder row', () => {
     expect(row()).not.toBeNull()
     await act(async () => patch(() => oldChat))
     expect(row()).toBeNull()
+  })
+
+  // Prevents: a new chat's row, and its words, in a side chat with nothing in it.
+  it('is not there in an empty side chat', async () => {
+    side = {
+      since: 0,
+      empty: null,
+      placeholder: 'Ask on the side',
+      locked: { label: 'Astra', model: MODEL },
+    }
+    await open(newChat)
+    expect(row()).toBeNull()
+    expect(host.innerHTML).toContain('Ask on the side')
+    expect(host.innerHTML).not.toContain('Ask anything.')
   })
 
   it('is not there while a chat still loads', async () => {

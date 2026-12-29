@@ -178,8 +178,13 @@ text never goes under 16px on a phone: iOS zooms the page below that.
 Its neutral material ramp is scoped by `.conversation-surface`; other workspace panels
 keep their existing tokens.
 
-An empty conversation groups a small wordmark, heading and composer into one centered
-composition. The composer contains the project chip and a compact agent selector; profile
+A new conversation shows one sentence right over the composer, "What should we build in
+‹project›?", whose name opens the project picker; a narrow pane puts the name under it. The
+composer starts a little over the middle, on a phone too, and keeps its place whatever appears
+under it; in a low window it goes to the foot. One quiet row under the composer
+(`composer/ComposerPlace`) has the machine when there are several, the branch and the permissions,
+which are in the composer's own row from the first message on. Where a chat still has to choose
+its folder later, the same element is a strip on top. The composer has a compact agent selector; profile
 configuration and worker-provided settings live inside that selector. Starter prompts below
 it insert editable drafts and never send immediately. The same composer stays mounted when
 the first message moves it to the bottom. Attached files are chips in the draft text itself

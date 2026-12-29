@@ -5,8 +5,9 @@ import {
   ShieldOff,
   ShieldQuestion,
 } from '@iii-workers/icons'
-import type { ComponentType } from 'react'
+import type { ComponentType, MouseEvent } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { ComposerPill } from '@/components/ui/ComposerPill'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { PermissionNote } from '@/lib/chat-permissions'
 import { cn } from '@/lib/utils'
@@ -35,33 +36,42 @@ const MODE_LABELS: Record<PermissionMode, string> = {
 export function PermissionButton({
   note,
   mode,
+  named = false,
   onOpen,
 }: {
   note?: PermissionNote | null
   mode: PermissionMode | null
+  /** With its word: a new chat's row under the box has the room. */
+  named?: boolean
   onOpen: () => void
 }) {
   const ModeIcon = mode === null ? ShieldQuestion : PERMISSION_MODE_ICONS[mode]
   const label = note?.label ?? (mode === null ? 'loading' : MODE_LABELS[mode])
+  const icon = note ? (
+    <PermissionNoteIcon note={note} className="size-4 shrink-0" />
+  ) : (
+    <ModeIcon
+      aria-hidden
+      className={cn('size-4 shrink-0', mode === 'full' && 'text-warn')}
+    />
+  )
+  const act = {
+    // Like "+" beside it: a tap leaves the caret, and the keyboard, alone.
+    onMouseDown: (event: MouseEvent) => event.preventDefault(),
+    onClick: onOpen,
+    'aria-label': `Permissions: ${label}`,
+    'data-permission-button': '',
+  }
+  if (named)
+    return (
+      <ComposerPill {...act}>
+        {icon}
+        <span className="truncate">{label}</span>
+      </ComposerPill>
+    )
   return (
-    <Button
-      variant="quiet"
-      size="icon"
-      className="shrink-0"
-      // Like "+" beside it: a tap leaves the caret, and the keyboard, alone.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={onOpen}
-      aria-label={`Permissions: ${label}`}
-      data-permission-button=""
-    >
-      {note ? (
-        <PermissionNoteIcon note={note} className="size-4" />
-      ) : (
-        <ModeIcon
-          aria-hidden
-          className={cn('size-4', mode === 'full' && 'text-warn')}
-        />
-      )}
+    <Button variant="quiet" size="icon" className="shrink-0" {...act}>
+      {icon}
     </Button>
   )
 }

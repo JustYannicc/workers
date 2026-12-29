@@ -26,7 +26,10 @@ import { useSendKey } from '@/lib/send-key'
 import { isNoMessage } from '@/lib/slash-lists'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
-import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
+import {
+  GENERIC_COMPOSER_PLACEHOLDER,
+  NEW_CHAT_PLACEHOLDER,
+} from '../../agent-defaults'
 import { AgentOptionsMenu } from '../../agent-options/AgentOptionsMenu'
 import { BankPicker } from '../../BankPicker'
 import {
@@ -43,6 +46,7 @@ import { focusProjectControl } from '../../folder-request'
 import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
+import { ComposerPlace } from '../ComposerPlace'
 import type { ComposerHost } from '../host'
 import { MicOrSend } from '../MicOrSend'
 import {
@@ -60,6 +64,7 @@ import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
 import { usePhoneFold } from '../use-phone-fold'
 import { useRowFocus } from '../use-row-focus'
+import { useSentByHand } from '../use-sent-by-hand'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -163,15 +168,19 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     )
   }, [editor, answering, harness, slash])
 
-  const submit = () =>
-    state.submit(() => {
+  const byHand = useSentByHand(shellRef, !state.hasText, send.onSentByHand)
+  const sendNow = () =>
+    state.submit((message) => {
       if (answering) return
+      byHand.sent(message.text, message.attachments.length > 0)
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
         ?.getBoundingClientRect()
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
     })
+
+  const submit = () => byHand.hand(sendNow)
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
@@ -208,8 +217,17 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       ? send.queueWhileStreaming
         ? 'Queue a message…'
         : 'Generating a response…'
-      : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
+      : chat.showSuggestions && !chat.agentExample
+        ? NEW_CHAT_PLACEHOLDER
+        : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
+  const fillEmptyBox = (text: string) => {
+    if (state.hasContent) return
+    // What was typed before is gone: these words are the page's.
+    byHand.placed()
+    editorRef.current?.insertText(text)
+    editorRef.current?.focus()
+  }
   const { suggestion } = chat
   const acceptSuggestion = (text: string) => {
     editorRef.current?.insertText(text)
@@ -235,6 +253,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const hadTray = useRef(false)
   if (tray) hadTray.current = true
   const mountsTray = tray || (hadTray.current && folderShown)
+  // Gone as a whole once the first message is on its way, and while a notice
+  // asks for another folder: the permissions are in the box then.
+  const below = chat.showSuggestions && folder.row
+  const stripAbove = tray && !below
   const folderPicker: FolderPickerProps = {
     value: folder.value,
     onChange: folder.onChange,
@@ -243,17 +265,18 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     worktrees: folder.worktrees,
     noProject: folder.noProject,
   }
-  const { request } = folder
+  const { request, openInHeadline } = folder
   const handledRequest = useRef(request)
   // The row's picker takes a request for the folder itself.
   useEffect(() => {
     if (!request || handledRequest.current === request) return
     handledRequest.current = request
-    if (tray && request.part === 'branch') {
+    if (below && request.part === 'folder') openInHeadline?.()
+    else if (tray && request.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [request, tray])
+  }, [request, tray, below, openInHeadline])
 
   const { menu } = options
   const quiet = useQuietControls(chat.sessionId)
@@ -334,7 +357,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           menu: (event) => menuRef.current?.onKey(event) ?? false,
           history: state.history,
         }}
-        onChange={state.onEditorChange}
+        onChange={(text, ...more) => {
+          if (!text.trim()) byHand.placed()
+          state.onEditorChange(text, ...more)
+        }}
         onPaste={state.onPaste}
         onCopy={state.onCopy}
       />
@@ -376,12 +402,31 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       <PermissionButton
         note={permissions.note}
         mode={permissions.loading ? null : permissions.mode}
+        named={below}
         // A note is explained in the sheet; a mode is picked on its page.
         onOpen={() =>
           openSettings(permissions.note ? 'settings' : 'permissions')
         }
       />
     ) : null
+  const permissionControl = phone ? (
+    permissionButton
+  ) : permissions.note ? (
+    <Fold name="permission-note">
+      <PermissionNotePill note={permissions.note} />
+    </Fold>
+  ) : permissions.shown ? (
+    <Fold name="permissions" quiet={!below && !permissionsStandOut}>
+      <PermissionModePicker
+        value={permissions.mode}
+        onChange={permissions.onChange}
+        lockedReason={permissions.lockedReason}
+        onReadAgain={permissions.readAgain}
+        disabled={locked}
+        loading={permissions.loading}
+      />
+    </Fold>
+  ) : null
   const modelPicker = (
     <ComposerModelPicker
       {...models}
@@ -529,53 +574,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       data-composer-answering={answering || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
-      className="learn-iii-composer composer-shell relative"
+      className="learn-iii-composer composer-shell relative flex flex-col"
     >
-      {mountsTray || showsStash ? (
-        <div
-          ref={trayRef}
-          className={
-            tray || showsStash
-              ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
-              : 'hidden'
-          }
-        >
-          {mountsTray ? (
-            <div
-              className={
-                tray ? 'flex min-w-0 flex-1 items-center gap-0.5' : 'hidden'
-              }
-            >
-              <DirectoryPicker
-                {...folderPicker}
-                color={folder.color}
-                // Out of sight it takes no request, now or once it is back.
-                disabled={locked || folder.pending || !tray}
-                openRequest={
-                  request?.part === 'folder' ? request.seq : undefined
-                }
-                triggerAppearance="chip"
-                popoverAlign="start"
-                // Beside the stash there is less room: no fixed share then.
-                className={
-                  showsStash ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'
-                }
-              />
-              <div data-project-controls="" className="contents">
-                {workers.projectControls}
-              </div>
-              {tray && folder.error ? (
-                <span
-                  role="status"
-                  title={folder.error}
-                  className="min-w-0 truncate text-warn"
-                >
-                  {folder.error}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-          {showsStash ? <StashBadge stash={stash} /> : null}
+      {showsStash && !stripAbove ? (
+        <div className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint">
+          <StashBadge stash={stash} />
         </div>
       ) : null}
       <div className="relative">
@@ -706,26 +709,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               ) : null}
               {phone ? null : <span aria-hidden className="min-w-0 flex-1" />}
               {oneRow ? null : modelPicker}
-              {phone ? (
-                folded && !permissionsStandOut ? null : (
-                  permissionButton
-                )
-              ) : permissions.note ? (
-                <Fold name="permission-note">
-                  <PermissionNotePill note={permissions.note} />
-                </Fold>
-              ) : permissions.shown ? (
-                <Fold name="permissions" quiet={!permissionsStandOut}>
-                  <PermissionModePicker
-                    value={permissions.mode}
-                    onChange={permissions.onChange}
-                    lockedReason={permissions.lockedReason}
-                    onReadAgain={permissions.readAgain}
-                    disabled={locked}
-                    loading={permissions.loading}
-                  />
-                </Fold>
-              ) : null}
+              {below || (folded && !permissionsStandOut)
+                ? null
+                : permissionControl}
               {phone && !oneRow ? (
                 <span aria-hidden className="min-w-0 flex-1" />
               ) : null}
@@ -740,15 +726,42 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           </div>
         </div>
       </div>
+      <ComposerPlace
+        ref={trayRef}
+        below={below}
+        strip={tray}
+        picker={
+          mountsTray ? (
+            <DirectoryPicker
+              {...folderPicker}
+              color={folder.color}
+              // Out of sight it takes no request, now or once it is back.
+              disabled={locked || folder.pending || !stripAbove}
+              openRequest={request?.part === 'folder' ? request.seq : undefined}
+              triggerAppearance="chip"
+              popoverAlign="start"
+              // Beside the stash there is less room: no fixed share then.
+              className={
+                showsStash ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'
+              }
+            />
+          ) : null
+        }
+        controls={workers.projectControls}
+        error={folder.error}
+        permissions={permissionControl}
+      >
+        {showsStash ? <StashBadge stash={stash} /> : null}
+      </ComposerPlace>
       {chat.showSuggestions && !state.blocked && !send.streaming ? (
-        <StarterPrompts
-          dormant={state.hasContent}
-          onPick={(prompt) => {
-            if (state.hasContent) return
-            editorRef.current?.insertText(prompt)
-            editorRef.current?.focus()
-          }}
-        />
+        chat.renderSuggestions ? (
+          chat.renderSuggestions({
+            dormant: state.hasContent,
+            fill: fillEmptyBox,
+          })
+        ) : (
+          <StarterPrompts dormant={state.hasContent} onPick={fillEmptyBox} />
+        )
       ) : null}
       <input
         ref={fileInputRef}
