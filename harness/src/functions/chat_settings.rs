@@ -29,7 +29,8 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it, and a permission mode picked in the chat overrides both); \
+     `claude_code` is always there on a harness that has it.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \

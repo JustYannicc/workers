@@ -453,13 +453,15 @@ describe function:
   account?: { id, source: "session" | "project" | "global" },
                       // a harness with `accounts` (H22): the tmux Claude Code account the turn runs on;
                       // absent when no tmux runs accounts
-  skip_permissions?: { on, source: "project" | "global" | "unresolved" },
+  skip_permissions?: { on, source: "chat" | "project" | "global" | "unresolved", mode?: "manual" | "auto" },
                       // the `claude-code` harness only, on every turn (on: false included): whether Claude
-                      // Code skips its permission prompts. The conversation's project (a sub-agent's or a
+                      // Code skips its permission prompts. The permission mode picked in this very chat
+                      // (approval::get-settings; Full is on, Manual and Auto are off and named in `mode`),
+                      // else the conversation's project (a sub-agent's or a
                       // side chat's is its root conversation's) when its mode is on or off (an unknown
                       // mode is off), else the Chat settings' claude_code.skip_permissions; unresolved
-                      // (on: false, a warning logged, the turn still starts) when the metadata or the
-                      // projects cannot be read. Absent: an older harness
+                      // (on: false, a warning logged, the turn still starts) when approval-gate fails or
+                      // the metadata or the projects cannot be read. Absent: an older harness
 } -> { accepted: true }
 // Answered once the worker has recorded the turn, before the agent starts. An error, a timeout or an
 // answer without accepted: true means the turn did not start: the harness ends it as failed.
@@ -545,7 +547,7 @@ compare-and-set:
   reason?, result_error?,
   accounts?, retry?, steer?,   // the harness declared them when the turn started (H22, H23, H24)
   account?: { id, source, project_id? },      // the turn's Claude Code account, or the pinned one that is gone
-  skip_permissions?: { on, source },          // a claude-code turn's, as its payload carried it (verbose status)
+  skip_permissions?: { on, source, mode? },   // a claude-code turn's, as its payload carried it (verbose status)
   failure?: { code, retryable, details? } }   // a failed turn's failure: decided by the harness, or reported
 ```
 

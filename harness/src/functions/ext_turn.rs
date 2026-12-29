@@ -1355,7 +1355,7 @@ async fn append_user(
 /// and hand it to the worker: with the user message and its entry id, or
 /// none for a retry (`retry: true`). A harness that declares `accounts`
 /// gets the turn's Claude Code account; the `claude-code` harness gets
-/// `skip_permissions {on, source}` (claude-code-skip-permissions §3). A turn
+/// `skip_permissions {on, source, mode?}` (claude-code-skip-permissions §3). A turn
 /// the worker did not take, or that has no account it can run on, comes
 /// back with how it ends.
 async fn launch(

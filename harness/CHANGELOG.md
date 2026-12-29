@@ -144,6 +144,16 @@
   prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
   reasoning.
 
+- **A chat's permission mode decides whether Claude Code asks.** The mode picked in a
+  `claude-code` conversation (Manual, Auto or Full, kept by approval-gate) comes before its
+  project's "Permission prompts" and the "Skip permission prompts" switch: a Full that somebody
+  confirmed there skips the prompts, Manual and Auto ask. The switch still decides where nobody picked one. Only what
+  was picked in this conversation itself counts. An
+  approval-gate that fails or doesn't answer within 2 s means that the turn asks. A turn's
+  `skip_permissions` gets the source `chat` and, for Manual and Auto, `mode`. Rolling back: an
+  older harness can't read the turn record (`harness_ext_turn`) of a conversation whose last turn
+  had that source, and refuses its next message until the record is deleted.
+
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with
