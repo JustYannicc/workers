@@ -67,6 +67,7 @@ import { useRowFocus } from '../use-row-focus'
 import { useSentByHand } from '../use-sent-by-hand'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
+import { tellDraftLoaded } from './draft'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
 import { tellCommands } from './skill-phrases'
@@ -231,6 +232,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { suggestion } = chat
   const acceptSuggestion = (text: string) => {
     editorRef.current?.insertText(text)
+    const written = editorRef.current?.editor()
+    // Nobody typed it, so a `#12` in it opens no menu.
+    if (written) tellDraftLoaded(written)
     editorRef.current?.focus()
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
@@ -589,7 +593,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           harness={chat.harness}
           compact={capabilities.compact}
           commands={host.commands}
-          search={files.search}
+          files={files}
+          onNotice={state.say}
         />
         <SkillPhraseCard editor={editor} openFile={openFile} />
         <StashStatus stash={stash} />

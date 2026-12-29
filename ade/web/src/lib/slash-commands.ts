@@ -24,6 +24,9 @@ export interface SkillOrigin {
 
 export interface SlashCommand {
   command: string
+  /** What it is, when it can be written otherwise tomorrow (`/plan`, then
+   *  `/kanban:plan`). */
+  id?: string
   description: string
   origin?: SkillOrigin
   /** Picked as plain text, not a pill: words follow it, or an agent reads it. */

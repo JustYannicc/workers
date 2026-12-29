@@ -192,6 +192,20 @@
   it go on. The turns it starts are marked "Goal · turn 2 of 25" in the chat, not as your messages.
   It needs a harness worker with `capabilities.goal` and the `writing` worker; with an older harness
   the menu says so. Claude Code and other agents keep their own `/goal`.
+- **The rich text composer's `@` menu finds names with spaces:** `@Fix login` stays open
+  as long as a found name contains it, and in ordinary prose Enter sends.
+- **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
+  list, the same order, workers' commands, `/side` and `/model` included.
+- **A menu row that is cut off shows in full** on a card beside the rich text composer's menus, for
+  the row you are on. Not on a touch screen, where it would cover the others.
+- **`$` and `:` for skills, in the rich text composer.** `$` lists your skills alone and puts in the
+  one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
+  into the message, for you to change before it goes out. Enter waits while it is read, and if you
+  write on meanwhile your words stay as they are.
+- **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
+  writes the address of the one you pick into the text. They are those of the folder's repository on
+  GitHub, in a fork those of `upstream`. That needs the `github` worker; without it `#` lists files
+  as before.
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
   the command and answers with words for the composer, which you send yourself, or a line in the

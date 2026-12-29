@@ -1,8 +1,6 @@
 import type { Editor } from '@tiptap/core'
-import type { EditorState, Transaction } from '@tiptap/pm/state'
 import {
   Fragment,
-  type ReactNode,
   type Ref,
   type RefObject,
   useEffect,
@@ -10,17 +8,19 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
 } from 'react'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
+  fullText,
+  type MentionCandidate,
   mentionDetail,
   mentionKey,
   mentionName,
   paginateMentions,
   rankMentions,
 } from '@/lib/mention-search'
+import { useAtNames, type useAtTrigger } from '@/lib/mentions/at-trigger'
 import {
   buildGlobalMenu,
   buildScopedMenu,
@@ -39,35 +39,22 @@ import {
 import { useMentionSearch } from '@/lib/mentions/search'
 import { formatMention } from '@/lib/mentions/token'
 import { primeMentionView } from '@/lib/mentions/views'
-import { fuzzyFilterSlash, slashCommandLabel } from '@/lib/slash-commands'
-import { useSlashEntries } from '@/lib/slash-lists'
+import { SKILL_PREFIX } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
-import type { MenuSection } from '../../lexical/FlipMenu'
-import {
-  FileGlyph,
-  MentionRow,
-  MoreRow,
-  SlashRow,
-} from '../../lexical/MentionRow'
 import { menuSection, renderMentionRow } from '../../lexical/MentionsPlugin'
 import { useFileSearch } from '../../lexical/use-file-search'
 import type { ComposerCommandsHost, ComposerFilesHost } from '../host'
-import { isDraftLoad } from './draft'
 import { MenuFrame } from './MenuFrame'
+import type { MenuContent, MenuItem } from './menu-content'
+import { useHighlight } from './menu-highlight'
 import { insertDraftText } from './paste'
-import { type ComposerTrigger, findTrigger } from './trigger'
-
-interface MenuItem {
-  key: string
-  section?: MenuSection
-  row: ReactNode
-  /** What replaces the trigger; a function acts instead. */
-  pick: string | (() => void)
-  /** Listed, but not to be picked now; its row says why. */
-  disabled?: boolean
-  /** It makes the list longer, and the highlight goes to the first new row. */
-  grows?: boolean
-}
+import { RowInFull, type RowText } from './RowInFull'
+import type { ComposerTrigger } from './trigger'
+import { useComposerTrigger } from './use-composer-trigger'
+import { useHashItems } from './use-hash-items'
+import { useSkillItems } from './use-skill-items'
+import { useSkillText } from './use-skill-text'
+import { useSlashItems } from './use-slash-items'
 
 export interface ComposerMenuHandle {
   /** True when the open menu took the key. */
@@ -83,12 +70,14 @@ interface ComposerMenuProps {
   harness: string | undefined
   compact: boolean
   commands: ComposerCommandsHost
-  search: ComposerFilesHost['search']
+  files: ComposerFilesHost
+  /** Says above the draft what went wrong. */
+  onNotice: (message: string) => void
 }
 
 /**
- * The composer's `/`, `@` and `#` menus. It follows the caret by itself, so
- * typing outside a menu renders nothing here either.
+ * The composer's menus: `/`, `$`, `:`, `@` and `#`. It follows the caret by
+ * itself, so typing outside a menu renders nothing here either.
  */
 export function ComposerMenu({
   ref,
@@ -97,92 +86,79 @@ export function ComposerMenu({
   harness,
   compact,
   commands,
-  search,
+  files,
+  onNotice,
 }: ComposerMenuProps) {
-  const [trigger, setTrigger] = useState<ComposerTrigger | null>(null)
-  // Escape closes the menu until another trigger is typed.
-  const dismissed = useRef<number | null>(null)
   const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
-  const files = search !== undefined
-  // A draft that was put in whole asks for nothing until it is edited.
-  const untouched = useRef<EditorState['doc'] | null>(null)
-  useEffect(() => {
-    if (!editor) return
-    const follow = ({ transaction }: { transaction?: Transaction }) => {
-      const { doc } = editor.state
-      if (transaction && isDraftLoad(transaction)) untouched.current = doc
-      const next =
-        editor.isFocused && doc !== untouched.current
-          ? findTrigger(editor.state, { ownCommands, files })
-          : null
-      if (next?.from !== dismissed.current) dismissed.current = null
-      const shown = dismissed.current === null ? next : null
-      setTrigger((current) =>
-        current?.kind === shown?.kind &&
-        current?.query === shown?.query &&
-        current?.from === shown?.from &&
-        current?.leads === shown?.leads
-          ? current
-          : shown,
-      )
-    }
-    editor.on('transaction', follow)
-    editor.on('blur', follow)
-    return () => {
-      editor.off('transaction', follow)
-      editor.off('blur', follow)
-    }
-  }, [editor, ownCommands, files])
+  const hasFiles = files.search !== undefined
+  const hasPulls = files.searchPullRequests !== undefined
+  const { trigger, at, dismiss, now } = useComposerTrigger(editor, {
+    ownCommands,
+    hasFiles,
+    hasPulls,
+  })
 
   const replace = (text: string) => {
-    if (!editor || !trigger) return
-    editor.view.dispatch(editor.state.tr.delete(trigger.from, trigger.to))
-    insertDraftText(editor, text)
-    editor.view.focus()
+    // A skill's text can come while the person is in another window.
+    const typed = trigger ?? now()
+    if (!editor || !typed) return
+    editor.view.dispatch(editor.state.tr.delete(typed.from, typed.to))
+    // Behind `，` a sign can open a menu, but a skill's token needs a space.
+    const before = editor.state.selection.$from.nodeBefore?.text ?? ' '
+    const glued = text.startsWith(SKILL_PREFIX) && !/[\s(]$/.test(before)
+    insertDraftText(editor, glued ? ` ${text}` : text)
+    if (trigger) editor.view.focus()
   }
-  const slash = useSlashItems(
+  const slash = useSlashItems({
     trigger,
     harness,
     compact,
-    commands.slash,
-    (act) => {
+    page: commands.slash,
+    run: (act) => {
       replace('')
       // Once the editor has let go of its letters.
       queueMicrotask(act)
     },
+  })
+  const mentions = useMentionItems(
+    // Closed with Escape it isn't searched for either.
+    trigger?.kind === 'mention'
+      ? at
+      : { ...at, trigger: null, searchQuery: null },
+    commands,
+    files.search,
+    replace,
   )
-  const mentions = useMentionItems(trigger, commands, search, replace)
-  const menu = trigger?.kind === 'slash' ? slash : mentions
+  const hash = useHashItems(trigger, files)
+  const place = placeOf(trigger)
+  const skillText = useSkillText({
+    // Without the caret the menu is hidden, but nothing about it has changed.
+    place: editor?.isFocused === false ? placeOf(now()) : place,
+    placeNow: () => placeOf(now()),
+    // The line below is where the person goes on.
+    insert: (text) => replace(`${text}\n`),
+    onFail: onNotice,
+  })
+  const skills = useSkillItems({
+    trigger,
+    insertText: skillText.read,
+  })
+  const menu = skillText.reading
+    ? READING
+    : trigger?.kind === 'slash'
+      ? slash
+      : trigger?.kind === 'skill' || trigger?.kind === 'skill-text'
+        ? skills
+        : trigger?.kind === 'file'
+          ? hash
+          : mentions
   const { items, title, count, note } = menu
 
   const listId = useId()
-  // The highlighted row, by its key, or by its number where the row that
-  // stands there comes with the next render.
-  const [activeRow, setActiveRow] = useState<string | number>(0)
-  const active =
-    typeof activeRow === 'number'
-      ? Math.min(activeRow, Math.max(items.length - 1, 0))
-      : Math.max(
-          0,
-          items.findIndex((item) => item.key === activeRow),
-        )
-  const place = trigger
-    ? `${trigger.kind}:${trigger.from}:${trigger.query}`
-    : ''
-  // A new query starts at the best match again.
-  const [placed, setPlaced] = useState(place)
-  if (placed !== place) {
-    setPlaced(place)
-    setActiveRow(0)
-  }
-  // A list that lands late must not move the row under the person's Enter.
-  if (trigger?.kind === 'slash' && typeof activeRow === 'number') {
-    const row = items[active]?.key
-    if (row !== undefined) setActiveRow(row)
-  }
+  const [active, moveTo] = useHighlight(menu, place, trigger?.query === '')
   const pick = (item: MenuItem) => {
     if (item.disabled) return
-    if (item.grows) setActiveRow(items.indexOf(item))
+    if (item.grows) moveTo(items.indexOf(item))
     if (typeof item.pick === 'string') replace(item.pick)
     else item.pick()
   }
@@ -192,8 +168,7 @@ export function ComposerMenu({
     onKey: (event) => {
       if (!open || !trigger) return false
       if (event.key === 'Escape') {
-        dismissed.current = trigger.from
-        setTrigger(null)
+        dismiss()
         return true
       }
       // Any Enter picks, also the one that sends: the text is half typed.
@@ -206,30 +181,36 @@ export function ComposerMenu({
       const step =
         event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
       if (step !== 0) {
-        const next = (active + step + items.length) % items.length
-        setActiveRow(items[next].key)
+        // With no row highlighted, down starts at the first, up at the last.
+        const from = active < 0 && step < 0 ? 0 : active
+        moveTo(items[(from + step + items.length) % items.length])
         return true
       }
       if (event.key !== 'Enter' && event.key !== 'Tab') return false
-      pick(items[active])
-      return true
+      // Enter can be the message's; Tab would only leave the box.
+      const chosen = items[event.key === 'Tab' ? Math.max(active, 0) : active]
+      if (chosen) pick(chosen)
+      return chosen !== undefined
     },
   }))
 
-  const activeId = open && items.length > 0 ? `${listId}-${active}` : null
+  const listed = open && items.length > 0
+  const activeId = listed && active >= 0 ? `${listId}-${active}` : null
+  useLayoutEffect(() => {
+    const dom = editor?.view.dom
+    if (!dom || !listed) return
+    dom.setAttribute('aria-controls', listId)
+    return () => dom.removeAttribute('aria-controls')
+  }, [editor, listed, listId])
   useLayoutEffect(() => {
     const dom = editor?.view.dom
     if (!dom || !activeId) return
-    dom.setAttribute('aria-controls', listId)
     dom.setAttribute('aria-activedescendant', activeId)
     dom.ownerDocument
       .getElementById(activeId)
       ?.scrollIntoView?.({ block: 'nearest' })
-    return () => {
-      dom.removeAttribute('aria-controls')
-      dom.removeAttribute('aria-activedescendant')
-    }
-  }, [editor, activeId, listId])
+    return () => dom.removeAttribute('aria-activedescendant')
+  }, [editor, activeId])
 
   if (!open) return null
   return (
@@ -250,7 +231,7 @@ export function ComposerMenu({
         role="listbox"
         id={listId}
         aria-label={title}
-        className="min-h-0 overflow-y-auto py-1"
+        className={cn('min-h-0 overflow-y-auto', items.length > 0 && 'py-1')}
       >
         {items.map((item, index) => {
           const header =
@@ -277,7 +258,10 @@ export function ComposerMenu({
                 tabIndex={-1}
                 aria-selected={index === active}
                 aria-disabled={item.disabled || undefined}
-                onMouseMove={() => setActiveRow(item.key)}
+                // A menu that opens under a resting pointer keeps its row.
+                onMouseMove={({ movementX, movementY }) => {
+                  if (index !== active && (movementX || movementY)) moveTo(item)
+                }}
                 onMouseDown={(event) => {
                   // The caret stays in the draft.
                   event.preventDefault()
@@ -296,129 +280,103 @@ export function ComposerMenu({
         })}
       </div>
       {note ? (
-        <div className="shrink-0 border-t border-border px-3 py-1.5 text-xs text-ink-faint">
+        <div
+          role="status"
+          className={cn(
+            'shrink-0 px-3 py-1.5 text-xs text-ink-faint',
+            items.length > 0 && 'border-t border-border',
+          )}
+        >
           {note}
         </div>
       ) : null}
+      <RowInFull
+        rowId={activeId}
+        text={items[active]?.text}
+        frameRef={frameRef}
+      />
     </MenuFrame>
   )
 }
 
-interface MenuContent {
-  items: MenuItem[]
-  title?: string
-  /** How many rows there are, beside the title. */
-  count?: number
-  /** What the menu says when it has nothing, or not yet. */
-  note?: string
-  scoped?: boolean
+function placeOf(trigger: ComposerTrigger | null): string {
+  return trigger ? `${trigger.kind}:${trigger.from}:${trigger.query}` : ''
 }
 
-function useSlashItems(
-  trigger: ComposerTrigger | null,
-  harness: string | undefined,
-  compact: boolean,
-  page: ComposerCommandsHost['slash'],
-  /** Takes the typed letters out and then acts. */
-  run: (act: () => void) => void,
-): MenuContent {
-  const query = trigger?.kind === 'slash' ? trigger.query : null
-  const { entries, note, refresh } = useSlashEntries({
-    harness,
-    compact,
-    page,
-    leads: trigger?.leads ?? true,
-  })
-  const open = query !== null
-  useEffect(() => {
-    if (open) refresh()
-  }, [open, refresh])
-  const found = useMemo(
-    () => (query === null ? [] : fuzzyFilterSlash(query, entries)),
-    [query, entries],
-  )
-  if (query === null) return { items: [] }
-  const items = found.map((entry): MenuItem => {
-    const act = entry.run
-    return {
-      key: entry.command,
-      row: (
-        <SlashRow
-          name={slashCommandLabel(entry.command)}
-          detail={entry.disabled ?? entry.description}
-          origin={entry.origin}
-        />
-      ),
-      disabled: Boolean(entry.disabled),
-      pick: act ? () => run(() => act('')) : `${entry.command} `,
-    }
-  })
-  const none = items.length === 0
+/** Enter waits with the text it asked for, or `:name` would go out instead. */
+const READING: MenuContent = {
+  items: [],
+  scoped: true,
+  note: "Reading the skill's text…",
+}
+
+function candidateText(candidate: MentionCandidate): RowText {
+  return { name: mentionName(candidate), detail: mentionDetail(candidate) }
+}
+
+function mentionText(row: MentionMenuRow): RowText | undefined {
+  if (row.kind === 'more') return undefined
+  if (row.kind === 'candidate') return candidateText(row.candidate)
+  if (row.kind !== 'entity') {
+    const { name, label } = row.provider
+    return { name: `@${name}`, detail: label }
+  }
+  const { hint, label, description } = row.item
   return {
-    title: none ? undefined : 'Commands and skills',
-    items,
-    count: items.length,
-    note:
-      note ?? (none ? 'No matching command. It goes out as text.' : undefined),
+    name: hint ? `${hint} ${label}` : label,
+    detail: description ?? undefined,
   }
 }
 
+const NO_FUNCTIONS: NonNullable<ComposerCommandsHost['functions']> = []
+
 function useMentionItems(
-  trigger: ComposerTrigger | null,
-  { functions = [], mentionContext }: ComposerCommandsHost,
+  at: ReturnType<typeof useAtTrigger>,
+  { functions = NO_FUNCTIONS, mentionContext }: ComposerCommandsHost,
   search: ComposerFilesHost['search'],
   replace: (text: string) => void,
 ): MenuContent {
-  const query = trigger && trigger.kind !== 'slash' ? trigger.query : null
-  const filesOnly = trigger?.kind === 'file'
-  const { providers, byName } = useMentionProviders()
+  const query = at.trigger?.matchingString ?? null
+  const { searchQuery } = at
+  const known = useMentionProviders()
+  const { providers, byName } = known
   // A list that could not be read when the chat opened is asked for again.
-  const reads = query !== null && !filesOnly
+  const reads = query !== null
   useEffect(() => {
     if (reads) void loadMentionProviders()
   }, [reads])
-  const scoped =
-    query === null || filesOnly ? null : parseScopedQuery(query, byName)
-  const files = useFileSearch(search, scoped ? null : query)
+  const scoped = query === null ? null : parseScopedQuery(query, byName)
+  const files = useFileSearch(search, scoped ? null : searchQuery)
   const results = useMentionSearch({
     providers: scoped ? [scoped.provider] : providers,
-    query: filesOnly ? null : scoped ? scoped.query : query,
+    query: scoped ? scoped.query : searchQuery,
     limit: scoped ? SCOPED_PROVIDER_ROWS : GLOBAL_PROVIDER_LIMIT,
     context: mentionContext,
     minQueryLength: scoped ? 0 : PROVIDER_MIN_QUERY,
+  })
+  const isScoped = scoped !== null
+  const ranked = useMemo(
+    () =>
+      isScoped || searchQuery === null
+        ? []
+        : rankMentions(searchQuery, functions, files.files),
+    [isScoped, searchQuery, functions, files.files],
+  )
+  const fits = useAtNames(at, {
+    providers: known,
+    catalog: ranked,
+    results,
+    loading: files.loading,
   })
   const [page, setPage] = useState({ query, count: 0 })
   const shown = page.query === query ? page.count : 0
   if (query === null) return { items: [] }
 
   const more = () => setPage({ query, count: shown + 1 })
-  const ranked = rankMentions(query, filesOnly ? [] : functions, files.files)
-  const { visible, remaining } = paginateMentions(ranked, shown)
-  if (filesOnly) {
-    const items: MenuItem[] = visible.map((candidate) => ({
-      key: mentionKey(candidate),
-      row: (
-        <MentionRow
-          icon={
-            <FileGlyph path={candidate.kind === 'file' ? candidate.path : ''} />
-          }
-          name={`${mentionName(candidate)}${candidate.kind === 'file' && candidate.isDir ? '/' : ''}`}
-          detail={mentionDetail(candidate)}
-        />
-      ),
-      pick: candidate.kind === 'file' ? `#file(${candidate.path}) ` : '',
-    }))
-    if (remaining > 0) {
-      items.push({
-        key: 'more',
-        row: <MoreRow remaining={remaining} />,
-        pick: more,
-        grows: true,
-      })
-    }
-    return { items, title: 'Files and folders' }
-  }
-
+  const { visible, remaining } = paginateMentions(
+    ranked.filter((candidate) => fits(fullText(candidate))),
+    shown,
+  )
   const entries = scoped
     ? buildScopedMenu(scoped, results)
     : buildGlobalMenu({
@@ -428,6 +386,7 @@ function useMentionItems(
         catalogRemaining: remaining,
         catalogKey: mentionKey,
         results,
+        fits,
       })
   const sectioned = !scoped && showsSectionHeaders(entries)
   const pickOf = (row: MentionMenuRow): MenuItem['pick'] => {
@@ -454,6 +413,7 @@ function useMentionItems(
     section: sectioned ? menuSection(entry) : undefined,
     grows: entry.row.kind === 'more',
     row: renderMentionRow(entry.row),
+    text: mentionText(entry.row),
     pick: pickOf(entry.row),
   }))
   if (!scoped) return { items }
