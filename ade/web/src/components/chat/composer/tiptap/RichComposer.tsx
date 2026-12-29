@@ -30,11 +30,13 @@ import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker } from '../../DirectoryPicker'
+import { pastedChat } from '../../pasted-chat'
 import { StarterPrompts } from '../../StarterPrompts'
 import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
+import { pastesIntoCode } from './code-position'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
 import { useDraftState } from './use-draft-state'
@@ -100,17 +102,33 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     enabled: !(locked || models.locked || models.fixed),
     effort: capabilities.model && capabilities.effort,
   })
+  const droppedChat = mentionDroppedChat({
+    sessionId: chat.sessionId,
+    chatTitle: host.commands.chatTitle,
+    mention: (provider, id) =>
+      editorRef.current?.mention(formatMention(provider, id)),
+  })
   const dragging = useFileDrop({
     anchorRef: shellRef,
     disabled: state.blocked,
     onFiles: (picked) => void state.attachFiles(picked),
-    ...mentionDroppedChat({
-      sessionId: chat.sessionId,
-      chatTitle: host.commands.chatTitle,
-      mention: (provider, id) =>
-        editorRef.current?.mention(formatMention(provider, id)),
-    }),
+    ...droppedChat,
   })
+  const onPaste = (event: ClipboardEvent) => {
+    const id = pastedChat(event.clipboardData)
+    const now = editorRef.current?.editor()?.state
+    // Over selected words and into code a chat's link is pasted as it is.
+    if (
+      id &&
+      now?.selection.empty &&
+      !pastesIntoCode(now) &&
+      droppedChat.acceptsChat(id)
+    ) {
+      droppedChat.onChat(id)
+      return true
+    }
+    return state.onPaste(event)
+  }
 
   const openFile = files.onOpenMention
   const chips = useMemo(
@@ -149,7 +167,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         history: state.history,
       }}
       onChange={state.onEditorChange}
-      onPaste={state.onPaste}
+      onPaste={onPaste}
       onCopy={state.onCopy}
     />
   )

@@ -23,6 +23,7 @@ import {
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
+import { ANSWER_WAITS, beginChatSend } from '@/lib/chat-sends'
 import {
   onComposerAttach,
   onComposerFocusRequest,
@@ -187,8 +188,9 @@ export function useDraftState(
     const claimed = claimDraftSend()
     const decided = waiting.current ?? claimed
     if (decided?.trim() && decided === textRef.current) submit()
-    for (const text of heldSends.current.splice(0)) {
+    for (const { text, settled } of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
+      settled()
     }
   }, [ready, submit])
 
@@ -522,7 +524,13 @@ export function useDraftState(
           textRef.current.trim() !== '' ||
           filesRef.current.length > 0
         ) {
-          now.heldSends.current.push(text)
+          now.heldSends.current.push({
+            text,
+            settled: beginChatSend(
+              hostRef.current.chat.sessionId,
+              ANSWER_WAITS,
+            ),
+          })
         } else {
           editorRef.current?.load(text)
           textRef.current = text

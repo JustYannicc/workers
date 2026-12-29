@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { CHAT_DRAG_MIME, startChatDrag } from '@/lib/chat-drag'
+import { chatLink } from '@/lib/chat-link'
 import { fixtureMentionRuntime } from '@/lib/mentions/fixtures'
 import { iiiMentionRuntime, setMentionRuntime } from '@/lib/mentions/runtime'
 import { RichComposerFromProps } from './like-classic/props.fixture'
@@ -218,4 +219,57 @@ it.each([
   expect(words).not.toContain('Drop to mention')
   expect(chip()).toBeNull()
   expect(onTextChange).not.toHaveBeenCalled()
+})
+
+/** Text pasted into the box, as the browser says it. */
+async function paste(text: string) {
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      files: [],
+      items: [],
+      types: ['text/plain'],
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+    },
+  })
+  await act(async () => {
+    document.querySelector('.composer-rich')?.dispatchEvent(event)
+    await later()
+  })
+}
+
+it('mentions the chat of a pasted link, and one undo takes it out', async () => {
+  await render({ initialText: 'compare this with' })
+  await act(async () => editor().commands.focus('end'))
+  await paste(`${chatLink(OTHER)}\n`)
+  expect(chip()?.textContent).toContain('investigate flaky login test')
+  expect(saved()).toBe(`compare this with ${CHIP} `)
+  await act(async () => editor().commands.undo())
+  expect(saved()).toBe('compare this with')
+})
+
+it.each([
+  ['with other words', `see ${chatLink(OTHER)}`],
+  ['to one message', chatLink(OTHER, 'e_1')],
+  ['to the chat itself', chatLink(HERE)],
+  ['to a chat nobody knows', chatLink('console-gone')],
+  ['of another address', `https://example.com/#/chat/${OTHER}`],
+])('leaves a link %s as it is', async (_, text) => {
+  await render({ initialText: 'x' })
+  await act(async () => editor().commands.focus('end'))
+  await paste(text)
+  expect(chip()).toBeNull()
+  expect(saved()).toBe(`x${text}`)
+})
+
+it.each([
+  ['into a code block', '```\nab\n```', 2, 2],
+  ['into inline code', '`ab` there', 2, 2],
+  ['over selected words', 'compare that', 1, 8],
+])('leaves a link pasted %s as it is', async (_, initialText, from, to) => {
+  await render({ initialText })
+  await act(async () => editor().commands.setTextSelection({ from, to }))
+  await paste(chatLink(OTHER))
+  expect(chip()).toBeNull()
+  expect(saved()).toContain(chatLink(OTHER))
 })

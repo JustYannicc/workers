@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import {
+  $createNodeSelection,
   $getRoot,
   $getSelection,
   $isRangeSelection,
   $isTextNode,
+  $setSelection,
   type LexicalEditor,
   UNDO_COMMAND,
 } from 'lexical'
@@ -11,6 +13,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CHAT_DRAG_MIME, startChatDrag } from '@/lib/chat-drag'
+import { chatLink } from '@/lib/chat-link'
 import { fixtureMentionRuntime } from '@/lib/mentions/fixtures'
 import { iiiMentionRuntime, setMentionRuntime } from '@/lib/mentions/runtime'
 import { Composer } from './Composer'
@@ -31,6 +34,8 @@ const onAttachmentsChange = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // jsdom has no clipboard events.
+  vi.stubGlobal('ClipboardEvent', class extends Event {})
   // jsdom has no layout; Lexical measures the caret it scrolls to.
   if (!('getBoundingClientRect' in Range.prototype)) {
     Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
@@ -241,4 +246,96 @@ it('leaves a drag of selected text to the browser', async () => {
   expect((await fire('dragover')).defaultPrevented).toBe(false)
   expect((await fire('drop')).defaultPrevented).toBe(false)
   expect(onTextChange).not.toHaveBeenCalled()
+})
+
+/** Text pasted into the box, as the browser says it. */
+async function paste(text: string) {
+  const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      files: [],
+      items: [],
+      types: ['text/plain'],
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+    },
+  })
+  await act(async () => {
+    editable().dispatchEvent(event)
+    await later()
+  })
+}
+
+it('mentions the chat of a pasted link', async () => {
+  await render({ initialText: 'compare this with' })
+  await select('compare this with'.length)
+  await paste(`${chatLink(OTHER)}\n`)
+  expect(chip()?.getAttribute('data-mention-id')).toBe(OTHER)
+  expect(onTextChange).toHaveBeenLastCalledWith(`compare this with ${CHIP} `)
+})
+
+it('is a step of its own to undo, right after typing', async () => {
+  await render({ initialText: 'compare' })
+  await select('compare'.length)
+  await update(() => {
+    const selection = $getSelection()
+    if ($isRangeSelection(selection)) selection.insertText(' ')
+  })
+  await update(() => {
+    const selection = $getSelection()
+    if ($isRangeSelection(selection)) selection.insertText('w')
+  })
+  const typed = onTextChange.mock.lastCall?.[0]
+  await paste(chatLink(OTHER))
+  expect(chip()).not.toBeNull()
+  await act(async () => {
+    editable().__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
+    await later()
+  })
+  expect(chip()).toBeNull()
+  expect(onTextChange).toHaveBeenLastCalledWith(typed)
+})
+
+it('leaves a link pasted over a chip as it is', async () => {
+  await render({ initialText: 'compare' })
+  await select('compare'.length)
+  await paste(chatLink(OTHER))
+  await update(() => {
+    const selection = $createNodeSelection()
+    const mention = $getRoot()
+      .getAllTextNodes()
+      .flatMap((node) => node.getPreviousSiblings())
+      .find((node) => node.getType() === 'worker-mention')
+    if (!mention) throw new Error('no chip to select')
+    selection.add(mention.getKey())
+    $setSelection(selection)
+  })
+  await paste(chatLink(OTHER))
+  const chips = document.querySelectorAll('[data-worker-mention="session"]')
+  expect(chips.length).toBeLessThan(2)
+})
+
+it.each([
+  ['with other words', `see ${chatLink(OTHER)}`],
+  ['to one message', chatLink(OTHER, 'e_1')],
+  ['to the chat itself', chatLink(HERE)],
+  ['to a chat nobody knows', chatLink('console-gone')],
+  ['of another address', `https://example.com/#/chat/${OTHER}`],
+])('leaves a link %s as it is', async (_, text) => {
+  await render({ initialText: 'x' })
+  await select(1)
+  await paste(text)
+  expect(chip()).toBeNull()
+  expect(onTextChange).toHaveBeenLastCalledWith(`x${text}`)
+})
+
+it.each([
+  ['into a code block', '```\nab\n```', 1, 1],
+  ['into inline code', '`ab` there', 1, 1],
+  ['over selected words', 'compare that', 0, 7],
+])('leaves a link pasted %s as it is', async (_, initialText, from, to) => {
+  await render({ initialText })
+  await select(from, to)
+  await paste(chatLink(OTHER))
+  expect(chip()).toBeNull()
+  expect(onTextChange.mock.lastCall?.[0]).toContain(chatLink(OTHER))
 })

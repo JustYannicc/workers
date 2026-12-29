@@ -4,6 +4,10 @@
  * so a window that lets go of the chat waits for it.
  */
 
+/** What to do about an answer that waits beside a draft. */
+export const ANSWER_WAITS =
+  'an answer waits beside your draft until this chat can take it. Try again once it is sent.'
+
 /** A message that waits beside the draft until the composer can send. */
 export interface HeldSend {
   text: string

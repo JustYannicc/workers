@@ -1,4 +1,5 @@
 import type { ComponentProps } from 'react'
+import type { HeldSend } from '@/lib/chat-sends'
 import type { Composer } from '../../../Composer'
 import type { ComposerHost } from '../../host'
 import { RichComposer } from '../RichComposer'
@@ -111,4 +112,4 @@ export function RichComposerFromProps(props: Props) {
   return <RichComposer host={host} />
 }
 
-const OWN_HELD_SENDS = { current: [] as string[] }
+const OWN_HELD_SENDS = { current: [] as HeldSend[] }

@@ -32,6 +32,9 @@
 - **Drag a chat from the chat list into a message.** Dropped anywhere on another chat, it becomes the
   same `@session` chip the `@` menu makes, where the caret is. Pinned chats and a project's chats
   are still rearranged by dragging them within the list.
+- **A pasted link to a chat becomes that chat's chip** in the message box, as when it is dragged there.
+  A link to one message, a link among other words, and one pasted into code or over marked words stay
+  as they are.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

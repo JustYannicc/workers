@@ -60,7 +60,7 @@ interface FileDropOptions {
 const SESSION_MENTION = 'session'
 
 /**
- * Takes a dropped chat as the `@` menu has it: while a worker provides
+ * Takes a dropped or pasted chat as the `@` menu has it: while a worker provides
  * `@session`, and never the chat the message is written in.
  */
 export function mentionDroppedChat({

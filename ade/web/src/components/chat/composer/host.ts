@@ -32,10 +32,12 @@
  *   their controls are disabled while `send.streaming` or `chat.blocked`. An
  *   ACP agent's own options stay open and apply from the next message.
  */
+
 import type { ReactNode } from 'react'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { HeldSend } from '@/lib/chat-sends'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -192,7 +194,7 @@ export interface ComposerSendHost {
    * Where inserts that send themselves wait beside a draft. The host's, so
    * replacing the composer does not lose them.
    */
-  heldSends: { readonly current: string[] }
+  heldSends: { readonly current: HeldSend[] }
   /**
    * Claims a send decided before the composer mounted, once: the text it was
    * decided for. Ask only when the composer can send and has a model, since

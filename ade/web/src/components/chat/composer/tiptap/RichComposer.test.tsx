@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { heldMessage } from '@/lib/chat-sends'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import {
   getMentionRuntime,
@@ -650,7 +651,10 @@ it('sends an answer alone that comes right after text for the draft', async () =
     insertIntoComposer('a pick')
     insertIntoComposer('the answer', { submit: true })
   })
+  // A page that is about to change waits for it, until it is out.
+  expect(heldMessage()).toContain('an answer waits beside your draft')
   await render()
+  expect(heldMessage()).toBeNull()
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
     text: 'the answer',
     attachments: [],

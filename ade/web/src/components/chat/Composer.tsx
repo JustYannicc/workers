@@ -1,4 +1,5 @@
 import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
+import { $isCodeNode } from '@lexical/code-core'
 import {
   $createParagraphNode,
   $createTextNode,
@@ -8,9 +9,11 @@ import {
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
+  $isTextNode,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
+  HISTORY_PUSH_TAG,
   type LexicalEditor,
   type LexicalNode,
   mergeRegister,
@@ -56,7 +59,7 @@ import {
 } from '@/lib/attachments/prompt-clipboard'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
-import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
+import { ANSWER_WAITS, beginChatSend, type HeldSend } from '@/lib/chat-sends'
 import {
   markComposerUsed,
   onComposerAttach,
@@ -122,6 +125,7 @@ import {
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
 import { $insertWorkerMention } from './lexical/WorkerMentionNode'
+import { pastedChat } from './pasted-chat'
 import {
   type HistoryTarget,
   nextHistoryTarget,
@@ -210,10 +214,6 @@ const actionPressSpring = {
   damping: 26,
   mass: 0.6,
 } as const
-
-/** The project row chevron folds the editor away on phones. */
-const ANSWER_WAITS =
-  'an answer waits beside your draft until this chat can take it. Try again once it is sent.'
 
 interface ComposerProps {
   model: ModelId | null
@@ -1029,6 +1029,20 @@ export function Composer({
   // the copy, so Lexical's own handling still runs after.
   const attachmentSessionIdRef = useRef(attachmentSessionId)
   attachmentSessionIdRef.current = attachmentSessionId
+  const droppedChat = mentionDroppedChat({
+    sessionId,
+    chatTitle,
+    mention: (provider, id) => {
+      const editor = lexicalEditorRef.current
+      // A step of its own: right after typing, one undo would take both.
+      editor?.update(() => $insertWorkerMention(provider, id), {
+        tag: HISTORY_PUSH_TAG,
+      })
+      editor?.focus()
+    },
+  })
+  const droppedChatRef = useRef(droppedChat)
+  droppedChatRef.current = droppedChat
   const inputDisabledRef = useRef(inputDisabled)
   inputDisabledRef.current = inputDisabled
   const handleAttachRef = useRef(handleAttach)
@@ -1068,6 +1082,11 @@ export function Composer({
     }
     const onPaste = (event: ClipboardEvent | InputEvent | KeyboardEvent) => {
       if (!(event instanceof ClipboardEvent)) return false
+      const chat = pastedChat(event.clipboardData)
+      if (chat && !inputDisabledRef.current && mentionPasted(chat)) {
+        event.preventDefault()
+        return true
+      }
       const payload = readPromptClipboard(event.clipboardData)
       if (!payload || inputDisabledRef.current) return false
       const words = event.clipboardData?.getData('text/plain') ?? ''
@@ -1091,6 +1110,24 @@ export function Composer({
         return true
       }
       return false
+    }
+    // Over selected words or a chip, and into code, a chat's link is pasted as
+    // it is.
+    const mentionPasted = (id: string) => {
+      const selection = $getSelection()
+      if ($isNodeSelection(selection)) return false
+      if ($isRangeSelection(selection)) {
+        const at = selection.anchor.getNode()
+        const inCode =
+          selection.hasFormat('code') ||
+          ($isTextNode(at) && at.hasFormat('code')) ||
+          $isCodeNode(at.getTopLevelElement())
+        if (inCode || !selection.isCollapsed()) return false
+      }
+      const { acceptsChat, onChat } = droppedChatRef.current
+      if (!acceptsChat(id)) return false
+      onChat(id)
+      return true
     }
     // The words go in now with a chip at each file's place, drawn once the
     // file is back (`settlePasted`); a caret in a code block, or none,
@@ -1252,15 +1289,7 @@ export function Composer({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
     onFiles: (files) => void attachFiles(files),
-    ...mentionDroppedChat({
-      sessionId,
-      chatTitle,
-      mention: (provider, id) => {
-        const editor = lexicalEditorRef.current
-        editor?.update(() => $insertWorkerMention(provider, id))
-        editor?.focus()
-      },
-    }),
+    ...droppedChat,
   })
 
   const attachmentsContext = useMemo(
