@@ -41,7 +41,7 @@ const PUT_IN_ORDER: Duration = Duration::from_secs(10);
 /// time they happened. That is told by the clock of this machine, to within this.
 const CLOCKS_DIFFER_MS: i64 = 50;
 /// How long after a hold an event without such a time still counts as from it.
-const READ_WITHIN: Duration = Duration::from_secs(2);
+pub(crate) const READ_WITHIN: Duration = Duration::from_secs(2);
 /// Longest word a holder may call itself.
 const MAX_HOLDER_LEN: usize = 128;
 

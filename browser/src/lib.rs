@@ -23,6 +23,7 @@ pub mod pdf_render;
 pub mod person;
 pub mod profile;
 pub mod profiles;
+pub mod recorder;
 pub mod scrapling;
 pub mod screen;
 pub mod session;

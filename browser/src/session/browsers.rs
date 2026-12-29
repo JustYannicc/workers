@@ -227,7 +227,7 @@ impl Sessions {
 
     async fn is_held(&self, session: &Session) -> bool {
         // The one that waits comes first: the others are as of now.
-        session.recording.lock().await.is_some()
+        session.records().await
             || session.watched()
             || !self.waiting_handoffs(&session.id).is_empty()
     }
