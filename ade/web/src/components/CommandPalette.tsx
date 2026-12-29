@@ -373,48 +373,7 @@ export interface CommandPaletteProps {
 /** Shortest query the live search is asked for: one letter matches half
  *  of every transcript. */
 const LIVE_SEARCH_MIN = 2
-const NO_LIVE_ANSWER = { text: '', entries: [] as PaletteEntry[], unread: 0 }
-
-/** How long nobody types before a screen reader hears what is missing: each
- *  letter is a query of its own, with an answer of its own. */
-const QUIET_MS = 1_000
-
-/** Matching chats that could not be loaded: "No results" alone would say that
- *  there are none. */
-function UnreadChats({ count }: { count: number }) {
-  const text =
-    count === 0
-      ? ''
-      : count === 1
-        ? 'Couldn’t load a matching chat.'
-        : `Couldn’t load ${count} matching chats.`
-  const [heard, setHeard] = useState('')
-  useEffect(() => {
-    // Emptied at once, or the same words for the next query are no news.
-    if (!text) {
-      setHeard('')
-      return
-    }
-    const timer = window.setTimeout(() => setHeard(text), QUIET_MS)
-    return () => window.clearTimeout(timer)
-  }, [text])
-  return (
-    <>
-      <span role="status" className="sr-only">
-        {heard}
-      </span>
-      {text ? (
-        <p
-          aria-hidden
-          data-unread-chats
-          className="shrink-0 px-4 pt-2 text-xs text-muted-foreground"
-        >
-          {text}
-        </p>
-      ) : null}
-    </>
-  )
-}
+const NO_LIVE_ANSWER = { text: '', entries: [] as PaletteEntry[] }
 
 export function CommandPalette({
   open,
@@ -443,7 +402,6 @@ export function CommandPalette({
   const [liveAnswer, setLiveAnswer] = useState<{
     text: string
     entries: PaletteEntry[]
-    unread: number
   }>(NO_LIVE_ANSWER)
   const [searching, setSearching] = useState(false)
   const [recents, setRecents] = useState<RecentEntry[]>([])
@@ -550,11 +508,10 @@ export function CommandPalette({
       // A live search that fails leaves the local rows standing.
       const fromLive = askLive
         ? liveSearch({ text, signal: controller.signal })
-        : Promise.resolve(NO_LIVE_ANSWER)
+        : Promise.resolve([])
       void fromLive
-        .then(({ entries, unread }) => {
-          if (!controller.signal.aborted)
-            setLiveAnswer({ text, entries, unread })
+        .then((entries) => {
+          if (!controller.signal.aborted) setLiveAnswer({ text, entries })
         })
         .catch(() => {
           if (!controller.signal.aborted) setLiveAnswer(NO_LIVE_ANSWER)
@@ -617,13 +574,13 @@ export function CommandPalette({
   // stand for the query they answered: a cleared query drops them.
   // Only the answer to the query on screen counts; while the next one is
   // in flight, the local title matches stand alone.
-  const answered =
-    parsed.text.length >= LIVE_SEARCH_MIN && liveAnswer.text === parsed.text
-      ? liveAnswer
-      : NO_LIVE_ANSWER
-  const live = answered.entries
-  const unreadChats =
-    !parsed.kinds || parsed.kinds.has('chat') ? answered.unread : 0
+  const live = useMemo(
+    () =>
+      parsed.text.length >= LIVE_SEARCH_MIN && liveAnswer.text === parsed.text
+        ? liveAnswer.entries
+        : [],
+    [liveAnswer, parsed],
+  )
   const liveIds = useMemo(() => new Set(live.map((entry) => entry.id)), [live])
   const searchable = useMemo(
     () =>
@@ -956,7 +913,6 @@ export function CommandPalette({
             {registryNotice}
           </div>
         ) : null}
-        <UnreadChats count={unreadChats} />
         <div
           ref={listRef}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
