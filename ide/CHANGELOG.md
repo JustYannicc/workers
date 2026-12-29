@@ -185,6 +185,10 @@
 - **`coder::search`** takes `respect_gitignore` (walk with `.gitignore`
   rules) and `fuzzy_paths` (quick-open ranking of path matches, best
   first); the command palette's `#` file search uses both.
+- **`shell::kill` can let a job end by itself.** With `grace_ms` the job gets
+  SIGTERM first and is killed only when it still runs after that. Killed at
+  once, a `git` left its `index.lock` behind, and every later git in that
+  repository failed.
 
 ### Changed
 

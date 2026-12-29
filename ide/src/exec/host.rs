@@ -173,6 +173,40 @@ pub(crate) fn kill_process_group(pid: Option<u32>) {
 #[cfg(not(unix))]
 pub(crate) fn kill_process_group(_pid: Option<u32>) {}
 
+/// SIGTERM to a whole process group, under the same rule as
+/// [`kill_process_group`]: the caller still owns the un-reaped `Child`.
+#[cfg(unix)]
+pub(crate) fn ask_process_group_to_end(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        // SAFETY: see `kill_process_group`.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn ask_process_group_to_end(_pid: Option<u32>) {}
+
+/// Whether an un-reaped child of ours has exited. It stays un-reaped, so its pid
+/// and its group's number are still its own.
+#[cfg(unix)]
+pub(crate) fn has_exited(pid: Option<u32>) -> bool {
+    let Some(pid) = pid else { return true };
+    // SAFETY: `info` is plain data that waitid fills in; zero is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `info` outlives the call, and WNOWAIT leaves the child as it is.
+    let asked = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+    // SAFETY: waitid sets the pid, and leaves zero there while the child runs.
+    asked != 0 || unsafe { info.si_pid() } != 0
+}
+
+#[cfg(not(unix))]
+pub(crate) fn has_exited(_pid: Option<u32>) -> bool {
+    true
+}
+
 /// The signal holding `pid` stopped, if it is stopped. `wait()` does not report
 /// a stop, so a stopped child otherwise looks like a running one. As with
 /// [`kill_process_group`], the caller MUST still own the un-reaped `Child`.

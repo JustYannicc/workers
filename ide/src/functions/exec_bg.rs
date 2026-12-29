@@ -176,7 +176,7 @@ pub(crate) async fn spawn_host_job(
     // termination. The drain task below owns the un-reaped Child and is the ONLY
     // code that signals the process — so a kill request can never land on a pid
     // that wait() already reaped and the OS reused.
-    let kill_notify = jobs::register_kill_signal(&id);
+    let kill_signal = jobs::register_kill_signal(&id);
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge: dropped
         // when this task ends (any path — completion, early return, or panic),
@@ -220,13 +220,15 @@ pub(crate) async fn spawn_host_job(
         });
 
         // Race the child's exit against (a) the hard cap, (b) an external kill
-        // request (shell::kill / shutdown sweep, delivered via `kill_notify`) and
+        // request (shell::kill / shutdown sweep, delivered via `kill_signal`) and
         // (c) the job staying stopped. On any trigger we kill the child's WHOLE
         // process group while we still own the un-reaped Child — so the pid/pgid
         // cannot have been reused and grandchildren die too — then loop back to
         // reap via wait(). The `if` guards make these arms fire at most once.
         let mut kill_reason: Option<String> = None;
         let mut killed_by_request = false;
+        // Until when a job that was asked to end may take to do so.
+        let mut end_by: Option<Instant> = None;
         let exit_status = if let Some(mut ch) = child {
             let pid = ch.id();
             // cap_ms == 0 → unbounded: a future that never resolves, so the cap
@@ -243,7 +245,9 @@ pub(crate) async fn spawn_host_job(
             tokio::pin!(stopped);
             loop {
                 tokio::select! {
-                    r = ch.wait() => break r.ok(),
+                    // Not while it is ending by itself: reaping it would free the
+                    // group's number, and what it left running dies with it below.
+                    r = ch.wait(), if end_by.is_none() => break r.ok(),
                     _ = &mut cap, if kill_reason.is_none() && !killed_by_request => {
                         kill_reason = Some(format!(
                             "background job exceeded the host hard cap of {cap_ms}ms and was killed"
@@ -253,12 +257,24 @@ pub(crate) async fn spawn_host_job(
                         #[cfg(not(unix))]
                         ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
-                    _ = kill_notify.notified(), if kill_reason.is_none() && !killed_by_request => {
+                    grace = kill_signal.requested(), if kill_reason.is_none() && !killed_by_request => {
                         killed_by_request = true;
+                        if cfg!(unix) && !grace.is_zero() {
+                            crate::exec::host::ask_process_group_to_end(pid);
+                            end_by = Some(Instant::now() + grace);
+                            continue;
+                        }
                         #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
                         #[cfg(not(unix))]
                         ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                    }
+                    _ = tokio::time::sleep(END_POLL), if end_by.is_some() => {
+                        let is_over = end_by.is_some_and(|by| Instant::now() >= by);
+                        if is_over || crate::exec::host::has_exited(pid) {
+                            end_by = None;
+                            crate::exec::host::kill_process_group(pid);
+                        }
                     }
                     signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
                         kill_reason = Some(stopped_note(signal));
@@ -489,6 +505,9 @@ pub(crate) async fn spawn_sandbox_job(
 
     Ok(ExecBgResponse { job_id: id, argv })
 }
+
+/// How often a job that was asked to end is looked at.
+const END_POLL: Duration = Duration::from_millis(20);
 
 /// Resolves with the stop signal once `pid` has stayed stopped for
 /// [`STOPPED_GRACE`]. Only polled while the caller owns the un-reaped child.

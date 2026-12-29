@@ -1,8 +1,13 @@
+use std::time::Duration;
+
 use crate::exec::error::ExecError;
 use crate::functions::types::{
     KillRequest, KillResponse, KillSessionJobsRequest, KillSessionJobsResponse,
 };
 use crate::jobs::{self, JobStatus};
+
+/// The most a job may take to end by itself.
+const MAX_GRACE_MS: u64 = 30_000;
 
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
     // Return the TYPED ExecError (not its JSON string): main.rs's
@@ -14,6 +19,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         .await
         .ok_or_else(|| crate::functions::status::no_such_job(&req.job_id))?;
 
+    let grace = Duration::from_millis(req.grace_ms.unwrap_or(0).min(MAX_GRACE_MS));
     let mut h = handle.lock().await;
     if h.record.status != JobStatus::Running {
         return Ok(KillResponse {
@@ -32,8 +38,11 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
     // the authoritative kill; start_kill() is best-effort on the leader (it can
     // race the group signal and find the leader already a zombie — that error
     // is not a kill failure, so don't surface it). Reaping is left to the drain
-    // task's wait().
-    if let Some(child) = h.child.as_mut() {
+    // task's wait(). A job that may end by itself is left to the drain task,
+    // which takes the Child any moment now and finds the request waiting.
+    if grace.is_zero()
+        && let Some(child) = h.child.as_mut()
+    {
         crate::exec::host::kill_process_group(child.id());
         let _ = child.start_kill();
         h.record.status = JobStatus::Killed;
@@ -59,12 +68,12 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         h.record.status = JobStatus::Killed;
         h.record.finished_at_ms = Some(jobs::now_ms());
         let status = h.record.status.clone();
-        let notify = jobs::kill_signal_for(&req.job_id);
+        let signal = jobs::kill_signal_for(&req.job_id);
         // Release the handle lock BEFORE notifying so the woken drain task can
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
-        if let Some(n) = notify {
-            n.notify_one();
+        if let Some(signal) = signal {
+            signal.end_within(grace);
         }
         return Ok(KillResponse {
             job_id: req.job_id,
@@ -100,7 +109,11 @@ pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsRespo
     let mut killed = Vec::new();
     for job_id in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.
-        if let Ok(resp) = handle(KillRequest { job_id }).await
+        let kill = KillRequest {
+            job_id,
+            grace_ms: None,
+        };
+        if let Ok(resp) = handle(kill).await
             && resp.killed
         {
             killed.push(resp.job_id);
@@ -110,17 +123,22 @@ pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsRespo
 }
 
 #[cfg(test)]
+fn kill_now(job_id: &str) -> KillRequest {
+    KillRequest {
+        job_id: job_id.to_string(),
+        grace_ms: None,
+    }
+}
+
+#[cfg(test)]
 mod missing_job_tests {
     use super::*;
-    use crate::functions::types::KillRequest;
 
     #[tokio::test]
     async fn killing_missing_job_returns_typed_s211() {
-        let err = handle(KillRequest {
-            job_id: "job-does-not-exist".into(),
-        })
-        .await
-        .expect_err("missing job must error");
+        let err = handle(kill_now("job-does-not-exist"))
+            .await
+            .expect_err("missing job must error");
         // Assert the TYPED ExecError carries the S-code, not a JSON string.
         assert_eq!(err.code, "S211");
         assert!(err.message.contains("no such job"));
@@ -136,11 +154,9 @@ mod missing_job_tests {
     /// the wire `code` verbatim — NOT the `invocation_failed`/Handler collapse.
     #[tokio::test]
     async fn killing_missing_job_lifts_to_remote_s211() {
-        let err = handle(KillRequest {
-            job_id: "job-does-not-exist".into(),
-        })
-        .await
-        .expect_err("missing job must error");
+        let err = handle(kill_now("job-does-not-exist"))
+            .await
+            .expect_err("missing job must error");
         match iii_sdk::errors::Error::from(err) {
             iii_sdk::errors::Error::Remote { code, message, .. } => {
                 assert_eq!(code, "S211");
@@ -154,7 +170,6 @@ mod missing_job_tests {
 #[cfg(test)]
 mod sandbox_kill_tests {
     use super::*;
-    use crate::functions::types::KillRequest;
     use crate::jobs::{self, JobHandle, JobRecord};
     use std::sync::Arc;
     use tokio::sync::Mutex;
@@ -186,7 +201,7 @@ mod sandbox_kill_tests {
             })),
         );
 
-        let resp = handle(KillRequest { job_id: id.clone() }).await.unwrap();
+        let resp = handle(kill_now(&id)).await.unwrap();
         assert!(resp.killed);
         assert_eq!(resp.status, JobStatus::Killed);
         let reason = resp
@@ -206,7 +221,6 @@ mod host_kill_tests {
     use crate::config::ShellConfig;
     use crate::exec::host::build_command;
     use crate::exec::policy::ExecOverrides;
-    use crate::functions::types::KillRequest;
     use crate::jobs::{self, JobHandle, JobRecord};
     use std::sync::Arc;
     use tokio::sync::Mutex;
@@ -273,7 +287,7 @@ mod host_kill_tests {
             .expect("host bg job has a pid");
         assert!(pid_alive(pid), "child should be alive before kill");
 
-        let resp = handle(KillRequest { job_id: id.clone() }).await.unwrap();
+        let resp = handle(kill_now(&id)).await.unwrap();
         assert!(resp.killed, "running host job must report killed");
         assert_eq!(resp.status, JobStatus::Killed);
         assert!(
@@ -304,6 +318,98 @@ mod host_kill_tests {
         }
 
         jobs::JOBS.map.lock().await.remove(&id);
+    }
+
+    /// A shell job in `dir` that says when it is ready, and what became of it once
+    /// it was asked to end with `grace_ms`.
+    #[cfg(unix)]
+    async fn end_job(dir: &std::path::Path, script: &str, grace_ms: u64) -> (KillResponse, Ended) {
+        let mut cfg = open_cfg();
+        cfg.max_timeout_ms = 60_000;
+        cfg.max_concurrent_jobs = 64;
+        let script = format!("cd '{}'; {script}", dir.display());
+        let argv = ["sh", "-c", &script].map(str::to_string).to_vec();
+        let spawn = crate::functions::exec_bg::spawn_host_job;
+        let job = spawn(None, None, Arc::new(cfg), argv, ExecOverrides::default());
+        let id = job.await.expect("spawn host bg job").job_id;
+        wait_for(|| dir.join("ready").exists()).await;
+
+        let asked = std::time::Instant::now();
+        let request = KillRequest {
+            job_id: id.clone(),
+            grace_ms: Some(grace_ms),
+        };
+        let response = handle(request).await.unwrap();
+        let job = jobs::get(&id).await.expect("job exists");
+        loop {
+            let job = job.lock().await;
+            if job.finalized {
+                break;
+            }
+            drop(job);
+            assert!(asked.elapsed() < Duration::from_secs(20), "it never ended");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        jobs::JOBS.map.lock().await.remove(&id);
+        let exit_code = job.lock().await.record.exit_code;
+        let took = asked.elapsed();
+        (response, Ended { exit_code, took })
+    }
+
+    #[cfg(unix)]
+    struct Ended {
+        exit_code: Option<i32>,
+        took: Duration,
+    }
+
+    #[cfg(unix)]
+    async fn wait_for(what: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !what() {
+            assert!(start.elapsed() < Duration::from_secs(10), "it never came");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_with_a_grace_cleans_up_after_itself_and_takes_its_children_along() {
+        let _gauge_gate = crate::jobs::GAUGE_TEST_GUARD.lock().await;
+        let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        // The child ignores the request; the job ends, and leaves it behind.
+        let script = "touch lock; (trap '' TERM; exec sleep 30) & echo $! > child; \
+             trap 'rm lock; exit 3' TERM; touch ready; while :; do sleep 0.05; done";
+        let (response, ended) = end_job(dir.path(), script, 10_000).await;
+        assert!(response.killed);
+        assert_eq!(response.status, JobStatus::Killed);
+        assert_eq!(ended.exit_code, Some(3), "it ended by itself");
+        assert!(!dir.path().join("lock").exists());
+        assert!(ended.took < Duration::from_secs(5), "{:?}", ended.took);
+        let child = std::fs::read_to_string(dir.path().join("child")).unwrap();
+        let child = child.trim().parse().unwrap();
+        wait_for(|| !pid_alive(child)).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_that_does_not_end_in_its_grace_is_killed() {
+        let _gauge_gate = crate::jobs::GAUGE_TEST_GUARD.lock().await;
+        let _guard = crate::jobs::HOST_SWEEP_TEST_GUARD.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let script = "trap 'touch asked' TERM; touch ready; while :; do sleep 0.05; done";
+        let (_, ended) = end_job(dir.path(), script, 400).await;
+        assert!(dir.path().join("asked").exists());
+        assert_eq!(ended.exit_code, None, "a signal ended it");
+        assert!(ended.took >= Duration::from_millis(400), "{:?}", ended.took);
+
+        // Without a grace nobody is asked.
+        for name in ["asked", "ready"] {
+            std::fs::remove_file(dir.path().join(name)).unwrap();
+        }
+        let (_, ended) = end_job(dir.path(), script, 0).await;
+        assert!(!dir.path().join("asked").exists());
+        assert_eq!(ended.exit_code, None);
     }
 
     /// MOT-5407: a session sweep kills only the jobs that session owns.
@@ -352,11 +458,7 @@ mod host_kill_tests {
         }
         assert!(pid_alive(other_pid), "another session's job must survive");
 
-        handle(KillRequest {
-            job_id: other.clone(),
-        })
-        .await
-        .unwrap();
+        handle(kill_now(&other)).await.unwrap();
         let mut map = jobs::JOBS.map.lock().await;
         map.remove(&stopped);
         map.remove(&other);
@@ -403,7 +505,7 @@ mod host_kill_tests {
             })),
         );
 
-        let resp = handle(KillRequest { job_id: id.clone() }).await.unwrap();
+        let resp = handle(kill_now(&id)).await.unwrap();
         assert!(resp.killed, "running host job must report killed");
         assert_eq!(resp.status, JobStatus::Killed);
         assert!(resp.reason.is_none(), "host kill has no caveat reason");

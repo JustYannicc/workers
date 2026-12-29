@@ -392,7 +392,8 @@ async fn main() -> Result<()> {
             })
         })
         .description(
-            "Terminate a running background job by job_id (returned by shell::exec_bg). \
+            "Terminate a running background job by job_id (returned by shell::exec_bg), at \
+             once, or with grace_ms after letting it end by itself. \
              Errors return { code, message }; common: S211 no such job, S216 kill/signal delivery \
              failure.",
         ),

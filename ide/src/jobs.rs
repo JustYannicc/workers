@@ -80,25 +80,46 @@ pub static JOBS: Lazy<Jobs> = Lazy::new(Jobs::new);
 /// A `std::sync::Mutex` (not the tokio one) because every access is a short,
 /// non-async map operation; it is never held across an `.await`. Registered when
 /// a host bg job spawns and removed when its drain task finalizes.
-static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> =
+static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<KillSignal>>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// A request to end one job, and how long the job may take to end by itself.
+#[derive(Default)]
+pub struct KillSignal {
+    asked: tokio::sync::Notify,
+    grace: std::sync::Mutex<std::time::Duration>,
+}
+
+impl KillSignal {
+    /// Asks the job to end, and kills it after `grace`. Zero kills it at once.
+    pub fn end_within(&self, grace: std::time::Duration) {
+        *self.grace.lock().expect("kill-signal grace poisoned") = grace;
+        self.asked.notify_one();
+    }
+
+    /// Resolves with the grace once somebody asked, also when that was before.
+    pub async fn requested(&self) -> std::time::Duration {
+        self.asked.notified().await;
+        *self.grace.lock().expect("kill-signal grace poisoned")
+    }
+}
 
 /// Register (or replace) a host bg job's kill-signal channel and return it for
 /// the drain task to await. Called once at spawn, before the drain task starts.
-pub fn register_kill_signal(id: &str) -> Arc<tokio::sync::Notify> {
-    let notify = Arc::new(tokio::sync::Notify::new());
+pub fn register_kill_signal(id: &str) -> Arc<KillSignal> {
+    let signal = Arc::new(KillSignal::default());
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
-        .insert(id.to_string(), notify.clone());
-    notify
+        .insert(id.to_string(), signal.clone());
+    signal
 }
 
 /// Look up a live host bg job's kill-signal channel. `shell::kill` and the
-/// shutdown sweep call this and `notify_one()` the result to request termination.
+/// shutdown sweep call this and [`KillSignal::end_within`] to request termination.
 /// Returns `None` once the drain task has finalized and unregistered (the job is
 /// already terminal, so there is nothing to kill).
-pub fn kill_signal_for(id: &str) -> Option<Arc<tokio::sync::Notify>> {
+pub fn kill_signal_for(id: &str) -> Option<Arc<KillSignal>> {
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
@@ -347,8 +368,8 @@ pub async fn kill_running_host_jobs() -> usize {
         let h = handle.lock().await;
         let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
         drop(h);
-        if is_running_host && let Some(notify) = kill_signal_for(id) {
-            notify.notify_one();
+        if is_running_host && let Some(signal) = kill_signal_for(id) {
+            signal.end_within(std::time::Duration::ZERO);
             requested.push(id.clone());
             tracing::info!(job_id = %id, "requested shutdown kill of running host job");
         }

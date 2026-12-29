@@ -236,6 +236,12 @@ pub struct ExecBgResponse {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct KillRequest {
     pub job_id: String,
+    /// Let the job end by itself first: it gets SIGTERM, and is killed when it
+    /// still runs after this long (at most 30000). So a `git` takes its lock
+    /// file with it, and a server lets go of its port. Omit or 0 to kill it at
+    /// once. Host jobs on Unix only; any other job is killed as without it.
+    #[serde(default)]
+    pub grace_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
