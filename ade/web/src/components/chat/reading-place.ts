@@ -1,3 +1,4 @@
+import type { Message } from '@/types/chat'
 import type { FlatTimelineRow } from './transcript-window'
 
 /**
@@ -87,6 +88,34 @@ export function currentReadingPlace(
           offset: top - rect.top,
         }
       : null
+  }
+  return null
+}
+
+/** Room above a message a chat opens at, as T3 Code leaves it. */
+const ROOM_ABOVE_PX = 16
+
+/** A person wrote it to the agent. What a worker, a schedule or the harness
+ *  puts into a chat has the role `user` too. */
+export const isYourMessage = (message: Message): boolean =>
+  message.role === 'user' &&
+  !(
+    message.notification ||
+    message.reaction ||
+    message.spawn ||
+    message.validation ||
+    message.command
+  )
+
+/** The person's last message; `null` when it isn't loaded, or there is none. */
+export function findYourMessage(
+  flatRows: readonly FlatTimelineRow[],
+): { index: number; offset: number; exact: boolean } | null {
+  for (let index = flatRows.length - 1; index >= 0; index--) {
+    const flat = flatRows[index]
+    if (flat.kind === 'message' && isYourMessage(flat.message)) {
+      return { index, offset: -ROOM_ABOVE_PX, exact: true }
+    }
   }
   return null
 }

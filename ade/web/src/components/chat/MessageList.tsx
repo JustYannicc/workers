@@ -1226,6 +1226,9 @@ export function MessageList({
   const [opening, setOpening] = useState(true)
   const openingRef = useRef(true)
   const [openingIndicator, setOpeningIndicator] = useState(false)
+  const followOpened = useCallback(() => {
+    if (tailStateRef.current === 'paused') transitionTailState('following')
+  }, [transitionTailState])
   const readingPlace = useReadingPlace({
     remembered,
     containerRef,
@@ -1233,6 +1236,7 @@ export function MessageList({
     tailStateRef,
     openingRef,
     moveTo: writeScrollTop,
+    follow: followOpened,
   })
   const {
     start: openAtPlace,

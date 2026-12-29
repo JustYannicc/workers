@@ -722,3 +722,62 @@ test('a selection survives the answer it is in being written on', async ({
     expect(await selected()).toBe(chosen)
   }
 })
+
+test.describe('chosen: open at your last message', () => {
+  test.beforeEach(({ page }) =>
+    page.addInitScript(() =>
+      localStorage.setItem('iii-open-chats-at-your-message', 'true'),
+    ),
+  )
+
+  /** Where the last question stands, from the top of the view. */
+  const lastQuestion = (page: Page) =>
+    page.evaluate(() => {
+      const list = document.querySelector('[data-message-list]') as HTMLElement
+      const row = list.querySelector('[data-message-row="user-99"]')
+      return (
+        (row?.getBoundingClientRect().top ?? Number.NaN) -
+        list.getBoundingClientRect().top
+      )
+    })
+
+  test('it stands at the top, and a longer answer does not move it', async ({
+    page,
+  }) => {
+    await open(page, 'turns=100')
+    expect(Math.abs((await lastQuestion(page)) - 16)).toBeLessThan(2)
+    expect((await place(page)).tail).toBe('paused')
+    await drive(page, "t.stream('A streaming sentence. '.repeat(200))")
+    await settle(page)
+    expect(Math.abs((await lastQuestion(page)) - 16)).toBeLessThan(2)
+  })
+
+  test('it is the newest one again when somebody only looked', async ({
+    page,
+  }) => {
+    await open(page, 'turns=100')
+    await leaveAndReturn(page, 't.append(1)')
+    await expect(page.locator('[data-message-row="user-100"]')).toBeInViewport()
+    expect((await place(page)).tail).toBe('paused')
+  })
+
+  test('a chat left in the middle still opens there', async ({ page }) => {
+    await open(page, 'turns=100')
+    await scrollTo(page, 0.5)
+    const before = await place(page)
+    await leaveAndReturn(page)
+    const after = await place(page)
+    expect(after.row).toBe(before.row)
+    expect(Math.abs(after.offset - before.offset)).toBeLessThan(2)
+  })
+
+  test('a short answer, all in view, is followed as it grows', async ({
+    page,
+  }) => {
+    await open(page, 'turns=2')
+    await expect(page.locator('[data-message-row="user-1"]')).toBeInViewport()
+    const { tail, end } = await place(page)
+    expect(end).toBeLessThan(2)
+    expect(tail).toBe('following')
+  })
+})

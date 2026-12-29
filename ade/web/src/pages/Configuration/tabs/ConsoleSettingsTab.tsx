@@ -58,6 +58,10 @@ import {
   useNewChatMode,
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
+import {
+  saveOpenAtYourMessage,
+  useOpenAtYourMessage,
+} from '@/lib/open-at-your-message'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
@@ -169,6 +173,7 @@ export function ConsoleSettingsTab({
   // also has the chat settings, where the global value is written.
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
+  const openAtYourMessage = useOpenAtYourMessage()
   const sendKey = useSendKey()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
@@ -524,6 +529,19 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          <SettingsRow
+            id={GENERAL_ANCHOR.openAtYourMessage}
+            label="Open chats at your last message"
+            description="Your last message at the top with the reply below it, instead of the end. A chat you left in the middle opens there."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Open chats at your last message"
+                checked={openAtYourMessage}
+                onCheckedChange={saveOpenAtYourMessage}
+              />
+            }
+          />
           <SettingsRow
             id={GENERAL_ANCHOR.sendKey}
             label="Send messages with"

@@ -25,6 +25,8 @@
   the last one is read again as text arrives.
 - **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
   yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
+- **Or at your last message.** A switch in Settings, General, Chat: a chat you left at its end opens
+  with your last message at the top and the reply below it, so you read a long one from its start.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

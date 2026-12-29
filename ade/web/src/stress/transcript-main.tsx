@@ -266,6 +266,7 @@ function Chat({
     hydrated: true,
     hasMore: props.history?.hasMore === true && pageTurns > 0,
     outranked: Boolean(props.focusMessageId),
+    byAgent: false,
     loadBackTo: loadOlder,
   })
   return (

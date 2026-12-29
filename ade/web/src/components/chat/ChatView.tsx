@@ -4151,10 +4151,11 @@ export function ChatView({
       Boolean(quoteFocusId ?? chatFocus) ||
       entryFocus !== null ||
       awaitingQuestionIds.length > 0,
+    byAgent: conversation.parentId !== undefined,
     loadBackTo: useMemo(() => {
       const load = conversationsCtx?.loadOlderMessages
       return load
-        ? (untilEntryId: string) => load(conversation.id, { untilEntryId })
+        ? (untilEntryId?: string) => load(conversation.id, { untilEntryId })
         : undefined
     }, [conversationsCtx?.loadOlderMessages, conversation.id]),
   })

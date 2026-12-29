@@ -4,6 +4,7 @@ import type { Message } from '@/types/chat'
 import {
   currentReadingPlace,
   findReadingPlace,
+  findYourMessage,
   readReadingPlace,
   saveReadingPlace,
 } from './reading-place'
@@ -87,6 +88,33 @@ describe('finding it again', () => {
 
   it('is the end when nothing later is left', () => {
     expect(find('m9', 90)).toBeNull()
+  })
+})
+
+describe('the last message of the person', () => {
+  it('stands a little below the top, whatever came after it', () => {
+    const reply = row('r2', 4)
+    const rows = [row('q1', 1), row('q2', 2), reply, row('r3', 5)]
+    for (const answer of [rows[2], rows[3]])
+      if (answer.kind === 'message') answer.message.role = 'assistant'
+    expect(findYourMessage(rows)).toEqual({
+      index: 1,
+      offset: -16,
+      exact: true,
+    })
+    expect(findYourMessage(rows.slice(2))).toBeNull()
+  })
+
+  it('is one a person wrote', () => {
+    const rows = [row('q1', 1), row('nudge', 2), row('task', 3)]
+    for (const [index, mark] of [
+      [1, { validation: true }],
+      [2, { spawn: true }],
+    ] as const) {
+      const flat = rows[index]
+      if (flat.kind === 'message') Object.assign(flat.message, mark)
+    }
+    expect(findYourMessage(rows)?.index).toBe(0)
   })
 })
 

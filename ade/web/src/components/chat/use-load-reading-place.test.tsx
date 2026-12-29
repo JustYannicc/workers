@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { saveOpenAtYourMessage } from '@/lib/open-at-your-message'
 import type { Message } from '@/types/chat'
 import { saveReadingPlace } from './reading-place'
 import { useLoadReadingPlace } from './use-load-reading-place'
@@ -27,6 +28,7 @@ function Chat(props: Partial<Parameters<typeof useLoadReadingPlace>[0]>) {
       hydrated: true,
       hasMore: true,
       outranked: false,
+      byAgent: false,
       loadBackTo,
       ...props,
     }),
@@ -46,6 +48,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
   sessionStorage.clear()
+  localStorage.clear()
   loadBackTo.mockClear()
   waiting = []
   root = createRoot(document.createElement('div'))
@@ -101,6 +104,50 @@ it('shows the chat after three seconds without an answer', async () => {
   expect(waiting.at(-1)).toBe(true)
   await act(async () => vi.advanceTimersByTime(200))
   expect(waiting.at(-1)).toBe(false)
+})
+
+describe('a chat that opens at the last message of the person', () => {
+  const answer = (id: string) => message(id, { role: 'assistant' })
+  beforeEach(() => saveOpenAtYourMessage(true))
+
+  it('loads page by page until that message is there', async () => {
+    await draw({ messages: [answer('e_9')] })
+    expect(waiting.at(-1)).toBe(true)
+    expect(loadBackTo.mock.calls).toEqual([[undefined]])
+    await draw({ messages: [answer('e_8'), answer('e_9')] })
+    await act(async () => loaded())
+    expect(loadBackTo).toHaveBeenCalledTimes(2)
+    await draw({ messages: [message('e_7'), answer('e_8'), answer('e_9')] })
+    await act(async () => loaded())
+    expect(waiting.at(-1)).toBe(false)
+    expect(loadBackTo).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up when a page brings nothing', async () => {
+    await draw({ messages: [answer('e_9')] })
+    await act(async () => loaded())
+    expect(waiting.at(-1)).toBe(false)
+    expect(loadBackTo).toHaveBeenCalledTimes(1)
+  })
+
+  it('looks no further than four pages back', async () => {
+    const answers = [answer('e_9')]
+    await draw({ messages: answers })
+    for (let page = 1; page <= 4; page++) {
+      expect(waiting.at(-1)).toBe(true)
+      answers.unshift(answer(`e_9_${page}`))
+      await draw({ messages: [...answers] })
+      await act(async () => loaded())
+    }
+    expect(waiting.at(-1)).toBe(false)
+    expect(loadBackTo).toHaveBeenCalledTimes(4)
+  })
+
+  it('looks for nothing in the chat of a sub-agent', async () => {
+    await draw({ messages: [answer('e_9')], byAgent: true })
+    expect(waiting).not.toContain(true)
+    expect(loadBackTo).not.toHaveBeenCalled()
+  })
 })
 
 it('waits for the first page before it decides', async () => {

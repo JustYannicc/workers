@@ -6,15 +6,17 @@ import {
   useState,
 } from 'react'
 import { isShown } from '@/lib/is-shown'
+import { readOpenAtYourMessage } from '@/lib/open-at-your-message'
 import { keepReadingLine, type ReadingLineKeeper } from './keep-reading-line'
 import { onReaderScroll } from './reader-scroll'
 import {
   currentReadingPlace,
   findReadingPlace,
+  findYourMessage,
   readReadingPlace,
   saveReadingPlace,
 } from './reading-place'
-import { type TailScrollState, tailScrollTarget } from './tail-scroll'
+import { isAtTail, type TailScrollState, tailScrollTarget } from './tail-scroll'
 import type { FlatTimelineRow } from './transcript-window'
 
 /** No longer than this for a picture that doesn't come: whoever reads by then
@@ -33,11 +35,14 @@ export interface RememberedRow {
   flatRows: readonly FlatTimelineRow[]
   /** Where this chat opens; null once it did, or if that is its end. */
   target: ReturnType<typeof findReadingPlace>
+  /** That is the person's last message, not a place they left. */
+  atYours: boolean
   forget: () => void
 }
 
 /**
- * The row a chat was left at. Apart from `useReadingPlace`, because the list
+ * The row a chat opens at: where it was left, else, if the person chose that,
+ * their last message. Apart from `useReadingPlace`, because the list
  * has to mount that row before there is anything to scroll.
  */
 export function useRememberedRow(
@@ -49,13 +54,20 @@ export function useRememberedRow(
   flatRows: readonly FlatTimelineRow[],
   rowIndexById: ReadonlyMap<string, number>,
 ): RememberedRow {
-  const [place, setPlace] = useState(() =>
-    chat ? readReadingPlace(chat) : null,
+  const [opens, setOpens] = useState(() =>
+    chat
+      ? { place: readReadingPlace(chat), atYours: readOpenAtYourMessage() }
+      : null,
   )
-  const target =
-    place && !outranked ? findReadingPlace(place, flatRows, rowIndexById) : null
-  const forget = useCallback(() => setPlace(null), [])
-  return { chat, flatRows, target, forget }
+  let target: RememberedRow['target'] = null
+  if (opens && !outranked) {
+    if (opens.place) {
+      target = findReadingPlace(opens.place, flatRows, rowIndexById)
+    } else if (opens.atYours) target = findYourMessage(flatRows)
+  }
+  const forget = useCallback(() => setOpens(null), [])
+  const atYours = target !== null && !opens?.place
+  return { chat, flatRows, target, atYours, forget }
 }
 
 interface ReadingPlaceOptions {
@@ -67,6 +79,8 @@ interface ReadingPlaceOptions {
   /** Still behind the veil. */
   openingRef: RefObject<boolean>
   moveTo: (container: HTMLElement, scrollTop: number) => void
+  /** Opened at the person's message, and all that came after it is in view. */
+  follow: () => void
 }
 
 export interface ReadingPlaceRestore {
@@ -103,6 +117,7 @@ export function useReadingPlace({
   tailStateRef,
   openingRef,
   moveTo,
+  follow,
 }: ReadingPlaceOptions): ReadingPlaceRestore {
   const { forget } = remembered
   const latest = useRef(remembered)
@@ -185,12 +200,20 @@ export function useReadingPlace({
     },
     [containerRef],
   )
+  // Opened at the person's message and not moved since: not a place they left,
+  // so the next time the newest message counts again.
+  const untouchedRef = useRef(false)
   const endLanding = useCallback(() => {
     clearTimeout(lateTimerRef.current)
     setLate(false)
+    const container = containerRef.current
+    if (landingRef.current === land && latest.current.atYours) {
+      untouchedRef.current = true
+      if (container && isAtTail(container)) follow()
+    }
     landingRef.current = null
     forget()
-  }, [forget, setLate])
+  }, [containerRef, follow, forget, land, setLate])
   // Opened next to the place, which is not loaded: the saved one still holds.
   const besideRef = useRef(false)
   const release = useCallback(() => {
@@ -213,7 +236,12 @@ export function useReadingPlace({
   }, [contentRef, endLanding, land, setLate])
   const moved = useCallback(() => {
     besideRef.current = false
-    if (lateRef.current) endLanding()
+    if (lateRef.current) {
+      // The person's now: what waited for the picture lands nowhere any more.
+      landingRef.current = null
+      endLanding()
+    }
+    untouchedRef.current = false
   }, [endLanding])
 
   // A layout effect: its cleanup still finds the rows where they were.
@@ -230,7 +258,9 @@ export function useReadingPlace({
       if (besideRef.current || lateRef.current) return
       saveReadingPlace(
         chat,
-        isReading() ? currentReadingPlace(container, content, flatRows) : null,
+        isReading() && !untouchedRef.current
+          ? currentReadingPlace(container, content, flatRows)
+          : null,
       )
     }
     // A phone can drop a hidden tab without another word.
@@ -287,6 +317,8 @@ export function useReadingPlace({
   const giveUp = useCallback(() => {
     besideRef.current = false
     cancelAnimationFrame(frameRef.current)
+    landingRef.current = null
+    untouchedRef.current = false
     endLanding()
   }, [endLanding])
 

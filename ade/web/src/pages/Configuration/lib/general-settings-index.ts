@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  openAtYourMessage: 'settings-general-open-at-your-message',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -103,6 +104,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
     label: 'Chat',
     trail: [],
     anchor: A.chat,
+  },
+  {
+    key: 'open-at-your-message',
+    label: 'Open chats at your last message',
+    trail: ['Chat'],
+    description:
+      'Your last message at the top with the reply below it, instead of the end.',
+    keywords: ['scroll', 'position', 'end', 'reply', 'start', 'latest'],
+    anchor: A.openAtYourMessage,
   },
   {
     key: 'send-key',
