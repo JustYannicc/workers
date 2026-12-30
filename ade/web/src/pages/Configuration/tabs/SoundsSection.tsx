@@ -1,8 +1,13 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Switch } from '@/components/shadcn/switch'
 import { soundEntries, useSounds } from '@/hooks/use-sounds'
-import { playCompletionBell } from '@/lib/completion-bell'
+import {
+  loadCompletionBellEnabled,
+  playCompletionBell,
+  saveCompletionBellEnabled,
+  subscribeCompletionBellPreference,
+} from '@/lib/completion-bell'
 import {
   ALL_SOUNDS,
   isOn,
@@ -34,11 +39,21 @@ export function SoundsSection() {
   const { choices } = useSounds()
   const [failed, setFailed] = useState<string | null>(null)
   const all = isOn(ALL_SOUNDS, choices[ALL_SOUNDS.id])
+  // A device can be silent by itself: then the bell is off here.
+  const deviceRings = useSyncExternalStore(
+    subscribeCompletionBellPreference,
+    loadCompletionBellEnabled,
+    () => true,
+  )
+  const on = (setting: SoundSetting) =>
+    isOn(setting, choices[setting.id]) &&
+    (setting.kind !== 'done' || deviceRings)
 
-  const change = ({ id, kind }: SoundSetting, on: boolean) => {
+  const change = ({ id, kind }: SoundSetting, next: boolean) => {
     setFailed(null)
-    if (on && kind) PLAY[kind]()
-    void setSound(soundEntries, id, on).catch(() => setFailed(id))
+    if (next && kind) PLAY[kind]()
+    if (next && kind === 'done') saveCompletionBellEnabled(true)
+    void setSound(soundEntries, id, next).catch(() => setFailed(id))
   }
   const text = ({ id, description }: SoundSetting) =>
     failed === id ? (
@@ -59,7 +74,7 @@ export function SoundsSection() {
             <Switch
               aria-label={ALL_SOUNDS.name}
               checked={all}
-              onCheckedChange={(on) => change(ALL_SOUNDS, on)}
+              onCheckedChange={(next) => change(ALL_SOUNDS, next)}
             />
           }
         />
@@ -84,9 +99,9 @@ export function SoundsSection() {
                   </Button>
                   <Switch
                     aria-label={setting.name}
-                    checked={isOn(setting, choices[setting.id])}
+                    checked={on(setting)}
                     disabled={!all}
-                    onCheckedChange={(on) => change(setting, on)}
+                    onCheckedChange={(next) => change(setting, next)}
                   />
                 </>
               }

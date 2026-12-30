@@ -1,7 +1,9 @@
 import type { StatusChangedEvent } from '@/lib/sessions/types'
 import { soundOn } from '@/lib/sounds'
 
+const ENABLED_KEY = 'iii-completion-bell-enabled'
 const CLAIMS_KEY = 'iii-completion-bell-claims'
+const PREFERENCE_EVENT = 'iii-completion-bell-preference'
 const CLAIM_MAX_AGE_MS = 10 * 60 * 1_000
 const LOCK_NAME = 'iii-console-completion-bell'
 const CLAIM_DATABASE_NAME = 'iii-completion-bell'
@@ -33,6 +35,44 @@ let audioContext: AudioContext | null = null
 /** Reset the module singleton between isolated browser-behavior tests. */
 export function __resetCompletionBellForTests(): void {
   audioContext = null
+}
+
+/** This device's half: whether it rings at all. The person's is `soundOn`. */
+export function loadCompletionBellEnabled(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    return localStorage.getItem(ENABLED_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+export function saveCompletionBellEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(ENABLED_KEY, String(enabled))
+  } catch {
+    /* best-effort browser preference */
+  }
+  window.dispatchEvent(new Event(PREFERENCE_EVENT))
+}
+
+export function subscribeCompletionBellPreference(
+  listener: () => void,
+): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === ENABLED_KEY) listener()
+  }
+  window.addEventListener(PREFERENCE_EVENT, listener)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener(PREFERENCE_EVENT, listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+/** The bell rings where the person and this device both want it. */
+function bellWanted(): boolean {
+  return loadCompletionBellEnabled() && soundOn('done')
 }
 
 function audioContextConstructor(): AudioContextConstructor | undefined {
@@ -108,7 +148,7 @@ export async function playCompletionBell(
   kind: CompletionBellKind = 'completed',
   force = false,
 ): Promise<boolean> {
-  if (!force && !soundOn('done')) return false
+  if (!force && !bellWanted()) return false
   if (!(await unlockCompletionBell()) || !audioContext) return false
 
   try {
@@ -414,7 +454,7 @@ export async function ringForCompletionEvent(
   event: StatusChangedEvent,
   conversation: BellConversation | undefined,
 ): Promise<boolean> {
-  if (!soundOn('done')) return false
+  if (!bellWanted()) return false
   if (!shouldRingCompletionBell(event, conversation)) return false
   const eventKey = `${event.session_id}:${event.status}:${event.timestamp}`
   return claimAndRingCompletion(

@@ -64,22 +64,6 @@ describe('sounds', () => {
     expect(sounds.soundOn('clicks')).toBe(false)
   })
 
-  it('leave the old bell to its browser until somebody chooses', async () => {
-    const shared = fresh()
-    await open({ 'iii-completion-bell-enabled': 'false' })
-    await sounds.readSounds(shared)
-    // Off here, and no other device is silenced by it.
-    expect(sounds.soundOn('done')).toBe(false)
-    expect(shared.write).not.toHaveBeenCalled()
-    // Another choice in this browser doesn't make it one of the person's.
-    await sounds.setSound(shared, CLICKS, false)
-    expect(shared.values[DONE]).toBeNull()
-
-    shared.values[DONE] = 'on'
-    await sounds.readSounds(shared)
-    expect(sounds.soundOn('done')).toBe(true)
-  })
-
   it('stay silent until it is known what was chosen', async () => {
     const away = fresh()
     away.read.mockRejectedValue(new Error('timed out'))

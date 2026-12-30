@@ -28,7 +28,7 @@
   workspace. Old links keep working.
 - **All sounds in one place, and off everywhere at once.** Settings, General, Sounds has one switch for
   every sound and one for each kind: clicks, and a chat that is done. The choice is kept on the engine,
-  so every device follows. A browser where the bell was off stays silent until somebody chooses.
+  so every device follows. A device whose bell was off stays silent until it is turned on there.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

@@ -3,6 +3,7 @@ import type { StatusChangedEvent } from '@/lib/sessions/types'
 import { SOUND_SETTINGS } from '@/lib/sounds'
 import {
   __resetCompletionBellForTests,
+  playCompletionBell,
   ringForCompletionEvent,
   shouldRingCompletionBell,
 } from './completion-bell'
@@ -294,6 +295,23 @@ describe('shouldRingCompletionBell', () => {
 })
 
 describe('ringForCompletionEvent cross-tab claims', () => {
+  it.each([
+    ['nobody turned anything off', {}, true, 1],
+    ['the person turned the bell off', { 'console-sounds-done': 'off' }, true, 0],
+    ['every sound is off', { 'console-sounds': 'off' }, true, 0],
+    ['only this device is silent', {}, false, 0],
+  ])('asks the person and this device: %s', async (_when, choices, device, tones) => {
+    const storage = memoryStorage()
+    const read = SOUND_SETTINGS.map(({ id }) => id)
+    storage.setItem('iii-sounds', JSON.stringify({ choices, read }))
+    storage.setItem('iii-completion-bell-enabled', String(device))
+    const audio = fakeAudioContext(['success'])
+    vi.stubGlobal('window', { AudioContext: audio.constructor })
+    vi.stubGlobal('localStorage', storage)
+    expect(await playCompletionBell()).toBe(tones > 0)
+    expect(audio.stats.tones > 0).toBe(tones > 0)
+  })
+
   it('holds the Web Lock through playback and claims only after success', async () => {
     const storage = memoryStorage()
     let lockHeld = false

@@ -35,27 +35,20 @@ export const SOUND_KINDS = SOUND_SETTINGS.slice(1)
 
 const COPY_KEY = 'iii-sounds'
 /**
- * Where a browser kept two of them before the engine did. The clicks go to
- * the engine with the first browser that has a choice. The bell stays that
- * browser's own until somebody chooses: which device rings is also a choice
- * of the device, and one silent browser must not silence all of them.
+ * Where a browser kept the clicks before the engine did: the first browser
+ * with a choice takes it along. The bell's old switch stays what it was,
+ * this device's own (`completion-bell.ts`): one silent device must not
+ * silence all of them.
  */
-const OLD_KEYS: Record<string, { key: string; moves: boolean }> = {
-  'console-sounds-clicks': { key: 'iii-ui-sounds-enabled', moves: true },
-  'console-sounds-done': { key: 'iii-completion-bell-enabled', moves: false },
+const OLD_KEYS: Record<string, string> = {
+  'console-sounds-clicks': 'iii-ui-sounds-enabled',
 }
 
-/** What is stored in this browser. */
-interface Copy {
-  choices: Record<string, SoundChoice>
-  /** Entries this browser has read from the engine: from then on it leads. */
-  read: string[]
-}
-
+/** What this browser knows, as it is stored. */
 interface Sounds {
-  /** What counts in this browser, its old choices included. */
   choices: Record<string, SoundChoice>
-  copy: Copy
+  /** Entries it has read from the engine: from then on the engine leads. */
+  read: string[]
 }
 
 export function isSoundConfiguration(entry: {
@@ -93,41 +86,36 @@ function stored(key: string): string | null {
 /** The same object until one of the choices changes. */
 export function getSounds(): Sounds {
   const saved = stored(COPY_KEY) ?? unstored
-  const old = Object.values(OLD_KEYS).map(({ key }) => stored(key))
-  const raw = JSON.stringify([saved, old])
+  const raw = JSON.stringify([saved, Object.values(OLD_KEYS).map(stored)])
   if (last?.raw === raw) return last.sounds
-  let parsed: Partial<Copy> = {}
+  let parsed: Partial<Sounds> = {}
   try {
-    parsed = (JSON.parse(saved ?? '{}') ?? {}) as Partial<Copy>
+    parsed = (JSON.parse(saved ?? '{}') ?? {}) as Partial<Sounds>
   } catch {
     /* a damaged copy counts as none */
   }
-  const copy: Copy = {
-    choices: {},
-    read: Array.isArray(parsed.read) ? parsed.read : [],
-  }
+  const read = Array.isArray(parsed.read) ? parsed.read : []
   const choices: Sounds['choices'] = {}
   for (const { id } of SOUND_SETTINGS) {
-    copy.choices[id] = parseSoundChoice(parsed.choices?.[id])
-    choices[id] = copy.choices[id] ?? oldChoice(id, copy.read)
+    choices[id] =
+      parseSoundChoice(parsed.choices?.[id]) ??
+      (read.includes(id) ? null : oldChoice(id))
   }
-  last = { raw, sounds: { choices, copy } }
+  last = { raw, sounds: { choices, read } }
   return last.sounds
 }
 
-function oldChoice(id: string, read: readonly string[]): SoundChoice {
-  const old = OLD_KEYS[id]
-  if (!old || (old.moves && read.includes(id))) return null
-  const value = stored(old.key)
+function oldChoice(id: string): SoundChoice {
+  const value = OLD_KEYS[id] ? stored(OLD_KEYS[id]) : null
   return value === null ? null : value === 'false' ? 'off' : 'on'
 }
 
 function choose(id: string, choice: SoundChoice, read = false): void {
-  const { copy } = getSounds()
+  const sounds = getSounds()
   const raw = JSON.stringify({
-    choices: { ...copy.choices, [id]: choice },
-    read: read && !copy.read.includes(id) ? [...copy.read, id] : copy.read,
-  } satisfies Copy)
+    choices: { ...sounds.choices, [id]: choice },
+    read: read && !sounds.read.includes(id) ? [...sounds.read, id] : sounds.read,
+  } satisfies Sounds)
   try {
     localStorage.setItem(COPY_KEY, raw)
     unstored = null
@@ -156,13 +144,13 @@ export function isOn(setting: SoundSetting, choice: SoundChoice): boolean {
 
 /** Ask this before any sound: the main switch and the kind's own. */
 export function soundOn(kind: SoundKind): boolean {
-  const { choices, copy } = getSounds()
+  const { choices, read } = getSounds()
   const wanted = (setting: SoundSetting | undefined) => {
     if (!setting) return false
     const { id } = setting
     // Not known yet is not "never chosen": it may be off.
     const known =
-      choices[id] !== null || copy.read.includes(id) || answered.has(id)
+      choices[id] !== null || read.includes(id) || answered.has(id)
     return known && isOn(setting, choices[id])
   }
   return (
@@ -190,16 +178,13 @@ export async function readSounds(engine: SoundEntries): Promise<void> {
         answered.add(id)
         // Changed here while the answer was on its way: that one is newer.
         if (theirs === null || (writes.get(id) ?? 0) !== before) return
-        const { choices, copy } = getSounds()
+        const { choices, read } = getSounds()
+        const mine = choices[id]
         // Chosen here before the engine had the entry: it goes up once.
-        const mine = OLD_KEYS[id]?.moves ? choices[id] : copy.choices[id]
-        if (theirs.choice === null && mine !== null && !copy.read.includes(id)) {
+        if (theirs.choice === null && mine !== null && !read.includes(id)) {
           await engine.write(id, mine)
           choose(id, mine, true)
-        } else if (
-          theirs.choice !== copy.choices[id] ||
-          !copy.read.includes(id)
-        ) {
+        } else if (theirs.choice !== mine || !read.includes(id)) {
           choose(id, theirs.choice, true)
         }
       } catch {
@@ -215,13 +200,13 @@ export async function setSound(
   id: string,
   on: boolean,
 ): Promise<void> {
-  const before = getSounds().copy.choices[id]
+  const before = getSounds().choices[id]
   const mine = (writes.get(id) ?? 0) + 1
   writes.set(id, mine)
   choose(id, on ? 'on' : 'off')
   // An ADE worker without the entries: the choice stays in this browser and
   // goes to the engine once it has them.
-  if (!getSounds().copy.read.includes(id)) return
+  if (!getSounds().read.includes(id)) return
   try {
     await engine.write(id, on ? 'on' : 'off')
   } catch (error) {
