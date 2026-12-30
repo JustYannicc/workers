@@ -9,7 +9,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
     } }
     item: pullRequest(number: $number) {
-      headRefOid headRefName
+      headRefOid headRefName title closingIssuesReferences(first: 1) { totalCount }
+      brings: commits(first: 100) { totalCount nodes { commit { message } } }
       files(first: 100) { totalCount pageInfo { endCursor } nodes { path changeType } }
       commits(last: 1) { nodes { commit { ... on Commit {
       oid message tree { entries { name } }

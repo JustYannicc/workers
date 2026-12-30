@@ -4,17 +4,22 @@
 
 use serde_yaml_ng::Value as Yaml;
 
+use super::workflows::{is_empty, part, text};
+
+/// Nobody writes a longer pattern by hand. What it takes nobody can tell.
+const LONGEST: usize = 1_000;
 const UNREAD: Option<&str> = Some("has a filter of branches that can't be read");
 
 /// `event`: what the workflow says of `push`, or of `workflow_run`.
 pub(super) fn picks(event: &Yaml, branch: &str) -> Option<&'static str> {
-    if let Some(ignored) = event.get("branches-ignore") {
+    if let Some(ignored) = part(event, "branches-ignore") {
         let is_plain = texts(ignored).is_some_and(|all| !all.iter().any(|p| p.starts_with('!')));
         if !is_plain {
             return UNREAD;
         }
     }
-    let Some(patterns) = texts(event.get("branches")?) else {
+    let patterns = texts(part(event, "branches")?).filter(|all| !all.is_empty());
+    let Some(patterns) = patterns else {
         return UNREAD;
     };
     // GitHub goes by the order: each pattern that fits takes the branch in, or
@@ -45,27 +50,134 @@ pub(super) fn picks(event: &Yaml, branch: &str) -> Option<&'static str> {
 /// Whether an event on `branch` is one that the workflow takes: none when nobody
 /// can tell. `event`: what the workflow says of it.
 pub(super) fn takes(event: &Yaml, branch: &str) -> Option<bool> {
-    if let Some(ignored) = event.get("branches-ignore") {
-        return last_fit(&texts(ignored)?, branch).map(|is| !is);
+    if let Some(ignored) = part(event, "branches-ignore") {
+        return last_fit(&texts(ignored)?, branch, fits).map(|is| !is);
     }
-    match event.get("branches") {
-        Some(listed) => last_fit(&texts(listed)?, branch),
+    match part(event, "branches") {
+        Some(listed) => last_fit(&texts(listed)?, branch, fits),
         // With tags alone no branch counts.
-        None => Some(event.get("tags").is_none() && event.get("tags-ignore").is_none()),
+        None => is_without(event, ["tags", "tags-ignore"]),
     }
+}
+
+/// Whether an event has no filter of the other kind: none for one that is empty.
+fn is_without(event: &Yaml, keys: [&str; 2]) -> Option<bool> {
+    let filters: Vec<_> = keys.iter().filter_map(|key| part(event, key)).collect();
+    if filters.iter().any(|list| !is_empty(list)) {
+        return Some(false);
+    }
+    filters.is_empty().then_some(true)
+}
+
+/// Whether a list of names of workflows takes one. GitHub does not say whether a `*`
+/// stops at a `/` there, nor whether capitals count: nobody can tell where that matters.
+pub(super) fn takes_name(listed: &Yaml, name: &str) -> Option<bool> {
+    let all: Vec<String> = match listed {
+        Yaml::Sequence(all) => all.iter().map(text).collect::<Option<_>>()?,
+        one => vec![text(one)?],
+    };
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    last_fit(&all, name, fits_name)
+}
+
+/// The same for one of its patterns. `is_not`: it takes the workflow out again.
+pub(super) fn fits_name(pattern: &str, name: &str, is_not: bool) -> Option<bool> {
+    if pattern == name {
+        // Somebody can mean the name as it is, or not know that these are signs.
+        let has_sign = pattern.contains(['?', '+', '[', ']', '*', '\\']);
+        return (!is_not || !has_sign).then_some(true);
+    }
+    if pattern.len() > LONGEST {
+        return None;
+    }
+    let (pieces, is_whole) = pieces(pattern);
+    let name: Vec<char> = name.chars().collect();
+    if !is_whole {
+        // What stands before the sign can be read: `Docs[12]` is never `Build`.
+        let starts = [&pieces[..], &[Piece::Any(true)]].concat();
+        return (!walks(&starts, &name, true, true)).then_some(false);
+    }
+    let fits = |is_loose| walks(&pieces, &name, is_loose, is_loose);
+    match (fits(true), fits(false)) {
+        (false, _) => Some(false),
+        (_, true) => Some(true),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Piece {
+    Is(char),
+    /// `**`, and without that `*`, which stops at a `/`.
+    Any(bool),
+    /// `**/`, which may stand for nothing, or not.
+    Folders,
+}
+
+/// A pattern up to the first sign that is about single letters, and whether that is all
+/// of it. A sign after a backslash is itself.
+fn pieces(pattern: &str) -> (Vec<Piece>, bool) {
+    let mut all = Vec::new();
+    let mut rest = pattern.chars().peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '\\' => all.push(Piece::Is(rest.next().unwrap_or(c))),
+            '*' if rest.next_if_eq(&'*').is_none() => all.push(Piece::Any(false)),
+            '*' if rest.next_if_eq(&'/').is_some() => all.push(Piece::Folders),
+            '*' => all.push(Piece::Any(true)),
+            // These two are about what stands before them.
+            '?' | '+' => {
+                all.pop();
+                return (all, false);
+            }
+            '[' | ']' => return (all, false),
+            c => all.push(Piece::Is(c)),
+        }
+    }
+    (all, true)
+}
+
+/// `is_loose`: capitals don't count, and a `*` is anything. `may_skip`: `**/` may be
+/// nothing.
+fn walks(pieces: &[Piece], name: &[char], is_loose: bool, may_skip: bool) -> bool {
+    let is_same = |a: char, b: char| a == b || (is_loose && a.to_lowercase().eq(b.to_lowercase()));
+    // Up to which letters of the name the pieces so far can reach.
+    let mut ends = vec![false; name.len() + 1];
+    ends[0] = true;
+    for piece in pieces {
+        let mut next = vec![false; ends.len()];
+        // Whether they could reach any letter up to there.
+        let mut ever = false;
+        for at in 0..ends.len() {
+            let before = at.checked_sub(1).map(|last| (last, name[last]));
+            next[at] = match piece {
+                Piece::Is(c) => before.is_some_and(|(last, is)| ends[last] && is_same(*c, is)),
+                Piece::Any(is_wide) => {
+                    let goes_on = |is: char| is_loose || *is_wide || is != '/';
+                    ends[at] || before.is_some_and(|(last, is)| next[last] && goes_on(is))
+                }
+                Piece::Folders => {
+                    (may_skip && ends[at]) || (ever && before.is_some_and(|(_, is)| is == '/'))
+                }
+            };
+            ever |= ends[at];
+        }
+        ends = next;
+    }
+    ends[name.len()]
 }
 
 /// Whether one of these files is one that the workflow takes. `are_all`: without
 /// that a file which is not here could be one.
 pub(super) fn touches(event: &Yaml, files: &[String], are_all: bool) -> Option<bool> {
-    let (listed, ignored) = (event.get("paths"), event.get("paths-ignore"));
+    let (listed, ignored) = (part(event, "paths"), part(event, "paths-ignore"));
     let Some(patterns) = listed.or(ignored) else {
         return Some(true);
     };
     let patterns = texts(patterns)?;
     let mut is_sure = are_all && !files.is_empty();
     for file in files {
-        match last_fit(&patterns, file) {
+        match last_fit(&patterns, file, fits) {
             Some(is) if is == listed.is_some() => return Some(true),
             Some(_) => {}
             None => is_sure = false,
@@ -75,8 +187,16 @@ pub(super) fn touches(event: &Yaml, files: &[String], are_all: bool) -> Option<b
 }
 
 /// GitHub goes by the order: the last pattern that fits decides, and one with a
-/// `!` takes it out again.
-fn last_fit(patterns: &[&str], name: &str) -> Option<bool> {
+/// `!` takes it out again. It wants one without a `!` at least, and does not say what it
+/// makes of a list that has none.
+fn last_fit(
+    patterns: &[&str],
+    name: &str,
+    fits: impl Fn(&str, &str, bool) -> Option<bool>,
+) -> Option<bool> {
+    if patterns.iter().all(|pattern| pattern.starts_with('!')) {
+        return None;
+    }
     let mut is_in = Some(false);
     for pattern in patterns {
         let (is_not, pattern) = match pattern.strip_prefix('!') {
@@ -106,6 +226,9 @@ fn texts(list: &Yaml) -> Option<Vec<&str>> {
 /// more often where it takes the branch in, and is not sure where it takes it
 /// out.
 fn fits(pattern: &str, branch: &str, is_not: bool) -> Option<bool> {
+    if pattern.len() > LONGEST {
+        return None;
+    }
     if let Some(at) = pattern.find(['?', '+', '[', ']', '\\']) {
         // What stands before that can be read: `v[0-9]+` is never `fix/cart`.
         let mut read = pattern[..at].split('*').next()?.chars();
@@ -120,30 +243,11 @@ fn fits(pattern: &str, branch: &str, is_not: bool) -> Option<bool> {
     is_sure.then_some(loose)
 }
 
-/// `**` is anything, and `*` anything but a `/`.
+/// `**` is anything, and `*` anything but a `/`. `loose`: `**/` may stand for nothing.
+/// Nothing in it is about single letters: see [`fits`].
 fn matches(pattern: &str, name: &str, loose: bool) -> bool {
-    if loose
-        && let Some(rest) = pattern.strip_prefix("**/")
-        && matches(rest, name, loose)
-    {
-        return true;
-    }
-    let after = |rest: &str, end: usize| {
-        let mut ends = (0..=end).filter(|at| name.is_char_boundary(*at));
-        ends.any(|at| matches(rest, &name[at..], loose))
-    };
-    if let Some(rest) = pattern.strip_prefix("**") {
-        return after(rest, name.len());
-    }
-    if let Some(rest) = pattern.strip_prefix('*') {
-        return after(rest, name.find('/').unwrap_or(name.len()));
-    }
-    match pattern.chars().next() {
-        None => name.is_empty(),
-        Some(c) => name
-            .strip_prefix(c)
-            .is_some_and(|name| matches(&pattern[c.len_utf8()..], name, loose)),
-    }
+    let name: Vec<char> = name.chars().collect();
+    walks(&pieces(pattern).0, &name, false, loose)
 }
 
 #[cfg(test)]
@@ -185,6 +289,98 @@ mod tests {
         ] {
             assert_eq!(takes(&yaml(event), branch), wants, "{event} {branch}");
         }
+    }
+
+    /// GitHub says that these take patterns, and how a sign is written that is itself.
+    #[test]
+    fn a_list_takes_the_name_of_a_workflow_or_not() {
+        for (list, name, wants) in [
+            ("[Build]", "Build", Some(true)),
+            ("Build", "Build", Some(true)),
+            ("[Build]", "Docs", Some(false)),
+            ("['*']", "Build", Some(true)),
+            ("['Build*']", "Build and test", Some(true)),
+            ("['Build*']", "Docs", Some(false)),
+            ("['*', '!Docs']", "Build", Some(true)),
+            ("['*', '!Docs']", "Docs", Some(false)),
+            ("['!Docs', '*']", "Docs", Some(true)),
+            ("['Build \\+ Test']", "Build + Test", Some(true)),
+            ("['Build \\+ Test']", "Build Test", Some(false)),
+            ("[\"Build C\\\\+\\\\+\"]", "Build C++", Some(true)),
+            ("['\\*']", "Build", Some(false)),
+            ("[2024, true]", "2024", Some(true)),
+            ("[2024, true]", "true", Some(true)),
+            // As somebody writes it who does not know that these are signs.
+            ("['Build C++']", "Build C++", Some(true)),
+            ("['Build (a?)']", "Build (a?)", Some(true)),
+            // About single letters: not looked at any closer.
+            ("['Build[12]']", "Build1", None),
+            ("['Build[12]']", "Docs1", Some(false)),
+            ("['Builds?']", "Build", None),
+            ("['Bu+ild']", "Buuild", None),
+            // Behind a `!` that one may be about the name, or about other ones.
+            ("['**', '!Build + Test']", "Build + Test", None),
+            ("['**', '!Build (a?)']", "Build (a?)", None),
+            ("['**', '!Build[12]']", "Build[12]", None),
+            ("['**', '!Docs*']", "Docs*", None),
+            ("['**', '!Build \\+ Test']", "Build + Test", Some(false)),
+            // Whether that stands for nothing too.
+            ("['**/Build']", "Build", None),
+            ("['**/Build']", "CI/Build", Some(true)),
+            ("['**/Build']", "a/b/Build", Some(true)),
+            ("['**/Build']", "Docs", Some(false)),
+            ("['**', '!**/Build']", "Build", None),
+            ("['**', '!**/Build']", "CI/Build", Some(false)),
+            // GitHub does not say whether it stops there.
+            ("['*']", "CI / Build", None),
+            ("['*', '!C*']", "CI / Build", None),
+            ("['**']", "CI / Build", Some(true)),
+            ("['*', '!C**']", "CI / Build", Some(false)),
+            // Nor whether capitals count.
+            ("[build]", "Build", None),
+            ("['*', '!docs']", "Docs", None),
+            // Nor what these are.
+            ("[]", "Build", None),
+            ("", "Build", None),
+            ("['!Docs']", "Build", None),
+            ("{ a: b }", "Build", None),
+            ("[[Build]]", "Build", None),
+        ] {
+            assert_eq!(takes_name(&yaml(list), name), wants, "{list} {name}");
+        }
+        // One that is made to take long.
+        let long = format!("['{}b']", "*a".repeat(200));
+        assert_eq!(takes_name(&yaml(&long), &"a".repeat(400)), Some(false));
+        let longer = format!("['{}b']", "*a".repeat(LONGEST));
+        assert_eq!(takes_name(&yaml(&longer), &"a".repeat(400)), None);
+    }
+
+    /// What GitHub makes of these it does not say.
+    #[test]
+    fn a_filter_that_says_nothing_takes_nothing_for_sure() {
+        for event in [
+            "{ branches: [] }",
+            "{ branches: ['!next'] }",
+            "{ branches-ignore: ['!next'] }",
+            "{ tags: }",
+            "{ tags: [] }",
+            "{ tags-ignore: '' }",
+        ] {
+            assert_eq!(takes(&yaml(event), "main"), None, "{event}");
+        }
+        assert_eq!(takes(&yaml("{ Branches: [next] }"), "main"), Some(false));
+        assert_eq!(takes(&yaml("{ tags: [1.0] }"), "main"), Some(false));
+        for event in [
+            "{ tags: [] }",
+            "{ tags: ['!v1'] }",
+            "{ branches: }",
+            "{ branches-ignore: [] }",
+        ] {}
+        for event in ["{ paths: [] }", "{ paths: ['!docs/**'] }"] {
+            let files = ["src/a".to_string()];
+            assert_eq!(touches(&yaml(event), &files, true), None, "{event}");
+        }
+        assert!(asks("{ branches: [] }", "fix/cart"));
     }
 
     #[test]
@@ -237,6 +433,13 @@ mod tests {
             let part = touches(&yaml(event), &files(names), false);
             assert_eq!(part, wants.filter(|is| *is), "{event} {names:?}");
         }
+        // A long one.
+        let long = format!("{{ paths: ['{}b'] }}", "*a".repeat(200));
+        let name = "a".repeat(400);
+        assert_eq!(touches(&yaml(&long), &files(&[&name]), true), Some(false));
+        // One that is too long to be looked at.
+        let longer = format!("{{ paths: ['{}b'] }}", "*a".repeat(LONGEST));
+        assert_eq!(touches(&yaml(&longer), &files(&[&name]), true), None);
     }
 
     #[test]

@@ -126,7 +126,10 @@ impl Deploys {
     /// are. Nothing when it is known that there is nothing.
     pub(crate) fn words(&self, most: usize) -> String {
         let names = self.sure.len() + self.maybe.len();
-        let mut all = (1..=names).rev().map(|shown| self.with(shown));
+        // One name says more than how many there are at least.
+        let ways = (1..=names).rev().map(|shown| (shown, false));
+        let ways = ways.chain((names > 0).then_some((1, true)));
+        let mut all = ways.map(|(shown, is_short)| self.with(shown, is_short));
         let fits = all.find(|words| words.chars().count() <= most);
         fits.unwrap_or_else(|| match (self.sure.is_empty(), names, self.is_unknown) {
             (_, 0, false) => String::new(),
@@ -135,7 +138,7 @@ impl Deploys {
         })
     }
 
-    fn with(&self, shown: usize) -> String {
+    fn with(&self, shown: usize, is_short: bool) -> String {
         let list = |what: &str, names: &[String]| match names {
             [] => String::new(),
             names => {
@@ -148,6 +151,8 @@ impl Deploys {
         let rest = match self.sure.len() + self.maybe.len() - shown {
             0 if self.is_unknown => ", maybe more".into(),
             0 => String::new(),
+            _ if self.is_unknown && is_short => " and more".into(),
+            more if self.is_unknown => format!(" and at least {more} more"),
             more => format!(" and {more} more"),
         };
         list("deploys", sure) + &list("may deploy", maybe) + &rest
@@ -565,8 +570,18 @@ mod tests {
         let many = all(&["Shop", "Docs"], &["Release"], false);
         assert_eq!(many.words(40), ", deploys \"Shop\", \"Docs\" and 1 more");
         assert_eq!(many.words(30), ", deploys \"Shop\" and 2 more");
+        // Of these nobody knows how many there are.
+        let some = all(&["Shop", "Docs"], &["Release"], true);
+        let least = ", deploys \"Shop\" and at least 2 more";
+        assert_eq!(some.words(40), least);
+        let short = ", deploys \"Shop\" and more";
+        for most in short.len()..least.len() {
+            assert_eq!(some.words(most), short);
+        }
+        assert_eq!(some.words(short.len() - 1), ", deploys");
         for (deploys, short) in [
             (many, ", deploys"),
+            (some, ", deploys"),
             (all(&[], &["Release"], true), ", may deploy"),
             (all(&[], &[], true), ", may deploy"),
         ] {

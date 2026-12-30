@@ -390,8 +390,10 @@ of `refuse` says nothing, neither function merges anything (`rules_unreadable`).
 else: pull requests, commits, labels and comments go on there by the other rules. It
 is enough where a merge deploys, and everything before it is harmless. Its entries are
 like those of `ask`, and it counts before `queue`. It can be left out, and says nothing
-then. When GitHub knows an entry by another name or shows none, or the list can't be
-read, every merge asks, wherever it is, and still nothing else.
+then: merges run by the other rules. With nothing after `ask_merge:`, or with its name
+misspelled, it counts as left out too. The log names each key of `repository_rules` that
+the worker doesn't know, once. When GitHub knows an entry by another name or shows none,
+or the list can't be read, every merge asks, wherever it is, and still nothing else.
 
 The list `merge` of earlier versions is not read any more: while it is there, the
 worker says so once in its log.
@@ -488,7 +490,8 @@ The names of what it deploys come from here:
 - Workflows that start with the push of the merge, by its branch and the files it
   changes, and that have an environment, or `deploy`, `release` or `publish` in the
   name or the file's name. "May deploy" is one that follows such a workflow
-  (`workflow_run`), one that runs a workflow of another repository, one whose last
+  (`workflow_run`, which GitHub reads from the default branch alone, wherever the merge
+  goes), by its name or by a pattern, one that runs a workflow of another repository, one whose last
   runs by itself on that branch were all skipped (up to five are looked at), or of
   which GitHub did not say enough. One that is switched off is left out, and one that
   never runs here, since the `if:` of its jobs wants another repository or owner, as
@@ -497,6 +500,10 @@ The names of what it deploys come from here:
   type `closed`), by the same signs. "May deploy" is all that is said of one, since
   an `if:` in it mostly decides. One with a word like `clean`, `teardown` or `delete`
   in its name is left out, unless it has an environment that is no preview.
+- Workflows that start with what else comes of a merge, by the same signs and rules: a
+  merge queue (`merge_group`), the branch that is deleted (`delete`), and what an app
+  such as Vercel says of the new commit (`deployment`, `deployment_status`, `status`,
+  `check_run`, `check_suite`, `page_build`).
 - Workflows of other pull requests: when the branch it goes into is itself what an
   open one comes from, that one gets a new commit (`synchronize`), also in the
   original of a fork. Again it is "may deploy", and here a preview counts.
@@ -694,8 +701,19 @@ approval gate is in between.
   `github::setup::*` and `github::webhooks::*`.
 - Of these `github::pr::revert` opens nothing in a repository on `refuse`. For the
   others the lists don't count, and for this one `ask` doesn't.
-- Not said of a merge: workflows that listen to an issue which it closes, and those of
-  `closed` for the pull requests that are merged along, by the files of these.
+- Not said of a merge: workflows of another repository that listen to an issue there which
+  it closes, those of `closed` for the pull requests that are merged along, by the files of
+  these, and those of `edited` for one that GitHub sends to another branch.
+- **What a workflow or an app does in turn is not followed:** another workflow that a
+  script starts (`workflow_dispatch`, `repository_dispatch`), a release, a tag or a
+  package that a job makes, what runs by the clock (`schedule`), and all that a webhook
+  outside of GitHub sets off.
+- A workflow that deploys without an environment isn't named when neither its name nor its
+  file's name says so, nor those of a workflow that it calls: one called `CI` with a
+  deploy command in a step.
+- A filter of `paths` counts by the files of the pull request. GitHub starts such a
+  workflow whatever it changes after more than 1,000 commits or when it can't tell the
+  files in time, and with a merge queue the files of others count too.
 - **A commit can change a script that a workflow runs,** and the worker does not
   look for that. Only a commit under `.github/` asks. What a merge
   brings runs in later workflows.

@@ -63,8 +63,8 @@ allowed_hosts: []
 
 # Where github::pr::create leaves a pull request to a person (`ask`) or opens
 # none at all, nor an issue (`refuse`): "owner/name", or "owner/*" for all of an owner's. In
-# force only when the worker is started with --repository-rules; while one of
-# the lists is missing then, a person is asked everywhere. So they are not set
+# force only when the worker is started with --repository-rules; while `ask` or
+# `refuse` is missing then, a person is asked everywhere. So they are not set
 # here: a worker that lost its configuration falls back to this file.
 # `ask_merge` is for merging alone, where a merge deploys and everything before it is
 # harmless; it can be left out. `queue` is for repositories where a bot lands: it gets

@@ -10,6 +10,9 @@
 //! `${GH_TOKEN}` is expanded by [`Config::load`] from this worker's
 //! environment, and the expanded value is what the configuration entry holds.
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -67,7 +70,8 @@ pub struct RepositoryRules {
     /// Where a person is asked before a merge, and before nothing else:
     /// `github::pr::merge` refuses there, and `github::pr::merge-any` does it. It can be
     /// left out. While it can't be read, or an entry is not known at GitHub, a person is
-    /// asked about every merge, wherever it is.
+    /// asked about every merge, wherever it is. With nothing in its place it counts as
+    /// left out.
     #[serde(deserialize_with = "whatever_is_listed")]
     pub ask_merge: Option<Vec<String>>,
     /// Where a bot lands what is merged: `github::pr::merge` puts it into the
@@ -91,8 +95,26 @@ where
     Ok(match Value::deserialize(given)? {
         Value::Null => None,
         Value::Array(all) => Some(all.into_iter().map(entry).collect()),
-        other => Some(vec![other.to_string()]),
+        other => Some(vec![format!("{NO_LIST}{}", entry(other))]),
     })
+}
+
+/// Before what stands where a list belongs. No repository has a name like that.
+pub(crate) const NO_LIST: &str = "no list: ";
+
+/// For each key of `repository_rules` that is none of the worker's, once: it is left out,
+/// and a list with a misspelled name asks nobody.
+fn name_unknown_rules(rules: &Value) {
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let known = serde_json::to_value(RepositoryRules::default()).unwrap_or_default();
+    let given = rules.as_object().into_iter().flatten().map(|(key, _)| key);
+    // That one has its own words.
+    for key in given.filter(|key| known.get(key).is_none() && *key != "merge") {
+        let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+        if said.insert(key.clone()) {
+            tracing::warn!("repository_rules.{key} is no setting of this worker, and is not read");
+        }
+    }
 }
 
 /// What a merge into a repository sets off.
@@ -201,6 +223,7 @@ impl Config {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| tracing::warn!("{OLD_MERGE}"));
         }
+        name_unknown_rules(&value["repository_rules"]);
         if !crate::webhooks::valid_watch_days(config.webhooks.max_watch_days) {
             anyhow::bail!(
                 "webhooks.max_watch_days must be 1..=30 (tunnel leases last at most 30 days)"

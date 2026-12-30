@@ -641,7 +641,7 @@ class Graph:
     def commits(self, i, checks):
         """statusCheckRollup is the last one's."""
         rollup = {'contexts': checks} if checks else None
-        found = [{'commit': {**t['commit'], 'statusCheckRollup': None}} for t in i['talk'] if t['__typename'] == 'PullRequestCommit']
+        found = [{'commit': {'message': t['commit'].get('messageHeadline', 'Work'), **t['commit'], 'statusCheckRollup': None}} for t in i['talk'] if t['__typename'] == 'PullRequestCommit']
         found = found or [{'commit': {'oid': i['sha'], 'abbreviatedOid': i['sha'], 'messageHeadline': i['title']}}]
         found[-1]['commit'].update(self.at(oid(i['sha'])), statusCheckRollup=rollup, checkSuites=self.suites(i, checks))
         return found

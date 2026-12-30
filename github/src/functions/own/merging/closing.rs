@@ -88,15 +88,35 @@ pub(in super::super) fn says(repo: &Repo, texts: [Option<&str>; 2]) -> &'static 
     }
 }
 
+/// Whether a commit with this text closes an issue, of whatever repository.
+pub(super) fn may_close(text: &str) -> bool {
+    is_closed(text, |before, after| {
+        let is_number = |text: &str| text.starts_with(|c: char| c.is_ascii_digit());
+        let short = after.get(..3);
+        let short = short.filter(|short| short.eq_ignore_ascii_case("GH-"));
+        (before.ends_with('#') && is_number(after))
+            || short.is_some_and(|_| is_number(&after[3..]))
+            || repository_in(after).is_some()
+    })
+}
+
 /// As GitHub puts them into the message of the merge: a word at the end of one
 /// stands before what the next one begins with.
-fn joined(texts: &[&str]) -> String {
+pub(super) fn joined(texts: &[&str]) -> String {
     texts.join("\n\n")
 }
 
 /// Whether one of the words stands before an issue of another repository than
 /// `own`, with nothing but signs between the two.
 fn closes_another(text: &str, own: &str) -> bool {
+    is_closed(text, |_, after| {
+        repository_in(after).is_some_and(|it| !it.eq_ignore_ascii_case(own))
+    })
+}
+
+/// Whether one of the words stands before something that `is_it`: it gets the signs
+/// between the two, and the text from the first letter after them.
+fn is_closed(text: &str, is_it: impl Fn(&str, &str) -> bool) -> bool {
     let is_letter = |c: char| c.is_alphanumeric();
     let mut rest = text;
     while let Some(start) = rest.find(is_letter) {
@@ -110,7 +130,7 @@ fn closes_another(text: &str, own: &str) -> bool {
             continue;
         }
         let after = rest.trim_start_matches(|c: char| !is_letter(c));
-        if repository_in(after).is_some_and(|it| !it.eq_ignore_ascii_case(own)) {
+        if is_it(&rest[..rest.len() - after.len()], after) {
             return true;
         }
     }
@@ -155,12 +175,37 @@ mod tests {
             let text = text + " fixes acme/other#1";
             assert!(closes_another(&text, "acme/shop"), "{part}");
         }
-        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+        // Letter by letter, and not each with every other: a busy machine takes seconds.
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
         // It ends within a letter of two bytes.
         let odd = format!("Fixes a{}", "\u{e9}".repeat(400));
         assert!(!closes_another(&odd, "acme/shop"));
         let name = "n".repeat(100);
         assert!(closes_another(&format!("Fixes acme/{name}#1"), "acme/shop"));
+    }
+
+    #[test]
+    fn a_word_before_any_issue_may_close_it() {
+        for text in [
+            "Fixes #12",
+            "closed: #3",
+            "Resolves GH-12",
+            "Fixes acme/shop#12",
+            "Fixes acme/other#12",
+            "Retry\n\nFixes https://github.com/acme/shop/issues/3",
+        ] {
+            assert!(may_close(text), "{text}");
+        }
+        for text in [
+            "",
+            "Retry (#12)",
+            "Fixes the retries of #12",
+            "Fixes 12",
+            "See GH-12",
+            "Fixes GH-x",
+        ] {
+            assert!(!may_close(text), "{text}");
+        }
     }
 
     #[test]

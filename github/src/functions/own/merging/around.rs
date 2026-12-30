@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
 
 use super::super::branches::{takes, touches};
-use super::super::workflows::{self, OF_COMMIT, on};
-use super::deploys::OF_PAST;
+use super::super::workflows::{self, OF_COMMIT, is_empty, on, part};
+use super::closing;
+use super::deploys::{OF_PAST, is_foreign};
 use super::look::Ends;
 use super::pulls::OF_FROM;
 use crate::config::Config;
@@ -29,7 +30,8 @@ fn question() -> String {
     id nameWithOwner
     default: object(expression: \"HEAD\") {OF_COMMIT}
     item: pullRequest(number: $number) {{
-      headRefOid headRefName
+      headRefOid headRefName title closingIssuesReferences(first: 1) {{ totalCount }}
+      brings: commits(first: 100) {{ totalCount nodes {{ commit {{ message }} }} }}
       files(first: 100) {OF_FILES}
       commits(last: 1) {{ nodes {{ commit {OF_COMMIT} }} }}
       baseRef {{ name target {OF_COMMIT} past: target {OF_PAST} from: associatedPullRequests(states: OPEN, first: 10) {OF_FROM} }}
@@ -72,6 +74,9 @@ pub(super) struct Around {
     /// Whether GitHub checks it with a workflow of its own, which has no file: none
     /// when it does not say.
     pub scans: Option<bool>,
+    /// The names of all of those without a file that are switched on, such as the one that
+    /// builds GitHub Pages: none when GitHub does not say.
+    pub apart: Option<Vec<String>>,
 }
 
 /// The workflows that start by themselves with what is pushed to the pull request,
@@ -177,6 +182,7 @@ pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around,
     let mut around = Around {
         on: switched(&switches),
         scans: scans(&switches),
+        apart: apart(&switches),
         ..Around::default()
     };
     let mut list = data["r0"]["item"]["files"].clone();
@@ -212,7 +218,7 @@ pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around,
 }
 
 /// The workflows by the names of their files. More than a page of them is not all.
-fn switched(told: &Value) -> Option<BTreeMap<String, bool>> {
+pub(in super::super) fn switched(told: &Value) -> Option<BTreeMap<String, bool>> {
     let all = told["workflows"].as_array()?;
     let one = |one: &Value| {
         let name = one["path"].as_str()?.strip_prefix(".github/workflows/")?;
@@ -221,6 +227,20 @@ fn switched(told: &Value) -> Option<BTreeMap<String, bool>> {
         Some((name.to_string(), !state.starts_with("disabled")))
     };
     (told["total_count"] == all.len()).then(|| all.iter().filter_map(one).collect())
+}
+
+/// The names of those that have no file.
+fn apart(told: &Value) -> Option<Vec<String>> {
+    let all = told["workflows"].as_array()?;
+    let is_one = |one: &&Value| {
+        let [path, state] = ["path", "state"].map(|key| one[key].as_str().unwrap_or_default());
+        !path.starts_with(".github/workflows/") && !state.starts_with("disabled")
+    };
+    let names = all.iter().filter(is_one);
+    let names = names.map(|one| one["name"].as_str().map(str::to_string));
+    names
+        .collect::<Option<_>>()
+        .filter(|_| told["total_count"] == all.len())
 }
 
 /// Code scanning by GitHub's own setup: it is in the same list, without a file.
@@ -232,6 +252,13 @@ fn scans(told: &Value) -> Option<bool> {
         path.starts_with("dynamic/github-code-scanning/") && !state.starts_with("disabled")
     };
     (told["total_count"] == all.len()).then(|| all.iter().any(is_scan))
+}
+
+/// Whether two branches may be the same one, by the newest commit of each: surely not
+/// with two commits, and nobody can tell without one.
+pub(super) fn may_be_same(one: &Value, other: &Value) -> bool {
+    let ids = [&one["oid"], &other["oid"]];
+    ids.iter().any(|id| !id.is_string()) || ids[0] == ids[1]
 }
 
 impl Around {
@@ -258,6 +285,37 @@ impl Around {
     /// The branch it comes from.
     pub(super) fn head(&self) -> Option<&str> {
         self.item()["headRefName"].as_str()
+    }
+    /// The newest commit of the default branch.
+    pub(super) fn at_default(&self) -> &Value {
+        &self.data["r0"]["default"]
+    }
+    /// Whether it may go into that one.
+    pub(super) fn may_be_default(&self) -> bool {
+        may_be_same(self.into(), self.at_default())
+    }
+    /// Whether the merge may close an issue. GitHub does that for a merge into the default
+    /// branch alone: for each issue that is linked to it, and for a word like `Fixes` in
+    /// the message of a commit, which links nothing.
+    pub(super) fn may_close(&self) -> bool {
+        if !self.may_be_default() {
+            return false;
+        }
+        let item = self.item();
+        let brings = &item["brings"];
+        let nodes = brings["nodes"].as_array();
+        let nodes = nodes.filter(|all| brings["totalCount"] == all.len());
+        let messages: Option<Vec<&str>> = nodes.and_then(|all| {
+            let messages = all.iter().map(|one| one["commit"]["message"].as_str());
+            messages.collect()
+        });
+        let (Some(title), Some(messages)) = (item["title"].as_str(), messages) else {
+            return true;
+        };
+        // As a squash puts them together.
+        let texts: Vec<&str> = std::iter::once(title).chain(messages).collect();
+        item["closingIssuesReferences"]["totalCount"] != 0
+            || closing::may_close(&closing::joined(&texts))
     }
     /// The open pull requests that come from the branch it goes into.
     pub(super) fn fed(&self) -> &Value {
@@ -303,6 +361,11 @@ impl Around {
     pub(super) fn is_on(&self, file: &str) -> bool {
         let known = self.on.as_ref().and_then(|on| on.get(file));
         known != Some(&false)
+    }
+
+    /// Whether it can run here at all: switched on, and not for another repository.
+    pub(super) fn runs(&self, file: &str, flow: &Yaml) -> bool {
+        self.is_on(file) && !is_foreign(flow, self.repository())
     }
 
     /// The name of the repository, as GitHub has it now.
@@ -410,11 +473,21 @@ fn is_by_push(event: &Yaml) -> Option<bool> {
     has_type(event, &BY_PUSH)
 }
 
+/// Whether a workflow takes one of these types of an event that starts it with each of
+/// them, when it names none.
+pub(in super::super) fn has_kind(event: &Yaml, kinds: &[&str]) -> Option<bool> {
+    match part(event, "types") {
+        None | Some(Yaml::Null) => Some(true),
+        _ => has_type(event, kinds),
+    }
+}
+
 /// Whether a workflow takes one of these types of a pull request's event.
-pub(super) fn has_type(event: &Yaml, types: &[&str]) -> Option<bool> {
+pub(in super::super) fn has_type(event: &Yaml, types: &[&str]) -> Option<bool> {
     let is_one = |one: &str| types.iter().any(|by| by.eq_ignore_ascii_case(one));
-    match event.get("types") {
+    match part(event, "types") {
         None | Some(Yaml::Null) => Some(BY_PUSH.into_iter().any(is_one)),
+        Some(list) if is_empty(list) => None,
         Some(Yaml::String(one)) => Some(is_one(one)),
         Some(Yaml::Sequence(all)) => {
             let all: Option<Vec<&str>> = all.iter().map(Yaml::as_str).collect();
@@ -425,7 +498,7 @@ pub(super) fn has_type(event: &Yaml, types: &[&str]) -> Option<bool> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in super::super) mod tests {
     use super::*;
 
     const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
@@ -443,14 +516,16 @@ pub(super) mod tests {
     }
 
     /// `newest`, `into` and `default`: the workflows there.
-    pub(crate) fn around(flows: [&[(&str, &str)]; 3], files: &[&str]) -> Around {
+    pub(in super::super) fn around(flows: [&[(&str, &str)]; 3], files: &[&str]) -> Around {
         let [newest, into, default] = flows;
         Around {
             data: json!({ "r0": {
                 "nameWithOwner": "acme/shop",
                 "default": commit("d", default),
                 "item": {
-                    "headRefOid": HEAD, "headRefName": "backoff",
+                    "headRefOid": HEAD, "headRefName": "backoff", "title": "Retry",
+                    "closingIssuesReferences": { "totalCount": 0 },
+                    "brings": { "totalCount": 1, "nodes": [{ "commit": { "message": "Work" } }] },
                     "commits": { "nodes": [{ "commit": commit(HEAD, newest) }] },
                     "baseRef": { "name": "main", "target": commit("b", into), "past": { "history": { "nodes": [] } }, "from": { "totalCount": 0, "nodes": [] } }
                 }
@@ -461,6 +536,52 @@ pub(super) mod tests {
             is_cut: false,
             on: Some(BTreeMap::new()),
             scans: Some(false),
+            apart: Some(Vec::new()),
+        }
+    }
+
+    /// The same where it goes into the default branch.
+    pub(in super::super) fn into_default(
+        newest: &[(&str, &str)],
+        into: &[(&str, &str)],
+        files: &[&str],
+    ) -> Around {
+        let mut some = around([newest, into, &[]], files);
+        some.data["r0"]["default"] = Around::into(&some).clone();
+        some
+    }
+
+    #[test]
+    fn those_of_githubs_own_are_told_by_their_names() {
+        let one = |path: &str, name: Value, state: &str| json!({ "path": path, "name": name, "state": state });
+        let of = |all: &[Value]| apart(&json!({ "total_count": all.len(), "workflows": all }));
+        let pages = "dynamic/pages/pages-build-deployment";
+        let own = one(".github/workflows/ci.yml", json!("CI"), "active");
+        let built = one(pages, json!("pages-build-deployment"), "active");
+        let off = one(pages, json!("x"), "disabled_manually");
+        let wants = Some(vec!["pages-build-deployment".to_string()]);
+        assert_eq!(of(&[own.clone(), built, off]), wants);
+        assert_eq!(of(&[own]), Some(Vec::new()));
+        assert_eq!(of(&[one(pages, Value::Null, "active")]), None);
+        assert_eq!(apart(&json!({})), None);
+    }
+
+    /// What GitHub makes of an empty list it does not say.
+    #[test]
+    fn the_types_of_an_event_are_told_or_not() {
+        for (event, wants) in [
+            ("", Some(false)),
+            ("{ types: }", Some(false)),
+            ("{ types: [closed] }", Some(true)),
+            ("{ types: Closed }", Some(true)),
+            ("{ Types: [closed] }", Some(true)),
+            ("{ types: [opened] }", Some(false)),
+            ("{ types: [] }", None),
+            ("{ types: '' }", None),
+            ("{ types: [7] }", None),
+        ] {
+            let event: Yaml = serde_yaml_ng::from_str(event).unwrap();
+            assert_eq!(has_type(&event, &["closed"]), wants, "{event:?}");
         }
     }
 
@@ -604,6 +725,7 @@ pub(super) mod tests {
         );
         let part = json!({ "total_count": 3, "workflows": told["workflows"] });
         assert_eq!(switched(&part), None);
+        assert_eq!(super::apart(&part), None);
         assert_eq!(switched(&json!({})), None);
         let mut files = json!({ "nodes": [
             { "path": "a", "changeType": "MODIFIED" }, { "path": "b", "changeType": "ADDED" }

@@ -14,7 +14,7 @@ use super::{branches, conditions};
 
 /// What is asked of a commit: its workflows, and what tells "none" from "not
 /// said".
-pub(super) const OF_COMMIT: &str = r#"{ ... on Commit {
+pub(crate) const OF_COMMIT: &str = r#"{ ... on Commit {
       oid message tree { entries { name } }
       github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
       workflows: file(path: ".github/workflows") {
@@ -151,11 +151,10 @@ pub(super) fn read(commit: &Value) -> Option<Vec<(&str, Option<Yaml>)>> {
     let Files::These(files) = files(commit) else {
         return matches!(files(commit), Files::None).then(Vec::new);
     };
-    let is_one = |name: &str| name.ends_with(".yml") || name.ends_with(".yaml");
     let mut all = Vec::new();
     for file in files {
         let name = file["name"].as_str()?;
-        if !is_one(name) {
+        if !is_workflow(name) {
             continue;
         }
         let whole = file["object"]["isTruncated"] == false;
@@ -167,6 +166,39 @@ pub(super) fn read(commit: &Value) -> Option<Vec<(&str, Option<Yaml>)>> {
         ));
     }
     Some(all)
+}
+
+/// GitHub takes files with one of these endings alone. It says nothing about capitals.
+fn is_workflow(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".yml") || name.ends_with(".yaml")
+}
+
+/// What an event says under a key. GitHub does not say whether capitals count there.
+pub(super) fn part<'a>(event: &'a Yaml, key: &str) -> Option<&'a Yaml> {
+    let is_it = |name: &Yaml| name.as_str().is_some_and(|n| n.eq_ignore_ascii_case(key));
+    let mut all = event.as_mapping()?.iter();
+    all.find(|(name, _)| is_it(name)).map(|(_, more)| more)
+}
+
+/// Whether nothing is listed there. What GitHub makes of an empty list it does not say.
+pub(super) fn is_empty(list: &Yaml) -> bool {
+    match list {
+        Yaml::Null => true,
+        Yaml::String(one) => one.trim().is_empty(),
+        Yaml::Sequence(all) => all.is_empty(),
+        _ => false,
+    }
+}
+
+/// A value as GitHub takes it where a text belongs: a number and a boolean are one too.
+pub(super) fn text(value: &Yaml) -> Option<String> {
+    match value {
+        Yaml::String(text) => Some(text.clone()),
+        Yaml::Bool(is) => Some(is.to_string()),
+        Yaml::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
 }
 
 enum Files<'a> {
@@ -208,7 +240,7 @@ fn at(commit: &Value, case: &Case) -> Option<String> {
         let Some(name) = file["name"].as_str() else {
             return unknown();
         };
-        if !name.ends_with(".yml") && !name.ends_with(".yaml") {
+        if !is_workflow(name) {
             continue;
         }
         let text = file["object"]["text"].as_str();
@@ -270,7 +302,7 @@ fn looks(text: &str, case: &Case) -> Option<&'static str> {
     // Without its types `issues` is every one of them. The others have to name
     // a label, which is found below.
     let every_type =
-        on(&workflow, "issues").is_some_and(|issues| issues.get("types").is_none_or(Yaml::is_null));
+        on(&workflow, "issues").is_some_and(|issues| part(issues, "types").is_none_or(is_empty));
     if every_type {
         return Some("starts with a label");
     }
@@ -322,9 +354,10 @@ fn starts_with(workflow: &Yaml, event: &str, types: &[&str]) -> bool {
             .is_none_or(|one| types.iter().any(|t| t.eq_ignore_ascii_case(one)))
     };
     types.is_empty()
-        || match more.get("types") {
+        || match part(more, "types") {
             // Opened, reopened and pushed to: nothing that a call here does.
             None | Some(Yaml::Null) => false,
+            Some(list) if is_empty(list) => true,
             Some(Yaml::Sequence(all)) => all.iter().any(counts),
             Some(one) => counts(one),
         }
@@ -401,6 +434,8 @@ mod tests {
             ("on: [push, issues]", "starts with a label"),
             ("on: { issues: }", "starts with a label"),
             ("on: { issues: { types: } }", "starts with a label"),
+            ("on: { issues: { types: [] } }", "starts with a label"),
+            ("on: { issues: { Types: '' } }", "starts with a label"),
             (
                 "on: { pull_request: { types: [labeled] } }",
                 "looks at labels",
@@ -444,6 +479,32 @@ mod tests {
             ("on: [push", "can't be read"),
         ] {
             assert_eq!(looks(text, &LABELS, None), Some(why), "{text}");
+        }
+    }
+
+    /// GitHub does not say whether capitals count.
+    #[test]
+    fn a_file_counts_by_its_ending() {
+        for (name, is) in [
+            ("a.yml", true),
+            ("a.YAML", true),
+            ("a.yml.md", false),
+            ("yml", false),
+        ] {
+            assert_eq!(is_workflow(name), is, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_list_of_types_may_be_all_of_them() {
+        let edited: &[Event] = &[("pull_request", &["edited"])];
+        let acts = Acts {
+            events: edited,
+            ..Acts::default()
+        };
+        for (types, wants) in [("[]", true), ("''", true), ("[opened]", false), ("", false)] {
+            let text = format!("on: {{ pull_request: {{ types: {types} }} }}");
+            assert_eq!(looks(&text, &acts, None).is_some(), wants, "{types}");
         }
     }
 

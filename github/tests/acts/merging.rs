@@ -453,10 +453,13 @@ async fn a_list_for_merging_alone_asks_about_a_merge() {
         ),
         (json!(["acme/gone"]), "no acme/gone"),
         (json!(["shop"]), "is neither owner/name nor owner/*"),
-        (json!("acme/shop"), "is neither owner/name nor owner/*"),
+        (
+            json!("acme/shop"),
+            "repository_rules.ask_merge is no list, but \\\"acme/shop\\\"",
+        ),
         (
             json!({ "acme/shop": true }),
-            "is neither owner/name nor owner/*",
+            "repository_rules.ask_merge is no list, but",
         ),
     ] {
         let mut rules = with_a_bot();
@@ -911,6 +914,60 @@ async fn what_a_merge_does_to_pull_requests_may_deploy() {
     }
 }
 
+/// GitHub reads a workflow that follows another one from the default branch alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_follows_a_merge_elsewhere_is_read_from_the_default_branch() {
+    const SHIP: &str = "name: Ship\non: { workflow_run: { workflows: [.github/workflows/ci.yml] } }\njobs: { a: { environment: live } }";
+    let (day, start) = a_day(listed()).await;
+    // Where #482 goes, and where the workflow that follows is.
+    let with = |base: &'static str, is_default: bool, is_dark: bool| {
+        move |s: &mut Value| {
+            let (main, production) = ("1".repeat(40), "2".repeat(40));
+            the(s, 482)["base"] = json!(base);
+            s["branches"] = json!({ "shop": { "main": main, "production": production, "warehouse-backoff": HEAD } });
+            let plain = s["workflows"].clone();
+            let mut more = plain.clone();
+            more["ship.yml"] = json!(SHIP);
+            let (at, other) = if is_default {
+                (more, plain)
+            } else {
+                (plain, more)
+            };
+            s["workflows_at"] = json!({ main: at, production: other });
+            if is_dark {
+                s["withheld_parts"] = json!(["r0.default"]);
+            }
+        }
+    };
+    let ship = (json!("may deploy \"Ship\""), json!(["Ship"]), Value::Null);
+    let nothing = (Value::Null, Value::Null, Value::Null);
+    let maybe = (json!("may deploy"), Value::Null, json!(true));
+    for (base, is_default, is_dark, wants) in [
+        ("production", true, false, &ship),
+        ("production", false, false, &nothing),
+        ("main", true, false, &ship),
+        ("production", true, true, &maybe),
+    ] {
+        day.change(|s| {
+            *s = start.clone();
+            with(base, is_default, is_dark)(s);
+        });
+        let case = format!("{base} {is_default} {is_dark}");
+        let call = also(&call(json!({})), json!({ "base": base }));
+        let held = json!({ "arguments": call, "within_ms": 4_000 });
+        let said = day.call("github::pr::merge-any::describe", held).await;
+        let words = said["summary"].as_str().unwrap();
+        match wants.0.as_str() {
+            Some(wants) => assert!(words.contains(&format!(", {wants}")), "{case}: {words}"),
+            None => assert!(!words.contains("deploy"), "{case}: {words}"),
+        }
+        let done = day.call(ANY, call).await;
+        let told = ["sets_off", "deploys", "deploys_unknown"].map(|field| done[field].clone());
+        let [sets_off, deploys, unknown] = told;
+        assert_eq!(&(sets_off, deploys, unknown), wants, "{case}: {done}");
+    }
+}
+
 /// The newest commit of #481 is one of those that #482 brings.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_is_merged_along_is_said_or_asked_about() {
@@ -1333,10 +1390,25 @@ async fn without_whole_lists_every_merge_asks() {
             .count()
     };
     assert_eq!(said(&day), 1);
+    // A list with a misspelled name is none, and the log says so once too.
+    let odd = json!({ "ask": [], "refuse": [], "ask_merges": ["acme/shop"] });
+    let (day, start) = a_day(odd).await;
+    for _ in 0..2 {
+        day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
+    }
+    let unknown = |day: &Day| {
+        let log = std::fs::read_to_string(day.folder.path().join("log")).unwrap();
+        (
+            log.matches("repository_rules.ask_merges is no setting")
+                .count(),
+            log.matches("is no setting of this worker").count(),
+        )
+    };
+    assert_eq!(unknown(&day), (1, 1));
     // Read anew for each call.
     let (day, start) = a_day(listed()).await;
     day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
-    assert_eq!(said(&day), 0);
+    assert_eq!((said(&day), unknown(&day)), (0, (0, 0)));
     *day.engine.configuration.lock().unwrap() = None;
     let said = day.stays_open(&start, |_| {}, OPEN, &call(json!({}))).await;
     assert!(said.contains("ask_first"), "{said}");

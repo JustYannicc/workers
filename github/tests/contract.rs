@@ -135,13 +135,18 @@ fn a_list_for_merging_alone_is_read_whatever_is_in_it() {
     assert_eq!(read(json!(["acme/shop"])), Some(vec!["acme/shop".into()]));
     // None of these is the name of a repository any more.
     for (odd, entry) in [
-        (json!("acme/shop"), r#""acme/shop""#),
-        (json!({ "acme/shop": true }), r#"{"acme/shop":true}"#),
+        (json!("acme/shop"), "no list: acme/shop"),
+        (
+            json!({ "acme/shop": true }),
+            r#"no list: {"acme/shop":true}"#,
+        ),
         (json!([7]), "7"),
         (json!([["acme/shop"]]), r#"["acme/shop"]"#),
-        (json!(false), "false"),
+        (json!(false), "no list: false"),
     ] {
         assert_eq!(read(odd), Some(vec![entry.into()]));
+        // It stays what it is when the settings are written back.
+        assert_eq!(read(json!([entry])), Some(vec![entry.into()]));
     }
     let without = json!({ "repository_rules": { "ask": [], "refuse": [] } });
     let rules = Config::from_json(&without).unwrap().repository_rules;

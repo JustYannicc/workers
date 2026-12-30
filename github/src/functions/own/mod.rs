@@ -17,6 +17,7 @@
 mod branches;
 mod calls;
 mod conditions;
+mod follows;
 mod local;
 mod memory;
 mod merging;

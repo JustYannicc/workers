@@ -9,11 +9,11 @@
 //! their last look, they don't see.
 
 mod along;
-mod around;
+pub(super) mod around;
 mod checks;
 pub(super) mod closing;
 mod decision;
-mod deploys;
+pub(super) mod deploys;
 mod edits;
 mod github;
 mod landing;

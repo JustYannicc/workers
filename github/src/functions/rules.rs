@@ -39,7 +39,7 @@ use super::line::{Held, LINE, TEXTS, named, naming, quoted, whole};
 use super::pr::{CREATE_DESC, CreateRequest, create_args};
 use super::strict::Strict;
 use super::{OK, TextResponse, expect_ok};
-use crate::config::{Config, Landing, RepositoryRules};
+use crate::config::{Config, Landing, NO_LIST, RepositoryRules};
 use crate::configuration::fetch_config;
 use crate::gh;
 use crate::reads::gh::{failure, graphql};
@@ -229,6 +229,12 @@ fn wrong(entry: &Entry, now: &Value, list: &str) -> String {
         Entry::Repo(owner, name) => (format!("{owner}/{name}"), now["nameWithOwner"].as_str()),
         Entry::Owner(owner) => (format!("{owner}/*"), now["login"].as_str()),
         Entry::Unknown(text) => {
+            if let Some(given) = text.strip_prefix(NO_LIST) {
+                return format!(
+                    "repository_rules.{list} is no list, but {}",
+                    quoted(given, 80)
+                );
+            }
             return format!(
                 "{} in repository_rules.{list} is neither owner/name nor owner/*",
                 quoted(text, 80)
