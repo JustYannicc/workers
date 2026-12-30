@@ -297,6 +297,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   saved when the original can't be fetched, or is a picture that agents don't
   open, such as a phone's HEIC that the app converted: `IMG_1.HEIC` is then
   `IMG_1.jpg` on the disk.
+- **A sub-agent keeps the name you gave it.** The agent's next title for it
+  replaced a name typed by a person, and its description too.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
