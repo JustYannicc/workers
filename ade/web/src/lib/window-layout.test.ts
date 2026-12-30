@@ -3,6 +3,8 @@ import { errorCode } from '@iii-dev/console-ui/format'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SerializedConfigWriter } from '@/hooks/lib/serialized-config-writer'
 import { loadPaneChat, savePaneChat } from '@/lib/chat-pane-selection'
+import { parseChatPanels } from '@/lib/chat-panels'
+import { knownLayout, withFunctionChanges } from '@/lib/layout-merge'
 import { WindowIdentity } from '@/lib/window-id'
 import { WindowLayout } from '@/lib/window-layout'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
@@ -227,6 +229,73 @@ describe('a window has its own layout', () => {
     expect(kept?.map((entry) => entry.screen)).toEqual(['traces', 'ext:ide'])
   })
 
+  it('remaps a stack and its chat panel on copy, then hands over the same ids on close', async () => {
+    const a = new Window()
+    await a.use((value) => ({
+      ...value,
+      tabs: [
+        {
+          ...tab('home', HOME),
+          paneStacks: [
+            [
+              { paneId: 'home-pane-1', weight: 2 },
+              { paneId: 'page', weight: 1 },
+            ],
+          ],
+        },
+      ],
+      chatPanels: {
+        topic: {
+          at: 1,
+          panels: [{ id: 'page', screen: 'workers', size: 0.2, side: 'right' }],
+        },
+      },
+    }))
+    const b = new Window()
+    const copy = b.layout.initial() ?? {}
+    const [copied] = parseWorkspaceTabs(copy)
+    const own = parseChatPanels(copy).topic.panels[0].id
+    expect(own).not.toBe('page')
+    expect(shared(a, b)).toEqual([])
+    expect(copied.paneStacks).toEqual([
+      [
+        { paneId: tabPaneIds(copied)[1], weight: 2 },
+        { paneId: own, weight: 1 },
+      ],
+    ])
+    await b.use()
+    b.close()
+    const handed = new Window().layout.initial() ?? {}
+    expect(parseWorkspaceTabs(handed)[0].paneStacks).toEqual(copied.paneStacks)
+    expect(parseChatPanels(handed).topic.panels[0].id).toBe(own)
+  })
+
+  it('maps rows to the fresh ids of a stack joined from another window', () => {
+    const incoming = {
+      ...tab('other', ['workers', 'ext:ide']),
+      paneStacks: [
+        [
+          { paneId: 'other-pane-1', weight: 1 },
+          { paneId: 'other-pane-0', weight: 2 },
+        ],
+      ],
+    }
+    const own = { tabs: [tab('home', HOME)] }
+    const joined = withFunctionChanges(own, knownLayout(own), {
+      tabs: [...own.tabs, incoming],
+    })
+    const [kept, copy] = parseWorkspaceTabs(joined)
+    expect(kept).toEqual(own.tabs[0])
+    const [a, b] = tabPaneIds(copy)
+    expect([a, b]).not.toEqual(incoming.paneIds)
+    expect(copy.paneStacks).toEqual([
+      [
+        { paneId: b, weight: 1 },
+        { paneId: a, weight: 2 },
+      ],
+    ])
+  })
+
   it('hands the ids of a closed window to one new window only', async () => {
     const a = new Window()
     await a.use()
@@ -377,26 +446,26 @@ describe('what a function opens or closes', () => {
     expect(screens(await a.look())).toEqual([HOME, ['ext:browser']])
   })
 
-  it.each([
-    'before',
-    'during',
-  ])('is shown when nothing was stored and it came %s the first write', async (when) => {
-    stored = {}
-    const window = new Window()
-    await window.look()
-    // The ADE worker starts from the default tab, as the window does.
-    const [home] = defaultTabs()
-    const opens = () => {
-      store({ tabs: [home], activeTabId: home.id })
-      agentEdits(home.id, ['chat', 'ext:ide'], 5)
-    }
-    if (when === 'during') between = opens
-    else opens()
-    await window.use()
+  it.each(['before', 'during'])(
+    'is shown when nothing was stored and it came %s the first write',
+    async (when) => {
+      stored = {}
+      const window = new Window()
+      await window.look()
+      // The ADE worker starts from the default tab, as the window does.
+      const [home] = defaultTabs()
+      const opens = () => {
+        store({ tabs: [home], activeTabId: home.id })
+        agentEdits(home.id, ['chat', 'ext:ide'], 5)
+      }
+      if (when === 'during') between = opens
+      else opens()
+      await window.use()
 
-    expect(screens(await window.look())).toEqual([['chat', 'ext:ide']])
-    expect(screens(stored ?? {})).toEqual([['chat', 'ext:ide']])
-  })
+      expect(screens(await window.look())).toEqual([['chat', 'ext:ide']])
+      expect(screens(stored ?? {})).toEqual([['chat', 'ext:ide']])
+    },
+  )
 
   it('goes on reaching the window in use when another one writes late', async () => {
     const a = new Window()

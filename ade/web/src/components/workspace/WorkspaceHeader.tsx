@@ -25,11 +25,11 @@ import { useRunningVersions, useStageIcon } from '@/hooks/use-running-versions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { useShortcutLabels } from '@/lib/keybindings/chord'
+import { visualOrder } from '@/lib/pane-stacks'
 import { preloadSettingsProps } from '@/lib/screen-code'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
-import { tabColumns } from '@/lib/workspace-tabs'
 
 // viewport: phone chrome — the two sm utilities here swap the phone header
 // (menu, panel dots, 48px touch targets) for the desktop menu bar.
@@ -114,8 +114,8 @@ function PanelDots({
 export function WorkspaceHeader({
   workspace,
   onCloseTab,
-  mobilePanelIndex,
-  onMobilePanelIndexChange,
+  mobilePanelIndex: flatIndex,
+  onMobilePanelIndexChange: selectSlot,
   settingsOpen,
   onToggleSettings,
   onOpenPalette,
@@ -136,7 +136,11 @@ export function WorkspaceHeader({
   useEffect(() => {
     if (settingsOpen) setMobileMenuOpen(false)
   }, [settingsOpen])
-  const columns = tabColumns(workspace.activeTab)
+  const order = visualOrder(workspace.activeTab)
+  const columns = order.length
+  const selected = order.indexOf(flatIndex)
+  const mobilePanelIndex = selected < 0 ? 0 : selected
+  const onMobilePanelIndexChange = (index: number) => selectSlot(order[index])
   const paletteBinding = useBindingsFor('palette.toggle')[0]
   const paletteTitle = useHoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)

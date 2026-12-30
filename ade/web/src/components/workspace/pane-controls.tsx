@@ -207,6 +207,8 @@ export function PanelDragHandle({
 }
 
 interface ResizeHandleProps {
+  axis?: 'x' | 'y'
+  onCancel?: () => void
   /** Left pane's share in percent — the separator's aria value. */
   value: number
   /** Live fraction drag: positive deltas widen the left pane. */
@@ -234,6 +236,8 @@ interface ResizeHandleProps {
  * focused) evens every pane out, the way an editor's sash does.
  */
 export function ResizeHandle({
+  axis = 'x',
+  onCancel,
   value,
   onResize,
   onCommit,
@@ -246,7 +250,10 @@ export function ResizeHandle({
 }: ResizeHandleProps) {
   const [active, setActive] = useState(false)
   const pointerIdRef = useRef<number | null>(null)
-  const startXRef = useRef(0)
+  const vertical = axis === 'y'
+  const startAt = useRef(0)
+  const decrease = vertical ? 'ArrowUp' : 'ArrowLeft'
+  const increase = vertical ? 'ArrowDown' : 'ArrowRight'
   const resizeEndRef = useRef(onResizeEnd)
   resizeEndRef.current = onResizeEnd
 
@@ -277,6 +284,7 @@ export function ResizeHandle({
       // already released
     }
     if (commit) onCommit()
+    else onCancel?.()
     onResizeEnd?.()
   }
 
@@ -284,9 +292,9 @@ export function ResizeHandle({
     // biome-ignore lint/a11y/useSemanticElements: a separator with slider behavior — div + ARIA is the accurate shape
     <div
       role="separator"
-      aria-orientation="vertical"
-      aria-label="resize panels"
-      aria-keyshortcuts={onReset ? 'ArrowLeft ArrowRight Enter' : undefined}
+      aria-orientation={vertical ? 'horizontal' : 'vertical'}
+      aria-label={vertical ? 'resize pane heights' : 'resize panels'}
+      aria-keyshortcuts={onReset ? `${decrease} ${increase} Enter` : undefined}
       title={
         disabled || motionState
           ? undefined
@@ -301,10 +309,16 @@ export function ResizeHandle({
       aria-hidden={motionState ? true : undefined}
       tabIndex={disabled || motionState ? -1 : 0}
       className={cn(
-        'relative hidden w-1.5 shrink-0 cursor-col-resize touch-none select-none focus-visible:outline-none sm:block',
-        'after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:transition-colors',
-        // Easier to grab than it is wide: 12 px, over the panes' edges.
-        'before:absolute before:inset-y-0 before:-inset-x-[3px] before:z-10',
+        'relative hidden shrink-0 touch-none select-none focus-visible:outline-none sm:block',
+        'after:absolute after:rounded-full after:transition-colors',
+        vertical
+          ? 'h-1.5 w-full cursor-row-resize after:inset-x-0 after:top-1/2 after:h-0.5 after:-translate-y-1/2'
+          : 'w-1.5 cursor-col-resize after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2',
+        // The grip reaches 3px into each adjacent pane.
+        'before:absolute before:z-10',
+        vertical
+          ? 'before:inset-x-0 before:-inset-y-[3px]'
+          : 'before:inset-y-0 before:-inset-x-[3px]',
         disabled && 'pointer-events-none cursor-default',
         motionState === 'entering' &&
           'workspace-panel-divider-enter pointer-events-none',
@@ -324,9 +338,9 @@ export function ResizeHandle({
           onReset()
           return
         }
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+        if (e.key !== decrease && e.key !== increase) return
         e.preventDefault()
-        onResize(e.key === 'ArrowLeft' ? -KEY_STEP : KEY_STEP)
+        onResize(e.key === decrease ? -KEY_STEP : KEY_STEP)
         onCommit()
       }}
       onPointerDown={(e) => {
@@ -340,7 +354,7 @@ export function ResizeHandle({
           return
         }
         pointerIdRef.current = e.pointerId
-        startXRef.current = e.clientX
+        startAt.current = vertical ? e.clientY : e.clientX
         setActive(true)
         onResizeStart?.()
       }}
@@ -348,19 +362,20 @@ export function ResizeHandle({
         if (pointerIdRef.current !== e.pointerId) return
         const width = containerWidth()
         if (width <= 0) return
-        const delta = (e.clientX - startXRef.current) / width
+        const delta =
+          ((vertical ? e.clientY : e.clientX) - startAt.current) / width
         if (delta === 0) return
-        startXRef.current = e.clientX
+        startAt.current = vertical ? e.clientY : e.clientX
         onResize(delta)
       }}
       onPointerUp={(e) => {
         finishResize(e.currentTarget, e.pointerId)
       }}
       onPointerCancel={(e) => {
-        finishResize(e.currentTarget, e.pointerId)
+        finishResize(e.currentTarget, e.pointerId, !vertical)
       }}
       onLostPointerCapture={(e) => {
-        finishResize(e.currentTarget, e.pointerId)
+        finishResize(e.currentTarget, e.pointerId, !vertical)
       }}
     />
   )

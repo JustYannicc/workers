@@ -4,7 +4,6 @@ import {
   Fragment,
   lazy,
   type MutableRefObject,
-  type DragEvent as ReactDragEvent,
   Suspense,
   useCallback,
   useEffect,
@@ -52,13 +51,17 @@ import {
   WorkersScreen,
 } from '@/components/workspace/late-screens'
 import { PaneOwner } from '@/components/workspace/PaneOwner'
-import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
+import {
+  type PaneTabControls,
+  PaneTabStrip,
+} from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
   ExpandedPaneBar,
   PanelDragHandle,
   ResizeHandle,
 } from '@/components/workspace/pane-controls'
+import { paneGrid, previewArea } from '@/components/workspace/pane-grid'
 import {
   enqueuePanelCommand,
   type PendingPanelCommand,
@@ -68,6 +71,8 @@ import {
   type PanelMotionDirection,
   panelMotionDirection,
 } from '@/components/workspace/panel-motion'
+import { RowDivider, useRowResize } from '@/components/workspace/RowDivider'
+import { usePanelDrag } from '@/components/workspace/use-panel-drag'
 import {
   type ScreenOption,
   useScreenOptions,
@@ -140,9 +145,20 @@ import {
   takePaneFocusRequest,
   usePaneFocus,
 } from '@/lib/pane-focus'
+import {
+  canDropPaneTab,
+  type PaneTabSource,
+  type PaneTabTarget,
+  paneTabMoves,
+} from '@/lib/pane-tab-drop'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { PaneVisibleContext } from '@/lib/pane-visibility'
-import { paneGrow, setPaneWidths } from '@/lib/pane-widths'
+import {
+  equalWidths,
+  paneGrow,
+  resizeWidths,
+  setPaneWidths,
+} from '@/lib/pane-widths'
 import {
   requestPanelOpen,
   setAskingChat,
@@ -180,7 +196,6 @@ import {
   extPageIdForScreen,
   isChatScreen,
   MAX_COLUMNS,
-  minColumnFraction,
   type ScreenPlacement,
   screenLabel,
   screensForChat,
@@ -434,7 +449,7 @@ export function App({
     tabPaneIds(workspace.activeTab),
     workspace.activeTab.screens,
   ])
-  const chatOnScreen = chatsShownIn(workspace.activeTab)[0]?.chatId
+  const chatOnScreen = usePaneChats(workspace.activeTab).shown[0]?.chatId
   useEffect(() => {
     if (chatOnScreen) notePanelsBeside(chatOnScreen, besideChats)
   }, [chatOnScreen, besideChats])
@@ -478,6 +493,7 @@ export function App({
   const dirtyEntries = useDirtyEntries()
   const [discardPrompt, setDiscardPrompt] = useState<{
     title: string
+    confirmLabel?: string
     proceed: () => void
   } | null>(null)
   const discardPromptRef = useRef(discardPrompt)
@@ -543,7 +559,7 @@ export function App({
   )
   /** Close one of a pane's tabs, asking first when it holds unsaved work. */
   const requestClosePaneTab = useCallback(
-    (tabId: string, paneTabId: string, close: () => void) => {
+    (tabId: string, paneTabId: string, close: () => void, moving = false) => {
       if (discardPromptRef.current) return
       const proceed = () => {
         setPaneDirty(tabId, paneTabId, false)
@@ -553,7 +569,15 @@ export function App({
         proceed()
         return
       }
-      setDiscardPrompt({ title: 'Close this tab?', proceed })
+      setDiscardPrompt(
+        moving
+          ? {
+              title: 'Move this tab?',
+              confirmLabel: 'Move and discard',
+              proceed,
+            }
+          : { title: 'Close this tab?', proceed },
+      )
     },
     [],
   )
@@ -964,7 +988,7 @@ export function App({
           }}
           title={discardPrompt?.title ?? ''}
           description="Unsaved work in it will be lost."
-          confirmLabel="Close and discard"
+          confirmLabel={discardPrompt?.confirmLabel ?? 'Close and discard'}
           cancelLabel="Keep working"
           onConfirm={() => discardPrompt?.proceed()}
         />
@@ -1024,6 +1048,7 @@ interface WorkspacePanesProps {
     tabId: string,
     paneTabId: string,
     close: () => void,
+    moving?: boolean,
   ) => void
   /** The chat this window is for: its pane is never closed. */
   keepScreen?: TabScreen
@@ -1048,11 +1073,6 @@ interface PendingPanelRemoval {
   tabId: string
   paneId: string
   tabIds: readonly string[]
-}
-
-interface PanelDragState {
-  paneId: string
-  overPaneId: string
 }
 
 const DESKTOP_PANEL_MOTION_QUERY = '(min-width: 640px)'
@@ -1102,19 +1122,29 @@ export function WorkspacePanes({
   // Match Tailwind's sm breakpoint even with a custom browser font size.
   const singleColumn = useMediaQuery('(width < 40rem)')
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
-  const reducedMotion = usePanelsAtOnce()
+  const expanded = useFullPane(activeTab)
+  // A phone shows one pane at a time anyway.
+  const fullPane = singleColumn ? null : expanded
+  const rowResize = useRowResize(activeTab, workspace.resizeRows)
+  const layout = useMemo(
+    () => paneGrid(rowResize.tab, singleColumn || fullPane !== null),
+    [rowResize.tab, singleColumn, fullPane],
+  )
+  const reducedMotion = usePanelsAtOnce() || layout.stacked
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const paneChats = usePaneChats(activeTab)
-  const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
+  const layoutSignature = JSON.stringify([
+    activeTab.id,
+    paneIds,
+    layout.columns.map((c) => c.rows.map((r) => r.paneId)),
+  ])
   // Which arrangement is on screen: this tab with these chats. Showing another
   // chat brings its panels at once, it does not open them one by one.
   const arrangement = JSON.stringify([
     activeTab.id,
     paneChats.shown.map((chat) => chat.chatId),
+    activeTab.paneStacks ? layoutSignature : null,
   ])
-  const expanded = useFullPane(activeTab)
-  // A phone shows one pane at a time anyway.
-  const fullPane = singleColumn ? null : expanded
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
   usePaneFocus(
     workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
@@ -1394,38 +1424,13 @@ export function WorkspacePanes({
   const commitPendingRef = useRef(false)
   const [isResizing, setIsResizing] = useState(false)
   const isResizingRef = useRef(false)
-  const [panelDrag, setPanelDrag] = useState<PanelDragState | null>(null)
-  const panelDragRef = useRef<PanelDragState | null>(null)
-  const clearPanelDrag = useCallback(() => {
-    panelDragRef.current = null
-    setPanelDrag(null)
-  }, [])
-  const startPanelDrag = useCallback(
-    (paneId: string, event: ReactDragEvent<HTMLButtonElement>) => {
-      const next = { paneId, overPaneId: paneId }
-      panelDragRef.current = next
-      setPanelDrag(next)
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', paneId)
-
-      const panel = paneRoot(paneId)
-      if (!panel) return
-      const rect = panel.getBoundingClientRect()
-      event.dataTransfer.setDragImage(
-        panel,
-        Math.max(0, Math.min(rect.width, event.clientX - rect.left)),
-        Math.max(0, Math.min(rect.height, event.clientY - rect.top)),
-      )
-    },
-    [],
-  )
-  const targetPanelDrag = useCallback((paneId: string) => {
-    const current = panelDragRef.current
-    if (!current || current.overPaneId === paneId) return
-    const next = { ...current, overPaneId: paneId }
-    panelDragRef.current = next
-    setPanelDrag(next)
-  }, [])
+  const {
+    panelDrag,
+    panelDragRef,
+    clearPanelDrag,
+    startPanelDrag,
+    panelDropEvents,
+  } = usePanelDrag(activeTab)
   const startResize = useCallback(() => {
     isResizingRef.current = true
     setIsResizing(true)
@@ -1440,7 +1445,7 @@ export function WorkspacePanes({
     isResizingRef.current = false
     setIsResizing(false)
   }, [activeTab.id, clearPanelDrag])
-  const sizesKey = `${arrangement}:${columns}`
+  const sizesKey = `${arrangement}:${layoutSignature}`
   const prevSizesKeyRef = useRef(sizesKey)
   if (prevSizesKeyRef.current !== sizesKey) {
     prevSizesKeyRef.current = sizesKey
@@ -1469,32 +1474,23 @@ export function WorkspacePanes({
     setDragSizes(null)
   }
   const sizes = dragSizes ?? storedSizes
+  const grid = dragSizes
+    ? paneGrid(activeTab, singleColumn || fullPane !== null, dragSizes)
+    : layout
 
   const resizePair = (index: number, delta: number) => {
     if (enteringPanel || exitingPanelRef.current) return
     const current = dragSizesRef.current ?? tabSizes(activeTab)
-    // One width for every chat leaves each column the least width
-    // (`projectTab`), so the divider stops there. Otherwise a pair that is
-    // narrower than that already shares what it has.
-    const least = minColumnFraction(columns)
     const oneWidth =
       readAppearance().sharedPanelWidth &&
       activeTab.paneChats !== undefined &&
       chatsShownIn(activeTab).length === 1
-    const minFraction = oneWidth
-      ? least
-      : Math.min(least, (current[index] + current[index + 1]) / 4)
-    const bounded = Math.max(
-      -(current[index] - minFraction),
-      Math.min(current[index + 1] - minFraction, delta),
-    )
-    if (bounded === 0) return
-    const next = [...current]
-    next[index] += bounded
-    next[index + 1] -= bounded
+    const next = resizeWidths(activeTab, current, index, delta, oneWidth)
+    if (next === current) return
     commitPendingRef.current = false
     dragSizesRef.current = next
-    setPaneWidths(tabPaneIds(activeTab), next)
+    if (layout.stacked) setDragSizes(next)
+    else setPaneWidths(tabPaneIds(activeTab), next)
   }
 
   const commitResize = () => {
@@ -1575,12 +1571,11 @@ export function WorkspacePanes({
       if (paneRoot(paneId)?.contains(document.activeElement)) {
         // A chat's own page gives the keyboard back to its chat.
         const chatColumn = chatColumnOf(activeTab, paneId)
+        const at = layout.order.indexOf(column)
         const neighborColumn =
           chatColumn >= 0
             ? chatColumn
-            : column < columns - 1
-              ? column + 1
-              : column - 1
+            : (layout.order[at + 1] ?? layout.order[at - 1])
         const neighbor = paneRoot(paneIds[neighborColumn])
         if (neighbor) bringBack(neighbor)
         neighbor?.focus({ preventScroll: true })
@@ -1607,6 +1602,8 @@ export function WorkspacePanes({
       activeTab,
       columns,
       enteringPanel,
+      layout.order,
+      panelDragRef,
       paneIds,
       reducedMotion,
       setPanelCommandInFlight,
@@ -1859,7 +1856,7 @@ export function WorkspacePanes({
 
       startPanelCommand(command)
     },
-    [startPanelCommand],
+    [panelDragRef, startPanelCommand],
   )
 
   useLayoutEffect(() => {
@@ -2023,7 +2020,7 @@ export function WorkspacePanes({
 
   const resetSizes = () => {
     if (enteringPanel || exitingPanelRef.current) return
-    const equal = Array.from({ length: columns }, () => 1 / columns)
+    const equal = equalWidths(activeTab)
     commitPendingRef.current = false
     dragSizesRef.current = equal
     commitResize()
@@ -2053,23 +2050,44 @@ export function WorkspacePanes({
     [activeTab.id],
   )
 
-  const dropPanel = useCallback(
-    (targetPaneId: string) => {
-      const sourcePaneId = panelDragRef.current?.paneId
-      clearPanelDrag()
-      if (sourcePaneId) requestPanelReorder(sourcePaneId, targetPaneId)
-    },
-    [clearPanelDrag, requestPanelReorder],
-  )
+  const transferTab = (source: PaneTabSource, target: PaneTabTarget) => {
+    if (panelInteractionDisabled || !canDropPaneTab(activeTab, source, target))
+      return
+    const tabs = paneTabsOf(activeTab, source.paneId)
+    const move = () => {
+      const entry = tabs.find((t) => t.id === source.tabId)
+      if (singleColumn && entry) {
+        pendingMobileScreenRef.current = {
+          screen: entry.screen,
+          forChat:
+            activeTab.paneChats?.[
+              target.kind === 'into' ? target.paneId : source.paneId
+            ],
+        }
+      }
+      workspace.dropPaneTab(activeTab.id, source, target)
+    }
+    // Crossing React parents remounts the page. A reorder or a frame
+    // travelling with its one tab keeps the mounted page.
+    const remount =
+      target.kind === 'into' ? source.paneId !== target.paneId : tabs.length > 1
+    if (remount && dirtyReasonsForPane(source.tabId).length)
+      onRequestClosePaneTab(activeTab.id, source.tabId, move, true)
+    else move()
+  }
 
-  const panes = Array.from({ length: columns }, (_, column) => {
+  const panes = grid.cells.map((cell, visualIndex) => {
+    const column = cell.row.index
     const screen = activeTab.screens[column] ?? null
     const paneId = paneIds[column]
     const selectedOnMobile = column === shownMobilePanel
     const isAway = fullPane !== null && fullPane !== paneId
-    const isDragged = panelDrag?.paneId === paneId
-    const isDropTarget =
-      panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
+    const isDragged = panelDrag?.fromGrip && panelDrag.paneId === paneId
+    const target =
+      panelDrag?.target?.paneId === paneId ? panelDrag.target : null
+    const isDropTarget = target?.kind === 'reorder'
+    const tabTarget = target?.kind === 'reorder' ? null : target
+    const gap = tabTarget?.kind === 'into' ? tabTarget.gap : undefined
     const isExiting =
       exitingPanel?.tabId === activeTab.id && exitingPanel.paneId === paneId
     const isEntering =
@@ -2084,7 +2102,9 @@ export function WorkspacePanes({
     // 'right' only for the rightmost column of a multi-column tab —
     // a full-width single column keeps the default 'left' orientation.
     const panelSide: PanelSide =
-      columns > 1 && column === columns - 1 ? 'right' : 'left'
+      grid.columns.length > 1 && cell.column === grid.columns.length - 1
+        ? 'right'
+        : 'left'
     // The header ✕ on every screen: in a split the column goes; the
     // last column detaches its screen instead (back to the attach
     // affordance) — a tab never loses its final pane.
@@ -2097,7 +2117,12 @@ export function WorkspacePanes({
     const pane = (
       <section
         key="panel"
-        style={{ '--panel-grow': paneGrow(sizes[column]) } as CSSProperties}
+        style={
+          {
+            '--panel-grow': paneGrow(sizes[column]),
+            ...cell.style,
+          } as CSSProperties
+        }
         className={cn(
           'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
           // A phone shows one panel at a time, picked with the header
@@ -2107,6 +2132,7 @@ export function WorkspacePanes({
           'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
           'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
           isDragged && 'opacity-60',
+          panelDrag && '[&_iframe]:pointer-events-none',
           isDropTarget && 'z-10 ring-3 outline-none ring-inset ring-ring/50',
           isEntering &&
             (motionDirection === 'left'
@@ -2133,19 +2159,29 @@ export function WorkspacePanes({
         }
         inert={isExiting || undefined}
         aria-hidden={isExiting || undefined}
-        aria-label={`panel ${column + 1} of ${columns}`}
+        aria-label={`panel ${visualIndex + 1} of ${columns}`}
         tabIndex={-1}
-        onDragOver={(event) => {
-          if (!panelDragRef.current) return
-          event.preventDefault()
-          event.dataTransfer.dropEffect = 'move'
-          targetPanelDrag(paneId)
-        }}
-        onDrop={(event) => {
-          if (!panelDragRef.current) return
-          event.preventDefault()
-          dropPanel(paneId)
-        }}
+        onDragOverCapture={(event) =>
+          panelDropEvents(
+            paneId,
+            requestPanelReorder,
+            transferTab,
+          ).onDragOverCapture(event)
+        }
+        onDragLeaveCapture={(event) =>
+          panelDropEvents(
+            paneId,
+            requestPanelReorder,
+            transferTab,
+          ).onDragLeaveCapture(event)
+        }
+        onDropCapture={(event) =>
+          panelDropEvents(
+            paneId,
+            requestPanelReorder,
+            transferTab,
+          ).onDropCapture(event)
+        }
         onAnimationEnd={(event) => {
           const rootGeometryFinished =
             event.target === event.currentTarget &&
@@ -2171,16 +2207,26 @@ export function WorkspacePanes({
           }
         }}
       >
+        {tabTarget && gap === undefined ? (
+          <div
+            aria-hidden
+            data-tab-drop={tabTarget.kind}
+            className={cn(
+              'pointer-events-none absolute z-40 bg-ring/15 ring-3 ring-inset ring-ring/50',
+              previewArea[tabTarget.kind],
+            )}
+          />
+        ) : null}
         {columns > 1 && fullPane === null ? (
           <PanelDragHandle
-            index={column}
+            index={visualIndex}
             count={columns}
             disabled={panelInteractionDisabled}
             dragging={isDragged}
             onDragStart={(event) => startPanelDrag(paneId, event)}
             onDragEnd={clearPanelDrag}
             onMove={(nextIndex) => {
-              const targetPaneId = paneIds[nextIndex]
+              const targetPaneId = paneIds[grid.order[nextIndex]]
               if (targetPaneId) requestPanelReorder(paneId, targetPaneId)
             }}
           />
@@ -2249,6 +2295,16 @@ export function WorkspacePanes({
               <PaneOwner tab={activeTab} paneId={paneId} />
               <PaneScreens
                 tab={activeTab}
+                controls={{
+                  gap,
+                  onDragStart: panelInteractionDisabled
+                    ? undefined
+                    : (id, event) => startPanelDrag(paneId, event, id),
+                  onDragEnd: clearPanelDrag,
+                  onTransfer: panelInteractionDisabled
+                    ? undefined
+                    : (tabId, target) => transferTab({ paneId, tabId }, target),
+                }}
                 paneVisible={
                   !isExiting && !isAway && (!singleColumn || selectedOnMobile)
                 }
@@ -2277,28 +2333,52 @@ export function WorkspacePanes({
         </div>
       </section>
     )
+    const divider =
+      fullPane === null && cell.column > 0 && cell.position === 0 ? (
+        <ResizeHandle
+          key="divider"
+          value={grid.columns[cell.column - 1].width * 100}
+          disabled={panelInteractionDisabled || panelDrag !== null}
+          motionState={
+            column === exitingDivider
+              ? 'exiting'
+              : column === enteringDivider
+                ? 'entering'
+                : undefined
+          }
+          onResize={(delta) => resizePair(cell.column - 1, delta)}
+          onCommit={commitResize}
+          onReset={resetSizes}
+          onResizeStart={startResize}
+          onResizeEnd={endResize}
+          containerWidth={() =>
+            containerRef.current?.getBoundingClientRect().width ?? 0
+          }
+        />
+      ) : null
     return (
       <Fragment key={`${activeTab.id}:${paneId}`}>
-        {column > 0 && fullPane === null ? (
-          <ResizeHandle
+        {cell.divider ? (
+          <div
             key="divider"
-            value={sizes[column - 1] * 100}
+            className="workspace-width-divider"
+            style={{ '--pane-track': cell.column * 2 } as CSSProperties}
+          >
+            {divider}
+          </div>
+        ) : (
+          divider
+        )}
+        {cell.style && cell.position > 0 ? (
+          <RowDivider
+            key={layoutSignature}
+            style={cell.style}
+            track={cell.track}
+            position={cell.position}
+            resize={rowResize}
             disabled={panelInteractionDisabled || panelDrag !== null}
-            motionState={
-              column === exitingDivider
-                ? 'exiting'
-                : column === enteringDivider
-                  ? 'entering'
-                  : undefined
-            }
-            onResize={(delta) => resizePair(column - 1, delta)}
-            onCommit={commitResize}
-            onReset={resetSizes}
-            onResizeStart={startResize}
-            onResizeEnd={endResize}
-            containerWidth={() =>
-              containerRef.current?.getBoundingClientRect().width ?? 0
-            }
+            onStart={startResize}
+            onEnd={endResize}
           />
         ) : null}
         {pane}
@@ -2329,7 +2409,16 @@ export function WorkspacePanes({
       ) : null}
       <section
         ref={containerRef}
-        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5"
+        className={cn(
+          'relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5',
+          grid.stacked && 'workspace-pane-grid',
+        )}
+        style={
+          {
+            '--pane-tracks': grid.style?.['--pane-tracks'],
+            '--pane-min-height': grid.style?.['--pane-min-height'],
+          } as CSSProperties
+        }
         aria-label="workspace panels"
       >
         <TracesAsksContext.Provider value={workspace.tracesAsks}>
@@ -2345,14 +2434,14 @@ export function WorkspacePanes({
         <>
           <EdgeAddZone
             side="left"
-            columns={columns}
+            columns={grid.columns.length}
             disabled={panelInteractionDisabled || panelDrag !== null}
             nudge={edgeNudge}
             onAdd={() => addEdgeColumn('left')}
           />
           <EdgeAddZone
             side="right"
-            columns={columns}
+            columns={grid.columns.length}
             disabled={panelInteractionDisabled || panelDrag !== null}
             nudge={edgeNudge}
             onAdd={() => addEdgeColumn('right')}
@@ -2500,6 +2589,7 @@ function ScreenBody({
 }
 
 interface PaneScreensProps {
+  controls: PaneTabControls
   tab: WorkspaceTab
   paneVisible: boolean
   paneId: string
@@ -2524,6 +2614,7 @@ interface PaneScreensProps {
  * root for focus and keyboard commands, with its own unsaved-work key.
  */
 function PaneScreens({
+  controls,
   tab,
   paneVisible,
   paneId,
@@ -2545,12 +2636,14 @@ function PaneScreens({
     <>
       {several && active ? (
         <PaneTabStrip
+          {...controls}
           tabs={entries.map((entry) => {
             const option = screenOptions.find(
               (candidate) => candidate.value === entry.screen,
             )
             return {
               id: entry.id,
+              moves: paneTabMoves(tab, { paneId, tabId: entry.id }),
               label: option?.label ?? screenLabel(entry.screen, extPageTitles),
               icon: option?.icon ?? AppWindow,
             }

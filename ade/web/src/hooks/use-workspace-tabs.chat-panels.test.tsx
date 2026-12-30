@@ -51,7 +51,7 @@ function Probe({ follow }: { follow: boolean }) {
 }
 
 let client: QueryClient
-async function render(follow = true) {
+async function mount(follow = true) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
@@ -59,7 +59,10 @@ async function render(follow = true) {
       </QueryClientProvider>,
     ),
   )
-  await settle()
+}
+async function render(follow = true) {
+  await mount(follow)
+  await vi.waitFor(() => expect(api.layoutSource).toBe('server'))
 }
 async function settle() {
   await act(async () => {
@@ -338,7 +341,7 @@ describe('panels follow the chat on screen', () => {
           answer = () => done(structuredClone(server))
         }),
     )
-    await render()
+    await mount()
     await act(async () => setPaneChatShown('tab-home:tab-home:pane:0', 'a'))
     await open('ext:browser')
     await show('a')
@@ -490,5 +493,137 @@ describe('Shared panel width', () => {
     expect(api.activeTab.paneChats).toEqual({ two: 'a' })
     expectWidths([0.3, 0.35, 0.35])
     expect(readAppearance().panelShare).toBeCloseTo(0.35)
+  })
+})
+
+it('reloads a tab given to another chat and a shared tab split off beside it', async () => {
+  server.tabs = [
+    {
+      id: 'tab-home',
+      paneIds: ['a', 'b', 'shared'],
+      screens: ['chat:a', 'chat:b', 'workers'],
+      paneTabs: {
+        shared: [
+          { id: 'shared', screen: 'workers' },
+          { id: 'pinned', screen: 'ext:browser' },
+        ],
+      },
+    },
+  ]
+  server.chatPanels = {
+    a: {
+      at: 1,
+      panels: [{ id: 'one', screen: 'ext:ide', side: 'right', size: 0.2 }],
+    },
+    b: {
+      at: 2,
+      panels: [{ id: 'two', screen: 'traces', side: 'right', size: 0.2 }],
+    },
+  }
+  await render()
+  await act(async () =>
+    api.dropPaneTab(
+      'tab-home',
+      { paneId: 'one', tabId: 'one' },
+      { paneId: 'two', kind: 'into' },
+    ),
+  )
+  await vi.waitFor(() => {
+    expect(api.activeTab.paneChats).toEqual({ two: 'b' })
+    expect(server.chatPanels).not.toHaveProperty('a')
+  })
+  await act(async () =>
+    api.dropPaneTab(
+      'tab-home',
+      { paneId: 'shared', tabId: 'pinned' },
+      { paneId: 'shared', kind: 'right' },
+    ),
+  )
+  await vi.waitFor(() => {
+    expect(api.activeTab.screens).toContain('ext:browser')
+    expect(server.tabs).toMatchObject([
+      { screens: ['chat:a', 'chat:b', 'workers', 'ext:browser'] },
+    ])
+  })
+  const saved = api.activeTab
+  expect(saved.screens).toEqual([
+    'chat:a',
+    'chat:b',
+    'ext:ide',
+    'workers',
+    'ext:browser',
+  ])
+  expect(saved.paneChats).toEqual({ two: 'b' })
+  expect(saved.paneTabs?.two.map((entry) => entry.id)).toEqual(['two', 'one'])
+  expect(server.chatPanels).not.toHaveProperty('a')
+  expect(server.somethingNewer).toEqual({ kept: true })
+  await act(async () => root.unmount())
+  client.clear()
+  root = createRoot(host)
+  await render()
+  expect(api.activeTab).toEqual(saved)
+})
+
+it('keeps a filter with Traces on split, but never hands it to a different chat', async () => {
+  const asks = { id: 'filter', traces: { search: 'only here' } }
+  server.tabs = [
+    {
+      id: 'tab-home',
+      paneIds: ['a', 'b'],
+      screens: ['chat:a', 'chat:b'],
+    },
+  ]
+  server.chatPanels = {
+    a: {
+      at: 1,
+      panels: [
+        {
+          id: 'one',
+          screen: 'traces',
+          side: 'right',
+          size: 0.4,
+          asks,
+          tabs: [
+            { id: 'one', screen: 'traces' },
+            { id: 'editor', screen: 'ext:ide' },
+          ],
+        },
+      ],
+    },
+    b: {
+      at: 2,
+      panels: [{ id: 'two', screen: 'workers', side: 'right', size: 0.2 }],
+    },
+  }
+  await render()
+  await act(async () =>
+    api.dropPaneTab(
+      'tab-home',
+      { paneId: 'one', tabId: 'one' },
+      { paneId: 'one', kind: 'right' },
+    ),
+  )
+  const frame = await vi.waitFor(() => {
+    const id = api.activeTab.paneIds?.[2] ?? ''
+    expect(api.activeTab.paneChats?.[id]).toBe('a')
+    expect(server.chatPanels).toMatchObject({
+      a: {
+        panels: [{ screen: 'ext:ide' }, { id, screen: 'traces', asks }],
+      },
+    })
+    return id
+  })
+  await act(async () =>
+    api.dropPaneTab(
+      'tab-home',
+      { paneId: frame, tabId: 'one' },
+      { paneId: 'two', kind: 'into' },
+    ),
+  )
+  await vi.waitFor(() => {
+    expect(server.chatPanels).toMatchObject({
+      b: { panels: [{ screen: 'traces' }] },
+    })
+    expect(JSON.stringify(server.chatPanels)).not.toContain('only here')
   })
 })

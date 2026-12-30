@@ -10,6 +10,7 @@ import {
   chatWindowSession,
   setChatWindowSessionForTests,
 } from '@/lib/chat-window-identity'
+import { writeChatWindowLayout } from '@/lib/chat-window-layout'
 import { leaveWindow } from '@/lib/chat-window-leaving'
 import { ChatWindows } from '@/lib/chat-windows'
 import { useConversationsCtx } from '@/lib/conversations-context'
@@ -246,6 +247,35 @@ describe("the app in a chat's own window", () => {
       '[data-onboarding]',
     ])
       expect(host.querySelector(gone)).toBeNull()
+    expect(layoutCalls()).toEqual([])
+  })
+
+  it('restores a stack in a dedicated window and protects its chat', async () => {
+    writeChatWindowLayout('stacked', {
+      activeTabId: 'chat-window',
+      tabs: [
+        {
+          id: 'chat-window',
+          screens: ['chat:stacked', 'traces'],
+          paneIds: ['chat-frame', 'logs'],
+          paneStacks: [
+            [
+              { paneId: 'logs', weight: 1 },
+              { paneId: 'chat-frame', weight: 2 },
+            ],
+          ],
+        },
+      ],
+    })
+    await boot('#/chat/stacked')
+    await until(() => expect(host.querySelector('[data-traces]')).toBeTruthy())
+    expect(chats()).toEqual(['stacked'])
+    const chat = host.querySelector<HTMLElement>('[data-chat]')
+    expect(chat?.dataset.closes).toBe('false')
+    expect(chat?.closest('.workspace-pane-grid')).toBeTruthy()
+    expect(
+      host.querySelector('[data-traces] button[data-open]'),
+    ).toHaveProperty('disabled', true)
     expect(layoutCalls()).toEqual([])
   })
 

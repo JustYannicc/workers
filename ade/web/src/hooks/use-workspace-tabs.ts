@@ -63,6 +63,13 @@ import {
   useChatsOnScreenVersion,
 } from '@/lib/chats-on-screen'
 import { getIiiClient } from '@/lib/iii-client'
+import { type RowResize, withRowHeights } from '@/lib/pane-heights'
+import { moveStackFrame } from '@/lib/pane-stack-edits'
+import {
+  type PaneTabSource,
+  type PaneTabTarget,
+  paneDropEdit,
+} from '@/lib/pane-tab-drop'
 import {
   findPaneTab,
   withPaneTabActivated,
@@ -111,7 +118,6 @@ import {
   withChatDrafts,
   withColumnAdded,
   withOnlyPane,
-  withPaneMoved,
   withPaneRemoved,
   withPaneSplit,
   withScreenDetached,
@@ -392,6 +398,7 @@ export interface UseWorkspaceTabsReturn {
   reorderPanel: (id: string, paneId: string, targetPaneId: string) => void
   /** Persist drag-to-resize column fractions (index-aligned). */
   resizeColumns: (id: string, sizes: number[]) => void
+  resizeRows: (id: string, change: RowResize) => void
   /** Reuse an existing screen or place it beside chat without replacing panes. */
   openScreen: (screen: TabScreen, placement?: ScreenPlacement) => void
   /** Open relative to a specific tab without stealing a later tab selection. */
@@ -407,6 +414,11 @@ export interface UseWorkspaceTabsReturn {
   closePaneTab: (id: string, paneId: string, paneTabId: string) => void
   /** Move one of a pane's tabs from `from` to `to` (indexes into its tabs). */
   movePaneTab: (id: string, paneId: string, from: number, to: number) => void
+  dropPaneTab: (
+    id: string,
+    source: PaneTabSource,
+    target: PaneTabTarget,
+  ) => void
   /** Give what a pane shows to one chat, or to every chat (`null`). */
   givePaneToChat: (id: string, paneId: string, chatId: string | null) => void
   /** Close a chat's pane whichever chat is on screen. */
@@ -1000,7 +1012,7 @@ export function useWorkspaceTabs({
       persist((state) => ({
         ...state,
         tabs: state.tabs.map((tab) =>
-          tab.id === id ? withPaneMoved(tab, paneId, targetPaneId) : tab,
+          tab.id === id ? moveStackFrame(tab, paneId, targetPaneId) : tab,
         ),
       }))
     },
@@ -1213,6 +1225,11 @@ export function useWorkspaceTabs({
     [persist],
   )
 
+  const resizeRows = useCallback(
+    (id: string, change: RowResize) =>
+      editTab(id, (tab) => withRowHeights(tab, change)),
+    [editTab],
+  )
   const activatePaneTab = useCallback(
     (id: string, paneId: string, paneTabId: string) =>
       editTab(id, (tab) => withPaneTabActivated(tab, paneId, paneTabId)),
@@ -1229,6 +1246,28 @@ export function useWorkspaceTabs({
     (id: string, paneId: string, from: number, to: number) =>
       editTab(id, (tab) => withPaneTabMoved(tab, paneId, from, to)),
     [editTab],
+  )
+
+  const dropPaneTab = useCallback(
+    (id: string, source: PaneTabSource, target: PaneTabTarget) => {
+      // The optimistic edit and every replay must create the same frame.
+      const before = tabsRef.current.find((tab) => tab.id === id)
+      if (!before) return
+      const edit = paneDropEdit(before, source, target, newPaneId())
+      write(() => {
+        const { shown, partOf } = latestRef.current
+        return inChatView(
+          (state) => ({
+            ...state,
+            tabs: state.tabs.map(edit),
+          }),
+          // Nothing was opened. Ownership is explicit on the edited panes,
+          // including a shared page split out of a pinned pane.
+          { shown, partOf, asking: null, isShared: () => true },
+        )
+      })
+    },
+    [write],
   )
 
   const closeChatPane = useCallback(
@@ -1294,11 +1333,13 @@ export function useWorkspaceTabs({
     keepOnlyPane,
     reorderPanel,
     resizeColumns,
+    resizeRows,
     openScreen,
     openScreenInTab,
     activatePaneTab,
     closePaneTab,
     movePaneTab,
+    dropPaneTab,
     givePaneToChat,
     closeChatPane,
     tracesAsks,

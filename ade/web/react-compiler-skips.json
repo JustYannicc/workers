@@ -66,7 +66,7 @@
   "components/ui/SplitBar.tsx": 1,
   "components/ui/code-editor-quick-edit.tsx": 2,
   "components/workspace/EngineIndicator.tsx": 1,
-  "components/workspace/PaneTabStrip.tsx": 2,
+  "components/workspace/PaneTabStrip.tsx": 1,
   "components/workspace/TabStrip.tsx": 1,
   "components/workspace/pane-controls.tsx": 1,
   "hooks/use-conversations.ts": 9,

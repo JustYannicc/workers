@@ -1013,6 +1013,11 @@
   dialog open the same one, as in T3 Code: agents on this computer that wait for a sign-in, the main
   agents, model providers, and the rest of the ACP registry, with one search over all of it. On a
   phone it takes the place of the provider pages in the chat settings.
+- **Move a tab between panes.** Drop it on another pane to show it there, between tabs to
+  reorder them, or on a pane’s left or right edge to split it off. Drag a lone tab by the
+  pane’s grip. Drop at the top or bottom to stack panes in one column. Drag the divider
+  to change their heights. On touch, the tab menu can also move a tab to a new pane below.
+  A tab moved into another chat’s pane goes with that chat.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

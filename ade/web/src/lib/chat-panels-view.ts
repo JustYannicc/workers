@@ -10,6 +10,7 @@ import {
   type ShownChats,
   withPanelsOf,
 } from '@/lib/chat-panels'
+import { pruneStacks } from '@/lib/pane-stack-edits'
 import { type PaneTab, paneTabsOf } from '@/lib/pane-tabs'
 import type { PartOf } from '@/lib/session-parents'
 import {
@@ -385,8 +386,19 @@ function settleTab(
       tabs = paneTabsOf(after, id)
       for (const tab of missing) tabs.splice(tabsOf(kept).indexOf(tab), 0, tab)
     }
+    // A filter belongs to this chat's Traces tab even when the tab
+    // changes panes. Never carry an agent's request to a different chat.
+    const traces = tabs?.find((entry) => entry.screen === 'traces')
+    const asks =
+      traces &&
+      all[chatId]?.panels.find((panel) =>
+        tabsOf(panel).some(
+          (entry) => entry.id === traces.id && entry.screen === 'traces',
+        ),
+      )?.asks
     return {
       ...rest,
+      ...(asks === undefined ? {} : { asks }),
       id,
       screen,
       size: resized || !kept ? sizes[index] * toStored : kept.size,
@@ -501,6 +513,17 @@ export function inChatView(
       panels = settled.panels
       return settled.tab
     })
-    return { ...next, tabs, chatPanels: panels }
+    if (!tabs.some((tab) => tab.paneStacks))
+      return { ...next, tabs, chatPanels: panels }
+    const chatFrames = new Set(
+      Object.values(panels).flatMap((set) =>
+        set.panels.map((panel) => panel.id),
+      ),
+    )
+    return {
+      ...next,
+      tabs: tabs.map((tab) => pruneStacks(tab, chatFrames)),
+      chatPanels: panels,
+    }
   }
 }

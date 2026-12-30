@@ -19,6 +19,9 @@ import {
   type View,
 } from '@/hooks/use-hash-route'
 import type { ChatPanels } from '@/lib/chat-panels'
+import { removeStackRow } from '@/lib/pane-stack-edits'
+import { neighborPane, type PaneStack } from '@/lib/pane-stacks'
+import { splitWidths } from '@/lib/pane-widths'
 import { moveItem } from '@/lib/reorder'
 
 /** `chat`, `chat:<session-id>`, a routed view, or `ext:<page-id>`. */
@@ -97,6 +100,8 @@ export interface WorkspaceTab {
    * while it still holds its pane's screen.
    */
   paneTabs?: Record<string, { id: string; screen: TabScreen }[]>
+  /** Ordered frame IDs and heights. Every frame still occupies its flat slot. */
+  paneStacks?: PaneStack[]
   /**
    * The chat a pane belongs to, by pane id, on a tab as a browser draws it
    * (`lib/chat-panels.ts`). A pane without an entry is every chat's. Never
@@ -237,6 +242,7 @@ export function withPaneSplit(
   screen: TabScreen | null = null,
   makePaneId: () => string = newPaneId,
   forChat: string | null = null,
+  vertical = false,
 ): WorkspaceTab {
   const columns = tabColumns(tab)
   const paneIds = tabPaneIds(tab)
@@ -246,22 +252,21 @@ export function withPaneSplit(
     { length: columns },
     (_, i) => tab.screens[i] ?? null,
   )
+  const {
+    sizes,
+    insertAt,
+    neighbor: neighbour,
+  } = splitWidths(tab, index, side, vertical)
   if (screen !== null) {
     if (screensForChat(tab, forChat).includes(screen)) return tab
-    const neighbour = side === 'right' ? index + 1 : index - 1
     if (neighbour >= 0 && neighbour < columns && screens[neighbour] === null) {
       screens[neighbour] = screen
       return { ...tab, columns, screens }
     }
   }
   if (columns >= MAX_COLUMNS) return tab
-  const sizes = tabSizes(tab)
-  const half = sizes[index] / 2
-  sizes[index] = half
-  const insertAt = side === 'right' ? index + 1 : index
   screens.splice(insertAt, 0, screen)
   paneIds.splice(insertAt, 0, makePaneId())
-  sizes.splice(insertAt, 0, half)
   return { ...tab, columns: columns + 1, screens, paneIds, sizes }
 }
 
@@ -410,7 +415,9 @@ export function withAdjacentChatSwapped(
 ): WorkspaceTab | null {
   const at = tab.screens.indexOf(anchor)
   if (at < 0) return null
-  const beside = tab.screens[direction === 'right' ? at + 1 : at - 1]
+  const ids = tabPaneIds(tab)
+  const neighbor = neighborPane(tab, ids[at], direction)
+  const beside = neighbor && tab.screens[ids.indexOf(neighbor)]
   if (!beside || sessionIdForChatScreen(beside) === null) return null
   return withScreenSwapped(tab, beside, screen, makePaneId)
 }
@@ -465,7 +472,12 @@ export function withScreenOpenedBeside(
   const anchorIndex = anchorColumn(screens, anchor)
   // An empty column next to the anchor, on the asked-for side, before any
   // other empty one: the caller said where it wants this.
-  const besideAnchor = direction === 'right' ? anchorIndex + 1 : anchorIndex - 1
+  const paneIds = tabPaneIds(tab)
+  const neighbor =
+    anchorIndex < 0
+      ? undefined
+      : neighborPane(tab, paneIds[anchorIndex], direction)
+  const besideAnchor = neighbor ? paneIds.indexOf(neighbor) : -1
   const adjacentEmpty =
     anchorIndex >= 0 && besideAnchor >= 0 && screens[besideAnchor] === null
       ? besideAnchor
@@ -482,11 +494,8 @@ export function withScreenOpenedBeside(
   const insertAt =
     anchorIndex < 0
       ? columns
-      : direction === 'right'
-        ? anchorIndex + 1
-        : anchorIndex
+      : splitWidths(tab, anchorIndex, direction, false).insertAt
   screens.splice(insertAt, 0, screen)
-  const paneIds = tabPaneIds(tab)
   paneIds.splice(insertAt, 0, makePaneId())
   const newFraction = 1 / (columns + 1)
   const sizes = tabSizes(tab).map((size) => size * (1 - newFraction))
@@ -548,11 +557,12 @@ export function withColumnRemoved(
     { length: columns },
     (_, i) => tab.screens[i] ?? null,
   ).filter((_, i) => i !== column)
-  const remaining = tabSizes(tab).filter((_, i) => i !== column)
+  const unstacked = removeStackRow(tab, column)
+  const remaining = tabSizes(unstacked).filter((_, i) => i !== column)
   const paneIds = tabPaneIds(tab).filter((_, i) => i !== column)
   const total = remaining.reduce((sum, s) => sum + s, 0)
   return {
-    ...tab,
+    ...unstacked,
     columns: columns - 1,
     screens,
     paneIds,
