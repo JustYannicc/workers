@@ -18,6 +18,7 @@ mod branches;
 mod calls;
 mod conditions;
 mod follows;
+mod gists;
 mod local;
 mod memory;
 mod merging;
@@ -43,6 +44,8 @@ use crate::events::{self, CalledEmitter};
 use crate::reads::gh::{failure, graphql, rest};
 use crate::reads::who;
 use crate::repo::Repo;
+
+pub use self::gists::GISTS;
 
 /// Where the open one of a row runs. Each also asks when a text has an `@` or
 /// the call assigns somebody or takes them off, since they are told, and when it
@@ -103,7 +106,7 @@ macro_rules! row {
     };
 }
 
-pub const TABLE: [Row; 16] = [
+pub const TABLE: [Row; 17] = [
     row!("github::branch::create", Own, commits::BRANCH_DESC),
     // Nothing under `.github/`.
     row!("github::commit::create", Own, commits::COMMIT_DESC),
@@ -133,18 +136,26 @@ pub const TABLE: [Row; 16] = [
     row!("github::pr::comment", OnlyMe, pr::COMMENT_DESC),
     row!("github::pr::reply", OnlyMe, attention::REPLY_DESC),
     row!("github::pr::review", OnlyMe, pr::REVIEW_DESC),
+    row!("github::pr::ready", OnlyMe, writes::READY_DESC),
 ];
 
 impl Row {
     /// Whether it writes nothing on `refuse` either way: what opens something there,
     /// or changes what somebody opened.
     fn is_refused(&self) -> bool {
-        [issue::CREATE_ID, issue::EDIT_ID, pr::EDIT_ID].contains(&self.id)
+        // Out of draft it asks for somebody's time.
+        [
+            issue::CREATE_ID,
+            issue::EDIT_ID,
+            pr::EDIT_ID,
+            writes::READY_ID,
+        ]
+        .contains(&self.id)
     }
 }
 
 fn row<W: Write>() -> &'static Row {
-    static ROWS: [Row; 16] = TABLE;
+    static ROWS: [Row; 17] = TABLE;
     let found = ROWS.iter().find(|row| row.id == W::ID);
     found.expect("every write has its row")
 }
@@ -168,6 +179,7 @@ macro_rules! each_write {
         $run::<pr::CommentRequest>($($arg),*);
         $run::<attention::ReplyRequest>($($arg),*);
         $run::<pr::ReviewRequest>($($arg),*);
+        $run::<writes::ReadyRequest>($($arg),*);
     };
 }
 
@@ -1048,6 +1060,7 @@ fn register_both<W: Write>(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledE
 pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     each_write!(register_both(iii, cell, emitter));
     merging::register(iii, cell, emitter);
+    gists::register(iii, cell, emitter);
 }
 
 fn add_specs<W: Write>(all: &mut Vec<FunctionSpec>) {
@@ -1063,6 +1076,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     let mut all = Vec::new();
     each_write!(add_specs(&mut all));
     all.extend(merging::catalog());
+    all.extend(gists::catalog());
     all
 }
 

@@ -673,6 +673,15 @@ pub(crate) async fn create(
         place @ (Place::Closed(_) | Place::Unsure(_)) => {
             return Err(stopped(place, &written, NOTHING));
         }
+        Place::Unsure(why) => {
+            tracing::warn!(%why, "an entry of repository_rules is not known: nothing is opened");
+            return Err(failure(
+                "rules_unreadable",
+                format!(
+                    "Nothing was opened. {why}, so nobody can tell whether {written} is meant. Whoever runs this worker has to correct the entry, or give the worker access to it. Until then give the change to your person."
+                ),
+            ));
+        }
         Place::Ask(why, _) if !asked => {
             return Err(failure(
                 "ask_first",

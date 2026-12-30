@@ -11,7 +11,10 @@ use serde::de::DeserializeOwned;
 use super::super::attention::{REPLY_ID, ReplyRequest, reply_args};
 use super::super::commits::{self, BranchRequest, BranchResponse, CommitRequest, CommitResponse};
 use super::super::line::{Said, may_name, may_name_in_commit, short, whole};
-use super::super::writes::{DISABLE_AUTO_ID, DisableAutoRequest, disable_auto_args, whole_commit};
+use super::super::writes::{
+    self, DISABLE_AUTO_ID, DisableAutoRequest, ReadyRequest, ReadyResponse, disable_auto_args,
+    whole_commit,
+};
 use super::super::{OK, TextResponse, actions, expect_ok, issue, pr, send_review};
 use super::merging::closing;
 use super::workflows::{Acts, Also, Event};
@@ -285,6 +288,10 @@ fn labelled(what: &str, number: u64, repo: &Repo, lists: [&Option<Vec<String>>; 
 }
 
 const ASSIGNS: &str = "it assigns somebody, or takes them off, and they are told";
+const TELLS: &str = "it asks somebody for a review, and they are told";
+/// GitHub also asks the owners of the code for a review once it is out of draft.
+const TURNED: &[&str] = &["ready_for_review", "converted_to_draft", "review_requested"];
+const READY: &[Event] = &[("pull_request", TURNED), ("pull_request_target", TURNED)];
 
 by_gh! {
     pr::EditRequest, pr::EDIT_ID, pr::edit_args,
@@ -547,6 +554,41 @@ impl Write for BranchRequest {
     }
     async fn carry_out(&self, _: &'static str, cfg: &Config) -> Result<BranchResponse, Error> {
         commits::branch(cfg, self).await
+    }
+}
+
+impl Write for ReadyRequest {
+    const ID: &'static str = writes::READY_ID;
+    type Done = ReadyResponse;
+
+    fn repo(&mut self) -> &mut Repo {
+        &mut self.repo
+    }
+    fn says(&self) -> Said {
+        let does = if self.undo == Some(true) {
+            "make a draft again of"
+        } else {
+            "end the draft of"
+        };
+        Said {
+            does: format!("{does} pull request #{}", self.number),
+            how: inside(&self.repo) + &list("asking for a review:", &self.reviewers),
+            ..Said::default()
+        }
+    }
+    fn needs(&self) -> Needs<'_> {
+        Needs {
+            merges: true,
+            bot: Some(ForBot::Text),
+            asks: some(&self.reviewers).then_some(TELLS),
+            ..about_pull(self.number, READY, None)
+        }
+    }
+    fn about(&self) -> String {
+        ReadyRequest::about(self)
+    }
+    async fn carry_out(&self, _: &'static str, cfg: &Config) -> Result<ReadyResponse, Error> {
+        writes::ready(cfg, self).await
     }
 }
 

@@ -77,6 +77,8 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// The ones another took the place of, newest first (`history`).
+    pub past_handoffs: Vec<crate::history::HandoffRow>,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
     /// requests created before are an earlier try's, not this one's.
     pub worktree_started: std::collections::BTreeMap<String, String>,
@@ -123,6 +125,10 @@ pub struct State {
     /// made for: a changed pair no longer counts.
     pub override_choices:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, StoredChoice>>,
+    /// The environments the person lets any agent deploy to (`agents::allow`), by id, each with its project's in iii
+    /// cloud: it goes with the project, also when iii cloud can't say which environments that has. What is production
+    /// when it is asked for never counts.
+    pub agents_deploy: std::collections::BTreeMap<String, String>,
     /// `Workspace.source_sha` per worktree path, kept with `worktree_from_head`.
     pub worktree_source_sha: std::collections::BTreeMap<String, String>,
     pub connection: Option<Connection>,
@@ -239,6 +245,11 @@ impl State {
                 .get(&c.environment_id)
                 .is_some_and(|at| at.as_str() >= c.checked_at.as_str())
         })
+    }
+
+    /// The person lets any agent deploy to it, and it is known not to be production.
+    pub fn agents_may_deploy(&self, env: &EnvironmentInfo) -> bool {
+        !env.production && self.agents_deploy.contains_key(&env.id)
     }
 
     pub fn find_check(&self, id: &str) -> Option<&Check> {
@@ -513,6 +524,21 @@ impl Store {
             tracing::warn!(error = %e, "could not write state.json");
         }
         out
+    }
+
+    /// Change the state only when that reaches the disk: `Err` leaves it as it was, in memory too.
+    pub fn save<T, E>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<T, E>,
+    ) -> std::io::Result<Result<T, E>> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let out = f(&mut next);
+        if out.is_ok() {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok(out)
     }
 
     fn persist(&self, state: &State) -> std::io::Result<()> {
