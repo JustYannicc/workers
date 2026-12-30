@@ -189,12 +189,21 @@ pub struct AskAbout {
     /// Classify the decision as `security` for credentials or permissions,
     /// `publish` for a release or deployment, `external_cost` for paid spend,
     /// or `data` for data access, migration, or deletion. Defaults to `scope`
-    /// for other questions.
+    /// for other questions. As a sub-agent always name it: a question without
+    /// one goes to the user, not to the agent that started you.
     #[serde(default)]
     pub class: AskClass,
     /// One paragraph explaining why the answer is needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+/// Whether the ask `args`, as the agent wrote them, name a plain class
+/// ([`AskClass::is_plain`]). A missing class says nothing about what is at stake,
+/// and reconciling the arguments may turn an unknown one into a plain one.
+pub(crate) fn names_class(args: &Value) -> bool {
+    args.pointer("/about/class")
+        .is_some_and(|class| AskClass::deserialize(class).is_ok_and(AskClass::is_plain))
 }
 
 impl AskAbout {
