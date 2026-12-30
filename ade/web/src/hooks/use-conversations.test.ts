@@ -2361,6 +2361,7 @@ describe('appendMessageToConversation', () => {
         pendingApproval: true,
         sessionId: 'console-1',
         namespace: 'default',
+        unresolvedTarget: false,
       },
     ])
     // One that is over doesn't wait again, and another call gets its own row.

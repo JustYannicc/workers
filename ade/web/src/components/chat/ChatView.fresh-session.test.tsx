@@ -138,6 +138,7 @@ beforeEach(() => {
   kept = []
   mocks.ctx = {
     conversations: [],
+    hasConversation: () => true,
     connectionState: 'connected',
     harnessStatus: {
       present: true,

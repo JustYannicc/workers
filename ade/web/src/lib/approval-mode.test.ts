@@ -354,6 +354,28 @@ describe('what holds in the end', () => {
     expect([record.mode, shown()]).toEqual(['full', 'full'])
   })
 
+  it('shows no grant the gate did not take, also when it cannot be read', async () => {
+    watchApprovalState('s', () => {})
+    await answers()
+    const before = approvalStateOf('s').settings.approved_always
+    vi.mocked(getApprovalSettings).mockRejectedValue(
+      new Error('the gate is away'),
+    )
+    const grant = {
+      function_id: 'state::list',
+      granted_at: 1,
+      granted_by: 'user_click' as const,
+    }
+    await expect(
+      changeAllowlist(
+        's',
+        (s) => ({ ...s, approved_always: [...s.approved_always, grant] }),
+        () => Promise.reject(new Error('the gate is away')),
+      ),
+    ).rejects.toThrow('the gate is away')
+    expect(approvalStateOf('s').settings.approved_always).toEqual(before)
+  })
+
   it('says what it read to whoever starts a chat without a view', async () => {
     record = { ...record, mode_set_at: 0 }
     expect(await readApprovalMode('s')).toBe('full')

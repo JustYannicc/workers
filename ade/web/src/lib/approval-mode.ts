@@ -253,13 +253,21 @@ export async function changeAllowlist(
   change: () => Promise<ApprovalSettings>,
 ): Promise<void> {
   const chat = chatOf(sessionId)
+  const { always_allow, approved_always } = chat.state.settings
   show(chat, { settings: shown(chat.state.settings) })
   const mine = chat.last + 1
   try {
     await enqueue(sessionId, change)
   } catch (err) {
     console.error('[approval-mode] the allowlist was not changed', err)
-    if (chat.last === mine) void readApprovalMode(sessionId).catch(() => {})
+    if (chat.last === mine) {
+      // The gate may be away for the read as well: a grant it did not take
+      // must not show meanwhile.
+      show(chat, {
+        settings: { ...chat.state.settings, always_allow, approved_always },
+      })
+      void readApprovalMode(sessionId).catch(() => {})
+    }
     throw err
   }
 }
