@@ -3,6 +3,11 @@ use std::time::Duration;
 
 use super::*;
 
+/// Steps of 10 ms a test waits for a process to start or to end: 10 s. On a
+/// machine whose disk or CPUs are busy, a killed process can take far longer
+/// than half a second to be gone. A wait ends as soon as it has its answer.
+const WAIT_STEPS: usize = 1000;
+
 #[test]
 fn builder_preserves_args_and_environment() {
     let spec = ProcessSpec::new("worker", "/bin/echo", "/", "/tmp/out", "/tmp/err")
@@ -85,7 +90,7 @@ async fn observing_a_leader_exit_does_not_abandon_its_descendants() {
 
     let descendant = wait_for_pid(&descendant_pid).await;
     let mut observed_exit = false;
-    for _ in 0..50 {
+    for _ in 0..WAIT_STEPS {
         if child.try_wait().unwrap().is_some() {
             observed_exit = true;
             break;
@@ -95,7 +100,7 @@ async fn observing_a_leader_exit_does_not_abandon_its_descendants() {
     assert!(observed_exit, "process-group leader did not exit");
     drop(child);
 
-    for _ in 0..50 {
+    for _ in 0..WAIT_STEPS {
         if !process_is_running(descendant) {
             return;
         }
@@ -105,7 +110,7 @@ async fn observing_a_leader_exit_does_not_abandon_its_descendants() {
 }
 
 async fn wait_for_pid(path: &std::path::Path) -> u32 {
-    for _ in 0..50 {
+    for _ in 0..WAIT_STEPS {
         if let Ok(raw) = std::fs::read_to_string(path)
             && let Ok(pid) = raw.trim().parse()
         {
