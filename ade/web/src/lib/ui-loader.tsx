@@ -63,6 +63,8 @@ import {
   registerExtSessionChip,
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
+  setWorkerPagesOff,
+  WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
 import { windowIdentity } from '@/lib/window-id'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
@@ -101,6 +103,19 @@ export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
  * meanwhile, waiting behind the last one.
  */
 const SCRIPTS_AT_ONCE = 4
+
+/**
+ * What a tab still loads on an engine the person has not marked as trusted,
+ * always from this ADE's own `/ui`: the harness's question and permission
+ * cards, folder proposals and the settings forms the ADE ships.
+ */
+const OWN_ASSETS: ReadonlySet<string> = new Set([
+  'harness/page.js',
+  'harness/styles.css',
+  'console/config-form.js',
+  'console/styles.css',
+  'console/workspace-proposal.js',
+])
 
 interface LoadedScript {
   kind: 'script'
@@ -151,9 +166,10 @@ interface UiLoaderOptions {
   importModule?: (url: string) => Promise<{ default?: SetupFn }>
   /**
    * Read each asset over the engine (`ade::ui::serve`) into a blob URL
-   * instead of from this origin's `/ui`. Defaults to on for a saved engine
-   * (the engine switcher): this origin's ADE worker serves its own
-   * engine's assets, not the ones this tab's engine announces.
+   * instead of from this origin's `/ui`. Defaults to on for a trusted saved
+   * engine (the engine switcher): this origin's ADE worker serves its own
+   * engine's assets, not the ones this tab's engine announces. Never on for
+   * an engine that is not trusted.
    */
   assetsViaEngine?: boolean
 }
@@ -259,6 +275,7 @@ function ForgetsSummary({
 export function ExtErrorChip({ path, error }: { path: string; error: Error }) {
   return (
     <span
+      data-ext-error=""
       className="inline-flex items-center gap-1 rounded-sm bg-alert-muted px-2 py-0.5 font-mono text-meta text-alert"
       title={error.message}
     >
@@ -780,10 +797,17 @@ export function startUiLoader(
   // Keep the synchronous injected-UI compatibility view backed by the same
   // durable harness catalog as the first-party project picker.
   void listSavedFolders(client).catch(() => undefined)
+  // A worker page runs with the console's own rights, so another engine's
+  // pages load only once the person marked that engine as trusted.
+  // shortcut: a trusted engine's pages still share the console's page, until they get a frame of their own.
+  const saved = client.connection?.saved
+  const pagesOff = saved !== undefined && !saved.trusted
+  const mayLoad = (path: string) => !pagesOff || OWN_ASSETS.has(path)
+  setWorkerPagesOff(pagesOff)
   // Asset URLs resolve against the DOCUMENT base (the console supports
   // arbitrary subpath mounting); the loader itself lives in a Vite chunk
   // under assets/, so module-relative resolution would be wrong.
-  const assetBase = client.connection?.assetBase
+  const assetBase = pagesOff ? undefined : client.connection?.assetBase
   const base =
     options.baseUrl ??
     (assetBase ? new URL(assetBase) : new URL('.', document.baseURI))
@@ -817,8 +841,9 @@ export function startUiLoader(
   // A saved engine's assets come over the engine, unless they have a base of
   // their own (an iii Cloud computer's console, read through this worker).
   const viaEngine =
-    options.assetsViaEngine ??
-    (client.connection?.saved !== undefined && assetBase === undefined)
+    !pagesOff &&
+    (options.assetsViaEngine ??
+      (saved !== undefined && assetBase === undefined))
   /** Blob URLs of assets read over the engine, by path. */
   const blobs = new Map<string, string>()
 
@@ -829,12 +854,17 @@ export function startUiLoader(
     URL.revokeObjectURL(url)
   }
 
-  /** Where to load `path` from: this origin's `/ui`, or a blob of what the engine serves. */
+  /**
+   * Where to load `path` from: this origin's `/ui`, or a blob of what the
+   * engine serves. Everything the loader imports or links asks here, so this
+   * is where an engine that is not trusted is refused.
+   */
   async function assetHref(
     path: string,
     hash?: string,
     { wanted, retries }: LoadOptions = {},
   ): Promise<string> {
+    if (!mayLoad(path)) throw new Error(`${WORKER_PAGES_OFF.title}: ${path}`)
     if (!viaEngine) return assetUrl(path, hash, retries)
     const served = await client.call<ServedAsset>(
       SERVE_ASSET_FN,
@@ -1135,15 +1165,19 @@ export function startUiLoader(
     enqueue(() => {
       if (!payload || typeof payload !== 'object') return
       switch (payload.op) {
+        // What may not load is dropped here too: a sync's download hints
+        // don't ask `assetHref`, and each refusal would log an error.
         case 'sync':
           return applySync(
-            Array.isArray(payload.assets) ? payload.assets : [],
+            (Array.isArray(payload.assets) ? payload.assets : []).filter(
+              (asset) => mayLoad(asset.path),
+            ),
           ).then(() => {
             receivedInitialSync = true
             if (active) setUiAssetsStatus('ready')
           })
         case 'set':
-          if (!payload.asset) return
+          if (!payload.asset || !mayLoad(payload.asset.path)) return
           return applySet(
             payload.asset.path,
             payload.asset.kind,
@@ -1237,6 +1271,7 @@ export function startUiLoader(
     offHandler()
     for (const path of [...loaded.keys(), ...forms.keys()]) dispose(path)
     for (const path of [...blobs.keys()]) releaseBlob(path)
+    setWorkerPagesOff(false)
     setUiAssetsStatus('unavailable')
   }
 }

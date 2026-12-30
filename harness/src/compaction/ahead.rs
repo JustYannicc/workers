@@ -22,6 +22,9 @@
 //!   enough room any more, and when the setting is turned off. The
 //!   conversation then compacts as without it.
 //!
+//! While a hook decides about a chat's summaries, none is written ahead for it
+//! ([`hook_watches`]).
+//!
 //! With `compaction.idle: "before_cache_expires"` one is also written for a
 //! long conversation that goes quiet, shortly before its provider's cache
 //! ends ([`idle`]).
@@ -52,8 +55,15 @@ use crate::clients::session::LoadedEntry;
 use crate::config::IdleCompaction;
 use crate::context_snapshot;
 use crate::deps::Deps;
+use crate::hooks::HookPoint;
 use crate::ids;
 use crate::types::turn::TurnRecord;
+
+/// A `pre_compact` hook decides about this conversation's compactions. Read at
+/// each use, since a hook can come at any time.
+fn hook_watches(deps: &Deps, session_id: &str) -> bool {
+    deps.hooks.judges(HookPoint::PreCompact, session_id)
+}
 
 // ── start ──
 
@@ -67,6 +77,10 @@ pub async fn after_reply(
 ) {
     let cfg = deps.cfg().await;
     if !cfg.compaction.writes_ahead() {
+        return;
+    }
+    if hook_watches(deps, &record.session_id) {
+        deps.ahead.forget(&record.session_id);
         return;
     }
     // A sub-agent whose turn ends here has no next request.
@@ -177,6 +191,10 @@ pub async fn before_step(
 ) -> BeforeStep {
     let session_id = &record.session_id;
     deps.ahead.goes_on(session_id);
+    if hook_watches(deps, session_id) {
+        deps.ahead.forget(session_id);
+        return BeforeStep::Unchanged;
+    }
     let Some(slot) = deps.ahead.get(session_id) else {
         return BeforeStep::Unchanged;
     };
@@ -256,6 +274,11 @@ pub async fn at_turn_end(
     before: u64,
 ) -> AtTurnEnd {
     let session_id = &record.session_id;
+    // Also one still being written.
+    if hook_watches(deps, session_id) {
+        deps.ahead.forget(session_id);
+        return AtTurnEnd::None;
+    }
     let prepared = match deps.ahead.get(session_id) {
         Some(_) if !deps.cfg().await.compaction.writes_ahead() => {
             deps.ahead.forget(session_id);
@@ -286,6 +309,7 @@ fn takes_one(req: &Request) -> bool {
 /// than a new one.
 pub(super) async fn settled(deps: &Deps, req: &Request) {
     if takes_one(req)
+        && !hook_watches(deps, &req.session_id)
         && deps.cfg().await.compaction.writes_ahead()
         && let Some(Slot::Writing { ended, model, .. }) = deps.ahead.get(&req.session_id)
         && model == req.model
@@ -302,6 +326,11 @@ pub(super) async fn for_command(
     req: &Request,
     entries: &[LoadedEntry],
 ) -> Option<Summary> {
+    // What the hook wants kept is in the one written now.
+    if hook_watches(deps, &req.session_id) {
+        deps.ahead.forget(&req.session_id);
+        return None;
+    }
     let cfg = deps.cfg().await;
     if !takes_one(req) || !cfg.compaction.writes_ahead() {
         return None;
@@ -379,6 +408,10 @@ async fn swap(
             due,
             "the summary ahead was dropped: it makes too little room"
         );
+        return None;
+    }
+    // One that came since the step or the turn's end looked.
+    if hook_watches(deps, &session_id) {
         return None;
     }
     let started = std::time::Instant::now();

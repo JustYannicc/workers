@@ -92,9 +92,16 @@ export function editedEngine(
     keepsToken(engine, url) && !edit.dropToken ? savedToken(engine) : undefined
   const token = edit.token.trim() || pasted || kept
   const namespace = edit.namespace.trim()
-  const { token: _token, namespace: _namespace, ...rest } = engine
+  const {
+    token: _token,
+    namespace: _namespace,
+    trusted,
+    ...rest
+  } = engine
   return {
     ...rest,
+    // Trust is for the engine it was given for, like its token.
+    ...(trusted && serverOf(url) === serverOf(engine.url) ? { trusted } : {}),
     // A name made from the address follows it.
     name:
       engine.name === defaultEngineName(engine.url)

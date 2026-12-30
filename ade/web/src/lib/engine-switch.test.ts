@@ -32,6 +32,7 @@ import {
   sayYes,
   setActiveEngine,
   shownAddress,
+  setEngineTrust,
   takeArriving,
   upsertSavedEngine,
   waitingEngineId,
@@ -376,6 +377,25 @@ describe('switching engines', () => {
       removing: engine.id,
     })
     expect(loadSavedEngines()).toHaveLength(1)
+  })
+
+  it('keeps what another tab changed on the engine during the check', async () => {
+    __setReloadForTests(vi.fn())
+    upsertSavedEngine(engine)
+    setEngineTrust(engine.id, true)
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({
+        socket: 'open',
+        list: { workers: [{ name: 'harness', namespace: 'pn-engine' }] },
+      }),
+    })
+    const switching = switchEngine(target)
+    setEngineTrust(engine.id, false)
+    await switching
+    expect(getSwitchState().phase).toBe('connected')
+    expect(loadSavedEngines()).toEqual([{ ...engine, namespace: 'pn-engine' }])
   })
 
   it('stays on the current engine when the target does not answer', async () => {

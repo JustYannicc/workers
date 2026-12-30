@@ -383,4 +383,34 @@ describe("the gate's word about a call, live", () => {
       { id: 'k3j2h1', waits: true },
     ])
   })
+
+  it.each(['live', 'after a read'])(
+    'shows what the gate holds, not what the agent wrote, %s',
+    (when) => {
+      const held = gateRow({
+        functionId: 'shell::write',
+        input: { path: '/etc/hosts' },
+        inputExcerpt: true,
+      })
+      const c =
+        when === 'live'
+          ? appendMessageToConversation(
+              chat({ messages: transcriptToMessages([call('e_1')], CHAT) }),
+              held,
+            )
+          : mergeHydratedConversation(
+              chat({ messages: [held] }),
+              [call('e_1')],
+              [],
+              page,
+            )
+      const row = c.messages.find((m) => m.role === 'function-call')
+      expect(row).toMatchObject({
+        pendingApproval: true,
+        functionId: 'shell::write',
+        input: { path: '/etc/hosts' },
+        writtenInput: { command: 'npm run build' },
+      })
+    },
+  )
 })

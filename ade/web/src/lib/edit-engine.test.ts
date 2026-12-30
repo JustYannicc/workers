@@ -59,6 +59,19 @@ describe('editing an engine', () => {
     expect(change({ address, token: ' new ' })).toMatchObject({ token: 'new' })
   })
 
+  it('is trusted only while it is the same server', () => {
+    const trusted: SavedEngine = { ...engine, trusted: true }
+    expect(change({ namespace: 'other' }, trusted)).toMatchObject({
+      trusted: true,
+    })
+    expect(
+      change({ address: 'ws://10.0.0.2:49134/engine' }, trusted),
+    ).toMatchObject({ trusted: true })
+    expect(
+      change({ address: 'ws://10.0.0.9:49134' }, trusted),
+    ).not.toHaveProperty('trusted')
+  })
+
   it('leaves a token from the old address behind as well', () => {
     const inAddress = { ...engine, url: `${engine.url}/?token=old` }
     delete inAddress.token

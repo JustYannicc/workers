@@ -3,13 +3,25 @@ import { agentName } from './names'
 import { type Chart, type Column, amount, atLeast, OTHER, top, type View } from './usage'
 
 /** The colour of a band: by its place, so an agent keeps it in the legend. */
-const tone = (name: string, names: string[]) => (name === OTHER ? 'other' : String(names.indexOf(name)))
+export const tone = (name: string, names: string[]) => (name === OTHER ? 'other' : String(names.indexOf(name)))
 
 /**
- * One bar per day. The day under the pointer, tapped, or chosen with the arrow
+ * One bar per day or week. The one under the pointer, tapped, or chosen with the arrow
  * keys is read out below it, with each agent's share.
  */
-export function DayChart({ chart, view }: { chart: Chart; view: View }) {
+export function DayChart({
+  chart,
+  view,
+  hidden,
+  onToggle,
+}: {
+  chart: Chart
+  view: View
+  /** The names that are left out. */
+  hidden?: ReadonlySet<string>
+  /** With it there is a legend, and a click on a name leaves it out or takes it in again. */
+  onToggle?: (name: string) => void
+}) {
   const { names, columns } = chart
   const [picked, setPicked] = useState<string | null>(null)
   const max = top(Math.max(...columns.map((column) => column.total)))
@@ -18,11 +30,13 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
   const last = columns.length - 1
   const label = view === 'cost' ? 'Cost' : view === 'tokens' ? 'Tokens' : 'Calls'
   const called = (name: string) => (name === OTHER ? 'Other' : agentName(name, names))
+  const each = columns[0]?.to ? 'week' : 'day'
+  const when = (column: Column) => (column.to ? `${column.day} to ${column.to}` : column.day)
   const total = (column: Column) => (column.bands ? atLeast(column.total, view, column.complete) : 'Not counted')
   const said = (column: Column) => {
     const shares = view === 'calls' ? [] : (column.bands ?? []).filter((band) => band.value > 0)
     return [
-      `${column.day}: ${total(column)}`,
+      `${when(column)}: ${total(column)}`,
       ...shares.map((band) => `${called(band.name)} ${amount(band.value, view)}`),
     ].join(', ')
   }
@@ -36,8 +50,10 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
   }
   return (
     <figure className="usage-ui-chart">
-      <div className="usage-ui-top" aria-hidden>
-        {amount(max, view)}
+      <div className="usage-ui-scale" aria-hidden>
+        {[max, max / 2, 0].map((value) => (
+          <span key={value}>{value === 0 ? '0' : amount(value, view)}</span>
+        ))}
       </div>
       <div
         className="usage-ui-plot"
@@ -48,7 +64,7 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
         aria-valuenow={at < 0 ? last : at}
         aria-valuetext={said(day ?? columns[last])}
         onKeyDown={onKeyDown}
-        aria-label={`${label} per day, up to ${amount(max, view)}`}
+        aria-label={`${label} per ${each}, up to ${amount(max, view)}`}
         onPointerLeave={(event) => {
           if (event.pointerType === 'mouse') setPicked(null)
         }}
@@ -77,29 +93,38 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
       </div>
       <div className="usage-ui-ends" aria-hidden>
         <span>{columns[0]?.day}</span>
-        <span>{columns[columns.length - 1]?.day}</span>
+        <span>{columns[last]?.to ?? columns[last]?.day}</span>
       </div>
       <figcaption className="usage-ui-readout">
         {day ? (
           <>
-            <span>{day.day}</span>
+            <span>{when(day)}</span>
             <strong>{total(day)}</strong>
           </>
         ) : (
-          <span>{label} per day</span>
+          <span>
+            {label} per {each}
+          </span>
         )}
-        {view === 'calls'
-          ? null
-          : names.map((name) => {
+        {onToggle
+          ? names.map((name) => {
               const value = day?.bands?.find((band) => band.name === name)?.value
               return (
-                <span key={name} className="usage-ui-key">
+                <button
+                  key={name}
+                  type="button"
+                  className="usage-ui-key"
+                  aria-pressed={!hidden?.has(name)}
+                  title={hidden?.has(name) ? 'Take it in again' : 'Leave it out'}
+                  onClick={() => onToggle(name)}
+                >
                   <i data-tone={tone(name, names)} aria-hidden />
                   {called(name)}
                   {value ? ` ${amount(value, view)}` : null}
-                </span>
+                </button>
               )
-            })}
+            })
+          : null}
       </figcaption>
     </figure>
   )

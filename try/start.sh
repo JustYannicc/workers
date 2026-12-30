@@ -77,14 +77,15 @@ engine() {
 }
 build() {
   local w p head t0=$SECONDS
-  need node "https://nodejs.org, 22 or newer"; need corepack "npm install -g corepack"; need rustup "https://rustup.rs"; need git "https://git-scm.com"
+  need git "https://git-scm.com"; need node "https://nodejs.org, 22 or newer"
   head=$(git rev-parse HEAD 2>/dev/null || echo none)
   [ "$(cat "$D/built" 2>/dev/null)" != "$head $WORKERS" ] || return 0
+  need corepack "npm install -g corepack"; need rustup "https://rustup.rs"
   local pnpm="corepack pnpm@11.13.1"
   say "1 of 3: packages"; $pnpm install --frozen-lockfile --ignore-scripts
   say "2 of 3: pages"
   (cd ade/web && node scripts/generate-vendor-shims.mjs && $pnpm exec vite build)
-  for w in $WORKERS; do for p in "$w/ui" "$w/native-ui"; do [ ! -f "$p/package.json" ] || $pnpm --dir "$p" build; done; done
+  for w in $WORKERS; do for p in "$w/ui" "$w/native-ui" "$w/cursor"; do [ ! -f "$p/package.json" ] || $pnpm --dir "$p" build; done; done
   say "3 of 3: programs. This is the long part, and only the first time."
   export CARGO_TARGET_DIR="$D/target" CARGO_PROFILE_DEV_DEBUG=0 SKIP_UI_BUILD=1 SKIP_WEB_BUILD=1
   for w in $WORKERS; do
@@ -104,7 +105,10 @@ compose_file() {
       ade) printf '      III_CLOUD_URL: http://127.0.0.1:1\n    config_override:\n      http_host: %s\n      http_port: %s\n' "$HOST" "$TRY_PORT" ;;
       # iii's normal mode: whatever changes something asks first.
       approval-gate) printf '    config_override:\n      default_mode: manual\n' ;;
-      llm-router) printf '    config_override:\n      providers:\n        llamacpp:\n          api_url: http://127.0.0.1:%s/v1\n' "$TRY_MODEL_PORT" ;;
+      # By itself it would fetch a search model (180 MB, Hugging Face) and skills from iii's registry. The search works without.
+      iii-directory) printf '    config_override:\n      auto_download: false\n      function_search_model_download: false\n' ;;
+      # An empty address: without it the router downloads iii's list of models from GitHub every hour.
+      llm-router) printf '    config_override:\n      settings:\n        model_manifest_url: ""\n      providers:\n        llamacpp:\n          api_url: http://127.0.0.1:%s/v1\n' "$TRY_MODEL_PORT" ;;
     esac
   done
 }

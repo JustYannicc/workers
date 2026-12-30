@@ -113,6 +113,11 @@
   something is unsaved, so the browser asks.
   A draft that another device sent meanwhile leaves the message box, and what was written on both
   is joined.
+- **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
+  computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
+  already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
+  bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
+  ADE's own settings work as before.
 - **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
   asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
@@ -1398,6 +1403,15 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A call that waits for your approval shows the function and the request that will run.** The card
+  writes the function id under the title, also when it is collapsed, and marks the agent's description
+  with "Agent says:". The function and the request are the approval gate's: where they differ from what
+  the agent wrote, the card shows what the gate holds and says that long values may be cut and secrets
+  masked. The end of a cut value comes from the transcript only when it stands in the same place there.
+  What the agent wrote is a click away, under that name. "Show raw" has the whole request behind a
+  preview, also the folder scope the harness adds and the values a worker's own card hides, long lines
+  wrap, a JSON text stays as it is sent, and a preview that draws nothing gives way to the request. A
+  line above the buttons says which function "approve always" allows, and in which chat.
 - **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
   pointer it went back to its old place.
 - **The composer's `@` menu finds names with spaces.** It closed at the first space, so `@Fix login`
@@ -1415,6 +1429,9 @@
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
+- "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
+  It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
+  keeps waiting. A call of the open chat was approved once and announced as approved always.
 - **A question for your approval stands at its own call.** A call that was approved on another device
   asked again when the chat was opened. When a model used a call's id again, or a
   sub-agent's call had the same one, the question could stand at the wrong call or not show at all.
@@ -1505,6 +1522,8 @@
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
+- A call whose arguments the agent wrote beside `function` shows them. The card said the request was
+  empty.
 - **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
   opened again.
 - **Arabic and Hebrew read from the right.** Each paragraph, heading, list, quote and table in a

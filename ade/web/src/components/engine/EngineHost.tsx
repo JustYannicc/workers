@@ -20,6 +20,7 @@ import {
   confirmSwitch,
   finishSwitch,
   getSwitchState,
+  ENGINE_RELOAD_STUCK_MS,
   stayAfterSwitch,
   switchEngine,
   useEngineSwitch,
@@ -30,12 +31,14 @@ import {
   engineChoices,
   HOME_ENGINE_ID,
   removeSavedEngine,
+  setEngineTrust,
   shownAddress,
   subscribeEngines,
   takeArriving,
 } from '@/lib/engines'
 import { fetchHomeRuntime } from '@/lib/home-runtime'
 import { getIiiClient } from '@/lib/iii-client'
+import { getWorkerPagesOff } from '@/lib/ui-slots'
 import { AddEngineDialog } from './AddEngineDialog'
 import { EngineList, openEnginesPage, useEngineChoices } from './EngineList'
 import { EngineOverlayCard } from './EngineOverlayCard'
@@ -85,8 +88,9 @@ export function forgetEngine(
 
 /**
  * Everything the engine switcher opens over the page, in one place: the
- * engines dialog (the list outside the header), the add form, the remove
- * confirmation, and the overlay a switch shows. Mounted once by each shell.
+ * engines dialog (the list outside the header), the add form, the remove and
+ * trust confirmations, and the overlay a switch shows. Mounted once by each
+ * shell.
  */
 export function EngineHost({
   enabled = getDefaultBackend().id === 'real',
@@ -130,6 +134,7 @@ export function EngineHost({
                 void switchEngine(choice)
               }}
               onRemove={engineUi.askRemove}
+              onTrust={engineUi.askTrust}
               onAdd={engineUi.openAdd}
               onManage={() => {
                 engineUi.closeList()
@@ -152,6 +157,10 @@ export function EngineHost({
         onRemoved={(engine) => forgetEngine(engine, choices)}
       />
       <OpenEngineQuestion />
+      <TrustEngineDialog
+        engine={ui.trust}
+        current={ui.trust?.id === currentId}
+      />
       <EngineSwitchOverlay />
     </>
   )
@@ -198,6 +207,57 @@ function OpenEngineQuestion() {
       }
       confirmLabel="Open"
       onConfirm={confirmSwitch}
+    />
+  )
+}
+
+/**
+ * What "Trust this engine" means, before it is turned on or off. Confirming
+ * here is the only thing that changes it.
+ */
+function TrustEngineDialog({
+  engine,
+  current,
+}: {
+  engine: EngineChoice | null
+  /** This tab is on the engine: it reloads to load or drop its pages. */
+  current: boolean
+}) {
+  const trusted = engine?.saved?.trusted === true
+  const tabs = current
+    ? 'This tab reloads.'
+    : trusted
+      ? 'Tabs already open on it keep its pages until you reload them.'
+      : 'Tabs already open on it load its pages once you reload them.'
+  return (
+    <ConfirmDialog
+      open={engine !== null}
+      onOpenChange={(open) => {
+        if (!open) engineUi.closeTrust()
+      }}
+      title={`${trusted ? 'Stop trusting' : 'Trust'} ${engine?.name ?? 'this engine'}?`}
+      description={
+        trusted
+          ? `This console stops loading its worker pages. ${tabs}`
+          : `Its worker pages will run inside this console. They can act on this computer’s engine, and read the addresses and access tokens of the other engines saved here. Turn this on only if you trust every worker on that engine. ${tabs}`
+      }
+      confirmLabel={trusted ? 'Stop trusting' : 'Trust engine'}
+      tone={trusted ? 'default' : 'danger'}
+      onConfirm={async () => {
+        if (!engine) return
+        if (!setEngineTrust(engine.id, !trusted)) {
+          throw new Error(
+            'Not saved: this engine was removed in another tab, or the browser refused to store the choice.',
+          )
+        }
+        if (!current) return
+        window.location.reload()
+        // Still here a while later: the reload was refused or is stuck.
+        await new Promise((done) => setTimeout(done, ENGINE_RELOAD_STUCK_MS))
+        throw new Error(
+          `Saved, but this tab didn’t reload. Until it does, ${getWorkerPagesOff() ? 'its pages stay off here' : 'its pages keep running here'}.`,
+        )
+      }}
     />
   )
 }

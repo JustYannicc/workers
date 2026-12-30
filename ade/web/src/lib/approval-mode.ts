@@ -243,7 +243,10 @@ export async function pickApprovalMode(
   }
 }
 
-/** Change the chat's allowlist, shown at once as `shown` has it. */
+/**
+ * Change the chat's allowlist, shown at once as `shown` has it. Rejects when
+ * the gate did not take it: a call it was given for keeps waiting.
+ */
 export async function changeAllowlist(
   sessionId: string,
   shown: (settings: ApprovalSettings) => ApprovalSettings,
@@ -257,6 +260,7 @@ export async function changeAllowlist(
   } catch (err) {
     console.error('[approval-mode] the allowlist was not changed', err)
     if (chat.last === mine) void readApprovalMode(sessionId).catch(() => {})
+    throw err
   }
 }
 

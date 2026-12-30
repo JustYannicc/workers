@@ -126,6 +126,7 @@ import {
 } from '@/lib/autocompact'
 import type { ChatBackend } from '@/lib/backend'
 import { approvalBelongsToConversationTree } from '@/lib/backend/approval-events-live'
+import { approveAlways } from '@/lib/backend/approval-settings'
 import {
   CLAUDE_CODE_PROVIDER,
   parseAccountsError,
@@ -348,6 +349,7 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { useSendKey } from '@/lib/send-key'
 import { newAutoFixMessageId, newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { heldCall } from '@/lib/sessions/stored-records'
 import {
   callKey,
   placeOfWaitingCall,
@@ -797,7 +799,11 @@ interface ChatViewProps {
   /** The chats a live observer will report to: the list's own marks. */
   observerWaiting?: ReadonlyMap<string, ObserverWaiting>
   onAppendMessage: (id: string, message: Message) => void
-  onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  onPatchMessage: (
+    id: string,
+    messageId: string,
+    patch: MessagePatch | ((message: Message) => MessagePatch),
+  ) => void
   onCompactConversation: (id: string, marker: Message) => void
   /**
    * Render as a side chat inside another chat's side panel: no page header,
@@ -3819,6 +3825,7 @@ export function ChatView({
           role: 'function-call',
           functionId: event.functionId,
           input: event.input,
+          inputExcerpt: true,
           running: false,
           pendingApproval: true,
           functionCallId: event.functionCallId,
@@ -3857,9 +3864,11 @@ export function ChatView({
           onAppendMessage(conversation.id, message)
           return
         }
-        onPatchMessage(conversation.id, messagesRef.current[place.at].id, {
+        const held = messagesRef.current[place.at].id
+        onPatchMessage(conversation.id, held, (row) => ({
           pendingApproval: true,
           running: false,
+          ...heldCall(event, row as FunctionCallMessage),
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
@@ -3869,7 +3878,7 @@ export function ChatView({
           eachTime: event.eachTime,
           described: event.described,
           filesystemAccess: event.filesystemAccess,
-        })
+        }))
         return
       }
 
@@ -4257,7 +4266,7 @@ export function ChatView({
     backend.id === 'real' &&
     (conversationsCtx ? conversationsCtx.worktreeAvailable : false)
 
-  const { approveAlways, setMode } = approvalSettings
+  const { approveAlways: approveAlwaysHere, setMode } = approvalSettings
   const handleAlwaysAllow = useMemo(() => {
     const resolveFn = backend.resolveApproval
     if (!resolveFn) return undefined
@@ -4268,11 +4277,14 @@ export function ChatView({
       namespace?: string,
     ) => {
       refuseHeld(functionCallId)
-      await approveAlways(functionId, namespace)
+      // The gate reads the grants of the chat that made the call, and that can
+      // be a sub-agent's.
+      if (sId === sessionId) await approveAlwaysHere(functionId, namespace)
+      else await approveAlways(sId, functionId, namespace)
       await resolveFn(sId, functionCallId, 'allow', { namespace })
       announce(approvedAlwaysText(functionId, namespace))
     }
-  }, [backend, approveAlways, announce, refuseHeld])
+  }, [backend, approveAlwaysHere, announce, refuseHeld, sessionId])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
   const addFilesystemGrant = filesystemGrants.addOptimistic
@@ -6087,9 +6099,12 @@ export function ChatView({
                       m.functionCallId === event.functionCallId,
                   )?.id
                 if (existing) {
-                  onPatchMessage(conversationId, existing, {
+                  onPatchMessage(conversationId, existing, (row) => ({
                     pendingApproval: event.pendingApproval,
                     running: !event.pendingApproval,
+                    ...(event.pendingApproval
+                      ? heldCall(event, row as FunctionCallMessage)
+                      : {}),
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
@@ -6099,7 +6114,7 @@ export function ChatView({
                     eachTime: event.eachTime,
                     described: event.described,
                     filesystemAccess: event.filesystemAccess,
-                  })
+                  }))
                   fcallId = existing
                   break
                 }
@@ -6116,6 +6131,7 @@ export function ChatView({
                 role: 'function-call',
                 functionId: event.functionId,
                 input: event.input,
+                inputExcerpt: event.pendingApproval,
                 running: !event.pendingApproval,
                 pendingApproval: event.pendingApproval,
                 functionCallId: event.functionCallId,

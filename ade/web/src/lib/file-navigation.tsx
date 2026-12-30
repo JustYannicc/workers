@@ -31,7 +31,7 @@ import {
 import { findChatFile, SeveralFilesError } from './find-chat-file'
 import { requestPanelOpen } from './panel-context'
 import { fetchCallArguments } from './sessions/api'
-import { getExtPage } from './ui-slots'
+import { getExtPage, getWorkerPagesOff, WORKER_PAGES_OFF } from './ui-slots'
 
 // A newer intent in ANY chat supersedes an older confirmation.
 let latestFileIntent = 0
@@ -313,6 +313,12 @@ async function ideReady(
   current: () => boolean,
   superseded: Promise<void>,
 ): Promise<boolean> {
+  // Its worker can be there and running: its page still doesn't load here.
+  if (!getExtPage('ide') && getWorkerPagesOff()) {
+    throw new Error(
+      `The IDE is not available. ${WORKER_PAGES_OFF.title}. ${WORKER_PAGES_OFF.description}`,
+    )
+  }
   let agreed: IdeState | null = null
   while (!getExtPage('ide')) {
     let failure: string

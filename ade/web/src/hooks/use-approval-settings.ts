@@ -75,7 +75,8 @@ const byPerson = (
  * Each change shows at once. One the gate does not take is logged and said
  * (`modeNotice`), and what the gate has is read again. So it is whenever the
  * gate says that the settings changed, by whomever. A read that fails is
- * repeated.
+ * repeated. `approveAlways` rejects as well: the call it was given for keeps
+ * waiting, and its card says why.
  */
 export function useApprovalSettings(
   sessionId: string,
@@ -192,7 +193,7 @@ export function useApprovalSettings(
                   always_allow: [...s.always_allow, byPerson(functionId)],
                 },
           () => rpcAddAlwaysAllow(sessionId, functionId),
-        ),
+        ).catch(() => {}),
       removeAlwaysAllow: (functionId: string) =>
         changeAllowlist(
           sessionId,
@@ -203,7 +204,7 @@ export function useApprovalSettings(
             ),
           }),
           () => rpcRemoveAlwaysAllow(sessionId, functionId),
-        ),
+        ).catch(() => {}),
       approveAlways: (functionId: string, namespace?: string) =>
         changeAllowlist(
           sessionId,

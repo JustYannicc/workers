@@ -71,6 +71,11 @@ export interface SavedEngine {
    * session, never straight from the browser. `url` is its engine address.
    */
   cloud?: { team: string; computer: string }
+  /**
+   * The person lets this engine's worker pages run in this console (they get
+   * the console's own rights). Unset, the console leaves them out.
+   */
+  trusted?: true
   addedAt: number
   /** The machine the person picked an icon of; unset: the detected one. */
   icon?: MachineKind
@@ -222,6 +227,7 @@ export function loadSavedEngines(): SavedEngine[] {
             cloud: { team: engine.cloud.team, computer: engine.cloud.computer },
           }
         : {}),
+      ...(engine.trusted === true ? { trusted: true } : {}),
       addedAt: typeof engine.addedAt === 'number' ? engine.addedAt : 0,
       ...(isMachineKind(engine.icon) ? { icon: engine.icon } : {}),
       ...(engine.pinned === true ? { pinned: true } : {}),
@@ -401,6 +407,19 @@ export function changeEngine(id: string, change: EngineChange): boolean {
     write(store(), ACTIVE_KEY, null)
   }
   return saved
+}
+
+/**
+ * Keep the person's answer to "Trust this engine", which only the dialog in
+ * `EngineHost` asks. `false` when nothing was kept: the engine is gone from
+ * the list, or the browser refused the write.
+ */
+export function setEngineTrust(id: string, trusted: boolean): boolean {
+  const list = loadSavedEngines()
+  const engine = list.find((e) => e.id === id)
+  if (!engine) return false
+  engine.trusted = trusted ? true : undefined
+  return saveList(list)
 }
 
 /**

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use super::StepRequest;
 use super::slots::{Claim, Prepared, Slot, contents_of, latest_record, order_of, rest_after};
+use super::{StepRequest, hook_watches};
 use crate::clients::session::LoadedEntry;
 use crate::compaction::{Request, Summarised, Summary, summarise_entries};
 use crate::deps::Deps;
@@ -54,6 +54,10 @@ pub(super) async fn write(deps: &Deps, claim: Claim, start: Start) {
         // The conversation is no longer what the request was built from.
         return;
     }
+    // Returning drops the claim, and with it the slot.
+    if hook_watches(deps, &session_id) {
+        return;
+    }
     let summarised = summarise_entries(
         deps,
         &request,
@@ -94,6 +98,10 @@ pub(super) async fn write(deps: &Deps, claim: Claim, start: Start) {
     };
     let ready = matches!(slot, Slot::Ready(_));
     if quiet && !ready {
+        return;
+    }
+    // One that came while the summary was written.
+    if hook_watches(deps, &session_id) {
         return;
     }
     let kept = claim.end(slot);
