@@ -1,5 +1,5 @@
 /**
- * A repository's address as it is pasted: which repository, which folder name.
+ * A repository's address as it is pasted: which repository it is.
  *
  * Taken from T3 Code (packages/shared/src/cloneUrl.ts, the `shared/definition.ts`
  * of its GitHub and GitLab packages and
@@ -8,17 +8,9 @@
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
  * iii: what can be cloned, and why not, is the harness's to say. This reads an
- * address as it does: which repository, what its folder is called, and which
- * part of it is a login, which is not used.
+ * address as it does: which repository, and which part of it is a login, which
+ * is not used.
  */
-import { isExplicitRelativePath, isHostPath, isWindowsDrivePath } from './paths'
-
-const SCP_LIKE_URL = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^:/\s[\]]+):(?!\/\/)(.+)$/
-
-function isScpLikeCloneUrl(url: string): boolean {
-  const trimmed = url.trim()
-  return !isWindowsDrivePath(trimmed) && SCP_LIKE_URL.test(trimmed)
-}
 
 /**
  * Drops what a remote can carry as a login: an HTTP(S) URL's userinfo, any other URL's
@@ -43,20 +35,6 @@ function withoutRemoteUrlCredentials(url: string): string {
   if (!ssh) return `${scheme}${address.replace(/\?[^#]*/, '')}`
   const user = login?.split(':', 1)[0] ?? ''
   return `${scheme}${user ? `${user}@` : ''}${address}`
-}
-
-/**
- * Git sends SCP paths verbatim. For folder suggestions, a `?key=` after a slash, after the
- * first `.git` leaf, or as the first repository-page key (`ref`, `branch`, or `view`) starts
- * a pasted query, whose value may itself end in `.git`.
- */
-function withoutScpQuery(path: string): string {
-  const withoutSeparatedQuery = path.replace(/(?<=\/)\?[^/?=]+=.*$/, '')
-  if (withoutSeparatedQuery !== path) return withoutSeparatedQuery
-  const query =
-    /^(.*?\.git\/*)\?[^/?=]+=/i.exec(path) ??
-    /^(.*?[^/?])\?(?:ref|branch|view)=/.exec(path)
-  return query ? query[1] : path.replace(/\?[^/]*\/*$/, '')
 }
 
 // The name of a GitHub Enterprise managed user has an underscore: `ada_acme`.
@@ -268,37 +246,4 @@ export function repositorySearchText(
   return name !== null && /^[\p{L}\p{N}_.][\p{L}\p{N}\s_./-]*$/u.test(name)
     ? name
     : null
-}
-
-export function getCloneDirectoryName(
-  repositoryOrRemoteUrl: string | null | undefined,
-): string {
-  const trimmed = (repositoryOrRemoteUrl ?? '').trim()
-  // Local paths keep both delimiters. SSH remotes keep a literal # in the repository path.
-  const isLocalPath =
-    !trimmed.includes('://') &&
-    (isHostPath(trimmed) || isExplicitRelativePath(trimmed))
-  const withoutQuery = isLocalPath
-    ? trimmed
-    : isScpLikeCloneUrl(trimmed)
-      ? withoutScpQuery(trimmed)
-      : trimmed.split(trimmed.startsWith('ssh://') ? '?' : /[?#]/, 1)[0]
-  const schemeIndex = withoutQuery.indexOf('://')
-  const hasHost =
-    (schemeIndex >= 0 && !/^file:\/\/\//i.test(withoutQuery)) ||
-    /^[^/\\:]+@[^/\\:]+:/.test(withoutQuery)
-  const pathPart =
-    schemeIndex >= 0
-      ? withoutQuery.slice(schemeIndex + '://'.length)
-      : withoutQuery
-  const segments = pathPart
-    .split(/[/\\:]+/)
-    .filter((segment) => segment.trim().length > 0)
-  if (hasHost && segments.length < 2) return ''
-  const lastSegment = segments.at(-1)?.trim() ?? ''
-  if (hasHost && segments.length === 2 && /^\d+$/.test(lastSegment)) return ''
-  const name = lastSegment.endsWith('.git')
-    ? lastSegment.slice(0, -'.git'.length)
-    : lastSegment
-  return name === '.' || name === '..' ? '' : name
 }

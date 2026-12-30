@@ -18,6 +18,7 @@ export function useGeneralSearchFields(
   const skipPermissions = useSkipPermissions(live).visible
   const chatSettings = useChatSettings(live)
   const nextPrompt = parseNextPromptSetting(chatSettings.settings) !== null
+  const projectsFolder = chatSettings.projectsFolder !== undefined
   const carryOn = chatSettings.carryOn !== null
   const worktrees =
     offeredWorktrees(chatSettings.worktrees, caps.createWorktrees) !== null
@@ -34,6 +35,7 @@ export function useGeneralSearchFields(
         nextPrompt,
         carryOn,
         worktrees,
+        projectsFolder,
         autocompact,
         harnesses,
       }),
@@ -46,6 +48,7 @@ export function useGeneralSearchFields(
       nextPrompt,
       carryOn,
       worktrees,
+      projectsFolder,
       autocompact,
       harnesses,
     ],

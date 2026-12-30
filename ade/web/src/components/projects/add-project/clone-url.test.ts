@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  getCloneDirectoryName,
   normalizePastedCloneUrl,
   repositoryAddress,
   repositoryNameIn,
@@ -10,55 +9,43 @@ import {
 
 describe('a pasted address', () => {
   it.each([
-    ['acme/web', 'https://github.com/acme/web.git', 'web'],
-    ['ada_acme/web', 'https://github.com/ada_acme/web.git', 'web'],
-    ['https://github.com/acme/web', 'https://github.com/acme/web', 'web'],
+    ['acme/web', 'https://github.com/acme/web.git'],
+    ['ada_acme/web', 'https://github.com/ada_acme/web.git'],
+    ['https://github.com/acme/web', 'https://github.com/acme/web'],
     [
       'https://github.com/acme/web/blob/main/a.ts#L3',
       'https://github.com/acme/web',
-      'web',
     ],
     [
       'https://git.example.com/a/b/web/-/merge_requests/4',
       'https://git.example.com/a/b/web',
-      'web',
     ],
     // The same as the harness: owner and name, whatever page follows.
     [
       'https://github.com/acme/web/security/advisories',
       'https://github.com/acme/web',
-      'web',
     ],
     [
       'https://bitbucket.org/acme/web/src/main/a.ts',
       'https://bitbucket.org/acme/web',
-      'web',
     ],
     [
       'https://codeberg.org/acme/web/src/branch/main/a.ts',
       'https://codeberg.org/acme/web',
-      'web',
     ],
     [
       'https://www.github.com/acme/web/tree/main/src',
       'https://www.github.com/acme/web',
-      'web',
     ],
-    [
-      'github.com/acme/web/blob/main/a.rs',
-      'https://github.com/acme/web',
-      'web',
-    ],
-    ['https://example.com/a/b/web', 'https://example.com/a/b/web', 'web'],
-    ['git@example.com:acme/web.git', 'git@example.com:acme/web.git', 'web'],
+    ['github.com/acme/web/blob/main/a.rs', 'https://github.com/acme/web'],
+    ['https://example.com/a/b/web', 'https://example.com/a/b/web'],
+    ['git@example.com:acme/web.git', 'git@example.com:acme/web.git'],
     [
       'ssh://git@example.com:22/acme/web.git',
       'ssh://git@example.com:22/acme/web.git',
-      'web',
     ],
-  ])('%s is a repository', (input, url, folder) => {
+  ])('%s is a repository', (input, url) => {
     expect(normalizePastedCloneUrl(input)).toBe(url)
-    expect(getCloneDirectoryName(url)).toBe(folder)
   })
 
   it.each(['_acme/web', 'acme_/web', `${'a'.repeat(40)}/web`])(

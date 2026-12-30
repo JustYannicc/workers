@@ -20,12 +20,11 @@ function projectIn(answer: unknown): ChatProject {
   return project
 }
 
+/** It goes into the folder for projects (`projects_folder`); so do new ones. */
 export async function cloneProject(input: {
   url: string
-  path: string
   /** The same for the same attempt: see `attemptKey`. */
   key: string
-  older_files_later?: boolean
   second_copy?: boolean
 }): Promise<ChatProject> {
   const client = await getIiiClient()
@@ -34,7 +33,6 @@ export async function cloneProject(input: {
 
 export async function createNewProject(input: {
   name: string
-  folder?: string
   key: string
 }): Promise<{ project: ChatProject; commitError?: string }> {
   const client = await getIiiClient()
