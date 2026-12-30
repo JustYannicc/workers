@@ -8,13 +8,10 @@ import {
 } from '@/lib/backend/project-clones'
 import { type ChatProject, parseProjectError } from '@/lib/backend/projects'
 import { holdProjectCloneToasts } from '@/lib/project-clones'
-import { readyFolder } from './add-folder-project'
-import { getBrowseParentPath, normalizeProjectPathForDispatch } from './paths'
 
 export interface CloneAttempt {
   readonly url: string
-  readonly path: string
-  readonly older_files_later?: true
+  /** Another project may have it, and its folder's name may be taken. */
   readonly second_copy?: true
 }
 
@@ -26,27 +23,31 @@ export type CloneOutcome =
       readonly projectId: string
       readonly projectName: string
     }
-  /** The folder is one of this project's. */
-  | {
-      readonly kind: 'folder-taken'
-      readonly projectId: string | undefined
-      readonly message: string
-    }
   | { readonly kind: 'refused'; readonly message: string }
 
-/**
- * The folders above the clone's are made only when the harness has nothing
- * against the address and misses them: a refused one leaves nothing behind.
- */
-async function cloneIntoFolder(attempt: CloneAttempt): Promise<ChatProject> {
-  const request = { ...attempt, key: attemptKey(attempt) }
+async function cloneOnce(attempt: CloneAttempt): Promise<ChatProject> {
   try {
-    return await cloneProject(request)
+    const project = await cloneProject({ ...attempt, key: attemptKey(attempt) })
+    settleAttempt(attempt)
+    return project
   } catch (error) {
-    const parent = getBrowseParentPath(attempt.path)
-    if (parseProjectError(error)?.ide_code !== 'S211' || !parent) throw error
-    await readyFolder(normalizeProjectPathForDispatch(parent))
-    return await cloneProject(request)
+    settleAttempt(attempt, error)
+    throw error
+  }
+}
+
+/**
+ * Nobody chooses the folder, so one of that name with something else in it is
+ * no reason to stop: as a second copy, the clone gets the next free name.
+ */
+async function cloneSomewhereFree(attempt: CloneAttempt): Promise<ChatProject> {
+  try {
+    return await cloneOnce(attempt)
+  } catch (error) {
+    const code = parseProjectError(error)?.code
+    if (code !== 'folder_taken' && code !== 'folder_not_free') throw error
+    if (attempt.second_copy) throw error
+    return await cloneOnce({ ...attempt, second_copy: true })
   }
 }
 
@@ -56,14 +57,11 @@ export async function startProjectClone(
   // The harness tells of the project before this call has its answer.
   const release = holdProjectCloneToasts()
   try {
-    const project = await cloneIntoFolder(attempt)
-    settleAttempt(attempt)
+    const project = await cloneSomewhereFree(attempt)
     applyProject(project)
     void refreshChatProjects()
     return { kind: 'cloning', project }
   } catch (error) {
-    settleAttempt(attempt, error)
-    const message = projectErrorMessage(error)
     const refused = parseProjectError(error)
     if (refused?.code === 'repository_exists' && refused.project_id)
       return {
@@ -71,9 +69,7 @@ export async function startProjectClone(
         projectId: refused.project_id,
         projectName: refused.project_name ?? '',
       }
-    if (refused?.code === 'folder_taken')
-      return { kind: 'folder-taken', projectId: refused.project_id, message }
-    return { kind: 'refused', message }
+    return { kind: 'refused', message: projectErrorMessage(error) }
   } finally {
     release()
   }

@@ -89,6 +89,7 @@ import { CarryOnRow } from './CarryOnRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { NextPromptRow } from './NextPromptRow'
+import { ProjectsFolderRow } from './ProjectsFolderRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { WorktreeRows } from './WorktreeRows'
 
@@ -499,6 +500,7 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <ProjectsFolderRow />
           <WorktreeRows />
           <NextPromptRow />
           <CarryOnRow />

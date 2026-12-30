@@ -11,17 +11,17 @@
 import { CornerLeftUp, Folder } from '@iii-workers/icons'
 import { type Ref, useEffect, useId, useImperativeHandle, useRef } from 'react'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { tildePath } from '@/lib/backend/projects'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   buildAddProjectSourceGroups,
-  buildCloneGroups,
+  buildExistingGroups,
   buildNewProjectGroups,
   buildRepositoryGroups,
 } from './add-project-groups'
 import {
   CommandPaletteSubmitButton,
   NewProjectSummary,
-  RemoteRepositorySummary,
 } from './CommandPaletteAddProject'
 import {
   CommandPaletteContent,
@@ -68,7 +68,7 @@ export function AddProjectPage({
   const { sources, lists } = useProjectSources(host.capabilities)
   const start = sources.find(({ id, ready }) => ready && id === wanted)
   const flow = useAddProject(host, start?.id ?? null)
-  const { query, step, addProjectCloneFlow, highlighted, popView } = flow
+  const { query, step, cloneSource, highlighted, popView } = flow
   const { capabilities: caps, canBrowse } = host
   useImperativeHandle(ref, () => ({ back: popView }))
   const field = useRef<CommandPaletteContentHandle>(null)
@@ -76,38 +76,28 @@ export function AddProjectPage({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new page begins with the caret at the end of its text.
   useEffect(() => field.current?.caretToEnd(), [pageKey])
 
-  const isRepositoryStep = addProjectCloneFlow?.step === 'repository'
   const folder = useBrowseFolders(host, flow)
-  const { isFolderStep, isCloneDestinationStep, isBrowsing, listing } = folder
+  const { isFolderStep, isBrowsing, listing } = folder
   const { relativePathNeedsActiveProject, hasBrowseTarget, browsePath } = folder
-  const { pinnedCloneDirectoryName, exactBrowseEntry } = folder
-  const { visibleBrowseEntries, browseTo, browseUp } = folder
+  const { visibleBrowseEntries, exactBrowseEntry, browseTo, browseUp } = folder
 
   /* ── what is submitted ── */
 
-  const cloneTo = (secondCopy: boolean) =>
-    flow.submitClone(folder.resolvedAddProjectPath, secondCopy)
   const submit = (): void => {
     if (step === 'new') void flow.submitNewProject()
-    else if (isRepositoryStep) void flow.submitRepository(hosts, byAddress)
+    else if (cloneSource) void flow.submitRepository(hosts, byAddress)
     else if (relativePathNeedsActiveProject) return
-    else if (isCloneDestinationStep) void cloneTo(false)
     else if (isFolderStep)
       void flow.submitBrowseFolder(folder.resolvedAddProjectPath)
   }
 
   /* ── rows ── */
 
-  const chosen = isRepositoryStep
-    ? sources.find(({ id }) => id === addProjectCloneFlow.source)
-    : undefined
+  const chosen = sources.find(({ id }) => id === cloneSource)
   const byAddress = chosen?.byAddress ?? false
-  const source =
-    isRepositoryStep && !byAddress
-      ? caps.repositorySources.find(
-          ({ worker }) => worker === addProjectCloneFlow.source,
-        )
-      : undefined
+  const source = byAddress
+    ? undefined
+    : caps.repositorySources.find(({ worker }) => worker === cloneSource)
   // Its own repositories say where the service is.
   const hosts = [
     ...new Set(
@@ -137,11 +127,16 @@ export function AddProjectPage({
       )
     if (step === 'new')
       return buildNewProjectGroups({
-        projectsRoot: flow.projectsRoot,
-        startNewProjectFolder: flow.startNewProjectFolder,
         showExistingProjectSources: popView,
       })
-    if (isRepositoryStep)
+    if (flow.existingRepository)
+      return buildExistingGroups({
+        existing: flow.existingRepository,
+        projects: host.projects,
+        openRepositoryProject: flow.openRepositoryProject,
+        cloneSecondCopy: flow.cloneSecondCopy,
+      })
+    if (cloneSource)
       return source
         ? buildRepositoryGroups({
             source,
@@ -151,33 +146,17 @@ export function AddProjectPage({
             chooseRepository: flow.chooseRepository,
           })
         : []
-    const browseGroups =
-      isBrowsing && !relativePathNeedsActiveProject
-        ? buildBrowseGroups({
-            browseEntries: visibleBrowseEntries,
-            browseQuery: query,
-            canBrowseUp: browsePath.canBrowseUp,
-            upIcon: <CornerLeftUp aria-hidden className={ITEM_ICON_CLASS} />,
-            directoryIcon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
-            browseUp,
-            browseTo,
-          })
-        : []
-    if (!isCloneDestinationStep) return browseGroups
-    return [
-      ...buildCloneGroups({
-        existing: flow.existingRepository,
-        projects: host.projects,
-        olderFilesLater: flow.olderFilesLater,
-        toggleOlderFilesLater: () => flow.setOlderFilesLater((later) => !later),
-        openRepositoryProject: flow.openRepositoryProject,
-        cloneSecondCopy: () => cloneTo(true),
-      }),
-      ...browseGroups.map((group) => ({
-        ...group,
-        label: 'Select where to clone',
-      })),
-    ]
+    return isBrowsing && !relativePathNeedsActiveProject
+      ? buildBrowseGroups({
+          browseEntries: visibleBrowseEntries,
+          browseQuery: query,
+          canBrowseUp: browsePath.canBrowseUp,
+          upIcon: <CornerLeftUp aria-hidden className={ITEM_ICON_CLASS} />,
+          directoryIcon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
+          browseUp,
+          browseTo,
+        })
+      : []
   })()
 
   /* ── keys ── */
@@ -253,7 +232,7 @@ export function AddProjectPage({
       if (completion?.isComplete) {
         claim()
         void browseTo(completion.name)
-      } else if (completion && !pinnedCloneDirectoryName) {
+      } else if (completion) {
         claim()
         flow.advance(`${browsePath.directoryPath}${completion.name}`)
       } else if (listing.isPending) {
@@ -276,18 +255,8 @@ export function AddProjectPage({
       ? listing.missing
       : exactBrowseEntry === null &&
         (listing.result !== null || listing.missing))
-  const submitActionLabel =
-    step === 'folder'
-      ? 'Use folder'
-      : isCloneDestinationStep
-        ? willCreateProjectPath
-          ? 'Create & Clone'
-          : 'Clone'
-        : willCreateProjectPath
-          ? 'Create & Add'
-          : 'Add'
-  const remoteProjectButtonLabel =
-    addProjectCloneFlow?.source === 'url' || byAddress ? 'Continue' : 'Lookup'
+  const submitActionLabel = willCreateProjectPath ? 'Create & Add' : 'Add'
+  const isCloning = flow.isRemoteProjectLookingUp || flow.isSubmitting
   const action =
     step === 'new'
       ? {
@@ -295,22 +264,15 @@ export function AddProjectPage({
           name: 'Create',
           disabled: flow.isSubmitting || flow.newProjectName.length === 0,
         }
-      : isRepositoryStep
+      : cloneSource
         ? {
-            label: flow.isRemoteProjectLookingUp
-              ? 'Working'
-              : remoteProjectButtonLabel,
-            name: remoteProjectButtonLabel,
-            disabled:
-              flow.isRemoteProjectLookingUp || query.trim().length === 0,
+            label: isCloning ? 'Cloning' : 'Clone',
+            name: 'Clone',
+            disabled: isCloning || query.trim().length === 0,
           }
         : isFolderStep
           ? {
-              label: !flow.isSubmitting
-                ? submitActionLabel
-                : isCloneDestinationStep
-                  ? 'Cloning'
-                  : 'Adding',
+              label: flow.isSubmitting ? 'Adding' : submitActionLabel,
               name: submitActionLabel,
               disabled:
                 flow.isSubmitting ||
@@ -324,16 +286,13 @@ export function AddProjectPage({
     ? 'Search...'
     : step === 'new'
       ? 'Project name'
-      : step === 'folder'
-        ? 'Choose a folder'
-        : (remoteProjectInputPlaceholder(addProjectCloneFlow) ??
-          'Enter path (e.g. ~/projects/my-app)')
-  const emptyStateMessage = isRepositoryStep
-    ? addProjectCloneFlow.source === 'url'
-      ? 'Enter a Git clone URL and press Enter to continue.'
-      : byAddress
-        ? 'Enter a repository path and press Enter to continue.'
-        : 'Enter a repository path and press Enter to look it up.'
+      : cloneSource
+        ? remoteProjectInputPlaceholder(cloneSource)
+        : 'Enter path (e.g. ~/projects/my-app)'
+  const emptyStateMessage = cloneSource
+    ? cloneSource === 'url'
+      ? 'Enter a Git clone URL and press Enter to clone it.'
+      : 'Enter a repository path and press Enter to clone it.'
     : relativePathNeedsActiveProject
       ? 'Relative paths require an active project.'
       : isSources
@@ -342,9 +301,7 @@ export function AddProjectPage({
           ? 'Loading folders...'
           : willCreateProjectPath
             ? 'Press Enter to create this folder and add it as a project.'
-            : isCloneDestinationStep
-              ? 'Choose a destination path and press Enter to clone.'
-              : 'Enter a path, such as ~/projects/my-app.'
+            : 'Enter a path, such as ~/projects/my-app.'
 
   // A folder that isn't there yet is made; any other reason is the person's to know.
   const folderError = !hasBrowseTarget
@@ -372,7 +329,7 @@ export function AddProjectPage({
       phone={phone}
       query={query}
       placeholder={placeholder}
-      leftToRight={isBrowsing || isRepositoryStep}
+      leftToRight={isBrowsing || cloneSource !== null}
       describedBy={action ? submitButtonId : undefined}
       inputAccessory={
         action ? (
@@ -419,29 +376,14 @@ export function AddProjectPage({
           projectsRoot={flow.projectsRoot}
         />
       ) : null}
-      {addProjectCloneFlow?.step === 'confirm' ? (
-        <RemoteRepositorySummary
-          source={addProjectCloneFlow.source}
-          title={
-            addProjectCloneFlow.repository?.nameWithOwner ??
-            addProjectCloneFlow.repositoryInput
-          }
-          description={addProjectCloneFlow.remoteUrl}
-          note={
-            addProjectCloneFlow.loginRemoved
-              ? 'The login in the address is not used. Git’s own sign-in on this computer is.'
-              : undefined
-          }
-        />
-      ) : null}
       {folderError ? (
         <p role="alert" className="px-4 py-3 text-sm text-muted-foreground">
           {folderError}
         </p>
       ) : null}
-      {listNote ? (
+      {cloneSource && !flow.existingRepository ? (
         <p role="status" className="px-4 pt-3 text-xs text-muted-foreground">
-          {listNote}
+          {`Goes in ${tildePath(flow.projectsRoot)}.${listNote ? ` ${listNote}` : ''}`}
         </p>
       ) : null}
     </CommandPaletteContent>

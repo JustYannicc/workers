@@ -6,20 +6,17 @@
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: what the sources are is in `sources.ts`. Added: the folder of a new
- * project, the account's repositories, a repository that is here already and
- * fetching older versions later.
+ * iii: what the sources are is in `sources.ts`. Added: the account's
+ * repositories, and a repository that is here already.
  */
 import {
   ChevronRight,
   Folder,
   FolderGit2,
   FolderPlus,
-  History,
   TriangleAlert,
 } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
-import { Checkbox } from '@/components/shadcn/checkbox'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import type {
   RepositoryInfo,
@@ -115,27 +112,9 @@ export function buildAddProjectSourceGroups(input: {
 }
 
 export function buildNewProjectGroups(input: {
-  projectsRoot: string
-  startNewProjectFolder: (pendingItemValue: string) => Promise<void>
   showExistingProjectSources: () => void
 }): CommandPaletteGroup[] {
   return [
-    {
-      value: 'new-project-options',
-      label: 'Options',
-      items: [
-        {
-          kind: 'action',
-          value: 'new-project:folder',
-          searchTerms: [],
-          title: 'Folder',
-          description: tildePath(input.projectsRoot),
-          icon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
-          titleTrailingContent: OPENS,
-          run: () => input.startNewProjectFolder('new-project:folder'),
-        },
-      ],
-    },
     {
       value: 'new-project-existing',
       label: '',
@@ -192,70 +171,38 @@ export function buildRepositoryGroups(input: {
   ].filter((group) => group.items.length > 0)
 }
 
-/** iii: what stands above the folders a clone can go to. */
-export function buildCloneGroups(input: {
-  existing: ExistingRepository | null
+/** iii: what to do about a repository that another project here has. */
+export function buildExistingGroups(input: {
+  existing: ExistingRepository
   projects: readonly ChatProject[]
-  olderFilesLater: boolean
-  toggleOlderFilesLater: () => void
   openRepositoryProject: () => void
   cloneSecondCopy: () => Promise<void>
 }): CommandPaletteGroup[] {
-  if (input.existing) {
-    const { projectId, projectName } = input.existing
-    const project = input.projects.find(({ id }) => id === projectId)
-    const folder = project?.folders[0]
-    return [
-      {
-        value: 'clone-existing',
-        label: `“${projectName}” has this repository already`,
-        items: [
-          {
-            kind: 'action',
-            value: 'clone:open-existing',
-            searchTerms: [],
-            title: `Open ${projectName}`,
-            description: folder ? tildePath(folder) : undefined,
-            icon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
-            run: async () => input.openRepositoryProject(),
-          },
-          {
-            kind: 'action',
-            value: 'clone:second-copy',
-            searchTerms: [],
-            title: 'Clone a second copy',
-            description: 'Another project, in the folder above',
-            icon: <FolderGit2 aria-hidden className={ITEM_ICON_CLASS} />,
-            run: input.cloneSecondCopy,
-          },
-        ],
-      },
-    ]
-  }
+  const { projectId, projectName } = input.existing
+  const project = input.projects.find(({ id }) => id === projectId)
+  const folder = project?.folders[0]
   return [
     {
-      value: 'clone-options',
-      label: 'Options',
+      value: 'clone-existing',
+      label: `“${projectName}” has this repository already`,
       items: [
         {
           kind: 'action',
-          value: 'clone:older-files-later',
+          value: 'clone:open-existing',
           searchTerms: [],
-          title: 'Older versions only when needed',
-          description:
-            'For a very large repository. Fetching them later needs the network.',
-          icon: <History aria-hidden className={ITEM_ICON_CLASS} />,
-          titleTrailingContent: (
-            <span className="pointer-events-none ms-auto flex">
-              <Checkbox
-                checked={input.olderFilesLater}
-                tabIndex={-1}
-                aria-hidden
-              />
-            </span>
-          ),
-          checked: input.olderFilesLater,
-          run: async () => input.toggleOlderFilesLater(),
+          title: `Open ${projectName}`,
+          description: folder ? tildePath(folder) : undefined,
+          icon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
+          run: async () => input.openRepositoryProject(),
+        },
+        {
+          kind: 'action',
+          value: 'clone:second-copy',
+          searchTerms: [],
+          title: 'Clone a second copy',
+          description: 'Another project, in a folder of its own',
+          icon: <FolderGit2 aria-hidden className={ITEM_ICON_CLASS} />,
+          run: input.cloneSecondCopy,
         },
       ],
     },

@@ -1,6 +1,5 @@
 /**
- * The "Add project" screen: where a project comes from, then the repository,
- * then its folder. This is what happens when one is submitted; the pages are
+ * The "Add project" screen: where a project comes from, then which one. This is what happens when one is submitted; the pages are
  * in `use-add-project-views.ts`, their rows in `add-project-groups.tsx`.
  *
  * Taken from T3 Code (`OpenCommandPaletteDialog` in
@@ -19,7 +18,6 @@ import { type RepositoryInfo, viewRepository } from '@/lib/backend/repositories'
 import { addFolderProject, readyFolder } from './add-folder-project'
 import { type CloneAttempt, startProjectClone } from './clone-project'
 import {
-  getCloneDirectoryName,
   normalizePastedCloneUrl,
   repositoryAddress,
   repositoryNameIn,
@@ -34,11 +32,8 @@ import {
 import { hostPath, NO_FOLDERS } from './folder-listing'
 import { createNamedProject } from './new-project'
 import {
-  type AddProjectRemoteSource,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
-  getAddProjectInitialQuery,
-  getCloneDestinationPath,
   githubIncompleteOwnerRepositoryMessage,
 } from './operations'
 import {
@@ -46,7 +41,6 @@ import {
   isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
 } from './paths'
-import { rememberTyped, typedBefore } from './typed-text'
 import {
   type AddProjectHost,
   type ExistingRepository,
@@ -63,15 +57,9 @@ export function useAddProject(
     query,
     step,
     folders,
-    leaveView,
-    popView,
-    showDestination,
-    addProjectCloneFlow,
-    setAddProjectCloneFlow,
+    cloneSource,
     existingRepository,
     setExistingRepository,
-    projectsRoot,
-    chooseProjectsRoot,
     cloneLookupGeneration,
     isRemoteProjectLookingUp,
     setIsRemoteProjectLookingUp,
@@ -80,7 +68,6 @@ export function useAddProject(
   } = views
   useEffect(() => pageShows(step, query), [step, query])
   useEffect(() => pageCloses, [])
-  const [olderFilesLater, setOlderFilesLater] = useState(false)
   // State lags a render behind, so a repeated Enter could start a second one.
   const submitting = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -121,11 +108,6 @@ export function useAddProject(
     submit(async () => {
       const cwd = resolveTypedPath(rawCwd, 'Failed to add project')
       if (cwd === null) return
-      if (step === 'folder') {
-        chooseProjectsRoot(cwd)
-        popView()
-        return
-      }
       const { open } = captureView()
       const tell = failureTeller()
       const existing = findProjectByPath(host.projects, cwd)
@@ -173,144 +155,17 @@ export function useAddProject(
     submit(async () => {
       if (step !== 'new' || newProjectName.length === 0) return
       const { open } = captureView()
-      const folder = resolveTypedPath(
-        projectsRoot,
-        'Could not create the project',
-      )
-      if (folder === null) return
-      await createNamedProject({ name: newProjectName, folder }, (project) =>
+      await createNamedProject(newProjectName, (project) =>
         open((to) => to.openProject(project, project.folders[0] ?? '')),
       )
     })
 
   /* ── a clone ── */
 
-  const confirmRepository = (
-    source: AddProjectRemoteSource,
-    repositoryInput: string,
-    repository: RepositoryInfo | null,
-    remoteUrl: string,
-    loginRemoved: boolean,
-  ): void => {
-    leaveView()
-    const typed = typedBefore(`to:${remoteUrl}`)
-    rememberTyped(`clone:${source}`, repositoryInput)
-    setOlderFilesLater(false)
-    setAddProjectCloneFlow({
-      step: 'confirm',
-      source,
-      repositoryInput,
-      repository,
-      remoteUrl,
-      loginRemoved,
-    })
-    showDestination(
-      typed ??
-        getCloneDestinationPath(
-          getAddProjectInitialQuery(host.projectsFolder),
-          getCloneDirectoryName(repository?.nameWithOwner ?? remoteUrl),
-        ),
-    )
-  }
-
-  /** iii: one out of the list; it needs no looking up. */
-  const chooseRepository = (repository: RepositoryInfo): void => {
-    if (!addProjectCloneFlow) return
-    confirmRepository(
-      addProjectCloneFlow.source,
-      repository.nameWithOwner,
-      repository,
-      repository.url,
-      false,
-    )
-  }
-
-  const submitRepository = async (
-    /** Where the service's repositories are, as far as it is known. */
-    hosts: readonly string[],
-    /** Nobody can be asked about it: what was typed becomes an address. */
-    byAddress: boolean,
-  ): Promise<void> => {
-    if (addProjectCloneFlow?.step !== 'repository') return
-    const { source } = addProjectCloneFlow
-    const rawRepository = query.trim()
-    if (rawRepository.length === 0 || isRemoteProjectLookingUp) return
-
-    const incompleteOwnerMessage = githubIncompleteOwnerRepositoryMessage(
-      source,
-      rawRepository,
-    )
-    if (incompleteOwnerMessage) {
-      reportFailure('Repository name incomplete', incompleteOwnerMessage)
-      return
-    }
-    const cleaned = withoutPastedLogin(rawRepository)
-    if (cleaned === null) {
-      reportFailure(
-        'Clone failed',
-        'There is an “@” in this address where only a login has one. Paste it without the login.',
-      )
-      return
-    }
-    const { url, loginRemoved } = cleaned
-    const repositoryInput = loginRemoved ? url : rawRepository
-    if (source === 'url') {
-      const remoteUrl = normalizePastedCloneUrl(url)
-      confirmRepository(source, repositoryInput, null, remoteUrl, loginRemoved)
-      return
-    }
-    const name = repositoryNameIn(source, url, hosts)
-    if (name === null) {
-      const label = addProjectRemoteSourceLabel(source)
-      reportFailure(
-        'Repository lookup failed',
-        `This is not the address of a ${label} repository. Clone it with Git URL.`,
-      )
-      return
-    }
-    if (byAddress) {
-      const remoteUrl = repositoryAddress(source, url)
-      if (remoteUrl === null)
-        reportFailure(
-          'Repository name incomplete',
-          `Enter it as ${addProjectRemoteSourcePathHint(source)}, or enter its whole address.`,
-        )
-      else
-        confirmRepository(
-          source,
-          repositoryInput,
-          null,
-          remoteUrl,
-          loginRemoved,
-        )
-      return
-    }
-
-    setIsRemoteProjectLookingUp(true)
-    const tell = failureTeller()
-    const lookupGeneration = ++cloneLookupGeneration.current
-    try {
-      const repository = await viewRepository(source, name)
-      if (lookupGeneration !== cloneLookupGeneration.current) return
-      setIsRemoteProjectLookingUp(false)
-      confirmRepository(
-        source,
-        repositoryInput,
-        repository,
-        repository.url,
-        loginRemoved,
-      )
-    } catch (error) {
-      if (lookupGeneration !== cloneLookupGeneration.current) return
-      setIsRemoteProjectLookingUp(false)
-      tell('Repository lookup failed', projectErrorMessage(error))
-    }
-  }
-
   /** The person has closed the page that the repository was cloned from. */
   const offerInCorner = (
     attempt: CloneAttempt,
-    { projectId, projectName }: ExistingRepository,
+    { projectId, projectName }: Omit<ExistingRepository, 'url'>,
   ): void => {
     const id = toastManager.add(
       stackedToast({
@@ -339,47 +194,121 @@ export function useAddProject(
     )
   }
 
-  const clone = async (attempt: CloneAttempt): Promise<void> => {
+  const clone = async (
+    attempt: CloneAttempt,
+    /** The address had a login, which was taken out. */
+    loginRemoved = false,
+  ): Promise<void> => {
     const asked = captureView()
     const tell = failureTeller()
     const outcome = await startProjectClone(attempt)
     if (outcome.kind === 'cloning') {
       const { project } = outcome
-      asked.open((to) =>
-        to.openProject(project, project.folders[0] ?? attempt.path),
-      )
+      if (loginRemoved)
+        toastManager.add(
+          stackedToast({
+            type: 'info',
+            title: 'The login in the address is not used',
+            description: 'Git’s own sign-in on this computer is.',
+          }),
+        )
+      asked.open((to) => to.openProject(project, project.folders[0] ?? ''))
       return
     }
     if (outcome.kind === 'repository-exists') {
       // It is about this attempt: whatever else is on the screen, it isn't.
       const where = asked.now()
-      if (where === 'here') setExistingRepository(outcome)
+      if (where === 'here')
+        setExistingRepository({ ...outcome, url: attempt.url })
       else if (where === 'gone') offerInCorner(attempt, outcome)
       return
     }
-    const holder =
-      outcome.kind === 'folder-taken'
-        ? currentHost().projects.find(({ id }) => id === outcome.projectId)
-        : undefined
-    if (holder) asked.open((to) => to.openExistingProject(holder))
-    else tell('Clone failed', outcome.message)
+    tell('Clone failed', outcome.message)
   }
 
-  const submitClone = (
-    destinationPathInput: string,
-    secondCopy = false,
-  ): Promise<void> =>
+  /** Another project has it: this one goes into a folder of its own. */
+  const cloneSecondCopy = (): Promise<void> =>
     submit(async () => {
-      if (addProjectCloneFlow?.step !== 'confirm') return
-      const path = resolveTypedPath(destinationPathInput, 'Clone failed')
-      if (path === null) return
-      await clone({
-        url: addProjectCloneFlow.remoteUrl,
-        path,
-        ...(olderFilesLater ? { older_files_later: true } : {}),
-        ...(secondCopy ? { second_copy: true } : {}),
-      })
+      if (existingRepository)
+        await clone({ url: existingRepository.url, second_copy: true })
     })
+
+  /** iii: one out of the list; it needs no looking up. */
+  const chooseRepository = ({ url }: RepositoryInfo): Promise<void> => {
+    // One that is being looked up is not wanted any more.
+    cloneLookupGeneration.current += 1
+    setIsRemoteProjectLookingUp(false)
+    return submit(() => clone({ url }))
+  }
+
+  const submitRepository = async (
+    /** Where the service's repositories are, as far as it is known. */
+    hosts: readonly string[],
+    /** Nobody can be asked about it: what was typed becomes an address. */
+    byAddress: boolean,
+  ): Promise<void> => {
+    const source = cloneSource
+    const rawRepository = query.trim()
+    if (source === null || rawRepository.length === 0) return
+    if (isRemoteProjectLookingUp) return
+
+    const incompleteOwnerMessage = githubIncompleteOwnerRepositoryMessage(
+      source,
+      rawRepository,
+    )
+    if (incompleteOwnerMessage) {
+      reportFailure('Repository name incomplete', incompleteOwnerMessage)
+      return
+    }
+    const cleaned = withoutPastedLogin(rawRepository)
+    if (cleaned === null) {
+      reportFailure(
+        'Clone failed',
+        'There is an “@” in this address where only a login has one. Paste it without the login.',
+      )
+      return
+    }
+    const { url, loginRemoved } = cleaned
+    const cloneFrom = (remoteUrl: string): Promise<void> =>
+      submit(() => clone({ url: remoteUrl }, loginRemoved))
+    if (source === 'url') {
+      await cloneFrom(normalizePastedCloneUrl(url))
+      return
+    }
+    const name = repositoryNameIn(source, url, hosts)
+    if (name === null) {
+      const label = addProjectRemoteSourceLabel(source)
+      reportFailure(
+        'Repository lookup failed',
+        `This is not the address of a ${label} repository. Clone it with Git URL.`,
+      )
+      return
+    }
+    if (byAddress) {
+      const remoteUrl = repositoryAddress(source, url)
+      if (remoteUrl === null)
+        reportFailure(
+          'Repository name incomplete',
+          `Enter it as ${addProjectRemoteSourcePathHint(source)}, or enter its whole address.`,
+        )
+      else await cloneFrom(remoteUrl)
+      return
+    }
+
+    setIsRemoteProjectLookingUp(true)
+    const tell = failureTeller()
+    const lookupGeneration = ++cloneLookupGeneration.current
+    try {
+      const repository = await viewRepository(source, name)
+      if (lookupGeneration !== cloneLookupGeneration.current) return
+      setIsRemoteProjectLookingUp(false)
+      await cloneFrom(repository.url)
+    } catch (error) {
+      if (lookupGeneration !== cloneLookupGeneration.current) return
+      setIsRemoteProjectLookingUp(false)
+      tell('Repository lookup failed', projectErrorMessage(error))
+    }
+  }
 
   const openRepositoryProject = (): void => {
     const project = host.projects.find(
@@ -390,15 +319,13 @@ export function useAddProject(
 
   return {
     ...views,
-    olderFilesLater,
-    setOlderFilesLater,
     newProjectName,
     isSubmitting,
     chooseRepository,
     submitBrowseFolder,
     submitNewProject,
     submitRepository,
-    submitClone,
+    cloneSecondCopy,
     openRepositoryProject,
   }
 }

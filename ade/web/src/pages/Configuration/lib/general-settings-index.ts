@@ -32,6 +32,7 @@ export const GENERAL_ANCHOR = {
   carryOn: 'settings-general-carry-on',
   worktrees: 'settings-general-worktrees',
   worktreesFromRemote: 'settings-general-worktrees-from-remote',
+  projectsFolder: 'settings-general-projects-folder',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -300,6 +301,22 @@ const WORKTREE_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+export const PROJECTS_FOLDER_TITLE = 'Folder for projects'
+export const PROJECTS_FOLDER_DESCRIPTION =
+  'Clones and new projects go here. Empty is your home folder.'
+
+/** Chat › the folder for projects, on a harness that has it. */
+const PROJECTS_FOLDER_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'projects-folder',
+    label: PROJECTS_FOLDER_TITLE,
+    trail: ['Chat'],
+    description: PROJECTS_FOLDER_DESCRIPTION,
+    keywords: ['clone', 'repository', 'git', 'path', 'directory', 'default'],
+    anchor: A.projectsFolder,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -451,6 +468,7 @@ export function generalSearchFields(
     nextPrompt?: boolean
     carryOn?: boolean
     worktrees?: boolean
+    projectsFolder?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -464,6 +482,7 @@ export function generalSearchFields(
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.nextPrompt ? NEXT_PROMPT_FIELDS : []),
     ...(chat.carryOn ? CARRY_ON_FIELDS : []),
+    ...(chat.projectsFolder ? PROJECTS_FOLDER_FIELDS : []),
     ...(chat.worktrees ? WORKTREE_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
