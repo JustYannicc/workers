@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { StatusChangedEvent } from '@/lib/sessions/types'
+import { SOUND_SETTINGS } from '@/lib/sounds'
 import {
   __resetCompletionBellForTests,
   ringForCompletionEvent,
@@ -17,8 +18,17 @@ type MutableRequest = {
   onblocked?: ((event: Event) => void) | null
 }
 
+/** A browser that has read the engine's sound entries; nobody chose. */
 function memoryStorage(): Storage {
-  const entries = new Map<string, string>()
+  const entries = new Map<string, string>([
+    [
+      'iii-sounds',
+      JSON.stringify({
+        choices: {},
+        read: SOUND_SETTINGS.map(({ id }) => id),
+      }),
+    ],
+  ])
   return {
     get length() {
       return entries.size

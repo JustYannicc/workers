@@ -1,0 +1,37 @@
+[
+  {
+    "id": "console-sounds",
+    "name": "All sounds",
+    "description": "Every sound iii makes in the browser, on all your devices.",
+    "values": [
+      "on",
+      "off"
+    ],
+    "default": "on",
+    "agent": true
+  },
+  {
+    "id": "console-sounds-clicks",
+    "kind": "clicks",
+    "name": "Clicks",
+    "description": "When you open the model picker or switch models.",
+    "values": [
+      "on",
+      "off"
+    ],
+    "default": "on",
+    "agent": true
+  },
+  {
+    "id": "console-sounds-done",
+    "kind": "done",
+    "name": "A chat is done",
+    "description": "A bell when a chat finishes, a lower one when it fails.",
+    "values": [
+      "on",
+      "off"
+    ],
+    "default": "on",
+    "agent": true
+  }
+]

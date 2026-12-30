@@ -314,7 +314,9 @@ pub async fn register_console_config(
 }
 
 mod date_time;
+mod sounds;
 pub use date_time::register_date_time;
+pub use sounds::register_sounds;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {

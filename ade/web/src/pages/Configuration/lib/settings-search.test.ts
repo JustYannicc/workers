@@ -106,7 +106,7 @@ describe('searchSettings', () => {
     expect(ids_('theme')).toEqual(['general'])
     expect(fieldLabels('theme', 'general')).toEqual(['Interface theme'])
     expect(fieldLabels('dark', 'general')).toEqual(['Interface theme'])
-    expect(fieldLabels('bell', 'general')).toContain('Completion bell')
+    expect(fieldLabels('bell', 'general')).toContain('A chat is done')
     expect(fieldLabels('dd.mm.yyyy', 'general')).toContain('Date format')
     expect(fieldLabels('24-hour', 'general')).toContain('Time format')
   })

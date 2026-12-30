@@ -1,3 +1,4 @@
+import { ALL_SOUNDS, SOUND_KINDS, type SoundKind } from '@/lib/sounds'
 import type { SettingsSearchField } from './settings-search'
 
 /**
@@ -14,7 +15,7 @@ export const GENERAL_ANCHOR = {
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
-  soundCheck: 'settings-general-sound-check',
+  allSounds: 'settings-general-all-sounds',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
   projects: 'settings-general-projects',
@@ -38,6 +39,9 @@ export const GENERAL_ANCHOR = {
 } as const
 
 const A = GENERAL_ANCHOR
+
+const soundName = (kind: SoundKind) =>
+  SOUND_KINDS.find((setting) => setting.kind === kind)?.name ?? ''
 
 const BASE_FIELDS: SettingsSearchField[] = [
   {
@@ -69,34 +73,26 @@ const BASE_FIELDS: SettingsSearchField[] = [
     anchor: A.clock,
   },
   {
-    key: 'notifications',
-    label: 'Notifications',
-    trail: [],
-    anchor: A.notifications,
+    key: 'sounds',
+    label: ALL_SOUNDS.name,
+    trail: ['Sounds'],
+    description: ALL_SOUNDS.description,
+    keywords: ['sound', 'audio', 'mute', 'silent', 'quiet', 'notifications'],
+    anchor: A.allSounds,
   },
   {
     key: 'completion-bell',
-    label: 'Completion bell',
-    trail: ['Notifications'],
-    description: 'Rings when a chat finishes.',
-    keywords: ['sound', 'audio', 'chime', 'tone', 'finished'],
+    label: soundName('done'),
+    trail: ['Sounds'],
+    keywords: ['sound', 'audio', 'bell', 'chime', 'tone', 'finished'],
     anchor: A.completionBell,
   },
   {
     key: 'ui-sounds',
-    label: 'Interface sounds',
-    trail: ['Notifications'],
-    description: 'Soft sounds when you open or switch models.',
-    keywords: ['sound', 'audio', 'click', 'effects', 'model switch'],
+    label: soundName('clicks'),
+    trail: ['Sounds'],
+    keywords: ['sound', 'audio', 'interface', 'effects', 'model switch'],
     anchor: A.uiSounds,
-  },
-  {
-    key: 'sound-check',
-    label: 'Sound check',
-    trail: ['Notifications'],
-    description: 'Play the bell to test your sound.',
-    keywords: ['test bell', 'audio'],
-    anchor: A.soundCheck,
   },
   {
     key: 'chat',
