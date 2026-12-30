@@ -113,6 +113,9 @@ pub struct SessionRow {
     /// Absent: the agent's own (`~/.codex`), as every row before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The folder whose own Codex settings the conversation was told stay out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
     /// An iii agent started the conversation as its sub-agent (`delegated`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
