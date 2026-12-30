@@ -650,7 +650,8 @@ export function createAskRenderer(host: Host): FunctionCallRenderer {
   return {
     id: 'harness/page.js#ask',
     isMatch: (functionId) => functionId === ASK_ID || functionId === SECRET_ASK_ID,
-    metadata: { display: true },
+    // It waits for the person, so it shows at every level of detail.
+    metadata: { display: true, asksPerson: true },
     tryRender: render,
     tryRenderDisplay: render,
   }
@@ -716,7 +717,8 @@ export function createHeldSpawnRenderer(host: Host): FunctionCallRenderer {
   return {
     id: 'harness/page.js#held-spawn',
     isMatch: (functionId) => functionId === SPAWN_ID,
-    metadata: { display: true },
+    // It waits for the person, so it shows at every level of detail.
+    metadata: { display: true, asksPerson: true },
     tryRender: render,
     tryRenderDisplay: render,
   }

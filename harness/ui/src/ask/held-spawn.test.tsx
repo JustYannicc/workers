@@ -2,7 +2,7 @@ import type { FunctionCallMessage, Host } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { createHeldSpawnRenderer } from '.'
+import { createAskRenderer, createHeldSpawnRenderer } from '.'
 
 // The console supplies these through its import map; the package throws when
 // it is loaded directly.
@@ -11,7 +11,7 @@ vi.mock('@iii-dev/console-ui', () => {
   return { Badge: Plain, Button: Plain, Checkbox: Plain, Input: Plain }
 })
 
-const { tryRender } = createHeldSpawnRenderer({} as Host)
+const { tryRender, metadata } = createHeldSpawnRenderer({} as Host)
 
 function spawn(fields: Partial<FunctionCallMessage>) {
   const message = { id: 'm1', role: 'function-call' as const, functionId: 'harness::spawn', input: {}, createdAt: 0 }
@@ -30,5 +30,14 @@ describe('createHeldSpawnRenderer', () => {
   it("leaves a spawn that is over, or still being written, to the console's own view", () => {
     expect(spawn({ running: false })).toBeNull()
     expect(spawn({ running: true, input: { _streaming: '{"ta' } })).toBeNull()
+  })
+
+  // At Zen a chat shows only cards that say they ask the person, while they
+  // draw something. A held spawn that did not say so waited unseen.
+  it('stays at Zen while it waits for the person, and goes once it is answered', () => {
+    const atZen = (fields: Partial<FunctionCallMessage>) => metadata?.asksPerson === true && spawn(fields) !== null
+    expect(atZen({ running: true, input: { task: 'Review the login form' } })).toBe(true)
+    expect(atZen({ running: false, output: { session_id: 'child' } })).toBe(false)
+    expect(createAskRenderer({} as Host).metadata?.asksPerson).toBe(true)
   })
 })
