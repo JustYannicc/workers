@@ -47,7 +47,10 @@ pub(super) async fn register_preferences(
     for entry in entries {
         let id = entry["id"].as_str().expect("preference entry id");
         if config_id() == id || !can_register(id, mark, registered) {
-            tracing::warn!(id, "preference unavailable: configuration id already in use");
+            tracing::warn!(
+                id,
+                "preference unavailable: configuration id already in use"
+            );
             continue;
         }
         ensure_configuration(iii, entry).await?;
@@ -69,7 +72,11 @@ mod tests {
             // The file adapter persists metadata but drops schemas on restart.
             let reloaded = json!({"id": id, "metadata": entry["metadata"], "schema": null});
             assert!(can_register(id, "date-time", &[reloaded]));
-            assert!(!can_register(id, "date-time", &[json!({"id": id, "schema": null})]));
+            assert!(!can_register(
+                id,
+                "date-time",
+                &[json!({"id": id, "schema": null})]
+            ));
             assert!(!can_register(
                 id,
                 "date-time",

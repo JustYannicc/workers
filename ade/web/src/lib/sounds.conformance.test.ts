@@ -20,7 +20,8 @@ const NOT_FEEDBACK: Record<string, string> = {
   'voice/ui/src/lib/playback.ts': 'reads aloud what the person asked for',
 }
 
-const SOURCES = /^(?!.*(?:node_modules|\/dist\/|\.test\.|\.stories\.)).*\.(?:ts|tsx|js|mjs)$/
+const SOURCES =
+  /^(?!.*(?:node_modules|\/dist\/|\.test\.|\.stories\.)).*\.(?:ts|tsx|js|mjs)$/
 
 function files(dir: string): string[] {
   return readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })
@@ -39,9 +40,9 @@ it('knows every place that can make a sound', () => {
         return false
       }
     })
-  const found = ['ade/web/src', ...folders].flatMap(files).filter((file) =>
-    MAKES_SOUND.test(readFileSync(join(root, file), 'utf8')),
-  )
+  const found = ['ade/web/src', ...folders]
+    .flatMap(files)
+    .filter((file) => MAKES_SOUND.test(readFileSync(join(root, file), 'utf8')))
   expect(found.sort()).toEqual([...ASKS, ...Object.keys(NOT_FEEDBACK)].sort())
   for (const file of ASKS)
     expect(readFileSync(join(root, file), 'utf8')).toMatch(/soundOn\('/)

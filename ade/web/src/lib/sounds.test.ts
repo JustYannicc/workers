@@ -12,7 +12,8 @@ function engine(values: Record<string, 'on' | 'off' | null>) {
   return {
     values,
     read: vi.fn(async (id: string) =>
-      id in values ? { choice: values[id] } : null),
+      id in values ? { choice: values[id] } : null,
+    ),
     write: vi.fn(async (id: string, choice: 'on' | 'off' | null) => {
       values[id] = choice
     }),
@@ -46,9 +47,15 @@ describe('sounds', () => {
     await sounds.readSounds(shared)
     await sounds.setSound(shared, DONE, false)
     await sounds.setSound(shared, ALL, false)
-    expect([sounds.soundOn('clicks'), sounds.soundOn('done')]).toEqual([false, false])
+    expect([sounds.soundOn('clicks'), sounds.soundOn('done')]).toEqual([
+      false,
+      false,
+    ])
     await sounds.setSound(shared, ALL, true)
-    expect([sounds.soundOn('clicks'), sounds.soundOn('done')]).toEqual([true, false])
+    expect([sounds.soundOn('clicks'), sounds.soundOn('done')]).toEqual([
+      true,
+      false,
+    ])
   })
 
   it('bring the old choice of the first browser along, and later ones follow', async () => {
@@ -56,7 +63,11 @@ describe('sounds', () => {
     await open({ 'iii-ui-sounds-enabled': 'false' })
     expect(sounds.soundOn('clicks')).toBe(false)
     await sounds.readSounds(shared)
-    expect(shared.values).toEqual({ [ALL]: null, [CLICKS]: 'off', [DONE]: null })
+    expect(shared.values).toEqual({
+      [ALL]: null,
+      [CLICKS]: 'off',
+      [DONE]: null,
+    })
 
     await open({ 'iii-ui-sounds-enabled': 'true' })
     await sounds.readSounds(shared)
@@ -100,7 +111,11 @@ describe('sounds', () => {
     await sounds.readSounds(shared)
     let answer: (theirs: { choice: null }) => void = () => {}
     shared.read.mockImplementation((id) =>
-      id === ALL ? new Promise((resolve) => { answer = resolve }) : Promise.resolve({ choice: null }),
+      id === ALL
+        ? new Promise((resolve) => {
+            answer = resolve
+          })
+        : Promise.resolve({ choice: null }),
     )
     const reading = sounds.readSounds(shared)
     await sounds.setSound(shared, ALL, false)
@@ -110,9 +125,9 @@ describe('sounds', () => {
   })
 
   it('take anything but on and off for "never chosen"', () => {
-    expect(['on', 'off', null, 'loud', true].map(sounds.parseSoundChoice)).toEqual(
-      ['on', 'off', null, null, null],
-    )
+    expect(
+      ['on', 'off', null, 'loud', true].map(sounds.parseSoundChoice),
+    ).toEqual(['on', 'off', null, null, null])
   })
 
   it('count only entries the ADE worker made', () => {

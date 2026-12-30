@@ -114,7 +114,8 @@ function choose(id: string, choice: SoundChoice, read = false): void {
   const sounds = getSounds()
   const raw = JSON.stringify({
     choices: { ...sounds.choices, [id]: choice },
-    read: read && !sounds.read.includes(id) ? [...sounds.read, id] : sounds.read,
+    read:
+      read && !sounds.read.includes(id) ? [...sounds.read, id] : sounds.read,
   } satisfies Sounds)
   try {
     localStorage.setItem(COPY_KEY, raw)
@@ -149,8 +150,7 @@ export function soundOn(kind: SoundKind): boolean {
     if (!setting) return false
     const { id } = setting
     // Not known yet is not "never chosen": it may be off.
-    const known =
-      choices[id] !== null || read.includes(id) || answered.has(id)
+    const known = choices[id] !== null || read.includes(id) || answered.has(id)
     return known && isOn(setting, choices[id])
   }
   return (
