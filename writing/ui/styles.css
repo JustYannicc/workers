@@ -144,7 +144,8 @@
   gap: 8px;
 }
 
-[data-iii-ui='writing'] .writing-ui-add > :nth-child(2) {
+/* Not by its place: the select beside it brings a hidden input. */
+[data-iii-ui='writing'] .writing-ui-add > input:not([type='hidden']) {
   min-width: 180px;
   flex: 1;
 }
