@@ -1,19 +1,21 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { type ComponentType, useEffect, useSyncExternalStore } from 'react'
+import type { ListProps } from '@/components/chat-parts/ChatListPart'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { registerPageCommands } from '@/lib/page-commands'
-import type { ChatListRegistration, PageCommand } from '@/types/injectable-ui'
+import { partEntries, readPartChoice } from '@/lib/part-entries'
+import { partCommands } from '@/lib/parts/part-commands'
+import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
+import type { LookOffer, PageCommand } from '@/types/injectable-ui'
 
 /**
- * Which part draws the chat list: the ADE's own, or one a worker offers
- * (`host.chat.registerList`). A worker only offers; the person chooses, per
- * browser. An offered part costs nothing until it is chosen: its code loads
- * then, not at startup.
+ * Which look draws the chat list. The ADE offers its own as every worker does
+ * (`host.looks.offer('chat-list', …)`), and the person chooses. A worker's
+ * costs nothing until it is chosen: its code loads then, not at startup.
  */
 
 /** The ADE's own list. */
-export const BUILT_IN_PART = 'built-in'
+export const BUILT_IN_PART = 'ade:own'
 
-const LIST_KEY = 'iii-chat-list-part'
 const STARTING_KEY = 'iii-chat-list-part-starting'
 /** A first draw that has not ended after this long hung its tab. */
 const HUNG_AFTER_MS = 3_000
@@ -33,49 +35,43 @@ export function plainWords(text: string, most: number): string {
   return chars.length > most ? `${chars.slice(0, most - 1).join('')}…` : shown
 }
 
-export interface RegisteredChatList extends ChatListRegistration {
-  /** The first part of the script's path, and the id. */
-  key: string
+export interface RegisteredChatList extends LookOffer<'chat-list'>, PartOffer {
   scope: string
   path: string
   /** Names its code: the hashes of the script and of the scope's modules. */
   revision: string
   readRevision: () => string
-  /** Which registration it is: new code of a module makes a new entry of it. */
-  offer?: object
 }
 
-/** Every registration, the newest last: it wins for its name, and the one
- *  before it is back when a reload that brought it fails. */
-let registrations: readonly RegisteredChatList[] = []
-let offered: readonly RegisteredChatList[] = []
-function setRegistrations(next: readonly RegisteredChatList[]): void {
-  registrations = next
-  offered = [...new Map(next.map((list) => [list.key, list])).values()]
-  emit()
+/** The list to come back to from the ADE's own. */
+const LAST_KEY = 'iii-chat-list-part-last'
+
+/** The console's own: its code is part of the page, and it draws the whole
+ *  column. `components/chat-parts/own-list.ts` offers it. */
+export interface OwnChatList extends PartOffer {
+  Component: ComponentType<ListProps>
 }
-const listeners = new Set<() => void>()
-const emit = () => {
-  for (const listener of [...listeners]) listener()
-}
-function subscribe(listener: () => void): () => void {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== LIST_KEY && event.key !== null) return
-    // Another tab could write: what it chose counts.
-    unsaved = null
-    listener()
-  }
-  listeners.add(listener)
-  window.addEventListener('storage', onStorage)
-  return () => {
-    listeners.delete(listener)
-    window.removeEventListener('storage', onStorage)
-  }
-}
+
+export const chatLists = createPartKind<OwnChatList | RegisteredChatList>({
+  entry: partEntries.chatList,
+  standard: BUILT_IN_PART,
+  onChoose(key, before) {
+    try {
+      if (before !== BUILT_IN_PART) localStorage.setItem(LAST_KEY, before)
+    } catch {
+      // The key only knows this one then.
+    }
+    clearPartMarks(key)
+  },
+})
+
+const isWorkers = (
+  offer: OwnChatList | RegisteredChatList,
+): offer is RegisteredChatList => 'load' in offer
 
 /** What a worker offers, checked: throws at the call that got it wrong. */
 export function readChatList(
-  { id, load, title, description }: ChatListRegistration,
+  { id, load, title, description }: LookOffer<'chat-list'>,
   scope: string,
   path: string,
   readRevision: () => string = () => '',
@@ -87,9 +83,12 @@ export function readChatList(
     typeof load !== 'function'
   ) {
     throw new Error(
-      'chat.registerList: a kebab-case id, a title and load() are required',
+      'looks.offer: a kebab-case id, a title and load() are required',
     )
   }
+  const key = `${scope}/${id}`
+  if (readPartChoice(key) === null)
+    throw new Error(`looks.offer: ${key} can't be kept as a choice`)
   return {
     id,
     title: name,
@@ -98,7 +97,7 @@ export function readChatList(
       typeof description === 'string'
         ? plainWords(description, DESCRIPTION_CHARS)
         : undefined,
-    key: `${scope}/${id}`,
+    key,
     scope,
     path,
     revision: readRevision(),
@@ -106,42 +105,29 @@ export function readChatList(
   }
 }
 
-export function offerChatList(list: RegisteredChatList): () => void {
-  const offer = {}
-  const mine = (entry: RegisteredChatList) => entry.offer === offer
-  setRegistrations([...registrations, { ...list, offer }])
-  return () => {
-    if (registrations.some(mine))
-      setRegistrations(registrations.filter((entry) => !mine(entry)))
-  }
-}
+export const offerChatList = (list: RegisteredChatList): (() => void) =>
+  chatLists.offer(list)
 
 /** A module of the scope has new code: its lists load again. */
 export function refreshChatLists(scope: string): void {
-  if (!registrations.some((list) => list.scope === scope)) return
-  setRegistrations(
-    registrations.map((list) =>
-      list.scope === scope ? { ...list, revision: list.readRevision() } : list,
-    ),
+  const mine = (offer: OwnChatList | RegisteredChatList) =>
+    isWorkers(offer) && offer.scope === scope
+  if (!chatLists.view().offers.some(mine)) return
+  chatLists.update((offer) =>
+    isWorkers(offer) && offer.scope === scope
+      ? { ...offer, revision: offer.readRevision() }
+      : offer,
   )
 }
 
-export function offeredChatLists(): readonly RegisteredChatList[] {
-  return offered
-}
+/** What the workers offer, beside the ADE's own. */
+export const offeredChatLists = (): readonly RegisteredChatList[] =>
+  chatLists.view().offers.filter(isWorkers)
 
-export function useChatLists(): readonly RegisteredChatList[] {
-  return useSyncExternalStore(
-    subscribe,
-    () => offered,
-    () => offered,
-  )
-}
-
-/** The choice of this visit, only where the browser keeps nothing. */
-let unsaved: string | null = null
-/** The list to come back to from the ADE's own. */
-const LAST_KEY = 'iii-chat-list-part-last'
+/** Every list there is, the console's own among them. */
+export const useChatLists = (): readonly PartOffer[] =>
+  useSyncExternalStore(chatLists.subscribe, chatLists.view, chatLists.view)
+    .offers
 
 function read(name: string): string | null {
   try {
@@ -151,41 +137,35 @@ function read(name: string): string | null {
   }
 }
 
-export function chosenChatList(): string {
-  return unsaved ?? read(LIST_KEY) ?? BUILT_IN_PART
-}
+/** The list to draw here. */
+export const chosenChatList = (): string => chatLists.view().wanted
 
-export function chooseChatList(key: string): void {
-  const before = chosenChatList()
-  try {
-    if (before !== BUILT_IN_PART) localStorage.setItem(LAST_KEY, before)
-    if (key === BUILT_IN_PART) localStorage.removeItem(LIST_KEY)
-    else localStorage.setItem(LIST_KEY, key)
-    unsaved = null
-  } catch {
-    unsaved = key
-  }
-  clearPartMarks(key)
-  emit()
-}
+/** The person's own choice, on this screen. */
+export const chooseChatList = (key: string): void => chatLists.choose(key)
 
 /**
  * The way back: the ADE's own list, and from there the one chosen before, if
  * it is still offered. Answers whether there was one to switch to.
  */
 export function swapChatList(): boolean {
+  if (offeredChatLists().length === 0) return false
   if (chosenChatList() !== BUILT_IN_PART) {
     chooseChatList(BUILT_IN_PART)
     return true
   }
   const last = read(LAST_KEY)
-  if (!last || !offered.some((list) => list.key === last)) return false
+  if (!last || !offeredChatLists().some((list) => list.key === last))
+    return false
   chooseChatList(last)
   return true
 }
 
 export function useChosenChatList(): string {
-  return useSyncExternalStore(subscribe, chosenChatList, () => BUILT_IN_PART)
+  return useSyncExternalStore(
+    chatLists.subscribe,
+    chosenChatList,
+    () => BUILT_IN_PART,
+  )
 }
 
 /** This page load, so two tabs starting at once don't share a mark. */
@@ -193,6 +173,14 @@ const TAB = Math.random().toString(36).slice(2)
 let marks = 0
 const markName = (key: string, place: string) =>
   `${STARTING_KEY}:${key}:${TAB}:${place}`
+
+export interface PartMark {
+  renew: () => void
+  /** Takes it away until it is renewed. */
+  rest: () => void
+  /** Takes it away for good. */
+  end: () => void
+}
 
 /**
  * A part that never comes back from drawing leaves no error to catch. So each
@@ -204,7 +192,7 @@ export function markPartStarting(
   key: string,
   revision: string,
   place = String(++marks),
-): { renew: () => void; end: () => void } {
+): PartMark {
   const name = markName(key, place)
   let ended = false
   const renew = () => {
@@ -215,13 +203,31 @@ export function markPartStarting(
       // No mark, no guard.
     }
   }
+  const rest = () => forget((mark) => mark === name)
   renew()
   return {
     renew,
+    rest,
     end() {
       ended = true
-      forget((mark) => mark === name)
+      rest()
     },
+  }
+}
+
+/**
+ * Keeps the mark fresh while something is waited for, which a page that hangs
+ * can't do. A tab out of sight is given too little time for that, so its mark
+ * rests until the tab is back.
+ */
+export function keepMarkFresh({ renew, rest }: PartMark): () => void {
+  const beat = () => (document.hidden ? rest() : renew())
+  beat()
+  const alive = setInterval(beat, 1_000)
+  document.addEventListener('visibilitychange', beat)
+  return () => {
+    clearInterval(alive)
+    document.removeEventListener('visibilitychange', beat)
   }
 }
 
@@ -230,8 +236,17 @@ export function markPartDrawn(key: string, place: string): void {
   forget((mark) => mark === markName(key, place))
 }
 
+/** Which code of a list threw while it was drawn, on this page load. */
+const threw = new Map<string, string>()
+
+export const markPartThrew = (key: string, revision: string): void => {
+  threw.set(key, revision)
+}
+export const partThrew = (key: string): string | undefined => threw.get(key)
+
 /** Forget every mark of a part: the person tries it again. */
 export function clearPartMarks(key: string): void {
+  threw.delete(key)
   forget((mark) => mark.startsWith(`${STARTING_KEY}:${key}:`))
 }
 
@@ -270,31 +285,19 @@ if (typeof window !== 'undefined') {
   )
 }
 
-/** The rows of the command palette: they work whatever the list shows. */
-export function chatListCommands(
-  offered: readonly RegisteredChatList[],
-): PageCommand[] {
-  if (offered.length === 0) return []
-  const keywords = ['sidebar', 'conversations', 'layout', 'switch']
-  return [
+export const chatListCommands = (
+  offers?: readonly PartOffer[],
+): PageCommand[] =>
+  partCommands(
+    chatLists,
     {
-      id: 'chat-list-own',
-      title: "Chat list: the ADE's own",
-      detail: 'How your chats are listed, in this browser',
-      keywords,
-      enabled: () => chosenChatList() !== BUILT_IN_PART,
-      run: () => chooseChatList(BUILT_IN_PART),
+      id: 'chat-list',
+      label: 'Chat list',
+      detail: 'How your chats are listed',
+      keywords: ['sidebar', 'conversations', 'layout', 'switch'],
     },
-    ...offered.map((list) => ({
-      id: `chat-list-${list.key}`,
-      title: `Chat list: ${list.title}`,
-      detail: `From ${list.path}`,
-      keywords,
-      enabled: () => chosenChatList() !== list.key,
-      run: () => chooseChatList(list.key),
-    })),
-  ]
-}
+    offers,
+  )
 
 /**
  * The ways to another list that need nothing of the list on screen: the

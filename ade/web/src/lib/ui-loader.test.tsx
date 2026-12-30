@@ -9,15 +9,16 @@ import type {
   ConsoleApi,
   DecisionChatHandle,
   SetupFn,
+  UiAssetRef,
   UiAssetsEvent,
 } from '../types/injectable-ui'
-import { chatListCommands, offeredChatLists } from './chat-parts'
+import { offeredChatLists } from './chat-parts'
 import {
   markComposerUsed,
   onComposerInsert,
   registerComposer,
 } from './composer-insert'
-import type { IiiClient } from './iii-client'
+import type { EngineConnectionInfo, IiiClient } from './iii-client'
 import {
   getPanelContext,
   resetPanelContextForTests,
@@ -36,6 +37,7 @@ import {
   getExtPage,
   getExtProviderConfigForm,
   getUiAssetsStatus,
+  getWorkerPagesOff,
   setUiAssetsStatus,
 } from './ui-slots'
 
@@ -102,17 +104,25 @@ function createHarness({
   },
   importModule = vi.fn(async () => setupForm('default')),
   manifest = Promise.resolve({ disabled: false }),
+  call = vi.fn(() => manifest),
+  connection,
+  assetsViaEngine,
 }: {
   conversationAdapter?: ConversationAdapter
   importModule?: (url: string) => Promise<UiModule>
   manifest?: Promise<{ disabled: boolean }>
+  call?: (functionId: string) => Promise<unknown>
+  /** Set: addresses resolve as in production, with no `baseUrl` over them. */
+  connection?: EngineConnectionInfo
+  assetsViaEngine?: boolean
 } = {}) {
   let handler: ((payload: UiAssetsEvent) => void | Promise<void>) | undefined
   const offHandler = vi.fn()
   const offObserver = vi.fn()
   const client = {
     browserId: 'test-browser',
-    call: vi.fn(() => manifest),
+    connection,
+    call,
     on: vi.fn((functionId, nextHandler) => {
       expect(functionId).toBe(UI_ASSETS_FN)
       handler = nextHandler
@@ -135,8 +145,9 @@ function createHarness({
     useConfirm: () => ({ confirm: async () => true, dialog: null }),
   } as ConsoleApi
   const stop = startUiLoader(client, api, conversationAdapter, {
-    baseUrl: new URL('http://console.test/base/'),
+    ...(connection ? {} : { baseUrl: new URL('http://console.test/base/') }),
     importModule,
+    assetsViaEngine,
   })
   return {
     emit(payload: UiAssetsEvent) {
@@ -169,59 +180,60 @@ afterEach(() => {
 })
 
 describe('extension screen leases', () => {
-  it.each([
-    'stop',
-    'delete',
-    'replace',
-  ] as const)('blocks new leases before %s cleanup and drains registrations made during teardown', async (action) => {
-    const order: string[] = []
-    const release = vi.fn(() => {
-      order.push('lease')
-    })
-    wakeLockMocks.acquire.mockReturnValue(release)
-    const teardown = vi.fn()
-    const harness = createHarness({
-      importModule: vi
-        .fn()
-        .mockResolvedValueOnce({
-          default: ((host) => {
-            host.screen?.keepAwake()
-            return () => {
-              order.push('teardown')
+  it.each(['stop', 'delete', 'replace'] as const)(
+    'blocks new leases before %s cleanup and drains registrations made during teardown',
+    async (action) => {
+      const order: string[] = []
+      const release = vi.fn(() => {
+        order.push('lease')
+      })
+      wakeLockMocks.acquire.mockReturnValue(release)
+      const teardown = vi.fn()
+      const harness = createHarness({
+        importModule: vi
+          .fn()
+          .mockResolvedValueOnce({
+            default: ((host) => {
               host.screen?.keepAwake()
-              // Registrations added after the cleanup snapshot still need
-              // their own cleanup pass; they must not outlive this script.
-              host.configForms.register('teardown-only', () => <p>temporary</p>)
-              teardown()
-            }
-          }) satisfies SetupFn,
+              return () => {
+                order.push('teardown')
+                host.screen?.keepAwake()
+                // Registrations added after the cleanup snapshot still need
+                // their own cleanup pass; they must not outlive this script.
+                host.configForms.register('teardown-only', () => (
+                  <p>temporary</p>
+                ))
+                teardown()
+              }
+            }) satisfies SetupFn,
+          })
+          .mockResolvedValue({ default: () => undefined }),
+      })
+      harness.emit({
+        op: 'sync',
+        assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
+      })
+      await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+      if (action === 'stop') harness.stop()
+      else if (action === 'delete') {
+        harness.emit({
+          op: 'delete',
+          path: 'voice/page.js',
         })
-        .mockResolvedValue({ default: () => undefined }),
-    })
-    harness.emit({
-      op: 'sync',
-      assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
-    })
-    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
-    if (action === 'stop') harness.stop()
-    else if (action === 'delete') {
-      harness.emit({
-        op: 'delete',
-        path: 'voice/page.js',
-      })
-    } else {
-      harness.emit({
-        op: 'set',
-        asset: { path: 'voice/page.js', kind: 'script', hash: 'two' },
-      })
-    }
-    await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
-    expect(wakeLockMocks.acquire).toHaveBeenCalledTimes(1)
-    expect(release).toHaveBeenCalledTimes(1)
-    expect(order).toEqual(['teardown', 'lease'])
-    expect(getExtConfigForm('teardown-only')).toBeUndefined()
-    harness.stop()
-  })
+      } else {
+        harness.emit({
+          op: 'set',
+          asset: { path: 'voice/page.js', kind: 'script', hash: 'two' },
+        })
+      }
+      await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
+      expect(wakeLockMocks.acquire).toHaveBeenCalledTimes(1)
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(order).toEqual(['teardown', 'lease'])
+      expect(getExtConfigForm('teardown-only')).toBeUndefined()
+      harness.stop()
+    },
+  )
 
   it('blocks reacquisition while cleaning up a failed setup', async () => {
     let keepAwake: (() => () => void) | undefined
@@ -820,7 +832,7 @@ describe('injectable UI script updates', () => {
     const started = deferred<void>()
     const offer = (title: string, then: () => Promise<void>): UiModule => ({
       async default(host) {
-        host.chat.registerList({
+        host.looks.offer('chat-list', {
           id: 'mine',
           title,
           load: async () => ({ default: () => null }),
@@ -838,8 +850,7 @@ describe('injectable UI script updates', () => {
       )
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const titles = () => {
-      const commands = chatListCommands(offeredChatLists())
-      return commands.slice(1).map((command) => command.title)
+      return offeredChatLists().map(({ title }) => title)
     }
     const harness = createHarness({ importModule })
     const set = (hash: string) =>
@@ -851,7 +862,7 @@ describe('injectable UI script updates', () => {
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(1))
     expect(titles()).toEqual([])
     started.resolve()
-    await vi.waitFor(() => expect(titles()).toEqual(['Chat list: First']))
+    await vi.waitFor(() => expect(titles()).toEqual(['First']))
     const before = offeredChatLists()[0].revision
     harness.emit({
       op: 'set',
@@ -864,7 +875,7 @@ describe('injectable UI script updates', () => {
     set('two')
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
     await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
-    expect(seen()).toEqual(['Chat list: First'])
+    expect(seen()).toEqual(['First'])
     harness.stop()
     expect(titles()).toEqual([])
   })
@@ -876,7 +887,7 @@ describe('injectable UI script updates', () => {
       .fn<(url: string) => Promise<UiModule>>()
       .mockResolvedValueOnce({
         async default(host) {
-          host.chat.registerList({
+          host.looks.offer('chat-list', {
             id: 'mine',
             title: 'Late',
             load: async () => ({ default: () => null }),
@@ -895,6 +906,75 @@ describe('injectable UI script updates', () => {
     started.resolve()
     await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
     expect(offeredChatLists()).toEqual([])
+  })
+
+  it('takes no chat list from a script that is gone', async () => {
+    let offerLate = () => {}
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          offerLate = () =>
+            host.looks.offer('chat-list', {
+              id: 'mine',
+              title: 'Late',
+              load: async () => ({ default: () => null }),
+            })
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'mywork/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    offerLate()
+    expect(offeredChatLists()).toHaveLength(1)
+    harness.stop()
+    offerLate()
+    expect(offeredChatLists()).toEqual([])
+  })
+
+  it('takes looks from any number of workers, and leaves out a part it has not got', async () => {
+    const worker = (title: string): UiModule => ({
+      default(host) {
+        const load = async () => ({ default: () => null })
+        // For a console newer than this one.
+        host.looks.offer('no-such-part' as 'chat-list', {
+          id: 'mine',
+          title: 'Elsewhere',
+          load,
+        })
+        host.looks.offer('chat-list', { id: 'mine', title, load })
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockImplementation(async (url) =>
+        worker(url.includes('/first/') ? 'First' : 'Second'),
+      )
+    const said = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: ['first', 'second'].map((name) => ({
+        path: `${name}/page.js`,
+        kind: 'script' as const,
+        hash: 'one',
+      })),
+    })
+    const keys = () => offeredChatLists().map(({ key, title }) => [key, title])
+    await vi.waitFor(() =>
+      expect(keys().sort()).toEqual([
+        ['first/mine', 'First'],
+        ['second/mine', 'Second'],
+      ]),
+    )
+    expect(said).toHaveBeenCalledTimes(2)
+    harness.emit({ op: 'delete', path: 'first/page.js' })
+    await vi.waitFor(() => expect(keys()).toEqual([['second/mine', 'Second']]))
+    harness.stop()
+    expect(keys()).toEqual([])
   })
 
   it('retains the last good form when a replacement fails', async () => {
@@ -1155,6 +1235,159 @@ describe('module assets (ade::ui::asset kind module)', () => {
       asset: { path: 'w/heavy.js', kind: 'module', hash: 'two' },
     })
     await vi.waitFor(() => expect(teardown).toHaveBeenCalledOnce())
+    harness.stop()
+  })
+})
+
+describe('worker pages of another engine', () => {
+  const ownUi = new URL('ui/', document.baseURI).href
+  const cloudBase = new URL(
+    'cloud/teams/t/computers/c/console/',
+    document.baseURI,
+  ).href
+  const engine = (trusted: boolean): EngineConnectionInfo => ({
+    wsUrl: 'ws://127.0.0.1:1',
+    saved: { id: 'engine-b', name: 'Engine B', trusted },
+  })
+  const computer = (trusted: boolean): EngineConnectionInfo => ({
+    ...engine(trusted),
+    assetBase: cloudBase,
+  })
+  const announced: UiAssetRef[] = [
+    { path: 'harness/page.js', kind: 'script', hash: '1' },
+    { path: 'harness/styles.css', kind: 'style', hash: '2' },
+    { path: 'other/page.js', kind: 'script', hash: '3' },
+    { path: 'other/styles.css', kind: 'style', hash: '4' },
+    { path: 'other/heavy.js', kind: 'module', hash: '5' },
+    { path: '../ui-files/x/y.js', kind: 'script', hash: '6' },
+  ]
+  const served = () =>
+    vi.fn(async (functionId: string) =>
+      functionId === 'ade::ui::serve' ? { content: '' } : { disabled: false },
+    )
+
+  /** Every link the loader adds to the page, also those it takes out again. */
+  function watchLinks() {
+    const added: string[] = []
+    const note = (records: MutationRecord[]) => {
+      for (const { addedNodes } of records) {
+        for (const node of addedNodes) {
+          if (node instanceof HTMLLinkElement) added.push(node.href)
+        }
+      }
+    }
+    const observer = new MutationObserver(note)
+    observer.observe(document.head, { childList: true })
+    return () => {
+      note(observer.takeRecords())
+      observer.disconnect()
+      return added
+    }
+  }
+
+  it.each([
+    ['a saved engine', engine(false), undefined],
+    ['a saved engine read over its socket', engine(false), true],
+    ['a cloud computer', computer(false), undefined],
+  ])(
+    '%s loads only the console’s own files until it is trusted',
+    async (_name, connection, assetsViaEngine) => {
+      const links = watchLinks()
+      const call = served()
+      const importModule = vi.fn(async (_url: string) => ({ default() {} }))
+      const harness = createHarness({
+        connection,
+        assetsViaEngine,
+        call,
+        importModule,
+      })
+      harness.emit({ op: 'sync', assets: announced })
+      await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+      for (const asset of announced) harness.emit({ op: 'set', asset })
+      harness.emit({
+        op: 'set',
+        asset: { path: 'harness/page.js', kind: 'script', hash: '7' },
+      })
+      await vi.waitFor(() =>
+        expect(importModule).toHaveBeenLastCalledWith(
+          `${ownUi}harness/page.js?v=7`,
+        ),
+      )
+
+      expect(importModule.mock.calls).toEqual([
+        [`${ownUi}harness/page.js?v=1`],
+        [`${ownUi}harness/page.js?v=7`],
+      ])
+      // The sheet, and the hint that downloads the one script ahead.
+      expect(links()).toEqual([
+        `${ownUi}harness/styles.css?v=2`,
+        `${ownUi}harness/page.js?v=1`,
+      ])
+      expect(call).not.toHaveBeenCalledWith(
+        'ade::ui::serve',
+        expect.anything(),
+        expect.anything(),
+      )
+      expect(getWorkerPagesOff()).toBe(true)
+      harness.stop()
+      expect(getWorkerPagesOff()).toBe(false)
+    },
+  )
+
+  it('refuses a module another file asks for', async () => {
+    let imported: Promise<unknown> | undefined
+    const importModule = vi.fn(async (_url: string) => ({
+      default(host: Parameters<SetupFn>[0]) {
+        imported = host.importModule?.('other/heavy.js')
+        imported?.catch(() => undefined)
+      },
+    }))
+    const harness = createHarness({ connection: engine(false), importModule })
+    harness.emit({ op: 'sync', assets: announced })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+
+    await expect(imported).rejects.toThrow('Worker pages are off')
+    expect(importModule).toHaveBeenCalledTimes(1)
+    harness.stop()
+  })
+
+  it('loads every page of a trusted engine over its socket', async () => {
+    const call = served()
+    const importModule = vi.fn(async (_url: string) => ({ default() {} }))
+    const harness = createHarness({
+      connection: engine(true),
+      call,
+      importModule,
+    })
+    expect(getWorkerPagesOff()).toBe(false)
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'other/page.js', kind: 'script', hash: '3' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(call).toHaveBeenCalledWith(
+      'ade::ui::serve',
+      { path: 'other/page.js' },
+      expect.anything(),
+    )
+    expect(importModule).toHaveBeenCalledWith(expect.stringMatching(/^blob:/))
+    harness.stop()
+  })
+
+  it('loads every page of a trusted cloud computer from its console', async () => {
+    const importModule = vi.fn(async (_url: string) => ({ default() {} }))
+    const harness = createHarness({
+      connection: computer(true),
+      importModule,
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'other/page.js', kind: 'script', hash: '3' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(importModule).toHaveBeenCalledWith(
+      `${cloudBase}ui/other/page.js?v=3`,
+    )
     harness.stop()
   })
 })

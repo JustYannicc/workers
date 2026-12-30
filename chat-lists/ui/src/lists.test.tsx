@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { ChatListItem, ChatListProps, ChatListRegistration, Host } from '@iii-dev/console-ui'
+import type { ChatListItem, ChatListProps, Host, LookOffer } from '@iii-dev/console-ui'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -62,9 +62,9 @@ afterEach(() => {
 })
 
 it('offers both lists and loads each only when requested', async () => {
-  const lists: ChatListRegistration[] = []
+  const lists: LookOffer[] = []
   const importModule = vi.fn().mockResolvedValue({ default: OnlyTitles })
-  setup({ chat: { registerList: (list: ChatListRegistration) => lists.push(list) }, importModule } as unknown as Host)
+  setup({ looks: { offer: (_: string, list: LookOffer) => lists.push(list) }, importModule } as unknown as Host)
   expect(lists.map((list) => list.title)).toEqual(['By what they do', 'Only titles'])
   expect(importModule).not.toHaveBeenCalled()
   await lists[1].load()
@@ -75,21 +75,21 @@ it('offers both lists and loads each only when requested', async () => {
 
 it('retries a late registration and gives a persistent failure back to the console', async () => {
   vi.useFakeTimers()
-  const lists: ChatListRegistration[] = []
+  const lists: LookOffer[] = []
   const importModule = vi.fn().mockRejectedValue(new Error('missing'))
-  setup({ chat: { registerList: (list: ChatListRegistration) => lists.push(list) }, importModule } as unknown as Host)
+  setup({ looks: { offer: (_: string, list: LookOffer) => lists.push(list) }, importModule } as unknown as Host)
   const result = expect(lists[0].load()).rejects.toThrow('missing')
   await vi.advanceTimersByTimeAsync(400)
   await result
   expect(importModule).toHaveBeenCalledTimes(3)
 })
 
-it('leaves consoles without list or module support alone', () => {
-  const registerList = vi.fn()
+it('leaves consoles without looks or modules alone', () => {
+  const offer = vi.fn()
   setup({} as Host)
-  setup({ chat: { registerList } } as unknown as Host)
-  setup({ chat: {}, importModule: vi.fn() } as unknown as Host)
-  expect(registerList).not.toHaveBeenCalled()
+  setup({ looks: { offer } } as unknown as Host)
+  setup({ importModule: vi.fn() } as unknown as Host)
+  expect(offer).not.toHaveBeenCalled()
 })
 
 it('names each section, counts all its chats and expands only the requested section', () => {

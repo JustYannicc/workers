@@ -14,15 +14,15 @@ async function withRetry<T>(load: () => Promise<T>) {
 
 export default function setup(host: Host) {
   const { importModule } = host
-  if (!host.chat?.registerList || !importModule) return
+  if (!host.looks || !importModule) return
 
-  host.chat.registerList({
+  host.looks.offer('chat-list', {
     id: 'focus',
     title: 'By what they do',
     description: 'Group chats by status, starting with those that need you.',
     load: () => withRetry(() => importModule<typeof import('./list')>('chat-lists/list.js')),
   })
-  host.chat.registerList({
+  host.looks.offer('chat-list', {
     id: 'titles',
     title: 'Only titles',
     description: 'One list with pinned chats first, then the newest.',

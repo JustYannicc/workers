@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { act, use, useState } from 'react'
+import { act, StrictMode, use, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import {
   BUILT_IN_PART,
   chatListCommands,
+  chatLists,
   chooseChatList,
   chosenChatList,
+  keepMarkFresh,
   markPartStarting,
   offerChatList,
   partHung,
@@ -110,6 +112,8 @@ const builtIn = () => host.querySelector('.conversation-list-scroll') !== null
 beforeEach(() => {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  // The choice first: it remembers the list of the test before.
+  chooseChatList(BUILT_IN_PART)
   localStorage.clear()
   chooseChatList(BUILT_IN_PART)
   host = document.body.appendChild(document.createElement('div'))
@@ -306,9 +310,9 @@ describe('the place of the chat list', () => {
     await draw()
     expect(builtIn()).toBe(false)
     await act(async () => {
-      localStorage.removeItem('iii-chat-list-part')
+      localStorage.removeItem('iii-part:console-chat-list')
       window.dispatchEvent(
-        new StorageEvent('storage', { key: 'iii-chat-list-part' }),
+        new StorageEvent('storage', { key: 'iii-part:console-chat-list' }),
       )
     })
     expect(builtIn()).toBe(true)
@@ -326,7 +330,7 @@ describe('the place of the chat list', () => {
     expect(builtIn()).toBe(false)
     await act(async () => {
       window.dispatchEvent(
-        new StorageEvent('storage', { key: 'iii-chat-list-part' }),
+        new StorageEvent('storage', { key: 'iii-part:console-chat-list' }),
       )
     })
     expect(builtIn()).toBe(true)
@@ -382,6 +386,27 @@ describe('the place of the chat list', () => {
       expect(host.textContent).toContain('Chat a')
     })
 
+    it('stays as the person left it when the list starts it another way', async () => {
+      let startsFolded = false
+      offer(({ Section }) => (
+        <Section id="all" title="All" chatIds={[]} startsFolded={startsFolded}>
+          Inside
+        </Section>
+      ))
+      chooseChatList('worker/mine')
+      await draw()
+      await act(async () => heading()?.click())
+      expect(host.textContent).not.toContain('Inside')
+      startsFolded = true
+      await draw([...chats])
+      await draw([chat('c')])
+      expect(host.textContent).not.toContain('Inside')
+      await act(async () => heading()?.click())
+      startsFolded = false
+      await draw([chat('d')])
+      expect(host.textContent).toContain('Inside')
+    })
+
     it('says while folded that a chat in it needs the person, or its sub-agent', async () => {
       const mark = () =>
         host.querySelector('h2 [role="img"]')?.getAttribute('aria-label')
@@ -421,14 +446,14 @@ describe('the place of the chat list', () => {
       chooseChatList('worker/mine')
       localStorage.setItem(
         'iii-chat-list-folds',
-        JSON.stringify([JSON.stringify(['worker/other', 'all'])]),
+        JSON.stringify({ [JSON.stringify(['worker/other', 'all'])]: true }),
       )
       await draw()
       expect(heading()?.getAttribute('aria-expanded')).toBe('true')
       await act(async () => {
         localStorage.setItem(
           'iii-chat-list-folds',
-          JSON.stringify([JSON.stringify(['worker/mine', 'all'])]),
+          JSON.stringify({ [JSON.stringify(['worker/mine', 'all'])]: true }),
         )
         window.dispatchEvent(
           new StorageEvent('storage', { key: 'iii-chat-list-folds' }),
@@ -531,6 +556,73 @@ describe('the place of the chat list', () => {
     await act(async () => arrive('Narrow'))
     expect(host.textContent).toContain('Narrow')
     expect(partHung('worker/mine', '1', later)).toBe(false)
+  })
+
+  it('keeps the mark of a draw when React runs its effects twice', async () => {
+    const never = new Promise<string>(() => undefined)
+    offer(() => <p>{use(never)}</p>)
+    chooseChatList('worker/mine')
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <TooltipProvider>
+            <ChatListPart
+              conversations={chats}
+              activeId="a"
+              onSelect={onSelect}
+              onRename={() => undefined}
+              onRemove={() => undefined}
+            />
+          </TooltipProvider>
+        </StrictMode>,
+      )
+    })
+    expect(partHung('worker/mine', '1', Date.now() + 60_000)).toBe(true)
+  })
+
+  it("leaves the mark of new code when the old code's draw goes", async () => {
+    const never = new Promise<string>(() => undefined)
+    let revision = '1'
+    offers.push(
+      registerChatList(
+        {
+          id: 'mine',
+          title: 'Mine',
+          load: async () => ({ default: () => <p>{use(never)}</p> }),
+        },
+        () => revision,
+      ),
+    )
+    chooseChatList('worker/mine')
+    await draw()
+    revision = '2'
+    await act(async () => refreshChatLists('worker'))
+    const later = Date.now() + 60_000
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+    expect(partHung('worker/mine', '2', later)).toBe(true)
+  })
+
+  it('leaves one that threw alone when the panel is there again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const drawn = vi.fn()
+    offer(() => {
+      drawn()
+      throw new Error('broken')
+    })
+    chooseChatList('worker/mine')
+    await draw()
+    expect(host.textContent).toContain('Mine stopped working')
+    await act(async () => root.unmount())
+    drawn.mockClear()
+    root = createRoot(host)
+    await draw()
+    expect(drawn).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Mine stopped working')
+    const again = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Try again',
+    )
+    await act(async () => again?.click())
+    expect(drawn).toHaveBeenCalled()
   })
 
   it('leaves no mark of a draw that was given up', async () => {
@@ -687,6 +779,10 @@ describe('what stands outside the part', () => {
     // Whichever way the person went back, the key knows the last one.
     expect(swapChatList()).toBe(true)
     expect(chosenChatList()).toBe('worker/mine')
+    // Its worker went: there is no other list to switch to.
+    for (const off of offers.splice(0)) off()
+    expect(swapChatList()).toBe(false)
+    expect(chosenChatList()).toBe('worker/mine')
   })
 
   it('hears its key before anything on the page', async () => {
@@ -719,30 +815,60 @@ describe('what stands outside the part', () => {
     act(() => keys.unmount())
   })
 
-  it('offers every list but the one on screen in the palette', () => {
-    expect(chatListCommands([])).toEqual([])
-    offer(() => null)
-    const rows = () =>
-      chatListCommands([
-        {
-          key: 'worker/mine',
-          id: 'mine',
-          title: 'Mine',
-          scope: 'worker',
-          path: 'worker/page.js',
-          load: vi.fn(),
-          revision: '1',
-          readRevision: () => '1',
-        },
-      ]).filter((command) => command.enabled?.())
+  it("has the console's own first among those of any number of workers", async () => {
+    const rows = () => chatListCommands(chatLists.view().offers)
+    // Alone it is no choice.
+    expect(chatLists.view().offers.map(({ key }) => key)).toEqual(['ade:own'])
+    expect(rows()).toEqual([])
+    for (const worker of ['one', 'two']) {
+      const list = {
+        id: 'mine',
+        title: `List ${worker}`,
+        load: async () => ({ default: () => <p>Drawn by {worker}</p> }),
+      }
+      offers.push(
+        offerChatList(readChatList(list, worker, `${worker}/page.js`)),
+      )
+    }
     expect(rows().map(({ title, detail }) => [title, detail])).toEqual([
-      ['Chat list: Mine', 'From worker/page.js'],
+      ["Chat list: The ADE's own", 'How your chats are listed'],
+      ['Chat list: List one', 'From one/page.js'],
+      ['Chat list: List two', 'From two/page.js'],
     ])
-    rows()[0].run()
-    expect(chosenChatList()).toBe('worker/mine')
-    expect(rows().map(({ title }) => title)).toEqual([
-      "Chat list: the ADE's own",
-    ])
+    await draw()
+    for (const [at, words] of [
+      [2, 'Drawn by two'],
+      [1, 'Drawn by one'],
+    ] as const) {
+      await act(async () => void rows()[at].run())
+      expect(host.textContent).toContain(words)
+      expect(builtIn()).toBe(false)
+      expect(rows()[at].enabled?.()).toBe(false)
+    }
+    await act(async () => void rows()[0].run())
+    expect(builtIn()).toBe(true)
+  })
+
+  it("leaves the console's own name to the console", () => {
+    const list = { id: 'own', title: 'Own', load: vi.fn() }
+    expect(() => readChatList(list, 'ade:x', 'ade:x/page.js')).toThrow()
+    expect(readChatList(list, 'ade', 'ade/page.js').key).toBe('ade/own')
+  })
+
+  it('knows the way back and tries again also when Settings chose', () => {
+    offer(() => null)
+    chatLists.choose('worker/mine')
+    markPartStarting('worker/mine', '1')
+    chatLists.choose(BUILT_IN_PART)
+    expect(swapChatList()).toBe(true)
+    expect(partHung('worker/mine', '1', Date.now() + 60_000)).toBe(false)
+  })
+
+  it('refuses a name too long to be kept', () => {
+    const list = { id: `a${'b'.repeat(200)}`, title: 'Long', load: vi.fn() }
+    expect(() => readChatList(list, 'worker', 'worker/page.js')).toThrow(
+      "can't be kept",
+    )
   })
 
   it('writes out what a title hides, on one short line', () => {
@@ -778,6 +904,25 @@ describe('a mark', () => {
     // Ended is ended: a late renewal brings nothing back.
     mark.renew()
     expect(partHung('worker/mine', '1', start + 90_000)).toBe(false)
+  })
+
+  it('rests in a tab out of sight, which has no time to renew it', () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const mark = markPartStarting('worker/mine', '1')
+    const stop = keepMarkFresh(mark)
+    const later = Date.now() + 60_000
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+    vi.advanceTimersByTime(5_000)
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(partHung('worker/mine', '1', later)).toBe(true)
+    stop()
+    mark.end()
+    vi.useRealTimers()
   })
 })
 
