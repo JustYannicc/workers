@@ -28,11 +28,14 @@ export interface Fold {
   anchor: string
   /** The transcript entries behind the line. */
   hidden: ReadonlySet<string>
+  /** Every entry of its part of the turn, also what stays in sight. */
+  members?: ReadonlySet<string>
 }
 
 /** Calls that put something in front of the person to answer. */
 export const QUESTION_IDS: ReadonlySet<string> = new Set([
   'harness::ask',
+  'harness::ask::secret',
   'ade::working-directory::propose',
 ])
 
@@ -50,6 +53,8 @@ const QUESTION_RE = /[?？؟]["'”’)*_]*$/
 /** What one message or event set off, down to the next one. */
 interface Stretch {
   opener: Message | null
+  /** The entries of the row it stands in. */
+  opening: readonly string[]
   rows: FlatTimelineRow[]
   /** The harness's name for the turn, where a row tells it. */
   turn: string | null
@@ -71,7 +76,7 @@ const messagesOf = (row: FlatTimelineRow): Message[] => {
  * fork every copy. One too few hides an answer. One too many, as in a fork,
  * gives the work above it a line of its own.
  */
-const isSentNotice = (message: Message) =>
+export const isSentNotice = (message: Message) =>
   message.role === 'system' &&
   message.kind === 'notice' &&
   /^e_(?:idem_|q_|[0-9a-f]{32}$)/.test(message.id)
@@ -119,7 +124,12 @@ function turnOf(row: FlatTimelineRow): string | null {
 function turnsOf(rows: readonly FlatTimelineRow[]): Turn[] {
   const stretches: { opening: FlatTimelineRow | null; stretch: Stretch }[] = []
   const start = (opening: FlatTimelineRow | null, opener: Message | null) => {
-    const stretch: Stretch = { opener, rows: [], turn: null }
+    const stretch: Stretch = {
+      opener,
+      opening: opening ? rowEntryIds(opening) : [],
+      rows: [],
+      turn: null,
+    }
     stretches.push({ opening, stretch })
     return stretch
   }
@@ -270,12 +280,27 @@ interface TurnFacts {
   /** The same for a turn with another one below it, where a chat that was
    *  written long ago may not say how a reply ended. */
   wasClosed: boolean
+  /** Done as well, if the chat rests: it said so, tidied up, and had no more
+   *  to say. */
+  tidiedUp: boolean
   stopped: boolean
-  /** Failed, or still being written. */
+  /** It ended on an error, which stands under it. */
+  failed: boolean
+  /** The row that says so, where there is one. */
+  failure: Message | undefined
+  /** Still being written. */
   stays: boolean
   /** Replies above `end` that don't fold. */
   kept: ReadonlySet<Message>
 }
+
+/** A call that needs nobody and is over, or no call and nothing to go on for. */
+const isSettledStep = (message: Message) =>
+  message.role === 'function-call'
+    ? !message.running &&
+      !message.pendingApproval &&
+      !QUESTION_IDS.has(message.functionId)
+    : !goesOn(message)
 
 /** Whether a reply in this chat says of itself that a call follows it. */
 const tellsSteps = (rows: readonly FlatTimelineRow[]) =>
@@ -299,9 +324,21 @@ function readTurn(turn: Turn, chatTellsSteps: boolean): TurnFacts {
     last === undefined ? null : (messages[last] as AssistantMessage)
   const stopped =
     messages.some(isStopNotice) || answer?.stopReason === 'aborted'
-  const closed =
-    closing.length > 0 &&
-    (answer?.stopReason === 'end' || answer?.stopReason === 'length')
+  // What it ended on. One with work of the agent below it was tried again, or
+  // is the turn's before: a message that waited is written ahead of it.
+  const lastWork = messages.reduce(
+    (found, message, index) => (isAgents(message) ? index : found),
+    -1,
+  )
+  const failure = messages.slice(lastWork + 1).find(turnFailedOn)
+  const ended = answer?.stopReason === 'end' || answer?.stopReason === 'length'
+  const closed = closing.length > 0 && ended
+  const tidiedUp =
+    closing.length === 0 &&
+    ended &&
+    last !== undefined &&
+    !SAYS_END_ALWAYS.test(messages[last].id) &&
+    messages.slice(last + 1).every(isSettledStep)
 
   const kept = new Set<Message>()
   const end = closing[0] ?? messages.length
@@ -336,14 +373,13 @@ function readTurn(turn: Turn, chatTellsSteps: boolean): TurnFacts {
     closed,
     wasClosed:
       closed || (closing.length > 0 && answer?.stopReason === undefined),
+    tidiedUp,
     stopped,
-    stays:
-      answer?.stopReason === 'error' ||
-      messages.some(
-        (m) =>
-          turnFailedOn(m) ||
-          ((m.role === 'assistant' || m.role === 'thought') && m.streaming),
-      ),
+    failed: answer?.stopReason === 'error' || failure !== undefined,
+    failure,
+    stays: messages.some(
+      (m) => (m.role === 'assistant' || m.role === 'thought') && m.streaming,
+    ),
     kept,
   }
 }
@@ -375,12 +411,24 @@ function isStep(message: Message): boolean {
 
 function foldsOf(
   turn: Turn,
-  { messages, end, answer, wasClosed, stopped, kept }: TurnFacts,
+  {
+    messages,
+    end,
+    answer,
+    wasClosed,
+    tidiedUp,
+    stopped,
+    failed,
+    failure,
+    kept,
+  }: TurnFacts,
   keepsInSight: (call: FunctionCallMessage) => boolean,
 ): Fold[] {
   const lastCompaction = messages.filter(isCompaction).at(-1)
   const hides = (message: Message, index: number) => {
     if (index >= end || kept.has(message)) return false
+    // Also once a later turn got through: this one came to nothing.
+    if (message === failure) return false
     if (isCompaction(message)) return message !== lastCompaction
     if (message.role !== 'function-call') return isStep(message)
     return (
@@ -394,7 +442,10 @@ function foldsOf(
   const [first] = turn
   const id =
     first.turn ?? first.opener?.id ?? answer?.id ?? messages[0]?.id ?? ''
-  const over = stopped || !wasClosed ? messages.filter(isAgents).at(-1) : answer
+  const over =
+    stopped || !(wasClosed || tidiedUp)
+      ? (failure ?? messages.filter(isAgents).at(-1))
+      : answer
   const folds: Fold[] = []
   let index = 0
   turn.forEach((part, partIndex) => {
@@ -420,7 +471,8 @@ function foldsOf(
     const time = timeBetween(part.opener, partEnd, partIndex > 0)
     // Not "You stopped": another chat or a limit can do it as well.
     const did = partIndex > 0 ? 'Continued' : stopped ? 'Stopped' : 'Worked'
-    const soFar = did === 'Worked' && !wasClosed ? ' so far' : ''
+    const soFar =
+      did === 'Worked' && !wasClosed && !tidiedUp && !failed ? ' so far' : ''
     folds.push({
       key: partIndex === 0 ? `turn:${id}` : `turn:${id}:${part.opener?.id}`,
       label: !time
@@ -428,6 +480,7 @@ function foldsOf(
         : `${did} ${did === 'Stopped' ? 'after' : 'for'} ${time}${soFar}`,
       anchor: part.rows[0].key,
       hidden,
+      members: new Set([...part.opening, ...part.rows.flatMap(rowEntryIds)]),
     })
   })
   return folds
@@ -485,9 +538,10 @@ function sameRow(a: FlatTimelineRow, b: FlatTimelineRow): boolean {
 const sameTurn = (a: Turn, b: Turn) =>
   a.length === b.length &&
   a.every((part, index) => {
-    const { opener, rows } = b[index]
+    const { opener, opening, rows } = b[index]
     return (
       part.opener === opener &&
+      part.opening.length === opening.length &&
       part.rows.length === rows.length &&
       part.rows.every((row, at) => sameRow(row, rows[at]))
     )
@@ -506,16 +560,17 @@ const NO_FOLDS: readonly Fold[] = []
 /**
  * The folds of every turn that is over. The last one is when the agent closed
  * it: the chat rests a moment before the last rows arrive, and also while a
- * turn waits for an approval or a sub-agent. A turn that failed has none, and
- * neither has the last one when it was stopped: there is something to look at.
+ * turn waits for an approval or a sub-agent. The last one has none when it
+ * failed or was stopped: there is something to look at.
  * What a message cut off in the middle of its work folds with the next answer.
  *
  * A list asks on every word of a reply, so it has its own of these: a turn whose
  * messages are the same is not read again, and the folds are the same array
  * until one of them is another one.
  *
- * `keepsInSight` is the list's word on a call: it failed, still runs in the
- * background, or shows a card.
+ * `keepsInSight` is the list's word on a call: it still runs in the background,
+ * or shows a card. One that failed is a step like any other: the agent saw it
+ * and went on. What ended the turn stands under it.
  */
 export function createTurnFolds() {
   let known = new Map<string, KnownTurn>()
@@ -550,10 +605,13 @@ export function createTurnFolds() {
       const isLast = index === turns.length - 1
       const over = isLast
         ? !facts.stopped &&
-          facts.closed &&
+          !facts.failed &&
           // `/compact` keeps the chat busy and the turn above it as it was.
-          (idle || facts.messages.slice(facts.end).some(isCommand))
+          ((facts.closed &&
+            (idle || facts.messages.slice(facts.end).some(isCommand))) ||
+            (facts.tidiedUp && idle))
         : facts.stopped ||
+          facts.failed ||
           // With closing words it may go on under the message, unless it had
           // come to rest before, or was over when the list first saw it.
           // Without them a message came into the middle of its work: it folds
@@ -572,7 +630,7 @@ export function createTurnFolds() {
       next.set(id, entry)
       if (!over || facts.stays) continue
       if (!facts.stopped && !facts.messages.some(isAgents)) continue
-      if (facts.wasClosed) answeredBelow = true
+      if (facts.wasClosed || facts.tidiedUp) answeredBelow = true
       entry.folds ??= foldsOf(turn, facts, keepsInSight)
       found.push(entry.folds)
     }
@@ -626,12 +684,19 @@ export function foldView(
     if (isOpen(fold.key)) continue
     for (const id of fold.hidden) behind.set(id, (behind.get(id) ?? 0) + 1)
   }
+  const covered = new Map(behind)
   const lines = new Map<string, Extract<FlatTimelineRow, { kind: 'fold' }>[]>()
   for (const { key, label, anchor, hidden } of folds) {
     const open = isOpen(key)
     // Another closed fold hides all of it: the line would open nothing.
     const others = open ? 0 : 1
-    if ([...hidden].every((id) => (behind.get(id) ?? 0) > others)) continue
+    if ([...hidden].every((id) => (covered.get(id) ?? 0) > others)) {
+      // Of two that hide the same, one keeps its line.
+      if (!open) {
+        for (const id of hidden) covered.set(id, (covered.get(id) ?? 0) - 1)
+      }
+      continue
+    }
     const line = { kind: 'fold' as const, key, label, open, staggerIndex: 0 }
     const there = lines.get(anchor)
     if (there) there.push(line)
@@ -677,19 +742,4 @@ export function foldRows(
     }
   }
   return output
-}
-
-/** Whether a command ended badly, by what it returned. Without an exit code (a
- *  null, or a code runner's -1) a signal ended it. */
-export function commandFailed(output: unknown): boolean {
-  if (typeof output !== 'object' || output === null) return false
-  const { exit_code: exit, timed_out: timedOut } = output as {
-    exit_code?: unknown
-    timed_out?: unknown
-  }
-  return (
-    timedOut === true ||
-    exit === null ||
-    (typeof exit === 'number' && exit !== 0)
-  )
 }

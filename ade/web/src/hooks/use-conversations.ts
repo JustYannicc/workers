@@ -2660,7 +2660,9 @@ export function mergeHydratedTranscript(
     // that its result has changed. The result is not on the page, so the row asks for it once it is opened.
     const paged = new Map(
       messages.flatMap((m) =>
-        m.role === 'function-call' && m.functionCallId
+        m.role === 'function-call' &&
+        m.functionCallId &&
+        belongsToEntry(m.id, entryId)
           ? [[m.functionCallId, m] as const]
           : [],
       ),

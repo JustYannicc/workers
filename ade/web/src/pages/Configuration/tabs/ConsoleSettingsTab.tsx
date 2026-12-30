@@ -58,12 +58,12 @@ import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { noteSave } from '@/lib/save-notices'
 import { setSavedCopyOn, useSavedCopyOn } from '@/lib/saved-copy/setting'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
-import { setTimeZoneTold, useTimeZoneTold } from '@/lib/time-zone'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import {
   saveSkillPhrasesOn,
   useSkillPhrasesOn,
 } from '@/lib/skill-phrase-source'
+import { setTimeZoneTold, useTimeZoneTold } from '@/lib/time-zone'
 import {
   SettingsList,
   SettingsPageBody,
@@ -73,28 +73,29 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AllowlistDialog } from './AllowlistDialog'
 import { AppearanceRows } from './AppearanceRows'
-import { ChatPictureRow } from './ChatPictureRow'
 import { AskProjectRow } from './AskProjectRow'
 import { CarryOnRow } from './CarryOnRow'
+import { ChatDetailRow } from './ChatDetailRow'
+import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
-import { GateListRows } from './GateListRows'
 import { DiffsSection } from './DiffsSection'
 import { FileLinksRow } from './FileLinksRow'
 import { FollowUpRow } from './FollowUpRow'
+import { GateListRows } from './GateListRows'
 import { HarnessesSection } from './HarnessesSection'
-import { SkillMeaningRow } from './SkillMeaningRow'
 import { LanguageRow } from './LanguageRow'
-import { MessageDeviceRows } from './MessageDeviceRows'
-import { OwnCssRow } from './OwnCssRow'
 import { LinkBrowserRow } from './LinkBrowserRow'
-import { PrivacySection } from './PrivacySection'
+import { MessageDeviceRows } from './MessageDeviceRows'
 import { NewChatsSection } from './NewChatsSection'
-import { RepositoriesSection } from './RepositoriesSection'
-import { NotificationsSection } from './NotificationsSection'
 import { NextPromptRow } from './NextPromptRow'
+import { NotificationsSection } from './NotificationsSection'
+import { OwnCssRow } from './OwnCssRow'
+import { PrivacySection } from './PrivacySection'
+import { RepositoriesSection } from './RepositoriesSection'
+import { SkillMeaningRow } from './SkillMeaningRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
-import { ToolSwitchesRow } from './ToolSwitchesRow'
 import { ThemeRows } from './ThemeRows'
+import { ToolSwitchesRow } from './ToolSwitchesRow'
 import { WorktreeRows } from './WorktreeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -566,19 +567,6 @@ export function ConsoleSettingsTab({
             }
           />
           <SettingsRow
-            id={GENERAL_ANCHOR.foldUpdates}
-            label="Fold earlier updates"
-            description="A short reply to a background event folds once a newer reply to the same observer or kind of event replaces it."
-            layout="inline"
-            control={
-              <Switch
-                aria-label="Fold earlier updates"
-                checked={foldUpdates}
-                onCheckedChange={saveFoldUpdates}
-              />
-            }
-          />
-          <SettingsRow
             id={GENERAL_ANCHOR.composer}
             label="Rich text composer"
             description="Try the new message box. It shows bold, headings, lists and code as you type. Unsent messages stay when you switch."
@@ -640,6 +628,20 @@ export function ConsoleSettingsTab({
             }
           />
           <FollowUpRow />
+          <ChatDetailRow />
+          <SettingsRow
+            id={GENERAL_ANCHOR.foldUpdates}
+            label="Fold earlier updates"
+            description="A short reply to a background event folds once a newer reply to the same observer or kind of event replaces it."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Fold earlier updates"
+                checked={foldUpdates}
+                onCheckedChange={saveFoldUpdates}
+              />
+            }
+          />
         </SettingsList>
       </SettingsSection>
 
@@ -711,12 +713,12 @@ export function ConsoleSettingsTab({
                   : allowlist.length === 0
                     ? gt`No functions selected`
                     : gt`${plural(
-                      { count: allowlist.length },
-                      {
-                        one: part`${{ count: allowlist.length }} function selected`,
-                        other: part`${{ count: allowlist.length }} functions selected`,
-                      },
-                    )}`
+                        { count: allowlist.length },
+                        {
+                          one: part`${{ count: allowlist.length }} function selected`,
+                          other: part`${{ count: allowlist.length }} functions selected`,
+                        },
+                      )}`
               }
               action={
                 <Button

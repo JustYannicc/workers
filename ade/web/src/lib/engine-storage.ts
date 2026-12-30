@@ -41,7 +41,7 @@ export const SHARED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   'iii-broadcast-mode',
   'iii-broadcast-words',
   'iii-send-key',
-  'iii-fold-turns',
+  'iii-chat-detail',
   'iii-fold-updates',
   'iii-follow-up',
   'iii-ui-sounds-enabled',

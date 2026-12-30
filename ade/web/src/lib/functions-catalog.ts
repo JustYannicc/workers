@@ -23,7 +23,15 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
     const description = typeof o.description === 'string' ? o.description : ''
     if (!id) continue
     const needsHuman = markOf(o.metadata)
-    out.push({ id, description, ...(needsHuman ? { needsHuman } : {}) })
+    const metadata = o.metadata as { title?: unknown } | null | undefined
+    const title =
+      typeof metadata?.title === 'string' ? metadata.title.trim() : ''
+    out.push({
+      id,
+      description,
+      ...(title ? { title } : {}),
+      ...(needsHuman ? { needsHuman } : {}),
+    })
   }
   return out
 }

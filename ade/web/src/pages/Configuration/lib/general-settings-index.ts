@@ -56,10 +56,11 @@ export const GENERAL_ANCHOR = {
   skillMeaning: 'settings-general-skill-meaning',
   timeZone: 'settings-general-time-zone',
   linkBrowser: 'settings-general-link-browser',
-  foldUpdates: 'settings-general-fold-updates',
   fileLinks: 'settings-general-file-links',
   openItems: 'settings-general-open-items',
   followUp: 'settings-general-follow-up',
+  chatDetail: 'settings-general-chat-detail',
+  foldUpdates: 'settings-general-fold-updates',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   tellDevice: 'settings-general-tell-device',
@@ -526,22 +527,6 @@ const SOUND_AND_CHAT_FIELDS: SettingsSearchField[] = [
     anchor: A.linkBrowser,
   },
   {
-    key: 'fold-updates',
-    label: 'Fold earlier updates',
-    trail: ['Chat'],
-    description:
-      'A short reply to a background event folds once a newer reply to the same observer or kind of event replaces it.',
-    keywords: [
-      'collapse',
-      'hide',
-      'background',
-      'observer',
-      'waiting',
-      'status',
-    ],
-    anchor: A.foldUpdates,
-  },
-  {
     key: 'file-links',
     label: 'Open file links in',
     trail: ['Chat'],
@@ -591,6 +576,42 @@ const REPOSITORY_FIELDS: SettingsSearchField[] = [
       'A message joins the running turn, or waits in the queue until it has ended.',
     keywords: ['steer', 'queue', 'follow-up', 'interrupt', 'running', 'wait'],
     anchor: A.followUp,
+  },
+  {
+    key: 'chat-detail',
+    label: 'Detail in chats',
+    trail: ['Chat'],
+    description:
+      'Show all, fold finished turns, hide successful calls, hide all calls, or Zen: only your messages and the final reply.',
+    keywords: [
+      'zen',
+      'hide',
+      'fold',
+      'collapse',
+      'function calls',
+      'tool calls',
+      'thoughts',
+      'steps',
+      'quiet',
+      'verbosity',
+    ],
+    anchor: A.chatDetail,
+  },
+  {
+    key: 'fold-updates',
+    label: 'Fold earlier updates',
+    trail: ['Chat'],
+    description:
+      'A short reply to a background event folds once a newer reply to the same observer or kind of event replaces it.',
+    keywords: [
+      'collapse',
+      'hide',
+      'background',
+      'observer',
+      'waiting',
+      'status',
+    ],
+    anchor: A.foldUpdates,
   },
 ]
 
