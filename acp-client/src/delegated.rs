@@ -10,8 +10,10 @@
 //!   permission mode say ([`clamped`]). An agent that does not take that mode
 //!   gets no prompt, and one that leaves it by itself is stopped ([`Live::left_mode`]).
 //! - Each of its permission requests is a card, which only the person answers,
-//!   once at a time: no "don't ask again" of the agent's. What the person's own
-//!   rules in the agent already allow asks nobody, there as anywhere.
+//!   once at a time: no "don't ask again" of the agent's, and no access for a
+//!   whole turn, which Codex also offers as "once". What the person's own rules
+//!   in the agent, or those of a project they trust there, already allow asks
+//!   nobody, there as anywhere.
 //!   The limits of its parent's conversation (`limits.rs`) may refuse one, and
 //!   allow none.
 //! - It works in the folder the harness checked, links resolved: one that

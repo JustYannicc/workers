@@ -147,6 +147,35 @@ async fn each_request_of_a_sub_agent_is_a_card() {
     }
 }
 
+// Prevents: one click that lets a sub-agent out of its sandbox until its turn
+// ends. Codex marks that as "once".
+#[tokio::test]
+async fn a_sub_agent_gets_no_access_for_a_whole_turn() {
+    let access = json!([{"permission": {
+        "toolCall": {"toolCallId": "t1", "title": "Additional sandbox permissions", "kind": "other",
+                     "rawInput": {"permissions": {"network": {"enabled": true}}, "cwd": "/work"}},
+        "options": [
+            {"optionId": "turn", "name": "Yes, grant these permissions for this turn", "kind": "allow_once"},
+            {"optionId": "no", "name": "No, continue without permissions", "kind": "reject_once"},
+        ],
+    }}]);
+    let s = boot(codex(access), json!({}), fast_run()).await;
+    assert_eq!(run(&s, "t1").await["status"], "completed");
+    let log = s.log().into_iter();
+    let answers: Vec<Value> = log.filter(|f| f["id"] == "perm-1").collect();
+    let answer = answers.iter().find(|f| f.get("result").is_some()).unwrap();
+    assert_eq!(answer["result"]["outcome"]["optionId"], "no");
+    let opened = s.host.calls().into_iter();
+    assert!(
+        !opened
+            .map(|(id, _)| id)
+            .any(|id| id == "harness::ask::open")
+    );
+    let told = "Fake may not have “Additional sandbox permissions” here. In this conversation a yes holds for one command.";
+    let transcript = Value::from(s.host.transcript("s1")).to_string();
+    assert!(transcript.contains(told), "{transcript}");
+}
+
 // Prevents: a pick that lets a sub-agent act without asking the person, or
 // the one the person may give it not reaching the agent.
 #[tokio::test]

@@ -2249,8 +2249,9 @@ impl Turn {
                     let said = limits::say(manager.host().as_ref(), session_id, &params);
                     (AutoAllow::Off, said.await)
                 }
-                // An agent's sub-agent asks the person each time.
-                false if delegated => (AutoAllow::Off, None),
+                // An agent's sub-agent asks the person each time, so it gets no
+                // access for a whole turn.
+                false if delegated => (AutoAllow::Off, limits::no_access(&params)),
                 false => (manager.level_now(session_id, key).await, None),
             }
         };

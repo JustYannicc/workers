@@ -96,13 +96,18 @@ pub(crate) fn asks_for_access(params: &Value) -> bool {
     wanted.is_some_and(|wanted| !wanted.is_null())
 }
 
+/// The no to a request for more access, in a conversation where each yes is for
+/// one command.
+pub(crate) fn no_access(params: &Value) -> Option<Said> {
+    let why = "In this conversation a yes holds for one command.";
+    asks_for_access(params).then(|| Said::Deny(why.into()))
+}
+
 /// What the limits of `session_id` say of the request `params`; `None` when
 /// it runs no command that calls iii. With no answer, the person is asked.
 pub(crate) async fn say(host: &dyn Host, session_id: &str, params: &Value) -> Option<Said> {
-    if asks_for_access(params) {
-        return Some(Said::Deny(
-            "In this conversation a yes holds for one command.".into(),
-        ));
+    if let Some(no) = no_access(params) {
+        return Some(no);
     }
     let Some(command) = command_of(params)? else {
         return Some(Said::Ask(Value::Null));
