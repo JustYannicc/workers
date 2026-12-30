@@ -87,6 +87,11 @@ it('drafts can be edited, and held rows that are text alone', () => {
     { ...server('file', true), plain: false },
     { ...server('skill', true), plain: true, text: '/skill:plan it' },
     { ...server('waits'), plain: true },
+    {
+      ...server('theirs', true),
+      plain: true,
+      sender: { kind: 'session' as const, sessionId: 's_1' },
+    },
     server('mine', true),
   ]
   const strip = queuedStripRows([draft('mine')], stored, [], ids(stored))

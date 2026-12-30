@@ -10,6 +10,9 @@ interface ChatNameProps {
   fallbackTitle?: string
   /** Layout only. */
   className?: string
+  /** Says that it is a chat, as `Chat “its name”`: a chat may be called
+   *  anything. Where nothing else on the row says so. */
+  saysChat?: boolean
 }
 
 /**
@@ -24,6 +27,7 @@ export function ChatName({
   sessionId,
   fallbackTitle,
   className,
+  saysChat = false,
 }: ChatNameProps) {
   const state = useMentionView('session', sessionId, { readLive: false })
   const gone = state.status === 'missing'
@@ -35,6 +39,22 @@ export function ChatName({
     'inline-block min-w-0 max-w-full truncate rounded-xs text-left align-bottom',
     className,
   )
+
+  if (saysChat && known) {
+    return (
+      <span className={cn('flex min-w-0 text-muted-foreground', className)}>
+        {/* The word stays whole when a long name is cut. */}
+        <span
+          className="shrink-0 whitespace-pre"
+          title={`From the chat “${known}”`}
+        >
+          Chat “
+        </span>
+        <ChatName sessionId={sessionId} fallbackTitle={fallbackTitle} />
+        <span className="shrink-0">”</span>
+      </span>
+    )
+  }
 
   if (gone) {
     return (

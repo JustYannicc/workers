@@ -52,7 +52,9 @@ export function editableRows(
       return [{ id, text: draft.content, attachments: draft.attachments ?? [] }]
     }
     const row = others.get(id)
-    if (!row?.plain || !(row.held || (idle && row.afterTurn))) return []
+    // Another chat's words are not the person's to change.
+    if (!row?.plain || row.sender) return []
+    if (!(row.held || (idle && row.afterTurn))) return []
     const { text } = row
     return editsInPlace({ content: text }, { text, attachments: [] })
       ? [{ id, text, attachments: [] }]

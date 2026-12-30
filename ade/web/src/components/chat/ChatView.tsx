@@ -5544,6 +5544,7 @@ export function ChatView({
   const queue =
     !readOnly && visibleQueued.length > 0 ? (
       <QueuedStrip
+        sessionId={conversation.id}
         rows={visibleQueued.map((row) => ({
           ...row,
           attachments: queuedDrafts.find((draft) => draft.id === row.id)

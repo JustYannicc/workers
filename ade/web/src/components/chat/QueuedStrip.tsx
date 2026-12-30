@@ -42,6 +42,8 @@ export interface QueuedStripRow {
 
 export interface QueuedStripProps {
   rows: QueuedStripRow[]
+  /** The chat it is in: what that queued itself is from "This chat". */
+  sessionId?: string
   /** The harness is delivering the rows now: no edits, they read Delivering. */
   draining: boolean
   /** Whether a row can be loaded into the composer (this tab's own drafts). */
@@ -78,6 +80,7 @@ const VISIBLE_ROWS = 3
  */
 export function QueuedStrip({
   rows,
+  sessionId,
   draining,
   canEdit,
   canRemove,
@@ -193,10 +196,15 @@ export function QueuedStrip({
               ) : null}
               {row.sender ? (
                 <span className="me-1 flex min-w-0 max-w-4/5 text-sm text-ink-faint">
-                  <ChatName
-                    sessionId={row.sender.sessionId}
-                    fallbackTitle={row.sender.title}
-                  />
+                  {row.sender.sessionId === sessionId ? (
+                    'This chat'
+                  ) : (
+                    <ChatName
+                      saysChat
+                      sessionId={row.sender.sessionId}
+                      fallbackTitle={row.sender.title}
+                    />
+                  )}
                 </span>
               ) : null}
               <div className="chat-user-bubble-wrap">

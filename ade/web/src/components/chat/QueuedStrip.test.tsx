@@ -97,7 +97,24 @@ it('names the chat that queued a message, and only on that one', async () => {
   expect(theirs.querySelector('[data-chat-name="s_1"]')?.textContent).toBe(
     'Fix login bug',
   )
+  // A chat may be called anything.
+  expect(theirs.textContent).toContain('Chat “Fix login bug”')
   publishLiveMentionViews('session', new Map())
+})
+
+it('a message this chat queued itself says so, without a link', async () => {
+  await show({
+    sessionId: 'here',
+    rows: [
+      {
+        id: 'own',
+        text: 'Look again',
+        sender: { kind: 'session', sessionId: 'here', title: 'Release' },
+      },
+    ],
+  })
+  expect(host.querySelector('li')?.textContent).toContain('This chat')
+  expect(host.querySelector('[data-chat-name]')).toBeNull()
 })
 
 it('says nothing of a pause when nothing is held', async () => {
