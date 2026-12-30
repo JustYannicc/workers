@@ -1106,8 +1106,9 @@ export async function setBrowserCookies(
   const res = await iii.call<unknown>(BROWSER_COOKIES_SET_FUNCTION_ID, {
     session_id: sessionId,
     cookies,
+    partial: true,
   })
-  // A worker from before `refused` sets all of them or fails.
+  // A worker from before `partial` sets all of them or fails.
   const parsed = z
     .object({ count: z.number(), refused: z.array(z.number()).default([]) })
     .safeParse(res)

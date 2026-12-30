@@ -257,7 +257,7 @@ trait Jar {
 
 impl Jar for Page {
     async fn set(&self, cookies: Vec<CookieSpec>) -> Result<Vec<usize>, NoAnswer> {
-        crate::functions::place_cookies(self, cookies)
+        crate::functions::place_cookies(self, cookies, true)
             .await
             .map_err(|_| NoAnswer)
     }

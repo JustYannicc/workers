@@ -329,8 +329,8 @@ pub const COOKIES_LIST_DESC: &str = "List the cookies the current page and its f
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
 pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
      scoped to the current page's URL. host_only says whether a domain's subdomains get it too. \
-     same_site is Strict, Lax, or None. Cookie values are credentials (logged-in sessions), so \
-     the function is not observable.";
+     same_site is Strict, Lax, or None. One the browser refuses fails the call, unless partial is \
+     true. Cookie values are credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
 pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the current page and its frames would send, or with urls those a request to \
      each URL would send. On Obscura it always deletes the whole profile's. \
@@ -3110,9 +3110,9 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 session.touch();
                 let sent = req.cookies.len();
-                let refused = place_cookies(&session.page, req.cookies).await?;
+                let refused = place_cookies(&session.page, req.cookies, req.partial).await?;
                 Ok::<_, Error>(cookies::CookiesSetOutput {
-                    ok: refused.is_empty(),
+                    ok: true,
                     count: sent - refused.len(),
                     refused,
                 })
@@ -3125,17 +3125,27 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 }
 
 /// Set the cookies on a page's profile, each where it belongs, and say which
-/// can't be set, by their place in the list.
+/// weren't set, by their place in the list. Unless `partial`, one that the
+/// browser refuses is an error.
 pub(crate) async fn place_cookies(
     page: &chromiumoxide::Page,
     list: Vec<cookies::CookieSpec>,
+    partial: bool,
 ) -> Result<Vec<usize>, Error> {
     let page_url = page.url().await.ok().flatten().unwrap_or_default();
     let mut refused = Vec::new();
     let mut params = Vec::with_capacity(list.len());
     for (at, c) in list.into_iter().enumerate() {
-        let place = cookies::place(&c).filter(|_| !cookies::dropped_in_silence(&c, &page_url));
-        let Some(place) = place else {
+        if cookies::dropped_in_silence(&c, &page_url) {
+            refused.push(at);
+            continue;
+        }
+        let Some(place) = cookies::place(&c) else {
+            if !partial {
+                return Err(handler_err(format!(
+                    "set cookies failed: cookies[{at}] is host_only, and its domain is no plain host"
+                )));
+            }
             refused.push(at);
             continue;
         };
@@ -3155,18 +3165,20 @@ pub(crate) async fn place_cookies(
         param.same_site = c.same_site.as_deref().and_then(same_site_from);
         params.push((at, param));
     }
-    refused.extend(set_cookies(page, params).await?);
+    refused.extend(set_cookies(page, params, partial).await?);
     refused.sort_unstable();
     Ok(refused)
 }
 
 /// Set the cookies and say which of them the browser refused, by their place
 /// in the caller's list. Chromium takes all of a list or none, so after a
-/// refusal each goes alone. Any other failure (a tab that hangs) is an error,
-/// in words of our own that name a cookie by its place only.
+/// refusal each goes alone if `partial`, and it is an error if not. Any other
+/// failure (a tab that hangs) is an error too, in words of our own that name a
+/// cookie by its place only.
 async fn set_cookies(
     page: &chromiumoxide::Page,
     cookies: Vec<(usize, cdp_network::CookieParam)>,
+    partial: bool,
 ) -> Result<Vec<usize>, Error> {
     // An empty list is left out of the message, which Chromium then refuses.
     if cookies.is_empty() {
@@ -3175,7 +3187,13 @@ async fn set_cookies(
     let all = cookies.iter().map(|(_, param)| param.clone()).collect();
     match took(page, all).await {
         Some(true) => return Ok(Vec::new()),
-        Some(false) => {}
+        Some(false) if partial => {}
+        Some(false) => {
+            return Err(handler_err(
+                "set cookies failed: the browser refused the list. With `partial: true`, those \
+                 it takes are set and `refused` names the others",
+            ));
+        }
         None => {
             return Err(handler_err(
                 "the cookies couldn't be set: the tab gave no answer",

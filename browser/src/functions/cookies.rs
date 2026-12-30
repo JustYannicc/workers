@@ -64,18 +64,22 @@ pub struct CookiesSetInput {
     /// Cookies to set. A cookie without a domain is scoped to the current
     /// page's URL.
     pub cookies: Vec<CookieSpec>,
+    /// Set the cookies the browser takes and name the others in `refused`.
+    /// Omitted or false: one it refuses fails the call.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CookiesSetOutput {
-    /// False when one of them can't be set; `refused` says which.
     pub ok: bool,
     /// How many cookies were set. Obscura drops a bad one without a word, so
     /// there it is how many were sent.
     pub count: usize,
-    /// The places in `cookies` (from 0) of those that can't be set, such as a
-    /// `__Host-` cookie with a path of its own or `SameSite=None` without
-    /// `Secure`. The others are set all the same.
+    /// The places in `cookies` (from 0) of those that weren't set. With
+    /// `partial`, all the browser refuses, such as a `__Host-` cookie with a
+    /// path of its own. Without it, only those Chromium drops without an error:
+    /// `SameSite=None` without `Secure`.
     pub refused: Vec<usize>,
 }
 

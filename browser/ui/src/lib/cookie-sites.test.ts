@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { parseCookieFile } from './browser'
+import type { ExtensionIii } from '@iii-dev/console-ui'
+import { describe, expect, it, vi } from 'vitest'
+import { parseCookieFile, setBrowserCookies } from './browser'
 import { cookieSites, cookiesOf, findSites, loadedSentence, otherHosts } from './cookie-sites'
 
 const NOW = Date.UTC(2026, 0, 1)
@@ -130,5 +131,17 @@ describe('the sites of a cookie file', () => {
     const said = loadedSentence(0, some, [0, 1, 2])
     expect(said).toBe('Loaded 0 cookies. The browser refused 3: a.test (1), b.test (2).')
     expect(said).not.toMatch(/sid|made-up/)
+  })
+
+  it('asks for the good ones to be set beside a bad one', async () => {
+    const call = vi.fn(async () => ({ ok: true, count: 1, refused: [1] }))
+    const iii = { call } as unknown as ExtensionIii
+    const list = [cookie('a.test'), cookie('b.test')]
+    expect(await setBrowserCookies(iii, 'b1', list)).toEqual({ count: 1, refused: [1] })
+    expect(call).toHaveBeenCalledWith('browser::cookies::set', {
+      session_id: 'b1',
+      cookies: list,
+      partial: true,
+    })
   })
 })

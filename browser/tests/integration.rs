@@ -4409,8 +4409,8 @@ fn cookie_names(listed: &serde_json::Value) -> Vec<String> {
 }
 
 /// A host-only cookie stays with its host, a domain's cookie reaches the
-/// subdomains, and one that Chromium refuses is named by its place while the
-/// others are set.
+/// subdomains. One that Chromium refuses fails the call, as it always did; with
+/// `partial` it is named by its place while the others are set.
 #[tokio::test]
 async fn cookies_set_keeps_a_host_only_cookie_to_its_host_and_names_the_refused() {
     let Some(h) = boot().await else {
@@ -4435,9 +4435,36 @@ async fn cookies_set_keeps_a_host_only_cookie_to_its_host_and_names_the_refused(
     .expect("start");
     let id = opened["session_id"].as_str().expect("id").to_string();
 
-    let set = call(
+    // Without `partial`, one bad cookie fails the call and none is set.
+    let good = json!({ "name": "early", "value": "v0", "domain": "example.test", "path": "/", "secure": true });
+    for bad in [
+        json!({ "name": "__Host-bad", "value": "made-up-secret", "domain": ".example.test", "secure": true }),
+        json!({ "name": "odd", "value": "made-up-secret", "domain": "example.test/x", "host_only": true }),
+    ] {
+        let failed = call(
+            "browser::cookies::set",
+            json!({ "session_id": id, "cookies": [good, bad] }),
+        )
+        .await
+        .expect_err("a refused cookie fails the call")
+        .to_string();
+        assert!(failed.contains("set cookies failed"), "{failed}");
+        assert!(!failed.contains("made-up-secret"), "{failed}");
+    }
+    // One that Chromium drops without an error never failed it.
+    let dropped = call(
         "browser::cookies::set",
         json!({ "session_id": id, "cookies": [
+            { "name": "cross", "value": "v0", "domain": ".example.test", "same_site": "None" },
+        ] }),
+    )
+    .await
+    .expect("dropped without an error");
+    assert_eq!(dropped, json!({ "ok": true, "count": 0, "refused": [0] }));
+
+    let set = call(
+        "browser::cookies::set",
+        json!({ "session_id": id, "partial": true, "cookies": [
             { "name": "wide", "value": "v1", "domain": ".example.test", "path": "/", "secure": true },
             { "name": "__Host-bad", "value": "v2", "domain": "example.test", "host_only": true, "path": "/sub", "secure": true },
             { "name": "__Host-good", "value": "v3", "domain": "example.test", "host_only": true, "path": "/", "secure": true },
@@ -4452,8 +4479,6 @@ async fn cookies_set_keeps_a_host_only_cookie_to_its_host_and_names_the_refused(
     assert_eq!(set["count"], 4, "{set}");
     assert_eq!(set["refused"], json!([1, 3, 6]), "{set}");
 
-    assert_eq!(set["ok"], false, "{set}");
-
     // None that could be sent, and none that Chromium takes.
     for cookie in [
         json!({ "name": "cross", "value": "v8", "domain": ".example.test", "same_site": "None" }),
@@ -4461,10 +4486,10 @@ async fn cookies_set_keeps_a_host_only_cookie_to_its_host_and_names_the_refused(
     ] {
         let none = call(
             "browser::cookies::set",
-            json!({ "session_id": id, "cookies": [cookie] }),
+            json!({ "session_id": id, "partial": true, "cookies": [cookie] }),
         )
         .await
-        .expect("a refusal is an answer");
+        .expect("with `partial`, a refusal is an answer");
         assert_eq!(none["count"], 0, "{none}");
         assert_eq!(none["refused"], json!([0]), "{none}");
     }
