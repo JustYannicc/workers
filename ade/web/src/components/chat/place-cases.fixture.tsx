@@ -186,7 +186,11 @@ export function describePlaces(
       await run(() => {
         moveUnheard(box(), 6)
         mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+        // jsdom takes the caret along to the button; a browser leaves it.
+        const caret = getSelection()?.getRangeAt(0).cloneRange() as Range
         mic.focus()
+        getSelection()?.removeAllRanges()
+        getSelection()?.addRange(caret)
       })
       expect(document.activeElement).toBe(mic)
       const place = await hold()
