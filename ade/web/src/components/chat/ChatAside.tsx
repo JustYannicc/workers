@@ -200,6 +200,8 @@ interface ChatAsideProps {
   place?: PanelPlace
   /** Counts what starts to wait for the person: each closes a panel over it. */
   newWaits?: number
+  /** A reply in the side chat that wasn't on screen yet, or none any more. */
+  onUnreadChange?: (unread: boolean) => void
   conversation: Conversation
   /** The pane edge it hugs: opposite the conversation list. */
   side: 'left' | 'right'
@@ -282,6 +284,7 @@ export function ChatAside({
   onSideChatsChanged,
   place = BESIDE,
   newWaits = 0,
+  onUnreadChange,
 }: ChatAsideProps) {
   useDateTimeFormat()
   const ctx = useConversationsCtx()
@@ -909,6 +912,10 @@ export function ChatAside({
     seen !== null &&
     seen.id === loadedForkId &&
     replies > seen.count
+  useEffect(() => {
+    onUnreadChange?.(unread)
+    return () => onUnreadChange?.(false)
+  }, [onUnreadChange, unread])
 
   // On a phone the clock says what the dropped "Temporary" row did.
   const SideChatIcon = phone ? Clock : MessagesSquare
@@ -1490,6 +1497,7 @@ export function ChatAside({
         // Stop and the message box stay in reach, and so does what waits.
         drawerOffsetBottom={place.box}
         drawerYieldRequest={newWaits}
+        drawerRail={place.at !== 'over'}
         header={header}
         collapsedActions={
           <>

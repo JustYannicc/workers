@@ -387,6 +387,10 @@ export interface FunctionCallRenderer {
    * `rawRedactor` in components/function-call/renderer-registry.tsx);
    * what counts as secret stays the worker's to declare, never the host's.
    *
+   * A call that waits for approval is decided on its whole request, so its
+   * "Show raw" shows, on a click, what this hides. Until then it is not in
+   * the page.
+   *
    * Consulted only for messages this renderer's `isMatch` claims (first
    * claiming renderer that declares it wins), once for the request and once
    * for the response.
@@ -823,6 +827,18 @@ export interface ChatListProject {
   folders: string[]
 }
 
+/** What `Section` of a chat list takes. */
+export interface ChatListSectionProps {
+  /** Unique in the list, and the same every time: the fold is kept by it. */
+  id: string
+  title: string
+  /** Every chat in it, also those `children` doesn't draw yet. */
+  chatIds: readonly string[]
+  /** Folded until the person opens it. */
+  startsFolded?: boolean
+  children: React.ReactNode
+}
+
 export interface ChatListProps {
   /** Every chat of the list, sub-agents included. The same array while none
       changed, and the same object for a chat that didn't. */
@@ -842,39 +858,53 @@ export interface ChatListProps {
    * chat can do. Deleting asks first, as everywhere.
    */
   Row: React.ComponentType<{ chatId: string }>
+  /**
+   * Chats under one of the console's headings: name, number, and a click folds
+   * it. The person's folds are kept in this browser, and a folded one says so
+   * when a chat in it needs them.
+   */
+  Section: React.ComponentType<ChatListSectionProps>
 }
 
-/**
- * Another chat list for the person to choose in Settings. It draws the chats
- * alone: search and New chat stand above it and stay the console's.
- * Registering only offers it. `load` runs once it is chosen, so keep the list in a `module`
- * asset: `load: () => host.importModule('mywork/list.js')`. While it is
- * missing, late or broken, the console's own list stands in.
- */
-export interface ChatListRegistration {
-  /** kebab-case, unique in the worker. */
-  id: string
-  title: string
-  description?: string
-  load(): Promise<{ default: React.ComponentType<ChatListProps> }>
+/** The parts of the console a worker can offer a look for, and what the look
+ *  brings along. */
+export interface LookParts {
+  /**
+   * It draws the chats alone: search and New chat stand above it and stay the
+   * console's. `load` runs once the list is chosen, so keep it in a `module`
+   * asset: `load: () => host.importModule('mywork/list.js')`. While it is
+   * missing, late or broken, the console's own stands in.
+   */
+  'chat-list': {
+    load(): Promise<{ default: React.ComponentType<ChatListProps> }>
+  }
+  /**
+   * How a chat and its side panel stand: a description the console draws
+   * itself. Header, conversation and message box are always there, in this
+   * order. A field that isn't here is refused.
+   */
+  'chat-layout': { look: ChatLayout }
 }
 
-/**
- * Another arrangement of the chat for the person to choose: a description the
- * console draws itself. Header, conversation and message box are always there,
- * in this order. A field that isn't here is refused.
- */
-export interface ChatFrameRegistration {
-  /** kebab-case, unique in the worker. */
-  id: string
-  title: string
-  description?: string
+export interface ChatLayout {
   /** Where the side panel stands: `beside` the chat (the default), `below`
-      the conversation, or `over` the chat when it is asked for. */
+   *  the conversation, or `over` the chat when it is asked for. */
   panel?: 'beside' | 'below' | 'over'
   /** How wide the conversation may be; left out, as the person set it. */
   conversation?: 'comfortable' | 'wide' | 'full'
 }
+
+/**
+ * A look for a part of the console, which the person chooses in Settings.
+ * Offering changes nothing on screen, and any number of workers can offer
+ * looks for the same part.
+ */
+export type LookOffer<P extends keyof LookParts = keyof LookParts> = {
+  /** kebab-case, unique in the worker. */
+  id: string
+  title: string
+  description?: string
+} & LookParts[P]
 
 /** One labelled value of a mention preview card. */
 export interface MentionField {
@@ -1015,6 +1045,11 @@ export interface Host {
   mentions?: {
     registerRenderer(renderer: MentionRendererRegistration): () => void
   }
+  /** Looks for parts of the console, the console's own beside them. A part
+   *  this console doesn't know is left out. */
+  looks: {
+    offer<P extends keyof LookParts>(part: P, look: LookOffer<P>): () => void
+  }
   chat: {
     /**
      * Open a new, editable human chat draft without sending or creating a
@@ -1078,11 +1113,6 @@ export interface Host {
     ): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
-    /** Offer another chat list; the person chooses it in Settings. */
-    registerList(list: ChatListRegistration): () => void
-    /** Offer another arrangement of the chat; the person chooses it in
-        Settings. */
-    registerFrame(frame: ChatFrameRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**

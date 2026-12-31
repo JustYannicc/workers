@@ -1,7 +1,11 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect } from 'react'
+import { usePart } from '@/hooks/use-part-choices'
 import { plainWords } from '@/lib/chat-parts'
 import { registerPageCommands } from '@/lib/page-commands'
-import type { ChatFrameRegistration, PageCommand } from '@/types/injectable-ui'
+import { partEntries, readPartChoice } from '@/lib/part-entries'
+import { partCommands } from '@/lib/parts/part-commands'
+import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
+import type { LookOffer, PageCommand } from '@/types/injectable-ui'
 
 /**
  * How the chat's pieces stand: a description the ADE reads into values of its
@@ -16,17 +20,12 @@ export interface ChatFrame {
   conversation?: 'comfortable' | 'wide' | 'full'
 }
 
-export interface OfferedFrame extends ChatFrame {
-  key: string
-  title: string
-  description?: string
-  /** The script it came from; none for the ADE's own. */
-  path?: string
-}
+export interface OfferedFrame extends ChatFrame, PartOffer {}
 
 const PANELS = ['beside', 'below', 'over'] as const
 const WIDTHS = ['comfortable', 'wide', 'full'] as const
-const FIELDS = ['id', 'title', 'description', 'panel', 'conversation']
+const FIELDS = ['id', 'title', 'description', 'look']
+const LOOK_FIELDS = ['panel', 'conversation']
 
 /** What the conversation keeps of the chat's height, whatever stands below
  *  it, and in lines of its text, so that large text keeps as many. */
@@ -39,9 +38,6 @@ const PANEL_BELOW = { least: 160, share: 0.35, most: 320 }
  *  box is a little lower beside it: without this the two could take turns. */
 const COME_BACK = 48
 
-/** The ADE's own frames; no script's path has a colon in it. */
-const OWN = 'ade:'
-
 function oneOf<T extends string>(
   value: unknown,
   names: readonly T[],
@@ -49,70 +45,85 @@ function oneOf<T extends string>(
 ): T {
   const found = names.find((name) => name === value)
   if (found === undefined)
-    throw new Error(
-      `chat.registerFrame: ${field} is one of ${names.join(', ')}`,
-    )
+    throw new Error(`looks.offer: ${field} is one of ${names.join(', ')}`)
   return found
+}
+
+/** Each field once, as it stands: its own, a plain value, none unknown. */
+function plainFields(
+  from: object,
+  fields: readonly string[],
+): Partial<Record<string, unknown>> {
+  const raw: Partial<Record<string, unknown>> = Object.create(null)
+  for (const field of Reflect.ownKeys(from)) {
+    if (typeof field !== 'string' || !fields.includes(field))
+      throw new Error(
+        `looks.offer: ${String(field)} is no field; there are ${fields.join(', ')}`,
+      )
+    const own = Object.getOwnPropertyDescriptor(from, field)
+    if (!own || !('value' in own))
+      throw new Error(`looks.offer: ${field} is a plain value`)
+    raw[field] = own.value
+  }
+  return raw
 }
 
 /** What a worker offers, checked: throws at the call that got it wrong. */
 export function readChatFrame(
-  registration: ChatFrameRegistration,
+  offer: LookOffer<'chat-layout'>,
   scope: string,
   path: string,
 ): OfferedFrame {
-  // Each field once, as it stands: its own, a plain value, none unknown.
-  const raw: Partial<Record<string, unknown>> = Object.create(null)
-  for (const field of Reflect.ownKeys(registration)) {
-    if (typeof field !== 'string' || !FIELDS.includes(field))
-      throw new Error(
-        `chat.registerFrame: ${String(field)} is no field; there are ${FIELDS.join(', ')}`,
-      )
-    const own = Object.getOwnPropertyDescriptor(registration, field)
-    if (!own || !('value' in own))
-      throw new Error(`chat.registerFrame: ${field} is a plain value`)
-    raw[field] = own.value
-  }
-  if (typeof raw.id !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(raw.id))
-    throw new Error('chat.registerFrame: a kebab-case id is required')
+  const raw = plainFields(offer, FIELDS)
+  if (typeof raw.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(raw.id))
+    throw new Error('looks.offer: a kebab-case id is required')
   const title = typeof raw.title === 'string' ? plainWords(raw.title, 60) : ''
-  if (title === '') throw new Error('chat.registerFrame: a title is required')
-  const panel = oneOf(raw.panel ?? 'beside', PANELS, 'panel')
+  if (title === '') throw new Error('looks.offer: a title is required')
+  if (typeof raw.look !== 'object' || raw.look === null)
+    throw new Error('looks.offer: a look is required')
+  const key = `${scope}/${raw.id}`
+  if (readPartChoice(key) === null)
+    throw new Error(`looks.offer: ${key} can't be kept as a choice`)
+  const look = plainFields(raw.look, LOOK_FIELDS)
+  const panel = oneOf(look.panel ?? 'beside', PANELS, 'panel')
+  const conversation =
+    look.conversation === undefined
+      ? undefined
+      : oneOf(look.conversation, WIDTHS, 'conversation')
   return {
-    key: `${scope}/${raw.id}`,
+    key,
     title,
     description:
       typeof raw.description === 'string'
         ? plainWords(raw.description, 120)
         : undefined,
     path,
+    // It has no code: what it says is all there is to it.
+    revision: `${panel} ${conversation ?? ''}`,
     panel,
-    conversation:
-      raw.conversation === undefined
-        ? undefined
-        : oneOf(raw.conversation, WIDTHS, 'conversation'),
+    conversation,
   }
 }
 
 /** The chat as it was. */
 export const OWN_FRAME: OfferedFrame = {
-  key: `${OWN}beside`,
+  key: 'ade:beside',
   title: "The ADE's own",
   panel: 'beside',
 }
 
-/** The frames that are always there. */
+/** The console's own, offered below as any other. */
 export const OWN_FRAMES: readonly OfferedFrame[] = [
   OWN_FRAME,
   {
-    key: `${OWN}below`,
+    key: 'ade:below',
     title: 'Panel below',
     description: 'The conversation over the full width, the panel under it.',
     panel: 'below',
     conversation: 'full',
   },
   {
-    key: `${OWN}reading`,
+    key: 'ade:reading',
     title: 'Only the conversation',
     description: 'The panel opens over the chat when you ask for it.',
     panel: 'over',
@@ -159,114 +170,43 @@ export function panelBelowRoom(
   }
 }
 
-const KEY = 'iii-chat-frame'
-const listeners = new Set<() => void>()
-let offered: readonly OfferedFrame[] = OWN_FRAMES
-let registrations: readonly OfferedFrame[] = []
-/** The choice of this visit, only where the browser keeps nothing. */
-let unsaved: string | null = null
-
-function emit(): void {
-  for (const listener of [...listeners]) listener()
-}
-
-export function offerChatFrame(frame: OfferedFrame): () => void {
-  const set = (next: readonly OfferedFrame[]) => {
-    registrations = next
-    offered = [
-      ...OWN_FRAMES,
-      ...new Map(next.map((entry) => [entry.key, entry])).values(),
-    ]
-    emit()
-  }
-  set([...registrations, frame])
-  return () => set(registrations.filter((entry) => entry !== frame))
-}
-
-export function watchChatFrame(listener: () => void): () => void {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== KEY && event.key !== null) return
-    // Another tab could write: what it chose counts.
-    unsaved = null
-    listener()
-  }
-  listeners.add(listener)
-  window.addEventListener('storage', onStorage)
-  return () => {
-    listeners.delete(listener)
-    window.removeEventListener('storage', onStorage)
-  }
-}
-
-export function chosenChatFrame(): string {
-  try {
-    return unsaved ?? localStorage.getItem(KEY) ?? OWN_FRAME.key
-  } catch {
-    return unsaved ?? OWN_FRAME.key
-  }
-}
-
-export function chooseChatFrame(key: string): void {
-  try {
-    if (key === OWN_FRAME.key) localStorage.removeItem(KEY)
-    else localStorage.setItem(KEY, key)
-    unsaved = null
-  } catch {
-    unsaved = key
-  }
-  emit()
-}
-
-export function offeredChatFrames(): readonly OfferedFrame[] {
-  return offered
-}
-
-export function useChatFrames(): readonly OfferedFrame[] {
-  return useSyncExternalStore(
-    watchChatFrame,
-    () => offered,
-    () => OWN_FRAMES,
-  )
-}
-
-export function useChosenChatFrame(): string {
-  return useSyncExternalStore(
-    watchChatFrame,
-    chosenChatFrame,
-    () => OWN_FRAME.key,
-  )
-}
+export const chatFrames = createPartKind<OfferedFrame>({
+  entry: partEntries.chatLayout,
+  standard: OWN_FRAME.key,
+})
+for (const frame of OWN_FRAMES) chatFrames.offer(frame)
 
 /** The chosen frame, or the ADE's own while that one isn't there. */
 export function useChatFrame(): OfferedFrame {
-  const chosen = useChosenChatFrame()
-  return useChatFrames().find((frame) => frame.key === chosen) ?? OWN_FRAME
+  const { offers, wanted } = usePart(chatFrames)
+  return offers.find((frame) => frame.key === wanted) ?? OWN_FRAME
 }
 
-export function chatFrameCommands(
-  frames: readonly OfferedFrame[],
-): PageCommand[] {
-  return frames.map((frame) => ({
-    id: `chat-frame-${frame.key}`,
-    title: `Chat layout: ${frame.title}`,
-    detail: frame.path ? `From ${frame.path}` : frame.description,
-    keywords: ['frame', 'panel', 'side', 'arrange', 'width'],
-    enabled: () => chosenChatFrame() !== frame.key,
-    run: () => chooseChatFrame(frame.key),
-  }))
-}
+export const chatFrameCommands = (
+  offers?: readonly PartOffer[],
+): PageCommand[] =>
+  partCommands(
+    chatFrames,
+    {
+      id: 'chat-layout',
+      label: 'Chat layout',
+      detail: 'How a chat and its side panel stand',
+      keywords: ['frame', 'panel', 'side', 'arrange', 'width'],
+    },
+    offers,
+  )
 
 /** The palette's rows, there whatever the chat looks like. Mounted by `App`. */
 export function useChatFrameCommands(): void {
-  const frames = useChatFrames()
+  const { offers } = usePart(chatFrames)
   useEffect(
     () =>
       registerPageCommands({
         pageId: 'chat-layout',
         pageTitle: 'Chat',
         source: 'worker',
-        commands: chatFrameCommands(frames),
+        commands: chatFrameCommands(offers),
       }),
-    [frames],
+    [offers],
   )
 }

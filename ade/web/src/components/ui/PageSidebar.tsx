@@ -127,6 +127,9 @@ export interface PageSidebarProps
   /** Each new value closes an open drawer, because something under it needs
    *  to be seen; a column beside the content stays. The first is the baseline. */
   drawerYieldRequest?: number
+  /** Off, a closed drawer leaves nothing at the edge: a button elsewhere opens
+   *  it with `expandRequest`, and gets the focus back. On by default. */
+  drawerRail?: boolean
   /**
    * Whether picking a button, link or tab inside the open drawer closes it
    * (default). Turn it off for a panel people keep working in.
@@ -246,6 +249,7 @@ export function PageSidebar({
   drawerOffsetTop = 0,
   drawerOffsetBottom = 0,
   drawerYieldRequest,
+  drawerRail = true,
   closeDrawerOnSelect = true,
   className,
   style,
@@ -332,8 +336,11 @@ export function PageSidebar({
   const effectiveCollapsed = hostDrawer
     ? !drawerOpen
     : collapsible && !effectiveNarrow && preferredCollapsed
+  const railless = hostDrawer && !drawerRail
   const effectiveWidth: number | string = hostDrawer
-    ? COLLAPSED_WIDTH
+    ? railless
+      ? 0
+      : COLLAPSED_WIDTH
     : effectiveNarrow
       ? '100%'
       : effectiveCollapsed
@@ -352,6 +359,12 @@ export function PageSidebar({
   const expandedRef = React.useRef<HTMLDivElement>(null)
   const collapsedActionsRef = React.useRef<HTMLDivElement>(null)
   const toggleRef = React.useRef<HTMLButtonElement>(null)
+  /** What had the focus when a drawer without a rail was opened. */
+  const openerRef = React.useRef<Element | null>(null)
+  const focusOutside = React.useCallback(() => {
+    const target = railless ? openerRef.current : toggleRef.current
+    if (target instanceof HTMLElement) target.focus({ preventScroll: true })
+  }, [railless])
   const resizeRef = React.useRef<HTMLDivElement>(null)
   const chromeFocusRef = React.useRef(false)
   const dragRef = React.useRef<{
@@ -505,7 +518,7 @@ export function PageSidebar({
         (expandedRef.current?.contains(active) ||
           resizeRef.current?.contains(active))
       ) {
-        toggleRef.current?.focus({ preventScroll: true })
+        focusOutside()
       }
       return
     }
@@ -520,7 +533,7 @@ export function PageSidebar({
       target?.focus({ preventScroll: true })
       chromeFocusRef.current = false
     }
-  }, [effectiveCollapsed, hostDrawer])
+  }, [effectiveCollapsed, hostDrawer, focusOutside])
 
   const previousNarrowRef = React.useRef(effectiveNarrow)
   React.useLayoutEffect(() => {
@@ -570,17 +583,22 @@ export function PageSidebar({
     if (controlledCollapsed === undefined) persist({ collapsed: next })
   }, [controlledCollapsed, onCollapsedChange, persist, preferredCollapsed])
 
-  const setDrawer = React.useCallback((next: boolean, refocus = true) => {
-    setAnimateToggle(true)
-    if (motionTimerRef.current !== null)
-      window.clearTimeout(motionTimerRef.current)
-    motionTimerRef.current = window.setTimeout(() => {
-      motionTimerRef.current = null
-      setAnimateToggle(false)
-    }, MOTION_CLEANUP_MS)
-    setDrawerOpen(next)
-    if (!next && refocus) toggleRef.current?.focus({ preventScroll: true })
-  }, [])
+  const setDrawer = React.useCallback(
+    (next: boolean, refocus = true) => {
+      setAnimateToggle(true)
+      if (motionTimerRef.current !== null)
+        window.clearTimeout(motionTimerRef.current)
+      motionTimerRef.current = window.setTimeout(() => {
+        motionTimerRef.current = null
+        setAnimateToggle(false)
+      }, MOTION_CLEANUP_MS)
+      if (next && !expandedRef.current?.contains(document.activeElement))
+        openerRef.current = document.activeElement
+      setDrawerOpen(next)
+      if (!next && refocus) focusOutside()
+    },
+    [focusOutside],
+  )
 
   const expandRequestRef = React.useRef(expandRequest)
   React.useEffect(() => {
@@ -642,7 +660,9 @@ export function PageSidebar({
   }
 
   const showResize = resizable && !effectiveNarrow && !effectiveCollapsed
-  const showToggle = (collapsible && !effectiveNarrow) || hostDrawer
+  const showToggle =
+    (collapsible && !effectiveNarrow) ||
+    (hostDrawer && (drawerRail || drawerOpen))
   // An outer toggle never shifts with the drawer: it already sits on the
   // edge the drawer opens away from.
   const drawerToggleOffset =
@@ -670,6 +690,7 @@ export function PageSidebar({
         {
           ...style,
           width: effectiveWidth,
+          borderWidth: railless ? 0 : undefined,
           // Where the drawer's scrim, panel and toggle start (0 unset).
           '--page-sidebar-drawer-top': drawerOffsetTop
             ? `${drawerOffsetTop}px`
@@ -748,9 +769,11 @@ export function PageSidebar({
             : 'opacity-100 translate-x-0',
           animateToggle && 'transition-[opacity,transform]',
           animateToggle &&
+            '[transition-duration:min(var(--motion-duration-fast),var(--panel-duration))]',
+          animateToggle &&
             (effectiveCollapsed
-              ? '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-exit)]'
-              : '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-enter)]'),
+              ? '[transition-timing-function:var(--motion-ease-exit)]'
+              : '[transition-timing-function:var(--motion-ease-enter)]'),
         )}
         onFocusCapture={() => {
           chromeFocusRef.current = false
@@ -796,15 +819,17 @@ export function PageSidebar({
           effectiveCollapsed ? 'opacity-100' : 'pointer-events-none opacity-0',
           animateToggle && 'transition-opacity',
           animateToggle &&
+            '[transition-duration:min(var(--motion-duration-fast),var(--panel-duration))]',
+          animateToggle &&
             (effectiveCollapsed
-              ? '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-enter)]'
-              : '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-exit)]'),
+              ? '[transition-timing-function:var(--motion-ease-enter)]'
+              : '[transition-timing-function:var(--motion-ease-exit)]'),
         )}
         onFocusCapture={() => {
           chromeFocusRef.current = true
         }}
       >
-        {collapsedActions}
+        {railless ? null : collapsedActions}
       </div>
 
       {showToggle ? (
@@ -844,7 +869,7 @@ export function PageSidebar({
                   ? 'scale-90 opacity-0'
                   : 'scale-100 opacity-100',
                 animateToggle &&
-                  'transition-[opacity,transform] [transition-duration:var(--motion-duration-control)] [transition-timing-function:var(--motion-ease-standard)]',
+                  'transition-[opacity,transform] [transition-duration:min(var(--motion-duration-control),var(--panel-duration))] [transition-timing-function:var(--motion-ease-standard)]',
               )}
             />
             <CollapsedIcon
@@ -854,7 +879,7 @@ export function PageSidebar({
                   ? 'scale-100 opacity-100'
                   : 'scale-90 opacity-0',
                 animateToggle &&
-                  'transition-[opacity,transform] [transition-duration:var(--motion-duration-control)] [transition-timing-function:var(--motion-ease-standard)]',
+                  'transition-[opacity,transform] [transition-duration:min(var(--motion-duration-control),var(--panel-duration))] [transition-timing-function:var(--motion-ease-standard)]',
               )}
             />
           </span>

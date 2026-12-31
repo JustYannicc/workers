@@ -1,25 +1,19 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChatFrameRegistration } from '@/types/injectable-ui'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { LookOffer } from '@/types/injectable-ui'
 import {
   chatFrameCommands,
-  chooseChatFrame,
-  chosenChatFrame,
+  chatFrames,
   OWN_FRAME,
   OWN_FRAMES,
-  offerChatFrame,
-  offeredChatFrames,
   panelBelowRoom,
   readChatFrame,
-  watchChatFrame,
 } from './chat-frame'
 
-const read = (more: object = {}) =>
-  readChatFrame(
-    { id: 'mine', title: 'Mine', ...more } as ChatFrameRegistration,
-    'worker',
-    'worker/page.js',
-  )
+const offer = (from: object) =>
+  readChatFrame(from as LookOffer<'chat-layout'>, 'worker', 'worker/page.js')
+const read = (look: object = {}, more: object = {}) =>
+  offer({ id: 'mine', title: 'Mine', look, ...more })
 
 describe('a frame a worker offers', () => {
   it('is read into values of our own', () => {
@@ -28,6 +22,7 @@ describe('a frame a worker offers', () => {
       title: 'Mine',
       description: undefined,
       path: 'worker/page.js',
+      revision: 'below full',
       panel: 'below',
       conversation: 'full',
     })
@@ -42,37 +37,47 @@ describe('a frame a worker offers', () => {
     ['a width as text', { conversation: '100vw' }, 'conversation is one of'],
     ['a size', { panelSize: 300 }, 'panelSize is no field'],
     ['another order', { areas: ['box', 'header'] }, 'areas is no field'],
+  ])('is refused with %s', (_, look, why) => {
+    expect(() => read(look)).toThrow(why)
+  })
+
+  it.each([
     ['a wrong id', { id: 'Not Kebab' }, 'kebab-case'],
+    ['an id too long to keep', { id: 'x'.repeat(200) }, "can't be kept"],
     ['no title', { title: ' ' }, 'title'],
-  ])('is refused with %s', (_, wrong, why) => {
-    expect(() => read(wrong)).toThrow(why)
+    ['no look', { look: undefined }, 'a look is required'],
+    ['code', { load: () => undefined }, 'load is no field'],
+    ['its look beside it', { panel: 'below' }, 'panel is no field'],
+  ])('is refused with %s', (_, more, why) => {
+    expect(() => read({}, more)).toThrow(why)
   })
 
   it('is read once and from its own plain fields', () => {
     let asked = 0
     const sly = {
-      title: 'Mine',
-      get id() {
+      get panel() {
         asked += 1
-        return asked > 1 ? 'other' : 'mine'
+        return asked > 1 ? 'top' : 'below'
       },
     }
-    const offer = (frame: object) => () =>
-      readChatFrame(frame as ChatFrameRegistration, 'worker', 'worker/page.js')
-    expect(offer(sly)).toThrow('plain value')
+    expect(() => read(sly)).toThrow('plain value')
     expect(asked).toBe(0)
-    expect(offer(Object.create({ id: 'mine', title: 'Mine' }))).toThrow('id')
-    const hidden = { id: 'mine', title: 'Mine' }
-    Object.defineProperty(hidden, 'css', { value: 'x', enumerable: false })
-    expect(offer(hidden)).toThrow('css is no field')
-    expect(offer({ id: 'mine', title: 'Mine', [Symbol('s')]: 1 })).toThrow(
-      'no field',
-    )
+    const look = {}
+    expect(() =>
+      offer(Object.create({ id: 'mine', title: 'Mine', look })),
+    ).toThrow('id')
+    expect(read(Object.create({ panel: 'below' })).panel).toBe('beside')
+    const hidden = Object.defineProperty({}, 'css', {
+      value: 'x',
+      enumerable: false,
+    })
+    expect(() => read(hidden)).toThrow('css is no field')
+    expect(() => read({ [Symbol('s')]: 1 })).toThrow('no field')
   })
 
   it('never takes the place of one of ours', () => {
     const { key } = readChatFrame(
-      { id: 'below', title: 'Below' },
+      { id: 'below', title: 'Below', look: {} },
       'ade',
       'ade/page.js',
     )
@@ -80,10 +85,13 @@ describe('a frame a worker offers', () => {
   })
 
   it('has one short line of words with nothing hidden in it', () => {
-    const { title, description } = read({
-      title: `A\n\u202E${'x'.repeat(90)}`,
-      description: 'y'.repeat(300),
-    })
+    const { title, description } = read(
+      {},
+      {
+        title: `A\n\u202E${'x'.repeat(90)}`,
+        description: 'y'.repeat(300),
+      },
+    )
     expect(title.startsWith('A U+202E')).toBe(true)
     expect([...title]).toHaveLength(60)
     expect([...(description ?? '')]).toHaveLength(120)
@@ -126,43 +134,48 @@ describe('a panel below the conversation', () => {
 })
 
 describe('the choice', () => {
-  afterEach(() => localStorage.clear())
-
-  it('follows another tab, also after a choice this one could not keep', () => {
-    const off = vi.spyOn(Storage.prototype, 'setItem')
-    off.mockImplementation(() => {
-      throw new Error('full')
-    })
-    chooseChatFrame(OWN_FRAMES[1].key)
-    expect(chosenChatFrame()).toBe(OWN_FRAMES[1].key)
-    off.mockRestore()
-    const heard = vi.fn()
-    const stop = watchChatFrame(heard)
-    localStorage.setItem('iii-chat-frame', OWN_FRAMES[2].key)
-    window.dispatchEvent(new StorageEvent('storage', { key: 'iii-chat-frame' }))
-    expect(heard).toHaveBeenCalled()
-    expect(chosenChatFrame()).toBe(OWN_FRAMES[2].key)
-    stop()
+  const offs: (() => void)[] = []
+  afterEach(() => {
+    chatFrames.choose(OWN_FRAME.key)
+    for (const off of offs.splice(0)) off()
+    localStorage.clear()
   })
 
+  const rows = () => chatFrameCommands().filter((row) => row.enabled?.())
+
   it("goes to every frame and back to the ADE's own from the palette", () => {
-    const off = offerChatFrame(read({ panel: 'over' }))
-    const rows = () =>
-      chatFrameCommands(offeredChatFrames()).filter((row) => row.enabled?.())
+    offs.push(chatFrames.offer(read({ panel: 'over' })))
+    expect(chatFrameCommands().map(({ title }) => title)).toEqual([
+      "Chat layout: The ADE's own",
+      'Chat layout: Panel below',
+      'Chat layout: Only the conversation',
+      'Chat layout: Mine',
+    ])
     expect(rows().map((row) => row.title)).not.toContain(
       `Chat layout: ${OWN_FRAME.title}`,
     )
     rows()
       .find((row) => row.title === 'Chat layout: Mine')
       ?.run()
-    expect(chosenChatFrame()).toBe('worker/mine')
-    expect(rows()[0].title).toBe(`Chat layout: ${OWN_FRAME.title}`)
+    expect(chatFrames.view().wanted).toBe('worker/mine')
     rows()[0].run()
-    expect(chosenChatFrame()).toBe(OWN_FRAME.key)
-    chooseChatFrame('worker/mine')
+    expect(chatFrames.view().wanted).toBe(OWN_FRAME.key)
+  })
+
+  it('stays for when the worker is back', () => {
+    const off = chatFrames.offer(read({ panel: 'over' }))
+    chatFrames.choose('worker/mine')
     off()
-    expect(offeredChatFrames()).toEqual(OWN_FRAMES)
-    // The choice stays for when the worker is back.
-    expect(chosenChatFrame()).toBe('worker/mine')
+    expect(chatFrames.view().offers).toEqual(OWN_FRAMES)
+    expect(chatFrames.view().wanted).toBe('worker/mine')
+  })
+
+  it('takes one of ours from another device at once, and asks for a worker’s', () => {
+    chatFrames.receive('ade:below')
+    expect(chatFrames.view().wanted).toBe('ade:below')
+    offs.push(chatFrames.offer(read({ panel: 'over' })))
+    chatFrames.receive('worker/mine')
+    const { wanted, question } = chatFrames.view()
+    expect([wanted, question?.key]).toEqual([OWN_FRAME.key, 'worker/mine'])
   })
 })

@@ -44,18 +44,25 @@ import {
   replaceHash,
   useWorkersConfigurationRoute,
 } from '@/hooks/use-hash-route'
+import { usePart } from '@/hooks/use-part-choices'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
-import { useChatLists } from '@/lib/chat-parts'
+import { chatLists } from '@/lib/chat-parts'
 import {
   configurationFormFamily,
   resolveConfigurationFamily,
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { useExtConfigForms, useUiAssetsStatus } from '@/lib/ui-slots'
+import { hasPartRow } from '@/lib/parts/part-kind'
+import {
+  useExtConfigForms,
+  useUiAssetsStatus,
+  useWorkerPagesOff,
+  WORKER_PAGES_OFF,
+} from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { SettingsPageTransition } from './components/motion'
 import { SettingsPageHeader } from './components/primitives'
@@ -224,6 +231,7 @@ export function Configuration({
   const configurationsQuery = useConfigurationsList()
   const configForms = useExtConfigForms()
   const uiAssetsStatus = useUiAssetsStatus()
+  const pagesOff = useWorkerPagesOff()
   useWorkerRegistryReactivity()
 
   const configFormIds = useMemo(
@@ -328,7 +336,7 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
-  const offersChatLists = useChatLists().length > 0
+  const chatListRow = hasPartRow(usePart(chatLists))
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -337,7 +345,7 @@ export function Configuration({
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
-      chatLists: offersChatLists,
+      chatLists: chatListRow,
     }),
     [
       chatCaps.projects,
@@ -347,7 +355,7 @@ export function Configuration({
       skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
-      offersChatLists,
+      chatListRow,
     ],
   )
   const searchIndex = useMemo(() => {
@@ -488,12 +496,16 @@ export function Configuration({
                   title={
                     uiAssetsStatus === 'unavailable'
                       ? 'Worker interfaces unavailable'
-                      : 'No settings form'
+                      : pagesOff
+                        ? WORKER_PAGES_OFF.title
+                        : 'No settings form'
                   }
                   description={
                     uiAssetsStatus === 'unavailable'
                       ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
-                      : 'This configuration is registered, but no form is available to edit it in Settings.'
+                      : pagesOff
+                        ? WORKER_PAGES_OFF.description
+                        : 'This configuration is registered, but no form is available to edit it in Settings.'
                   }
                 />
               ) : selectedEntry ? (

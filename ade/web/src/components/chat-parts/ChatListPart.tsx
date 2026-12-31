@@ -2,20 +2,25 @@ import {
   type ComponentProps,
   type MouseEvent,
   type ReactNode,
+  useId,
   useLayoutEffect,
   useState,
 } from 'react'
 import { UsageFooter } from '@/components/chat/UsageFooter'
+import { PartQuestion } from '@/components/parts/PartQuestion'
 import { Button } from '@/components/shadcn/button'
-import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
+import type { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
+import { usePart } from '@/hooks/use-part-choices'
 import {
-  BUILT_IN_PART,
+  chatLists,
   chooseChatList,
-  markPartsDrawn,
-  useChatLists,
-  useChosenChatList,
+  markPartDrawn,
+  markPartThrew,
+  partThrew,
+  type RegisteredChatList,
 } from '@/lib/chat-parts'
+import { partKinds } from '@/lib/parts/kinds'
 import { ListTop } from './ListTop'
 import { NeedsYouLine } from './NeedsYouLine'
 import { useLoadedList } from './use-loaded-list'
@@ -29,23 +34,48 @@ export type ListProps = ComponentProps<typeof ConversationSidebar>
  * chose another, and stands in when that one is missing, late or broken.
  */
 export function ChatListPart(props: ListProps) {
-  const chosen = useChosenChatList()
-  return chosen === BUILT_IN_PART ? (
-    <ConversationSidebar {...props} />
-  ) : (
-    <ChosenList key={chosen} chosen={chosen} {...props} />
+  const { offers, wanted } = usePart(chatLists)
+  const part = offers.find((list) => list.key === wanted)
+  return (
+    <>
+      {part && 'Component' in part ? (
+        <part.Component {...props} />
+      ) : (
+        <ChosenList key={wanted} chosen={wanted} part={part} {...props} />
+      )}
+      <PartQuestion kinds={partKinds} />
+    </>
   )
 }
 
-function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
-  const part = useChatLists().find((list) => list.key === chosen)
+/** The list whose code is always there, in place of one that isn't. */
+function StandIn(props: ListProps) {
+  const own = usePart(chatLists).offers.find(
+    (list) => list.key === chatLists.standIn,
+  )
+  return own && 'Component' in own ? <own.Component {...props} /> : null
+}
+
+function ChosenList({
+  chosen,
+  part,
+  ...props
+}: ListProps & { chosen: string; part: RegisteredChatList | undefined }) {
   const { state, retry } = useLoadedList(chosen, part)
   const waiting = useWaitingForPerson(props.conversations)
   // Of which version of the code; new code draws again by itself.
   const [broken, setBroken] = useState<number>()
-  /** Of which version: it drew nothing but its wait. */
+  /** What threw before this place was there: not tried again by itself. */
+  const [threw, setThrew] = useState(() => partThrew(chosen))
+  /** Of which version: it drew nothing but its wait, and goes on out of sight. */
   const [stuck, setStuck] = useState<number>()
+  // New code draws in a place of its own: the old one takes only its own mark.
+  const place = `${useId()}${state.is === 'ready' ? state.version : ''}`
   const name = part?.title ?? 'The chat list you chose'
+  const isBroken =
+    state.is === 'ready' &&
+    (state.version === broken ||
+      (threw !== undefined && threw === part?.revision))
   const why =
     state.is === 'hung'
       ? `${name} didn't finish drawing last time.`
@@ -55,7 +85,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
           ? part
             ? `${name} is still loading.`
             : `${name} isn't running.`
-          : state.is === 'ready' && state.version === broken
+          : isBroken
             ? `${name} stopped working.`
             : state.is === 'ready' && state.version === stuck
               ? `${name} is still loading.`
@@ -68,7 +98,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
       </div>
       {why ? (
         <>
-          <ConversationSidebar {...props} />
+          <StandIn {...props} />
           <StandInNotice
             why={why}
             onRetry={
@@ -76,6 +106,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
                 ? () => {
                     setStuck(undefined)
                     setBroken(undefined)
+                    setThrew(undefined)
                     retry()
                   }
                 : undefined
@@ -86,33 +117,38 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
         <>
           <ListTop {...props} />
           <NeedsYouLine waiting={waiting.mains} {...props} />
-          {part && state.is === 'ready' ? (
-            <ErrorBoundary
-              key={state.version}
-              fallback={() => (
-                <Broke
-                  onBroke={() => {
-                    // It came back from drawing: it didn't hang.
-                    markPartsDrawn(chosen)
-                    setBroken(state.version)
-                  }}
-                />
-              )}
-            >
-              <WorkerList
-                part={part}
-                Body={state.Body}
-                waiting={waiting.all}
-                onStuck={() => setStuck(state.version)}
-                {...props}
-              />
-            </ErrorBoundary>
-          ) : (
-            <div className="min-h-0 flex-1" aria-busy="true" />
-          )}
-          <UsageFooter />
         </>
       )}
+      {part && state.is === 'ready' && !isBroken ? (
+        <div className={why ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+          <ErrorBoundary
+            key={state.version}
+            fallback={() => (
+              <Broke
+                onBroke={() => {
+                  // It came back from drawing: it didn't hang.
+                  markPartDrawn(chosen, place)
+                  markPartThrew(chosen, part.revision)
+                  setBroken(state.version)
+                }}
+              />
+            )}
+          >
+            <WorkerList
+              part={part}
+              Body={state.Body}
+              place={place}
+              waiting={waiting.all}
+              onDrawn={() => setStuck(undefined)}
+              onStuck={() => setStuck(state.version)}
+              {...props}
+            />
+          </ErrorBoundary>
+        </div>
+      ) : why ? null : (
+        <div className="min-h-0 flex-1" aria-busy="true" />
+      )}
+      {why ? null : <UsageFooter />}
     </>
   )
 }
@@ -162,7 +198,7 @@ function StandInNotice({
           size="xs"
           onClick={(event) => {
             keepFocus(event)
-            chooseChatList(BUILT_IN_PART)
+            chooseChatList(chatLists.standIn)
           }}
         >
           Keep this one

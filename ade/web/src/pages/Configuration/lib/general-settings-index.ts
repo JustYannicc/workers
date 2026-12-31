@@ -12,6 +12,7 @@ export const GENERAL_ANCHOR = {
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
   panelSpeed: 'settings-general-panel-speed',
+  menuOpacity: 'settings-general-menu-opacity',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -82,6 +83,21 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How long panels take to open.',
     keywords: ['motion', 'speed', 'slide', 'duration', 'sidebar'],
     anchor: A.panelSpeed,
+  },
+  {
+    key: 'menu-opacity',
+    label: 'Menu opacity',
+    trail: ['Appearance'],
+    description: 'How much of the page shines through menus.',
+    keywords: [
+      'glass',
+      'transparent',
+      'see-through',
+      'blur',
+      'solid',
+      'popover',
+    ],
+    anchor: A.menuOpacity,
   },
   {
     key: 'date',
@@ -317,7 +333,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     key: 'chat-list',
     label: 'Chat list',
     trail: ['Workspace'],
-    description: 'How your chats are listed, in this browser.',
+    description: 'How your chats are listed, on every device.',
     keywords: ['sidebar', 'conversations', 'sessions', 'layout'],
     anchor: A.chatList,
   },
@@ -325,7 +341,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     key: 'chat-frame',
     label: 'Chat layout',
     trail: ['Workspace'],
-    description: 'How a chat and its side panel stand, in this browser.',
+    description: 'How a chat and its side panel stand, on every device.',
     keywords: ['panel', 'side', 'below', 'width', 'arrange'],
     anchor: A.chatFrame,
   },
@@ -398,7 +414,7 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
-    /** A worker offers another chat list. */
+    /** The chat list has a row (`hasPartRow`). */
     chatLists?: boolean
   } = {},
 ): SettingsSearchField[] {

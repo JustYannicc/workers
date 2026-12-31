@@ -225,3 +225,39 @@ describe('PageSidebar closeDrawerOnSelect', () => {
     expect(open(false)).toBe('open')
   })
 })
+
+describe('PageSidebar drawer without a rail', () => {
+  const props: PageSidebarProps = {
+    narrow: true,
+    narrowMode: 'drawer',
+    drawerRail: false,
+    collapsedActions: <button type="button">in the rail</button>,
+    expandRequest: 0,
+    collapseRequest: 0,
+  }
+
+  it('leaves nothing at the edge while it is closed', () => {
+    const { render, aside } = mount(props)
+    expect(aside().style.width).toBe('0px')
+    expect(aside().style.borderWidth).toBe('0px')
+    expect(aside().textContent).not.toContain('in the rail')
+    expect(aside().querySelector('[aria-controls]')).toBeNull()
+    render({ ...props, expandRequest: 1 })
+    expect(aside().getAttribute('data-drawer')).toBe('open')
+    expect(aside().style.width).toBe('0px')
+    expect(aside().querySelector('[aria-controls]')).not.toBeNull()
+  })
+
+  it('gives the focus back to what opened it', () => {
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+    const { render, aside } = mount(props)
+    opener.focus()
+    render({ ...props, expandRequest: 1 })
+    aside().querySelector<HTMLElement>('button:not([tabindex])')?.focus()
+    expect(aside().contains(document.activeElement)).toBe(true)
+    render({ ...props, expandRequest: 1, collapseRequest: 1 })
+    expect(document.activeElement).toBe(opener)
+    opener.remove()
+  })
+})
