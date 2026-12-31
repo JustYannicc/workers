@@ -116,16 +116,16 @@ const undo = async () => {
 const search = () =>
   dialog()?.querySelector<HTMLInputElement>('input[type="search"]')
 const offered = () =>
-  [...(dialog()?.querySelectorAll('ul button') ?? [])].map((b) =>
-    // Without its picture, which may be letters.
-    [...b.childNodes]
-      .filter(
-        (n) => !(n instanceof Element && n.matches('[aria-hidden="true"]')),
-      )
+  [...(dialog()?.querySelectorAll('ul button') ?? [])].map((b) => {
+    // As it is read out: without its picture, which may be letters.
+    const said = b.cloneNode(true) as Element
+    for (const mark of said.querySelectorAll('[aria-hidden="true"]'))
+      mark.remove()
+    return [...said.childNodes]
       .map((n) => n.textContent)
       .join(' ')
-      .trim(),
-  )
+      .trim()
+  })
 const ask = async (id: string) => {
   await menuOf(row(id))
   await click(line('Move to project…'))
