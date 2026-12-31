@@ -231,11 +231,11 @@ async fn compacted(deps: &Deps, record: &ExtTurnRecord) -> Option<bool> {
         return Some(false);
     };
     let session = deps.session().await;
-    match session.message(&record.session_id, entry_id).await {
+    match session.sent_message(&record.session_id, entry_id).await {
         Ok(message) => Some(
             message
                 .as_ref()
-                .is_some_and(|message| crate::compaction::parse_message(message).is_some()),
+                .is_some_and(|(message, _)| crate::compaction::parse_message(message).is_some()),
         ),
         Err(error) => {
             tracing::warn!(session_id = %record.session_id, %error, "could not read the message a failed turn started with");
