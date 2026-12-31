@@ -256,8 +256,13 @@ eval::start-validation  each time
 eval::status  read
 eval::step  asks
 eval::sweep  asks
+github::actions-secret::list  asks
+github::actions-secret::set  each time
 github::api  each time
 github::branch::create  each time
+github::collaborator::invite  each time
+github::collaborator::list  asks
+github::collaborator::remove  each time
 github::commit::create  each time
 github::exec  each time
 github::gist::comment  each time
