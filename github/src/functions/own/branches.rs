@@ -370,12 +370,6 @@ mod tests {
         }
         assert_eq!(takes(&yaml("{ Branches: [next] }"), "main"), Some(false));
         assert_eq!(takes(&yaml("{ tags: [1.0] }"), "main"), Some(false));
-        for event in [
-            "{ tags: [] }",
-            "{ tags: ['!v1'] }",
-            "{ branches: }",
-            "{ branches-ignore: [] }",
-        ] {}
         for event in ["{ paths: [] }", "{ paths: ['!docs/**'] }"] {
             let files = ["src/a".to_string()];
             assert_eq!(touches(&yaml(event), &files, true), None, "{event}");
