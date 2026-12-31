@@ -892,7 +892,7 @@
   are for the next key. On an iPhone the terminal stays above the keyboard.
 - **A chat an agent started names the chat it came from.** "Started by Fix login bug", where it
   begins: the name is that chat's title of now, and opens it.
-- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘P (Alt+Shift+P
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘G (Alt+Shift+G
   on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
   asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project;
   "or start without a project" in a new chat shows that key.

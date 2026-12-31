@@ -11,10 +11,9 @@ import type { PageCommandsApi } from '@/types/injectable-ui'
  * a private window with them, so these are on the tier of the go-to keys.
  */
 export const ARCHIVE_KEY = { mac: ['Ctrl+Cmd+S'], other: ['Alt+Shift+S'] }
-// P starts a chat in the open project.
-export const PIN_KEY = { mac: ['Ctrl+Cmd+K'], other: ['Alt+Shift+K'] }
+export const PIN_KEY = { mac: ['Ctrl+Cmd+P'], other: ['Alt+Shift+P'] }
 
-/** As a menu prints it: ⌃⌘K, or alt+shift+K. */
+/** As a menu prints it: ⌃⌘P, or alt+shift+P. */
 export function keyLabel(
   key: typeof PIN_KEY,
   platform: Platform = shortcutPlatform(),

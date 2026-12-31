@@ -403,7 +403,7 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     title: 'New chat in this project',
     group: 'Chat',
     scope: 'global',
-    bindings: { mac: ['Ctrl+Cmd+P'], other: ['Alt+Shift+P'] },
+    bindings: { mac: ['Ctrl+Cmd+G'], other: ['Alt+Shift+G'] },
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'current', 'here', 'folder'],
   },

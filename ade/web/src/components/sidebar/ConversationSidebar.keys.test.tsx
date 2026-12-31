@@ -73,8 +73,8 @@ it('takes no key of the console, nor one it knows to be a browser’s', () => {
   for (const key of [ARCHIVE_KEY, PIN_KEY])
     for (const platform of ['mac', 'other'] as const)
       expect(shortcutClaimReason(key[platform][0], platform)).toBeNull()
-  expect(keyLabel(PIN_KEY, 'mac')).toBe('⌃⌘K')
-  expect(keyLabel(PIN_KEY, 'other')).toBe('alt+shift+K')
+  expect(keyLabel(PIN_KEY, 'mac')).toBe('⌃⌘P')
+  expect(keyLabel(PIN_KEY, 'other')).toBe('alt+shift+P')
 })
 
 it('pins and unpins the open chat', async () => {
