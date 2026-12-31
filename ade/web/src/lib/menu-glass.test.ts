@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 
 const read = (path: string) => readFileSync(path, 'utf8')
@@ -29,15 +29,21 @@ it.each([
   expect(read(path)).not.toMatch(/\bglass\b/)
 })
 
-it('keeps the two menus that take a key solid', () => {
-  const tag = (path: string, name: string) =>
-    new RegExp(`<${name}\\b[\\s\\S]*?className=`).exec(read(path))?.[0]
+it('keeps the menu that takes a key solid', () => {
   const judge = read('src/components/chat/JudgeSetupPill.tsx')
   expect(/<PopoverContent[^>]*>/.exec(judge)?.[0]).toMatch(/\bsolid\b/)
-  // The list of models lets the page through, a provider's page doesn't.
-  expect(
-    tag('src/components/chat/ModelPicker.tsx', 'DropdownMenuContent'),
-  ).toContain("solid={activePage !== 'models'}")
+})
+
+it('takes no key in the model picker, which the page shines through', () => {
+  const picker = 'src/components/chat/model-picker'
+  const files = readdirSync(picker, { recursive: true, encoding: 'utf8' })
+    .filter((file) => /(?<!\.test)\.tsx$/.test(file))
+    .map((file) => `${picker}/${file}`)
+  expect(files).toContain(`${picker}/ProviderModelPicker.tsx`)
+  for (const path of [...files, 'src/components/chat/ModelPicker.tsx'])
+    expect(read(path), path).not.toMatch(
+      /ProviderConfigurationPanel|ProviderSettingsForm|type="password"/,
+    )
 })
 
 it("beats a worker's own menu surface, whatever the theme", () => {
