@@ -11,6 +11,7 @@ import {
   toggleGroup,
 } from '@/lib/context-groups'
 import type { WorkingDirActivation } from '@/lib/working-dir'
+import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
 import type { Conversation, Message } from '@/types/chat'
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
 
@@ -315,31 +316,34 @@ describe('the folder row', () => {
     // Prevents: a first message that is refused, because the chat became a
     // started one while it was on its way and was checked as that.
     ['after the chat has started', 50],
-  ])('a new chat whose folder is gone starts in the default one, %s', async (_, wait) => {
-    const later = (ms: number) =>
-      new Promise((resolve) => setTimeout(resolve, ms))
-    mocks.activate = async (dir) => {
-      await later(100)
-      return dir === '/work/repo'
-        ? { status: 'recovered', path: '/work/main' }
-        : { status: 'valid', path: dir }
-    }
-    mocks.ctx = {
-      ...mocks.ctx,
-      ensureSession: async () => {
-        patch((c) => ({ ...c, draft: false, hydrated: true }))
-        if (wait) await later(wait)
-      },
-    }
-    const stream = vi.fn(async function* (..._: unknown[]) {})
-    await open(newChat, { stream })
-    await send('Hello')
-    expect(stream).toHaveBeenCalledOnce()
-    expect(stream.mock.calls[0]?.[2]).toMatchObject({
-      workingDir: '/work/main',
-    })
-    expect(notice()).toBeNull()
-  })
+  ])(
+    'a new chat whose folder is gone starts in the default one, %s',
+    async (_, wait) => {
+      const later = (ms: number) =>
+        new Promise((resolve) => setTimeout(resolve, ms))
+      mocks.activate = async (dir) => {
+        await later(100)
+        return dir === '/work/repo'
+          ? { status: 'recovered', path: '/work/main' }
+          : { status: 'valid', path: dir }
+      }
+      mocks.ctx = {
+        ...mocks.ctx,
+        ensureSession: async () => {
+          patch((c) => ({ ...c, draft: false, hydrated: true }))
+          if (wait) await later(wait)
+        },
+      }
+      const stream = vi.fn(async function* (..._: unknown[]) {})
+      await open(newChat, { stream })
+      await send('Hello')
+      expect(stream).toHaveBeenCalledOnce()
+      expect(stream.mock.calls[0]?.[2]).toMatchObject({
+        workingDir: '/work/main',
+      })
+      expect(notice()).toBeNull()
+    },
+  )
 
   // Prevents: a row and a notice that ask the same, and a chat that is moved.
   it('is not there when the folder is gone: the notice asks', async () => {
@@ -511,4 +515,42 @@ it('with the Project section hidden, the palette has no branch to go to', async 
   setSectionHidden('project', true)
   await open(oldChat)
   expect(commands.find((c) => c.id === 'branch')).toBeUndefined()
+})
+
+describe('a folder that "Move to project" asks for', () => {
+  const ask = (path: string, from: string) => {
+    let taken = false
+    act(() => {
+      taken = requestWorkingDirectoryChange({ sessionId: 's-1', path, from })
+    })
+    return taken
+  }
+  const waits = {
+    id: 'e2',
+    role: 'function-call',
+    functionId: 'shell::exec',
+    pendingApproval: true,
+    createdAt: 2,
+  } as unknown as Message
+
+  it('is refused while the chat works or waits for an approval', async () => {
+    await open({ ...oldChat, status: 'working' })
+    expect(ask('/work/other', '/work/repo')).toBe(false)
+    await act(async () =>
+      patch((c) => ({ ...c, messages: [...c.messages, waits] })),
+    )
+    expect(ask('/work/other', '/work/repo')).toBe(false)
+    expect(picked).toEqual([])
+  })
+
+  it('is refused once a turn has started, and so is its undo, until it is over', async () => {
+    await open({ ...oldChat, status: 'idle' })
+    expect(ask('/work/other', '/work/repo')).toBe(true)
+    await act(async () => patch((c) => ({ ...c, status: 'working' })))
+    expect(ask('/work/repo', '/work/other')).toBe(false)
+    expect(picked).toEqual(['/work/other'])
+    await act(async () => patch((c) => ({ ...c, status: 'idle' })))
+    expect(ask('/work/repo', '/work/other')).toBe(true)
+    expect(current.workingDir).toBe('/work/repo')
+  })
 })

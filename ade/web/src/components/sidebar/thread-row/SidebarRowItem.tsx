@@ -18,7 +18,7 @@ import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import type { SidebarRowToken } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
-import { RowProjectIcon } from './RowProjectIcon'
+import { SidebarProjectMark } from './SidebarProjectMark'
 import { currentProvider, SidebarProviderStack } from './SidebarProviderStack'
 import {
   namesHarness,
@@ -100,7 +100,7 @@ function SidebarRowItem({
         </span>
       )
     case 'projectIcon':
-      return row.project ? <RowProjectIcon project={row.project} /> : null
+      return row.project ? <SidebarProjectMark project={row.project} /> : null
     case 'projectName':
       return (
         <span

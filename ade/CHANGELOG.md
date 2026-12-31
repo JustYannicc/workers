@@ -199,7 +199,8 @@
   chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
   pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
   opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
-  a draft there, so that a click on its middle always opens the chat.
+  a draft there, so that a click on its middle always opens the chat; on touch a card's draft is
+  discarded from the menu too.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"): the status stands beside
   the title there, sign and word, as it does for an archived chat. A sub-agent's row has the sign alone. The words replace the dot glyph.
@@ -669,11 +670,24 @@
   picture, a link, text or files wait above the message box, where you add them to a message or
   discard them. Nothing is sent by itself. A share is kept for a day after you added it, in case the
   message is lost. It needs https; iPhones offer this to native apps only.
-- **A Working section, if you want one.** "Working section" in the list's view options moves the chats
-  at work into a folded section below the others, the one you wrote to last on top. A chat comes back
+- **Chat actions from the title.** Its existing menu also snoozes and settles the chat, and uses
+  the engine archive with the same waiting-chat question and Undo as the list.
+- **Settle a group of chats.** Choose "Settle group" in its menu. Chats still at work settle when
+  they finish. Pinned chats, chats with drafts and chats that need you stay open, and the list says
+  how many and why. One Undo takes back the change. "Reopen group" brings back the settled chats
+  even if others stayed open. When the whole group is settled, find its menu under Settled.
+  A group's colour now shows lightly behind its heading and chats.
+- **A chat's row says how the checks stand.** Behind the badge of its pull requests stands a dot and,
+  where there is room, a count: `9/22` while nine of 22 run, `2/22` when two failed. The lists behind
+  the badges, the Context panel and links in a reply show it too, for every service whose worker says
+  it. The list reads linked-item standings from the harness in batches while it is shown; it never
+  queries GitHub directly. Older checks say "last known", and an old running check has a grey dot.
+- **A Working section.** It gathers the chats at work in a folded section below the others,
+  the one you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you
   or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
-  is not at work. Off at first; needs a harness with the Needs-you index.
+  is not at work. "Working section" in the list's view options turns it off; needs a harness with
+  the Needs-you index.
 - **A new chat asks which project it is for.** With several projects, New chat opens a list with the
   one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
   folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
@@ -839,8 +853,8 @@
   one in the dark theme, where there are two), else one or two letters from its name, in its colour.
   A logo in one dark or one light colour gets a ground in the theme in which it couldn't be seen.
   An SVG with colours for both themes follows the console's theme, not the computer's.
-  It takes the coloured folder's place in the sidebar, the chat header, "Move to project", Settings
-  and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
+  It takes the coloured folder's place in the sidebar and its rows, the chat header, "Move to
+  project", Settings and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
   or letters in the project's colour, an emoji, a picture, or "Only the colour" for the folder;
   "Automatic" takes the choice away. A picture (PNG, JPEG, WebP or SVG) is chosen with the button,
   dropped on the Picture tab or pasted while it is open, and scaled to at most 128 by 128 pixels in
@@ -1305,6 +1319,8 @@
   there; over "No project" it leaves its project, and a chat in a group leaves that too. Undo takes it
   back. "Move to project…" in a chat's menu opens a list with a search now, by name or folder, with or
   without accents. When a move fails, it says why; before, the chat went back without a word.
+  "Also work in the project’s folder" there opens the chat and changes its folder too, from the next
+  message on.
 - **Stop a sub-agent from the list.** A sub-agent at work has a Stop button on its row and in its
   menu, on a touch screen in the menu alone. It stops the agents under it too. One that finished in
   the meantime is no error.

@@ -21,7 +21,7 @@ import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import { RowTitle } from '../RowTitle'
-import { RowProjectIcon } from './RowProjectIcon'
+import { SidebarProjectMark } from './SidebarProjectMark'
 import { CompactIcon, LINE_END_ROOM, SidebarRowItems } from './SidebarRowItem'
 import { RowButton, SidebarStatusSlot, swallow } from './SidebarStatusSlot'
 import { SidebarThreadTooltip } from './SidebarThreadTooltip'
@@ -113,7 +113,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         ),
         // One line has the marks and the controls beside it, and cuts none.
         variant !== 'card' && 'min-w-12',
-        shouldRecede ? 'font-normal' : 'font-medium',
+        shouldRecede || titleWraps ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',
         isSettled && !isActive && status !== 'input' && status !== 'action'
@@ -260,7 +260,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             'opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0',
         )}
       >
-        <RowProjectIcon project={project} />
+        <SidebarProjectMark project={project} />
       </span>
     ) : null
 
@@ -285,6 +285,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             providerEntryByInstanceId={props.providerEntryByInstanceId}
             modelLabel={props.modelLabel}
             agentName={props.agentName}
+            groupName={props.groupName}
             statusDetail={props.statusDetail}
             pullRequestList={props.pullRequestList}
           />

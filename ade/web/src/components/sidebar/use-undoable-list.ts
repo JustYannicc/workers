@@ -101,7 +101,16 @@ export function useUndoableList(
       const refusal = move(!archived).then((result) => result === 'refused')
       if (!archived) onArchiving?.(id, refusal)
     },
-    [archivedChats, pinnedIds, pinsInEngine, setPin, archiveChat, engine, settling, onArchiving],
+    [
+      archivedChats,
+      pinnedIds,
+      pinsInEngine,
+      setPin,
+      archiveChat,
+      engine,
+      settling,
+      onArchiving,
+    ],
   )
   const archiveProject = useCallback(
     (key: string) => {

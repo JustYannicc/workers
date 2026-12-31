@@ -15,7 +15,8 @@ import type {
   ReactNode,
   Ref,
 } from 'react'
-import type { ChatProject, ProjectColor } from '@/lib/backend/projects'
+import type { IconProject } from '@/components/projects/ProjectIcon'
+import type { ProjectColor } from '@/lib/backend/projects'
 import type { SidebarRowLayout } from '@/lib/sidebar-row-layout'
 import type { SidebarProviderEntry } from './SidebarProviderStack'
 import type { SidebarThreadRowVariant } from './sidebarRowLines'
@@ -26,10 +27,10 @@ export interface SidebarRowProject {
   readonly name: string
   /** A chat project's colour; absent for a plain folder. */
   readonly color?: ProjectColor
-  /** The chat project itself, whose icon the row draws. */
-  readonly own?: ChatProject
   /** The folder the chat works in; absent when it has none. */
   readonly path?: string
+  /** The chat project it is, for its icon; absent for a plain folder. */
+  readonly chatProject?: IconProject
 }
 
 export interface SidebarThreadRowProps {
@@ -73,9 +74,10 @@ export interface SidebarThreadRowProps {
   /** A sample row in the layout editor: no hover card, and it takes no files. */
   preview?: boolean
 
-  /** What the hover card adds: the model, the agent, the status in full. */
+  /** What the hover card adds: the model, the agent, the group, the status in full. */
   modelLabel?: string | null
   agentName?: string
+  groupName?: string
   statusDetail?: string
   /** The row's own buttons, shown in the time's place while it is pointed at. */
   controls?: ReactNode

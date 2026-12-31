@@ -17,9 +17,9 @@
  * registered or left since shows or goes). A failed read keeps the last answer.
  */
 import { useEffect, useSyncExternalStore } from 'react'
-import { onEngineReturned } from '@/lib/engine-return'
-import { agentNames } from '@/lib/conversation-import'
 import { webLink } from '@/lib/backend/acp-sign-in'
+import { agentNames } from '@/lib/conversation-import'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -72,6 +72,8 @@ export interface HarnessCapabilities {
   /** Its agent goes by the skills and MCP servers a person switched off;
    *  absent when it doesn't say so. */
   tools_off?: true
+  /** iii's harness doesn't yet forward this flag from the agent. */
+  follows_folder?: boolean
 }
 
 /** What a person should know before their first message to a harness. */
@@ -214,6 +216,9 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     background: row.background === true,
     ...(row.tools_off === true ? { tools_off: true } : {}),
     steer: row.steer === true,
+    ...(typeof row.follows_folder === 'boolean'
+      ? { follows_folder: row.follows_folder }
+      : {}),
   }
 }
 

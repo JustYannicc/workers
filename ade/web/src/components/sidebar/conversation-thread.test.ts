@@ -8,6 +8,7 @@ import {
   type ConversationRowContext,
   conversationRowHeight,
   conversationRowView,
+  conversationRowViews,
   conversationThread,
   draftRowView,
   runningSubagentCounts,
@@ -210,6 +211,22 @@ describe('conversationRowView', () => {
     expect(draftRowView(chat({ draft: true }), context).modelLabel).toBe('iii')
   })
 
+  it('names its group where no heading above it does', () => {
+    const group = (id: string) => ({ id, name: id, position: 1, revision: 1 })
+    const trip = chat({ chatGroup: group('trip') })
+    const views = conversationRowViews(context)
+    const under = (heading?: string) =>
+      views(trip, {
+        ...root,
+        group: { chatGroup: heading ? group(heading) : undefined },
+      }).groupName
+    // The same chat, moved between sections: each place is worked out anew.
+    expect(under('trip')).toBeUndefined()
+    expect(under()).toBe('trip')
+    expect(under('work')).toBe('trip')
+    expect(view().groupName).toBeUndefined()
+  })
+
   it('draws an unsent chat as a card with a name on it', () => {
     const draft = (
       extra: Partial<Conversation> = {},
@@ -263,7 +280,7 @@ describe('conversationRowView', () => {
     expect(view({ projectId: 'prj_acme' }).project).toEqual({
       name: 'acme-web',
       color: 'teal',
-      own: acme,
+      chatProject: acme,
     })
     // The folder too, for the hover card: it may be a worktree of its own.
     expect(
@@ -271,7 +288,7 @@ describe('conversationRowView', () => {
     ).toEqual({
       name: 'acme-web',
       color: 'teal',
-      own: acme,
+      chatProject: acme,
       path: '/home/u/acme-2',
     })
     expect(view({ workingDir: '/home/u/scratch/' }).project).toEqual({

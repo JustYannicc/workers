@@ -221,7 +221,8 @@ export interface ConversationBadges {
   issues?: ReactNode
   /** The pull requests by name, for the foot of the hover card. */
   pullRequestList?: ReactNode
-  /** The badges in words, for the row's description. */
+  /** The badges in words, for the row's description. The checks aren't in it:
+   *  they change by themselves, and the badge's own name has them. */
   label?: string
 }
 
@@ -252,6 +253,8 @@ export interface ConversationRowView {
   /** What the row names in place of a project, the harness or the model, for
    *  its description. */
   harnessName?: string
+  /** Its group, where the row doesn't stand under that group's heading. */
+  groupName?: string
   runningSubagentCount: number
   badges?: ConversationBadges
   /** The chat's model by the name the catalog gives it. */
@@ -288,8 +291,8 @@ export function rowProject(
     return {
       name: project.name,
       color: project.color,
-      own: project,
       path: path ?? undefined,
+      chatProject: project,
     }
   if (!path || path === normalizeProjectPath(defaultFolder)) return null
   return { name: baseName(path), path }
@@ -297,7 +300,7 @@ export function rowProject(
 
 /** Where a chat stands in the list. */
 export interface ConversationRowPlace {
-  group: Pick<ConversationGroup, 'archived' | 'shelf'>
+  group: Pick<ConversationGroup, 'archived' | 'shelf' | 'chatGroup'>
   underProject: boolean
   depth: number
   runningSubagentCount: number
@@ -367,6 +370,7 @@ export function conversationRowView(
   const layout =
     variant === 'card' ? cardLayout(context.layout, content) : context.layout
   const modelLabel = labelOfModel(conversation, context)
+  const { chatGroup } = conversation
   return {
     variant,
     layout,
@@ -377,6 +381,10 @@ export function conversationRowView(
       ? providers.get(conversationHarnessId(conversation))?.name
       : layout.top.some(namesModel)
         ? (modelLabel ?? harnessNameOf(conversation, providers))
+        : undefined,
+    groupName:
+      chatGroup && chatGroup.id !== place.group.chatGroup?.id
+        ? chatGroup.name
         : undefined,
     runningSubagentCount,
     badges,
@@ -443,6 +451,7 @@ export function conversationRowViews(context: ConversationRowContext) {
     const at = [
       place.group.archived,
       place.group.shelf,
+      place.group.chatGroup?.id,
       place.underProject,
       place.depth > 0,
       place.runningSubagentCount,

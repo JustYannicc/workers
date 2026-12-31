@@ -2,7 +2,8 @@ import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'
 
 await buildWorkerUi({
   scope: 'database',
-  // Also in page.js, for the settings form and the palette. None keeps state:
+  // Also in page.js, for the settings form, the palette and the
+  // rows of calls. None keeps state:
   // each bundle has its own copy.
   pageModules: {
     'page-body.tsx': [
@@ -13,6 +14,7 @@ await buildWorkerUi({
       'src/lib/errors.ts',
       'src/lib/rpc.ts',
       'src/lib/secrets.ts',
+      'src/lib/sql.ts',
       'src/page/db-data.ts',
       'zod',
     ],

@@ -49,6 +49,7 @@ import { HeaderBadge } from './HeaderBadge'
 import { OriginCrumb } from './OriginCrumb'
 import { ProjectCrumb } from './ProjectCrumb'
 import { TouchTarget } from './TouchTarget'
+import type { ChatTitleActions } from './title-actions'
 import { useConversationMenu } from './use-conversation-menu'
 import {
   WorkspaceBreadcrumb,
@@ -60,6 +61,7 @@ import {
 interface ChatHeaderProps {
   conversation: Conversation
   title: string
+  titleActions?: ChatTitleActions
   project: ChatProject | null
   /** The harness's mark, before the title. */
   mark?: ReactNode
@@ -87,6 +89,7 @@ const Separator = () => (
 export function ChatHeader({
   conversation,
   title,
+  titleActions,
   project,
   mark,
   aside,
@@ -199,7 +202,11 @@ export function ChatHeader({
     }
   }
 
-  const menu = useConversationMenu(conversation, { onOpenDetails, onRemove })
+  const menu = useConversationMenu(conversation, {
+    onOpenDetails,
+    onRemove,
+    actions: titleActions,
+  })
   const [menuOpen, setMenuOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
   const handleTitleClick = (event: MouseEvent) => {

@@ -6,6 +6,7 @@ import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
+import { type ChatTitleActions, titleActionItems } from './title-actions'
 
 /**
  * The chat list's menu for one chat, outside its row. Without Move up / down:
@@ -16,7 +17,12 @@ export function useConversationMenu(
   {
     onOpenDetails,
     onRemove,
-  }: { onOpenDetails: () => void; onRemove?: (id: string) => void },
+    actions,
+  }: {
+    onOpenDetails: () => void
+    onRemove?: (id: string) => void
+    actions?: ChatTitleActions
+  },
 ): ComponentProps<typeof ConversationMenuItems> | null {
   const ctx = useConversationsCtxOptional()
   const { available, loaded, projects } = useChatProjects(
@@ -40,5 +46,6 @@ export function useConversationMenu(
     archived,
     onToggleArchive: root ? () => undoable.archive(id) : undefined,
     onRemove: onRemove ? () => onRemove(id) : undefined,
+    ...(actions ? titleActionItems(id, actions) : {}),
   }
 }
