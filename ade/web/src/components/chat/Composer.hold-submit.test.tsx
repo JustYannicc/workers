@@ -4,6 +4,7 @@ import { act, type ComponentProps, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { setConnectionGone } from '@/lib/engine-return'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 import { loadEditorText } from './LexicalShell'
@@ -245,6 +246,29 @@ describe('an Enter while the chat cannot send yet', () => {
     await render(onSubmit, editing)
     expect(onSubmit).not.toHaveBeenCalled()
     expect(onEditQueued).not.toHaveBeenCalled()
+  })
+
+  it('is forgotten when the connection goes meanwhile', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { submitBlocked: true, holdSubmit: true })
+    await pressEnter()
+    await act(async () => setConnectionGone(true))
+    await render(onSubmit)
+    await pressEnter()
+    await act(async () => setConnectionGone(false))
+    expect(onSubmit).not.toHaveBeenCalled()
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('an insert that sends itself stays in the box without a connection', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit)
+    await act(async () => setConnectionGone(true))
+    await act(async () => insertIntoComposer('And the peas', { submit: true }))
+    await act(async () => setConnectionGone(false))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('And the peas')
   })
 
   it('an edit of a queued message goes back to the queue', async () => {

@@ -64,6 +64,18 @@ export function subscribePanelOpen(listener: OpenListener): () => void {
   return () => openListeners.delete(listener)
 }
 
+/**
+ * Forget what a page was opened with. It remembers in its own state that it has
+ * done it ("start dictation", "new tab"): one that is mounted anew would do it a
+ * second time.
+ */
+export function forgetPanelContext(pageId: string): void {
+  if (!contexts.has(pageId)) return
+  contexts = new Map(contexts)
+  contexts.delete(pageId)
+  emitContexts()
+}
+
 export function getPanelContext(
   pageId: string,
 ): PanelContextEvent<JsonValue> | undefined {
