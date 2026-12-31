@@ -1425,6 +1425,9 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **What you type after a click on a file's chip goes behind the chip.** The click selects the chip, and
+  each letter then landed at the very front of the message, so "please" read "esaelp". The same for a
+  function and a command you had mentioned.
 - **A call that waits for your approval shows the function and the request that will run.** The card
   writes the function id under the title, also when it is collapsed, and marks the agent's description
   with "Agent says:". The function and the request are the approval gate's: where they differ from what

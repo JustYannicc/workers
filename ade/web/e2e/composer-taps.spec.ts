@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 
 import { fileURLToPath, URL } from 'node:url'
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { build, type Rollup } from 'vite'
@@ -64,9 +64,7 @@ const TYPES: Record<string, string> = {
   svg: 'image/svg+xml',
 }
 
-test('a tap on a button of the row arrives and leaves the caret, and Send sends', async ({
-  page,
-}) => {
+async function open(page: Page) {
   await page.route('**/*', async (route) => {
     const { origin, pathname } = new URL(route.request().url())
     const file = origin === ADE ? files.get(pathname) : undefined
@@ -78,6 +76,12 @@ test('a tap on a button of the row arrives and leaves the caret, and Send sends'
     })
   })
   await page.goto(`${ADE}/`)
+}
+
+test('a tap on a button of the row arrives and leaves the caret, and Send sends', async ({
+  page,
+}) => {
+  await open(page)
   const field = page.getByLabel('message composer')
   await field.tap()
   await expect(field).toBeFocused()
@@ -95,4 +99,23 @@ test('a tap on a button of the row arrives and leaves the caret, and Send sends'
   const search = page.getByLabel('filter models')
   await search.tap()
   await expect(search).toBeFocused()
+})
+
+// Prevents: the tap selects the chip, the page has no caret, and "please" goes
+// in front of everything as "esaelp".
+test('what is typed after a tap on a file goes behind it', async ({ page }) => {
+  await open(page)
+  const field = page.getByLabel('message composer')
+  await field.tap()
+  await page.keyboard.type('check ')
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'config.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{}'),
+  })
+  await field.getByText('config.json').tap()
+  await page.keyboard.type('please')
+  await expect(field).toHaveText(/^check\s*config\.json\s*please\s*$/)
+  await page.getByRole('button', { name: 'send message' }).tap()
+  await expect(page.getByTestId('sent')).toHaveText(/^check\s+please$/)
 })

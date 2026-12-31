@@ -3,7 +3,12 @@
 
 import type { Editor } from '@tiptap/core'
 import { newlineInCode, splitBlockKeepMarks } from '@tiptap/pm/commands'
-import { type EditorState, Selection, TextSelection } from '@tiptap/pm/state'
+import {
+  type EditorState,
+  NodeSelection,
+  Selection,
+  TextSelection,
+} from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { stepCaretAcrossStyledEdge } from '@/lib/composer-editor/caret'
 import {
@@ -27,6 +32,7 @@ import {
   type SendTo,
   sendTo,
 } from '@/lib/send-key'
+import { isWritingKey } from '../../writing-key'
 import { moveToBoundary } from './boundary-keys'
 import { applyMarkdownEdit, markdownSelection } from './draft'
 import { hasAncestor } from './input-rules'
@@ -141,12 +147,22 @@ function arrow(view: EditorView, event: KeyboardEvent): boolean {
   return true
 }
 
+/** A press on a chip selects it, and a letter would take its place: a file gone
+ *  without a word. It goes behind the chip. */
+function leaveChip(view: EditorView, event: KeyboardEvent): void {
+  const { doc, selection, tr } = view.state
+  if (!(selection instanceof NodeSelection) || !selection.node.isInline) return
+  if (isWritingKey(event))
+    view.dispatch(tr.setSelection(TextSelection.create(doc, selection.to)))
+}
+
 export function handleComposerKey(
   editor: Editor,
   view: EditorView,
   event: KeyboardEvent,
   handlers: ComposerKeyHandlers,
 ): boolean {
+  leaveChip(view, event)
   // The Enter that picks an IME candidate belongs to the IME.
   if (event.isComposing || event.keyCode === 229) return event.key === 'Enter'
   if (handlers.menu(event) || moveToBoundary(view, event)) return true
