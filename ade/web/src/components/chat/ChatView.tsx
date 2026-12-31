@@ -407,6 +407,7 @@ import {
   turnAnchorMessageId,
   turnFirstEntryId,
 } from '@/lib/turn-anchor'
+import { harnessHoldsTurn } from '@/lib/backend/turn-held'
 import { KICKOFF_FAILED_PREFIX, SEND_FAILED_CODE } from '@/lib/turn-failure'
 import {
   useExtComposerActions,
@@ -5087,7 +5088,21 @@ export function ChatView({
             return
           }
         }
-        if ((optionsChange || reads || modeHolds) && (stopped() || movedOn()))
+        // No row shows a turn, yet iii's harness can hold one: the first was
+        // stopped before its first word, or the person went back to before it.
+        // It would refuse the agent, now and with every later message.
+        const asksForTurn =
+          backend.id === 'real' &&
+          harnessId === DEFAULT_HARNESS_ID &&
+          !imported &&
+          !unsent &&
+          !turnEstablishedFrom(messagesRef.current)
+        const holdsTurn =
+          asksForTurn && (await harnessHoldsTurn(conversationId))
+        if (
+          (optionsChange || reads || modeHolds || asksForTurn) &&
+          (stopped() || movedOn())
+        )
           return
         // Only the session's first send carries the prompt selection and the
         // agent; the harness inherits them afterwards and refuses a repeated
@@ -5097,7 +5112,8 @@ export function ChatView({
         // must carry the prompt again. Function-call rows count as well as
         // assistant text: a turn ran, and a first turn that ends on
         // harness::ask produces only calls (see turnEstablishedFrom).
-        turnEstablished = turnEstablishedFrom(messagesRef.current)
+        turnEstablished =
+          holdsTurn || turnEstablishedFrom(messagesRef.current)
         if (imported) {
           const preparing = !isStreaming && !serverWorking
           if (preparing && importStatusPendingRef.current) {
