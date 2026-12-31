@@ -96,6 +96,7 @@ pub async fn handle(
         .await?;
     }
     crate::ask_store::purge(deps, &event.session_id).await?;
+    super::waiting::clear_needs_person(deps, &event.session_id, None).await?;
     // After its cards: one still in the Needs-you index would be told of again.
     crate::notices::chat_deleted(deps, &event.session_id);
     crate::chat_key::end(deps, &event.session_id).await?;

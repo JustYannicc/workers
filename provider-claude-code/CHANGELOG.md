@@ -4,6 +4,12 @@
 
 ### Added
 
+- **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
+  the caller's own conversation and say so in their metadata (`caller_session_field`), such
+  as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
+  in `III_CALL_DEFAULTS`, which `iii call` reads since iii 0.27, with the defaults you set
+  yourself. A call that says another conversation still says that one. A sub-agent's
+  conversation and one with limits get it without your defaults.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
@@ -36,6 +42,14 @@
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
+- **A background task that is lost says so in the Chat.** One line with its
+  description, never its command, when it ended with a crash of Claude Code, when
+  Claude Code was stopped to forget removed permission rules, or when nobody saw how
+  it ended. Before, it only left the list.
+- **A background command names its process groups.** An item of
+  `claude-code::background::list` has `groups`, the same names
+  `shell::servers::list` gives, so that a dev server Claude Code started is
+  told from a command that ends. Found once per command and kept.
 - **Claude Code links the chats it names.** The note on iii says to write
   `@session(id="…")` for another chat, which the console draws as its title and
   opens on a click. A conversation that already runs keeps the note it began
