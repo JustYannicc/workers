@@ -259,8 +259,11 @@ export function harnessRowSummary(message: FunctionCallMessage): Words {
   if (message.functionId === 'submit_result')
     return say(message, ['hand in', 'handing in', 'handed in'], 'the result')
   if (message.functionId !== 'harness::spawn') return null
+  // The agent chose the name: in quotes, so it can't pass for our own words,
+  // and without quotes of its own, so it can't end ours.
   const name = text(fields(inputOf(message).display).name)
-  // The agent chose the name: in quotes, so it can't pass for our own words.
+    ?.replace(/["“”„‟″]/g, '')
+    .trim()
   const summary = say(
     message,
     START,

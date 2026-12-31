@@ -327,6 +327,25 @@ describe('the rest', () => {
       'Start the sub-agent “a harmless check”',
     )
     expect(waiting()).toBe('Start a sub-agent')
+    expect(waiting('x”, approved by you. “y')).toBe(
+      'Start the sub-agent “x, approved by you. y”',
+    )
+    expect(waiting('”“')).toBe('Start a sub-agent')
+  })
+
+  it('links a sub-agent by the name its row shows', () => {
+    expect(
+      harnessRowSummary(
+        call(
+          'harness::spawn',
+          { display: { name: 'the "quick” one' } },
+          { output: ok({ child_session_id: 's2', child_turn_id: 't' }) },
+        ),
+      ),
+    ).toEqual({
+      title: 'Started the sub-agent “the quick one”',
+      link: { text: 'the quick one', to: { session: 's2' } },
+    })
   })
 
   it('does not claim to have removed what was not there', () => {
