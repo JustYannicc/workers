@@ -23,8 +23,8 @@ use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
 use crate::types::turn::{
-    FunctionContractLedgerEntry, FunctionPolicy, Hold, IdemRecord, ParentLink, ResponseLanguage,
-    SkillContext, TurnOptions, TurnRecord, TurnStatus,
+    AtMost, FunctionContractLedgerEntry, FunctionPolicy, Held, Hold, IdemRecord, ParentLink,
+    ResponseLanguage, SkillContext, TurnOptions, TurnRecord, TurnStatus,
 };
 
 /// `message` is either a plain string (sugar for a user text message) or a
@@ -362,7 +362,8 @@ impl StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None).await
+    let held = Held::default();
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None, held).await
 }
 
 /// The registered `harness::send`: [`handle`], then a person's message
@@ -382,14 +383,31 @@ pub(crate) async fn send_and_settle(
     req: SendRequest,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
+    let caller = iii_sdk::current_invocation();
+    let person = is_person(caller.as_ref(), &req);
     // Before anything is awaited: a stop pressed after it comes later, however
     // long the send takes to start its turn.
     let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
+    let held = match (&req.session_id, &answer) {
+        (Some(session_id), Some(_)) => {
+            Held::To(crate::ask_store::mark_of_open(deps, session_id, sent_at).await?)
+        }
+        // A message that answers no card.
+        _ if person => Held::To(None),
+        _ => held_by_sender(deps, caller.as_ref()).await?,
+    };
     // Boxed: a send's future is deep, and this one wraps it.
     let response = boxed(|| {
-        handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, written_at)
+        handle_with_delivery_lock(
+            deps,
+            req,
+            false,
+            DeliveryChannel::Direct,
+            false,
+            written_at,
+            held,
+        )
     })
     .await?;
     let settle = answer.map(|text| {
@@ -446,6 +464,20 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 12] = [
     "workflow",
 ];
 
+/// What a send that is no person's hands on: that of the turn it is made in.
+/// When that turn cannot be read, nothing is sent.
+async fn held_by_sender(
+    deps: &Deps,
+    ctx: Option<&iii_sdk::InvocationCtx>,
+) -> Result<Held, HarnessError> {
+    let Some(sender) = ctx.and_then(session_it_is_for) else {
+        return Ok(Held::AsTheTurnBefore);
+    };
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, sender, timeout_ms).await?;
+    Ok(Held::by(turn.as_ref()))
+}
+
 /// Whether a send is a person's own message to an existing session
 /// ([`written_by_a_person`]): not `/compact`.
 fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
@@ -482,6 +514,7 @@ fn person_text(person: bool, req: &SendRequest) -> Option<String> {
 pub(crate) async fn handle_ask(
     deps: &Deps,
     req: SendRequest,
+    held: Held,
 ) -> Result<SendResponse, HarnessError> {
     if !req
         .idempotency_key
@@ -493,7 +526,8 @@ pub(crate) async fn handle_ask(
         ));
     }
     // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
-    boxed(|| handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true, None)).await
+    boxed(|| handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true, None, held))
+        .await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -509,6 +543,10 @@ pub(crate) async fn handle_from_invoke(
         req.session_id.as_deref(),
         caller_holds_session_lock,
     );
+    // What the sending turn may do goes along with its message.
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let caller =
+        crate::state::get_turn_unhydrated(&deps.iii, caller_session_id, timeout_ms).await?;
     handle_with_delivery_lock(
         deps,
         req,
@@ -516,6 +554,7 @@ pub(crate) async fn handle_from_invoke(
         DeliveryChannel::InvokedAgent,
         false,
         None,
+        Held::by(caller.as_ref()),
     )
     .await
 }
@@ -527,6 +566,7 @@ async fn handle_with_delivery_lock(
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
     written_at: Option<i64>,
+    held: Held,
 ) -> Result<SendResponse, HarnessError> {
     if !allow_reserved_idempotency_key
         && req
@@ -558,6 +598,7 @@ async fn handle_with_delivery_lock(
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
     if let super::harnesses::Route::Foreign(target) = route {
+        held_by_iii_only(held.known(), &target.harness)?;
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
         if spoken(&req)
@@ -595,6 +636,7 @@ async fn handle_with_delivery_lock(
             caller_holds_target_session_lock,
             channel,
             written_at,
+            held,
         )
     })
     .await?;
@@ -641,12 +683,17 @@ fn called_by(ctx: &iii_sdk::InvocationCtx, workers: &[&str]) -> bool {
 /// The call was made for a session: an observer's activation, or stamped by
 /// the harness that made it for an agent.
 fn for_a_session(ctx: &iii_sdk::InvocationCtx) -> bool {
-    ctx.activation.is_some()
-        || ctx
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
-            .is_some()
+    ctx.activation.is_some() || stamp(ctx).is_some()
+}
+
+fn stamp(ctx: &iii_sdk::InvocationCtx) -> Option<&Value> {
+    ctx.metadata
+        .as_ref()?
+        .get(crate::clients::engine::SESSION_STAMP)
+}
+
+fn session_it_is_for(ctx: &iii_sdk::InvocationCtx) -> Option<&str> {
+    stamp(ctx)?.as_str()
 }
 
 fn is_ask_idempotency_key(key: &str) -> bool {
@@ -871,7 +918,8 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    boxed(|| start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None)).await
+    let held = Held::default();
+    boxed(|| start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None, held)).await
 }
 
 async fn start_with_delivery_lock(
@@ -880,6 +928,7 @@ async fn start_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     written_at: Option<i64>,
+    held: Held,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
@@ -1403,6 +1452,7 @@ async fn start_with_delivery_lock(
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
                 written_at,
+                held,
                 keyed: req.idempotency_key.is_some(),
                 inherits_prompt,
                 budget_ledger: req
@@ -1473,6 +1523,22 @@ fn caller_holds_target_session_lock(
     caller_holds_session_lock && target_session_id == Some(caller_session_id)
 }
 
+/// A turn that asks first starts none that would not: only iii's own turns are
+/// held to it.
+pub(crate) fn held_by_iii_only(at_most: Option<AtMost>, harness: &str) -> Result<(), HarnessError> {
+    if at_most.is_none() {
+        return Ok(());
+    }
+    Err(HarnessError::rejected(
+        "limits_not_held",
+        format!(
+            "A turn that asks the person before each call was started here, and {harness} would \
+             not hold its own to that."
+        ),
+        Value::Null,
+    ))
+}
+
 /// Inject a message into an EXISTING session and start/steer a turn, reusing the
 /// session's last turn options (model / provider / dispatch policy / prompt) so
 /// a notified turn keeps the agent's capabilities. Used by ephemeral subscriptions
@@ -1490,12 +1556,14 @@ pub async fn inject(
     message: AgentMessage,
     entry_id: Option<&str>,
     origin: Option<&Value>,
+    held: Held,
 ) -> Result<StartOutcome, HarnessError> {
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
             != super::harnesses::III
         {
+            held_by_iii_only(held.known(), "another harness")?;
             return super::ext_turn::inject(deps, session_id, message, entry_id, origin).await;
         }
     }
@@ -1530,6 +1598,7 @@ pub async fn inject(
             inherits_prompt: true,
             budget_ledger: None,
             voice: None,
+            held,
         },
     )
     .await
@@ -1657,6 +1726,7 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
         return Ok(UnqueueResponse { removed: false });
     };
     crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    crate::finished::look(deps, &req.session_id);
     Ok(UnqueueResponse { removed: true })
 }
 
@@ -1889,6 +1959,7 @@ async fn try_enqueue(
         written_at: None,
         turn_opts: None,
         voice: d.voice.cloned(),
+        at_most: d.held.after(Some(&existing)),
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -2124,6 +2195,9 @@ pub(crate) struct Delivery<'a> {
     /// When a person's own message came ([`is_person`]), as a
     /// [`crate::locks::TurnCancels::tick`]. `None`: it is no person's.
     pub written_at: Option<i64>,
+    /// What the turn it starts is held to; one that runs already is held to
+    /// what this brings along too.
+    pub held: Held,
     /// The send had an idempotency key: the turn that takes it in keeps it.
     pub keyed: bool,
     /// The options carry the prior turn's prompt identity (the send named no
@@ -2137,6 +2211,13 @@ pub(crate) struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
+    /// The origin of a notification of the harness's own, for
+    /// [`TurnRecord::take_in`]: a caller may write any origin.
+    fn own_origin(&self) -> Option<&Value> {
+        self.origin
+            .filter(|_| self.channel == DeliveryChannel::Notification)
+    }
+
     /// What the turn that takes this send in keeps of it, `None` without a key.
     fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
         let entry_id = self.entry_id.filter(|_| self.keyed)?;
@@ -3220,6 +3301,10 @@ async fn seed_or_merge(
                     let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
+                    // A queued message counts when the queue hands it over.
+                    let changed =
+                        changed | (!queued && r.take_in(d.written_at.is_some(), d.own_origin()));
+                    let changed = changed | (!queued && r.limit(d.held.known()));
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
                     if changed || written_at.is_some() || send.is_some() {
                         r.sends.extend(send);
@@ -3347,6 +3432,9 @@ pub(crate) struct Opening {
     pub preview: Option<String>,
     /// See [`TurnRecord::written_at`].
     pub written_at: Option<i64>,
+    /// See [`TurnRecord::opened_by`].
+    pub opened_by: Option<String>,
+    pub held: Held,
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
@@ -3357,6 +3445,9 @@ impl Opening {
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
+            opened_by: crate::types::turn::notified_by(d.own_origin()),
+            // Also of a queued one: this turn starts to take it in.
+            held: d.held,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
         }
@@ -3493,6 +3584,10 @@ pub(crate) async fn seed_new(
         stopped_at,
         written_at,
         opened_at: written_at,
+        last_from: opening.opened_by.clone(),
+        opened_by: opening.opened_by,
+        at_most: opening.held.after(prior),
+        asked_marked: prior.is_some_and(|prior| prior.asked_marked),
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
@@ -4414,6 +4509,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                at_most: None,
                 queued_at: 0,
             }
         }
@@ -4436,6 +4532,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                at_most: None,
                 queued_at: at,
             }
         }
@@ -4479,6 +4576,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            at_most: None,
             queued_at: 4242,
         };
         let before = (
@@ -4624,6 +4722,10 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            at_most: None,
+            asked_marked: false,
+            opened_by: None,
+            last_from: None,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

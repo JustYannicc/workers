@@ -339,6 +339,7 @@ import {
   useAwaitingQuestions,
 } from './use-awaiting-questions'
 import { useHarnessSwitch } from './use-harness-switch'
+import { useHeldCalls, withHeldCalls } from './use-held-calls'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -1017,12 +1018,19 @@ export function ChatView({
   )
   const sideSince = side?.since
   const sideFrom = side?.fromEntry
+  const { held: heldCalls, answer: answerHeldCall } = useHeldCalls(
+    backend,
+    conversation.id,
+  )
   const shownMessages = useMemo(
     () =>
-      sideSince === undefined
-        ? conversation.messages
-        : sideChatMessages(conversation.messages, sideSince, sideFrom),
-    [conversation.messages, sideSince, sideFrom],
+      withHeldCalls(
+        sideSince === undefined
+          ? conversation.messages
+          : sideChatMessages(conversation.messages, sideSince, sideFrom),
+        heldCalls,
+      ),
+    [conversation.messages, sideSince, sideFrom, heldCalls],
   )
   const workingDirEnabled =
     !readOnly &&
@@ -2254,6 +2262,17 @@ export function ChatView({
   const announcer = useLiveAnnouncer()
   const announcedApprovalIdsRef = useRef(new Set<string>())
 
+  // A call whose card the harness holds is answered on that card alone:
+  // nothing said of it may reach the approval gate.
+  const refuseHeld = useCallback(
+    (functionCallId: string) => {
+      if (heldCalls.has(functionCallId)) {
+        throw new Error('Answer this call on its own card.')
+      }
+    },
+    [heldCalls],
+  )
+
   /* Wrap the backend's resolver in a stable callback so MessageList
    * row-level memoization isn't broken by a fresh lambda identity on
    * every render, and so the auto-accept hook's deps don't shift
@@ -2261,14 +2280,17 @@ export function ChatView({
   const resolveApproval = useMemo(() => {
     const fn = backend.resolveApproval
     if (!fn) return undefined
-    return (
+    return async (
       sessionId: string,
       functionCallId: string,
       decision: 'allow' | 'deny',
       namespace?: string,
       pendingAt?: number,
-    ) => fn(sessionId, functionCallId, decision, { namespace, pendingAt })
-  }, [backend])
+    ) => {
+      refuseHeld(functionCallId)
+      await fn(sessionId, functionCallId, decision, { namespace, pendingAt })
+    }
+  }, [backend, refuseHeld])
 
   // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
   // standalone approval-gate worker. The gate owns `approval::*`; without it,
@@ -2281,6 +2303,20 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+
+  useEffect(() => {
+    for (const message of shownMessages) {
+      if (message.role !== 'function-call' || !message.functionCallId) continue
+      const id = message.functionCallId
+      if (!heldCalls.has(id) || announcedApprovalIdsRef.current.has(id)) {
+        continue
+      }
+      announcedApprovalIdsRef.current.add(id)
+      announcer.announceAssertive(
+        actionRequiredText(message.functionId, message.namespace),
+      )
+    }
+  }, [shownMessages, heldCalls, announcer.announceAssertive])
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -2550,6 +2586,7 @@ export function ChatView({
       namespace?: string,
       pendingAt?: number,
     ) => {
+      refuseHeld(functionCallId)
       let approved = false
       try {
         // Answered first: an answer that decided nothing leaves no grant.
@@ -2576,7 +2613,14 @@ export function ChatView({
       }
       announcer.announce(approvedAlwaysText(functionId, namespace))
     }
-  }, [backend, approvalSettings, announcer, sessionId, onAppendMessage])
+  }, [
+    backend,
+    approvalSettings,
+    announcer,
+    refuseHeld,
+    sessionId,
+    onAppendMessage,
+  ])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
   const [filesystemDialogOpen, setFilesystemDialogOpen] = useState(false)
@@ -5228,6 +5272,7 @@ export function ChatView({
                           density={density}
                           onResolveApproval={resolveApproval}
                           onAlwaysAllow={handleAlwaysAllow}
+                          onAnswerHeldCall={answerHeldCall}
                           onResolveFilesystemAccess={handleFilesystemResolve}
                           onManageFilesystemAccess={
                             handleManageFilesystemAccess

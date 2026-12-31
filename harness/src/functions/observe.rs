@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::{
-    Binding, BindingTarget, ConditionSpec, Lifecycle, OwnerScope, ReserveOutcome,
+    Binding, BindingTarget, ConditionSpec, Lifecycle, MadeBy, OwnerScope, ReserveOutcome,
     STATE_ON_CHANGED_FN, SourceSpec,
 };
 use crate::call::{self, ResultData};
@@ -42,6 +42,7 @@ use crate::stack::boxed;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
+use crate::types::turn::{AtMost, TurnRecord};
 
 /// The agent function that observes a function for the calling session. The
 /// harness intercepts it so it can stamp the trusted session and aim the
@@ -112,6 +113,20 @@ pub struct ObserveRequest {
     /// User-facing text saying what happened, shown with each delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// What the user asked for, when this observer carries it out: a standing
+    /// rule ("every time the build fails, look why") or something to do once
+    /// ("after it is merged, publish it"). Only when they asked for it. It
+    /// holds in this session only. Give a standing one an end, 30 days when the
+    /// user names none, and tell them what you set up and until when. When no
+    /// function tells of what they mean, say so instead of promising to watch
+    /// for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+    /// For an observer that notifies again and again: deliver the first event
+    /// at once and what comes right after it together, as
+    /// `{ collected, events }`. On by itself with a `rule`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collect: bool,
     /// Remove the observer after its first delivery; defaults to true for a
     /// notifying observer (no `target`) and `harness::on-timer`, false for a call target and
     /// `cron::on-tick`.
@@ -130,6 +145,23 @@ pub struct ObserveRequest {
     /// When the observer stops delivering; top-level `once` is the shorthand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleRequest>,
+}
+
+/// A rule the user asked for. An object, so that it can say more
+/// about itself later; strict, so that a field this version does not know is
+/// refused instead of dropped without a word.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// What the user asked for, in their own words. Each notification brings
+    /// it back, so the session still knows what to do after a compaction. At
+    /// most 1000 characters.
+    pub text: String,
+    /// What you settled that the sentence does not say, for whoever is
+    /// notified later: which address or chat is meant, the limits agreed on,
+    /// where counts are kept. Comes back with the text. At most 1000 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
 }
 
 /// The caller-settable half of a binding's lifecycle. Strict on purpose: an
@@ -206,7 +238,8 @@ pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness 
      to call with it. Pass the function's `args` when it takes them and `filters` on its \
      `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
      timer) to how long the work should take; a one-shot observer without it expires after 10 \
-     minutes with a notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
+     minutes with a notice. When the user asked for it, pass their sentence as `rule.text` and what you settled as `rule.how`; for \
+     \"every time X happens, do Y\" also `once: false` and an end in `lifecycle`; then tell the user what you set up and until when. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
 pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
@@ -271,7 +304,9 @@ pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness sessio
      turn there), or name a non-harness `target.function_id` to call with it. Pass the \
      function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. \
      Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
-     without it expires after 10 minutes with a notice. The session's last turn policy, or \
+     without it expires after 10 minutes with a notice. When the user asked for it, pass \
+     their sentence as `rule.text` and what you settled as `rule.how`; for \"every time X happens, do Y\" also `once: false` and an end \
+     in `lifecycle`. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
      `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
@@ -344,6 +379,17 @@ pub async fn direct_observe(
             crate::hooks::ON_POST_TURN_FN
         )));
     }
+    // A rule's turns ask first, and only iii's own turn loop can hold them to it.
+    let source = &req.observe.function_id;
+    if foreign
+        && req.observe.target.is_none()
+        && (req.observe.rule.is_some() || source == crate::finished::ON_SESSION_FINISHED_FN)
+    {
+        return Err(HarnessError::InvalidRequest(format!(
+            "session `{session_id}` runs on another harness: a `rule`, and waiting for the end of \
+             another session, need a session iii runs itself."
+        )));
+    }
     // An iii session notified by an observer runs on the last turn's model and options: with none it
     // could only fail at delivery.
     if record.is_none() && !foreign && req.observe.target.is_none() {
@@ -362,7 +408,16 @@ pub async fn direct_observe(
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
-    handle(deps, req.observe, session_id, Some(caller), &policy).await
+    let made_by = MadeBy::Client;
+    handle(
+        deps,
+        req.observe,
+        session_id,
+        made_by,
+        Some(caller),
+        &policy,
+    )
+    .await
 }
 
 /// A direct `harness::unobserve`: the intercept's owner-checked removal for
@@ -1103,7 +1158,7 @@ async fn intercept_observe(
         Err(e) => return error_result(format!("invalid {OBSERVE_ID} arguments: {e}")),
     };
 
-    match handle(deps, req, session_id, caller, policy).await {
+    match handle(deps, req, session_id, MadeBy::Agent, caller, policy).await {
         Ok(resp) => ok_result(&resp),
         Err(e) => error_result(e.to_string()),
     }
@@ -1162,6 +1217,23 @@ async fn unobserve(
     Ok(UnobserveResponse { removed: false })
 }
 
+/// What the turns an observer made now wakes are held to: what the session's
+/// last turn was, running or over, whoever makes the observer. A session that
+/// another harness runs by now has no such turn: its old one here says nothing.
+async fn mark_of(
+    deps: &Deps,
+    session_id: &str,
+    turn: Option<&TurnRecord>,
+) -> Result<Option<AtMost>, HarnessError> {
+    let Some(at_most) = turn.and_then(|turn| turn.at_most) else {
+        return Ok(None);
+    };
+    let stored = deps.session().await.stored(session_id).await?;
+    let harness = stored.and_then(|stored| stored.harness);
+    let elsewhere = harness.is_some_and(|h| !h.is_empty() && h != super::harnesses::III);
+    Ok((!elsewhere).then_some(at_most))
+}
+
 /// Build the durable binding an observe describes, create ONE observer aimed
 /// at the delivery hop, and hand the id back. Both shapes — notify, mechanical
 /// call — produce the same record; only the target differs.
@@ -1169,6 +1241,7 @@ async fn handle(
     deps: &Deps,
     mut req: ObserveRequest,
     session_id: &str,
+    made_by: MadeBy,
     caller: Option<CallerModel<'_>>,
     policy: &CompiledPolicy,
 ) -> Result<ObserveResponse, HarnessError> {
@@ -1179,9 +1252,29 @@ async fn handle(
     // can gate its own completions but never anyone else's.
     if req.function_id == crate::hooks::ON_POST_TURN_FN {
         let functions = caller.and_then(|caller| caller.functions);
-        return observe_post_turn(deps, req, session_id, policy, functions).await;
+        // Boxed: every observe would hold this path in its future, and a debug
+        // build's default thread stack has no room for both.
+        return Box::pin(observe_post_turn(deps, req, session_id, policy, functions)).await;
     }
     reject_forbidden_source(&req.function_id)?;
+    reject_own_end(&req, session_id)?;
+    reject_filters_on_words(&req)?;
+    if let Some(other) = finished_session(&req) {
+        reject_end_elsewhere(explicit_namespace(&req))?;
+        reject_in_a_turn_that_asks(deps, session_id).await?;
+        // Before the look whether it exists: that is for those who may read it.
+        may_read(deps, session_id, policy, other)
+            .await
+            .map_err(|why| {
+                HarnessError::InvalidRequest(format!(
+                    "waiting for another session's end needs the right to read it: {why}. The user \
+                     can allow `{}` for this session, or the other session can send this one a \
+                     message with `harness::send` when it is done.",
+                    crate::functions::STATUS_ID
+                ))
+            })?;
+    }
+    reject_unknown_session(deps, &req).await?;
     // An observer reads the calls of its source that other workers make, and
     // its own session's and descendants': what no agent may call (credential
     // and private state accessors), no agent observes, and an agent observes
@@ -1202,6 +1295,8 @@ async fn handle(
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
+    validate_rule(req.rule.as_ref())?;
+    validate_collect(&req, effective_once(&req))?;
     let once = effective_once(&req);
     // Idempotency is based on the caller's RELATIVE request (timer `in_ms`,
     // lifecycle `expires_in_ms`). Resolving first would mint a different
@@ -1239,6 +1334,10 @@ async fn handle(
     let target = resolve_target(deps, &req, session_id, policy).await?;
     authorize_conditions(deps, &req.conditions, session_id, policy).await?;
     let host = resolve_source_namespace(deps, &req).await;
+    if finished_session(&req).is_some() {
+        reject_end_elsewhere(host.namespace.as_deref())?;
+    }
+    let at_most = mark_of(deps, session_id, turn.as_ref()).await?;
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
@@ -1250,11 +1349,19 @@ async fn handle(
     // that double-delivers forever.
     let store = deps.bindings().await;
     if let Some(existing) = store.find_duplicate(session_id, &dedup).await? {
+        let stopped = store
+            .get(&existing)
+            .await?
+            .is_some_and(|binding| binding.is_stopped());
+        let note = stopped.then(|| STOPPED_NOTE.to_string());
         return Ok(ObserveResponse {
             observer_id: existing,
             once,
-            note: None,
+            note,
         });
+    }
+    if let Some(other) = finished_session(&req) {
+        crate::finished::reject_circle(&store.list().await?, session_id, other)?;
     }
     let mut binding = Binding {
         id: format!("sub_{}", uuid::Uuid::new_v4().simple()),
@@ -1283,6 +1390,10 @@ async fn handle(
         dedup_key: Some(dedup),
         fires: 0,
         claimed_at: None,
+        brake: None,
+        progress: None,
+        made_by: Some(made_by),
+        at_most,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the
@@ -1492,22 +1603,123 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
              `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
              \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. To be notified when \
-             another iii session's turn ends (success or error; not a child you spawn, whose \
-             report notifies you), observe `session::on-status-changed` with `\"filters\": {{ \
-             \"input.session_id\": {{ \"$eq\": \"<session>\" }}, \"input.previous_status\": \
-             {{ \"$eq\": \"working\" }}, \"input.status\": {{ \"$in\": [\"done\", \"error\"] }} }}`, \
-             then read its reply with `harness::status` and `verbose: true` (a failed turn's \
-             reason is in `result_error` and `failure`); it is final only when its `status` is \
-             terminal and `observing` is false, else observe again; when the read right after \
-             observing is already final, `harness::unobserve` that observer. Of \
+             another session finished (not a child you spawn, whose report notifies you), observe \
+             `harness::on-session-finished` with `\"args\": {{ \"session_id\": \"<session>\" }}`: it \
+             comes once nothing goes on there by itself, or at once when it had finished before. Of \
              harness functions, an agent observes only \
-             `{}`, and `{}` with a validator `target` scoped to its own session or to \
+             `{}`, `{}`, and `{}` with a validator `target` scoped to its own session or to \
              the children it names under the `<session_id>-` prefix.",
             crate::timer::ON_TIMER_FN,
+            crate::finished::ON_SESSION_FINISHED_FN,
             crate::hooks::ON_POST_TURN_FN,
         )));
     }
     Ok(())
+}
+
+/// The session whose end `req` observes.
+fn finished_session(req: &ObserveRequest) -> Option<&str> {
+    if req.function_id != crate::finished::ON_SESSION_FINISHED_FN {
+        return None;
+    }
+    req.args.get("session_id").and_then(Value::as_str)
+}
+
+/// A session is named by its id here: another harness's event tells of its own.
+fn reject_end_elsewhere(namespace: Option<&str>) -> Result<(), HarnessError> {
+    let event = crate::finished::ON_SESSION_FINISHED_FN;
+    let here = crate::clients::engine::resolve_namespace(event, None);
+    match namespace {
+        Some(namespace) if namespace != here => Err(HarnessError::InvalidRequest(format!(
+            "`{event}` is observed in this harness's namespace (`{here}`) only, not in \
+             `{namespace}`"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Reading another session asks the person there, and an observer asks nobody.
+async fn reject_in_a_turn_that_asks(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?;
+    if mark_of(deps, session_id, turn.as_ref()).await?.is_none() {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(
+        "a turn that asks before each call cannot wait for another session's end. Have the user \
+         ask for it in a message of their own, or let the other session send this one a message \
+         with `harness::send` when it is done."
+            .into(),
+    ))
+}
+
+/// A mistyped id would look like a session somebody deleted.
+async fn reject_unknown_session(deps: &Deps, req: &ObserveRequest) -> Result<(), HarnessError> {
+    let Some(named) = finished_session(req) else {
+        return Ok(());
+    };
+    if deps.session().await.exists(named).await? {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(format!(
+        "there is no session `{named}`: `session::search` finds one by its title."
+    )))
+}
+
+/// A session that waits for its own end never ends.
+fn reject_own_end(req: &ObserveRequest, session_id: &str) -> Result<(), HarnessError> {
+    if finished_session(req) == Some(session_id) {
+        return Err(HarnessError::InvalidRequest(
+            "that is this session: it cannot wait for its own end. Name another one in \
+             `args.session_id` (`session::search` finds it by its title)."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// What a filter on another session's end may look at: what
+/// [`crate::finished::readable`] always tells.
+const END_FILTERS: [&str; 4] = [
+    "input.outcome",
+    "input.already",
+    "input.finished_at",
+    "input.session_id",
+];
+
+/// Filters on another session's end look at [`END_FILTERS`]; a condition looks
+/// at the words.
+fn reject_filters_on_words(req: &ObserveRequest) -> Result<(), HarnessError> {
+    if req.function_id != crate::finished::ON_SESSION_FINISHED_FN {
+        return Ok(());
+    }
+    let Some(other) = filter_beside(&req.filters, &END_FILTERS) else {
+        return Ok(());
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "`filters` on `{}` can look at `{}` only, not at `{other}`: use `conditions` to look at \
+         what the session answered.",
+        req.function_id,
+        END_FILTERS.join("`, `")
+    )))
+}
+
+/// The first thing `filters` looks at that is none of `paths`, spelled exactly
+/// so. A part that is no filter counts as one: the engine refuses it anyway.
+fn filter_beside(filters: &Value, paths: &[&str]) -> Option<String> {
+    let clauses = match filters {
+        Value::Null => return None,
+        Value::Object(clauses) => clauses,
+        other => return Some(other.to_string()),
+    };
+    clauses.iter().find_map(|(key, value)| match key.as_str() {
+        "$and" | "$or" => match value.as_array() {
+            Some(items) => items.iter().find_map(|item| filter_beside(item, paths)),
+            None => Some(key.clone()),
+        },
+        "$not" => filter_beside(value, paths),
+        path => (!paths.contains(&path)).then(|| path.to_string()),
+    })
 }
 
 /// The operation a Compose progress observer filters on, `input.operation_id`.
@@ -1704,6 +1916,55 @@ fn validate_event_action(action: Option<&str>) -> Result<(), HarnessError> {
     }
 }
 
+/// The answer when the same rule is set up again after its brake stopped it.
+const STOPPED_NOTE: &str = "This observer is there already, and it is stopped: nothing but itself \
+     set it off. When the user wants it to go on, remove it with `harness::unobserve` and observe \
+     again.";
+
+/// The longest `rule.text` and `rule.how`, in characters: they come back with every notification.
+const RULE_MAX: usize = 1_000;
+
+/// `collect` where nothing is ever collected is a mistake the agent can mend.
+fn validate_collect(req: &ObserveRequest, once: bool) -> Result<(), HarnessError> {
+    let why = match req.function_id.as_str() {
+        _ if !req.collect => return Ok(()),
+        crate::timer::ON_TIMER_FN | CRON_ON_TICK_FN => "a clock is delivered as often as it ticks",
+        _ if !is_notify_shape(req) => "a call `target` gets every event by itself",
+        _ if once => "it delivers once: give `once: false` as well",
+        _ => return Ok(()),
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "`collect` has no effect on this observer: {why}"
+    )))
+}
+
+/// A rule is refused rather than cut: half a request can ask for something else.
+fn validate_rule(rule: Option<&Rule>) -> Result<(), HarnessError> {
+    let Some(rule) = rule else {
+        return Ok(());
+    };
+    let fields = [
+        ("rule.text", Some(&rule.text)),
+        ("rule.how", rule.how.as_ref()),
+    ];
+    for (name, value) in fields {
+        let Some(value) = value else { continue };
+        if value.trim().is_empty() {
+            return Err(HarnessError::InvalidRequest(format!(
+                "`{name}` must not be empty"
+            )));
+        }
+        let length = value.chars().count();
+        if length > RULE_MAX {
+            return Err(HarnessError::InvalidRequest(format!(
+                "`{name}` has {length} characters, at most {RULE_MAX} are kept: pass only what is \
+                 needed each time"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// `config` is handed to the condition AS its `condition_config`, so a config
 /// whose only key is `condition_config` reaches the function nested one level
 /// too deep and fails every fire. Extra keys mean the flat fields are there too.
@@ -1738,7 +1999,10 @@ fn validate_event_into(pointer: Option<&str>) -> Result<(), HarnessError> {
 fn default_observer_deadline(req: &ObserveRequest, once: bool, now_ms: i64) -> Option<i64> {
     let fires_by_itself = matches!(
         req.function_id.as_str(),
-        crate::timer::ON_TIMER_FN | CRON_ON_TICK_FN
+        crate::timer::ON_TIMER_FN
+            | CRON_ON_TICK_FN
+            // It comes for certain, a deleted session included.
+            | crate::finished::ON_SESSION_FINISHED_FN
     );
     (once && is_notify_shape(req) && !fires_by_itself)
         .then(|| now_ms.saturating_add(DEFAULT_OBSERVER_EXPIRY_MS))
@@ -1828,7 +2092,7 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
             }
         }
     }
-    json!({
+    let mut key = json!({
         "function_id": req.function_id,
         "namespace": req.namespace,
         "args": args,
@@ -1842,7 +2106,16 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
         },
         "target": req.target,
         "conditions": req.conditions,
-    })
+    });
+    // Only when given: a key stored before rules existed has no such field,
+    // and the same request must still match it.
+    if let Some(rule) = &req.rule {
+        key["rule"] = json!(rule);
+    }
+    if req.collect {
+        key["collect"] = json!(true);
+    }
+    key
 }
 
 /// Observe `harness::hook::on-post-turn` with a validator on behalf of the
@@ -1859,6 +2132,12 @@ async fn observe_post_turn(
     policy: &CompiledPolicy,
     functions: Option<&crate::types::turn::FunctionPolicy>,
 ) -> Result<ObserveResponse, HarnessError> {
+    if req.rule.is_some() || req.collect {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`rule` and `collect` have no place on {}: a validator notifies nobody",
+            crate::hooks::ON_POST_TURN_FN
+        )));
+    }
     let Some(validator) = req.target.as_ref().map(|t| t.function_id.clone()) else {
         return Err(HarnessError::InvalidRequest(format!(
             "{} needs `target.function_id` — the validator function (e.g. fp::pipe); an observer \
@@ -2115,6 +2394,35 @@ pub(crate) async fn approval_allows(
                 "could not check whether `{target}` needs approval ({problem}); refusing a call \
                  that would run unattended"
             ))
+        }
+    }
+}
+
+/// Whether `session_id` may read the session `other` with nobody asked, as
+/// `harness::status` would show it: by `policy`, by what the session may call
+/// now, and by the approval gate.
+pub(crate) async fn may_read(
+    deps: &Deps,
+    session_id: &str,
+    policy: &CompiledPolicy,
+    other: &str,
+) -> Result<(), String> {
+    let read = crate::functions::STATUS_ID;
+    let now = crate::limits::check::functions_now(deps, session_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let now = now.map(|now| CompiledPolicy::from(now.as_ref()));
+    if !policy.allows(read) || now.as_ref().is_some_and(|now| !now.allows(read)) {
+        return Err(format!(
+            "`{read}` is not permitted by this session's dispatch policy"
+        ));
+    }
+    let limited = policy.asks() || now.is_some_and(|now| now.asks());
+    let arguments = json!({ "session_id": other, "verbose": true });
+    match approval_verdict(deps, read, session_id, &arguments, limited).await? {
+        Verdict::Allow => Ok(()),
+        Verdict::Withheld { verdict, reason } => {
+            Err(format!("`{read}` is `{verdict}` for it: {reason}"))
         }
     }
 }
@@ -2589,15 +2897,10 @@ pub(crate) mod tests {
                 "{id} must point at the medium instead: {err}"
             );
             assert!(
-                err.contains("`session::on-status-changed`")
-                    && err.contains("input.session_id")
-                    && err.contains("\"input.previous_status\": { \"$eq\": \"working\" }")
-                    && err.contains("\"input.status\": { \"$in\": [\"done\", \"error\"] }")
-                    && err.contains("`verbose: true`")
-                    && err.contains("`observing` is false")
-                    && err.contains("`result_error` and `failure`")
-                    && err.contains("when the read right after observing is already final, `harness::unobserve` that observer"),
-                "{id} must name the status change that ends another session's turn: {err}"
+                err.contains("`harness::on-session-finished`")
+                    && err.contains("\"args\": { \"session_id\": \"<session>\" }")
+                    && err.contains("at once when it had finished before"),
+                "{id} must name the event of another session's end: {err}"
             );
             assert!(
                 err.contains("BEFORE `harness::spawn`")
@@ -2610,6 +2913,68 @@ pub(crate) mod tests {
         assert!(reject_forbidden_source("database::on-row-changed").is_ok());
         assert!(reject_forbidden_source(CRON_ON_TICK_FN).is_ok());
         assert!(reject_forbidden_source(crate::timer::ON_TIMER_FN).is_ok());
+        assert!(reject_forbidden_source(crate::finished::ON_SESSION_FINISHED_FN).is_ok());
+    }
+
+    #[test]
+    fn a_filter_on_another_sessions_end_sees_the_outcome_and_not_the_words() {
+        let with = |filters: Value| {
+            reject_filters_on_words(&req(json!({
+                "function_id": crate::finished::ON_SESSION_FINISHED_FN,
+                "args": { "session_id": "s_other" },
+                "filters": filters,
+            })))
+        };
+        let failed = json!({ "input.outcome": { "$eq": "failed" } });
+        for allowed in [
+            json!({}),
+            failed.clone(),
+            json!({ "input.already": { "$eq": false }, "input.finished_at": { "$gt": 1 } }),
+            json!({ "input.session_id": { "$eq": "s_other" } }),
+            json!({ "$or": [failed, { "$not": { "input.already": { "$eq": true } } }] }),
+        ] {
+            assert!(with(allowed.clone()).is_ok(), "{allowed}");
+        }
+        let word = json!({ "$prefix": "yes" });
+        for refused in [
+            json!({ "input.result": word }),
+            json!({ "input.title": word }),
+            json!({ "input.reason": word }),
+            json!({ "input.turn_id": word }),
+            json!({ "input.added_later": word }),
+            json!({ "input": { "$exists": true } }),
+            json!({ "input.result.verdict": word }),
+            json!({ "input .result": word }),
+            json!({ "input.outcome.x": word }),
+            json!({ "output.result": word }),
+            json!({ "caller.worker_name": word }),
+            json!({ "input.outcome": { "$eq": "failed" }, "input.result": word }),
+            json!({ "$and": [{ "input.outcome": { "$eq": "failed" } }, { "input.result": word }] }),
+            json!({ "$not": { "$or": [{ "input.result": word }] } }),
+            json!({ "$and": { "input.result": word } }),
+            json!({ "$or": ["input.result"] }),
+        ] {
+            let error = with(refused.clone())
+                .expect_err(&refused.to_string())
+                .to_string();
+            assert!(error.contains("`conditions`"), "{error}");
+        }
+        // Any other function's filters are as before.
+        let other =
+            req(json!({ "function_id": "state::on-changed", "filters": { "input.result": word } }));
+        assert!(reject_filters_on_words(&other).is_ok());
+    }
+
+    #[test]
+    fn a_session_waits_for_anothers_end_without_a_deadline_and_never_for_its_own() {
+        let other = req(json!({
+            "function_id": crate::finished::ON_SESSION_FINISHED_FN,
+            "args": { "session_id": "s_other" },
+        }));
+        assert!(reject_own_end(&other, "s_me").is_ok());
+        assert!(reject_own_end(&other, "s_other").is_err());
+        assert!(effective_once(&other));
+        assert_eq!(default_observer_deadline(&other, true, 0), None);
     }
 
     #[test]
@@ -4371,6 +4736,70 @@ pub(crate) mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn collecting_is_refused_where_nothing_is_collected() {
+        let check = |mut observe: Value| {
+            observe["collect"] = json!(true);
+            let req = req(observe);
+            validate_collect(&req, effective_once(&req))
+        };
+        let row = "database::on-row-changed";
+        assert!(check(json!({ "function_id": row, "once": false })).is_ok());
+        assert!(check(json!({ "function_id": row })).is_err());
+        assert!(check(json!({ "function_id": CRON_ON_TICK_FN, "once": false })).is_err());
+        let call =
+            json!({ "function_id": row, "once": false, "target": { "function_id": "x::y" } });
+        assert!(check(call).is_err());
+        let plain = req(json!({ "function_id": row }));
+        assert!(validate_collect(&plain, true).is_ok());
+    }
+
+    #[test]
+    fn a_rule_is_kept_whole_or_refused() {
+        let check = |text: String| validate_rule(Some(&Rule { text, how: None }));
+        assert!(validate_rule(None).is_ok());
+        assert!(check("every time the build fails, look why".into()).is_ok());
+        assert!(check(" \n ".into()).is_err());
+        assert!(check("é".repeat(RULE_MAX)).is_ok());
+        let err = check("é".repeat(RULE_MAX + 1)).unwrap_err().to_string();
+        assert!(err.contains("1001 characters"), "{err}");
+        let how = |how: &str| {
+            let rule = json!({ "text": "x", "how": how });
+            validate_rule(Some(&serde_json::from_value(rule).unwrap()))
+        };
+        assert!(how("Harald is harald@example.com").is_ok());
+        assert!(how(" ").is_err());
+    }
+
+    /// Prevents: a rule meant for more than this session being taken for one
+    /// of this session by a harness that cannot do it.
+    #[test]
+    fn a_rule_refuses_a_field_it_does_not_know() {
+        let parse = |rule: Value| {
+            serde_json::from_value::<ObserveRequest>(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "rule": rule,
+            }))
+        };
+        assert!(parse(json!({ "text": "tidy up" })).is_ok());
+        assert!(parse(json!({ "text": "tidy up", "reach": "project" })).is_err());
+        assert!(parse(json!({})).is_err());
+    }
+
+    /// Prevents: an observer stored before rules existed getting a twin when
+    /// the agent asks for the same thing again after the update.
+    #[test]
+    fn the_dedup_key_names_a_rule_only_when_there_is_one() {
+        let without = req(json!({ "function_id": STATE_ON_CHANGED_FN }));
+        assert_eq!(registration_dedup_key(&without, false).get("rule"), None);
+        let with = req(json!({
+            "function_id": STATE_ON_CHANGED_FN,
+            "rule": { "text": "tidy up" },
+        }));
+        let key = registration_dedup_key(&with, false);
+        assert_eq!(key["rule"], json!({ "text": "tidy up" }));
     }
 
     #[test]
