@@ -976,17 +976,17 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            let offered = steer_locked(
-                deps,
-                &target,
-                record,
-                &message,
-                &entry_id,
-                person,
-                sender.as_ref(),
-                written_at,
-            );
-            match offered.await {
+            let offered = match own_worker {
+                true => Ok(Offer::Refused),
+                false => {
+                    let sender = sender.as_ref();
+                    steer_locked(
+                        deps, record, &message, &entry_id, person, sender, written_at,
+                    )
+                    .await
+                }
+            };
+            match offered {
                 Ok(Offer::Taken) => Some(entry_id),
                 Ok(Offer::Unanswered) => {
                     unconfirmed = shows_held;
@@ -1591,17 +1591,16 @@ pub(super) fn accepted(session_id: String, turn_id: String) -> SendResponse {
 /// Offer a send to the running turn `record` (chat-harnesses H24): when its
 /// harness declared `steer`, the turn is not being stopped, no message waits
 /// in the queue before this one (held ones and those that wait for the turn's
-/// end aside, unless one starts a fresh session), and the send is not the
-/// harness's own worker's (work its agent already runs, see [`from_own_worker`]), the
+/// end aside, unless one starts a fresh session), the
 /// worker's `<namespace>::harness::steer` gets the message and the entry id
 /// it will have, as a turn gets them. `true` only when the worker took it:
 /// the message is then appended now, after the worker's answer, so a refused
 /// one never shows in the transcript ahead of its turn. A refusal leaves the message to the
 /// queue, and so does no answer, where the caller decides whether it goes on by itself. The
-/// caller holds the session lock.
+/// caller holds the session lock, and keeps what the harness's own worker sent out of it
+/// (work its agent already runs, see [`from_own_worker`]).
 async fn steer_locked(
     deps: &Deps,
-    target: &ForeignTarget,
     record: &ExtTurnRecord,
     message: &AgentMessage,
     entry_id: &str,
@@ -1609,7 +1608,7 @@ async fn steer_locked(
     sender: Option<&Sender>,
     asked_at: Option<i64>,
 ) -> Result<Offer, Offered> {
-    if !takes_messages(record) || from_own_worker(target) {
+    if !takes_messages(record) {
         return Ok(Offer::Refused);
     }
     let timeout = deps.cfg().await.session_timeout_ms;
