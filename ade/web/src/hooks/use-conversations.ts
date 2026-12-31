@@ -6779,7 +6779,6 @@ export function useConversations(
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
-      noteReadDraft(id)
       // Here and not only with the save: without sessions none is queued.
       draftSync.draftChanged(id)
       const conv = conversationsRef.current.find((c) => c.id === id)
@@ -6787,6 +6786,8 @@ export function useConversations(
       const isChanged =
         text !== (draftTextsRef.current.get(id) ?? conv?.draftText ?? '')
       if (isChanged) catchUpRef.current?.beforeKey(id)
+      // After it: a list read since is not what the composer shows.
+      noteReadDraft(id)
       draftTextsRef.current.set(id, text)
       if (isChanged) noteWritten(id)
       // Local drafts have no session yet; their text lives in the ref map so
