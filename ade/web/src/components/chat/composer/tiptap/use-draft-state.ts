@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import { uid } from '@/hooks/use-conversations'
+import { copyOf, sameBytes } from '@/lib/attachments/copies'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -555,13 +556,46 @@ export function useDraftState(
       const { fit, notice: tooBig } = splitOversized(picked)
       setNotice(tooBig)
       if (fit.length === 0) return false
-      // In the list first: a chip the list doesn't know is not drawn.
-      const next = withOwnNames(fit, filesRef.current)
-      reportFiles([...filesRef.current, ...next], { reason: 'attach' })
-      editorRef.current?.insertChips(
-        fit.map((file) => file.id),
-        placement,
+      // A newer copy of a file that is in the draft takes the older one's
+      // place, and its name. An undo brings the older one back.
+      const held = filesRef.current
+      const older = fit.map(({ source }) => copyOf(source, held))
+      const named = withOwnNames(
+        fit,
+        held.filter((file) => !older.includes(file)),
       )
+      const newer = new Map<string, Attachment>()
+      const added = named.filter((file, i) => {
+        const before = older[i]
+        if (before) {
+          newer.set(before.id, file)
+          deleted.current.set(before.id, before)
+        }
+        return !before
+      })
+      // In the list first: a chip the list doesn't know is not drawn.
+      if (newer.size > 0) {
+        // The older one goes first: while its stored copy is there, the worker
+        // would give the newer one another name.
+        reportFiles(
+          held.filter((file) => !newer.has(file.id)),
+          { reason: 'remove' },
+        )
+        reportFiles(
+          held.map((file) => newer.get(file.id) ?? file),
+          { reason: 'attach' },
+        )
+        editorRef.current?.replaceChips(
+          new Map([...newer].map(([id, file]) => [id, file.id])),
+        )
+      }
+      if (added.length > 0) {
+        reportFiles([...filesRef.current, ...added], { reason: 'attach' })
+        editorRef.current?.insertChips(
+          added.map((file) => file.id),
+          placement,
+        )
+      }
       // A photo the browser can't convert stays attached (the agent can still
       // open the file), but the person hears before sending.
       const count = ++attachCount.current
@@ -618,7 +652,11 @@ export function useDraftState(
   // Read at once, but put in one after the other, in the order they were added.
   const lastAttach = useRef(Promise.resolve())
   const attachFiles = useCallback(
-    (picked: File[], folders: readonly string[] = []): Promise<void> => {
+    (
+      picked: File[],
+      folders: readonly string[] = [],
+      sources?: readonly string[],
+    ): Promise<void> => {
       const left = foldersNotice(folders)
       if (picked.length === 0) {
         if (left === null) return Promise.resolve()
@@ -628,10 +666,23 @@ export function useDraftState(
         return lastAttach.current
       }
       const read = attachmentsFromFiles(picked).catch(() => [null])
-      const inTurn = lastAttach.current.then(
-        () => read,
-        () => read,
-      )
+      const fresh = async () => {
+        const found = await read
+        if (!sources) return found
+        const kept: (Attachment | null)[] = []
+        for (const [i, file] of found.entries()) {
+          const source = sources[i]
+          // Twice in one go: the last one counts.
+          if (source && sources.lastIndexOf(source, found.length - 1) !== i)
+            continue
+          const older = copyOf(source, filesRef.current)
+          // The very same once more: it is there already.
+          if (file && (await sameBytes(older?.file, file.file))) continue
+          kept.push(file && source ? { ...file, source } : file)
+        }
+        return kept
+      }
+      const inTurn = lastAttach.current.then(fresh, fresh)
       lastAttach.current = receive<Attachment>(inTurn, (found) => {
         const whole = attach(found.filter((file) => file !== null))
         if (left === null) return whole
@@ -939,7 +990,10 @@ export function useDraftState(
     if (sessionId && !hidden()) void attachFiles(claimHeldFiles(sessionId))
     const off = [
       registerComposer(composerId, sessionId, hidden),
-      onComposerAttach((picked) => void attachFiles(picked), composerId),
+      onComposerAttach(
+        (picked, sources) => void attachFiles(picked, undefined, sources),
+        composerId,
+      ),
       onComposerFocusRequest(
         ({ atEnd }) => editorRef.current?.focus(atEnd),
         composerId,

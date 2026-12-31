@@ -34,6 +34,7 @@ import {
   loadDraft,
   openWithChips,
   removeChips,
+  replaceChips,
   replaceDraft,
   type SentDraft,
   sentDraft,
@@ -107,6 +108,8 @@ export interface DraftEditorHandle {
     spaced?: boolean,
   ) => void
   removeChips: (ids: ReadonlySet<string>) => void
+  /** Another chip in the place of each: from its id to the new one's. */
+  replaceChips: (ids: ReadonlyMap<string, string>) => void
   /**
    * Resolves when the word an input method is writing is done, another draft
    * is opened or `signal` ends it; undefined when no word is open. For what
@@ -489,6 +492,9 @@ export function DraftEditor(props: DraftEditorProps) {
       },
       removeChips: (ids) => {
         if (onPage(editor)) removeChips(editor, ids)
+      },
+      replaceChips: (ids) => {
+        if (onPage(editor)) replaceChips(editor, ids)
       },
       waitForComposition: (signal) =>
         onPage(editor)

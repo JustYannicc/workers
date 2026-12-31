@@ -435,6 +435,93 @@ it('stores a file again that an undo brings back', async () => {
   })
 })
 
+it('puts a newer copy of a file where the older one stands', async () => {
+  let read = 0
+  readFiles.mockImplementation(async (files: File[]) =>
+    files.map((file) => ({ ...asRead(file), id: `read-${++read}`, file })),
+  )
+  const hand = (...texts: string[]) =>
+    act(async () => {
+      const files = texts.map((text) => new File([text], 'a/config.json'))
+      attachToComposer(
+        files,
+        undefined,
+        files.map(() => 'ide:/w/a/config.json'),
+      )
+      // Comparing the bytes takes a moment.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+  const held = () =>
+    Promise.all(
+      onAttachmentsChange.mock.lastCall![0].map(
+        async (file: Attachment) => `${file.name}: ${await file.file?.text()}`,
+      ),
+    )
+  await render({ initialText: 'look' })
+  await hand('old')
+  await type('at this')
+  const words = field().textContent
+  await hand('old')
+  expect(chips()).toEqual(['read-1'])
+
+  await hand('not this', 'new')
+  expect(chips()).toEqual(['read-4'])
+  expect(await held()).toEqual(['a/config.json: new'])
+  expect(field().textContent).toBe(words)
+  await act(async () => void editor().commands.undo())
+  expect(chips()).toEqual(['read-1'])
+  expect(await held()).toEqual(['a/config.json: old'])
+  await act(async () => void editor().commands.redo())
+  expect(chips()).toEqual(['read-4'])
+  expect(await held()).toEqual(['a/config.json: new'])
+
+  // A send that waited for it goes out, also when nothing was new.
+  await act(async () => {
+    attachToComposer([new File(['new'], 'a/config.json')], undefined, [
+      'ide:/w/a/config.json',
+    ])
+    button('send message').click()
+  })
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+  expect(onSubmit).toHaveBeenCalledOnce()
+  expect(onSubmit.mock.lastCall![0].attachments).toHaveLength(1)
+})
+
+it('takes one newer copy and another file in one go', async () => {
+  let read = 0
+  readFiles.mockImplementation(async (files: File[]) =>
+    files.map((file) => ({ ...asRead(file), id: `read-${++read}`, file })),
+  )
+  const hand = (...files: [string, string][]) =>
+    act(async () => {
+      attachToComposer(
+        files.map(([name, text]) => new File([text], name)),
+        undefined,
+        files.map(([name]) => `ide:/w/${name}`),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+  await render({ initialText: 'look' })
+  await hand(['a.txt', 'old'])
+  await hand(['a.txt', 'new'], ['b.txt', 'b'])
+  expect(chips()).toEqual(['read-2', 'read-3'])
+  expect(
+    onAttachmentsChange.mock.calls.map(([files, { reason }]) => [
+      reason,
+      files.map((file: Attachment) => file.name),
+    ]),
+  ).toEqual([
+    ['attach', ['a.txt']],
+    // Out first, or the worker stores the newer one as `a-2.txt`.
+    ['remove', []],
+    ['attach', ['a.txt']],
+    ['attach', ['a.txt', 'b.txt']],
+  ])
+  // The same name from elsewhere is another file.
+  await act(async () => attachToComposer([new File(['x'], 'a.txt')]))
+  expect(chips()).toHaveLength(3)
+})
+
 it('keeps files in the order they were added, and a send for all', async () => {
   const done: Array<() => void> = []
   readFiles.mockImplementation(

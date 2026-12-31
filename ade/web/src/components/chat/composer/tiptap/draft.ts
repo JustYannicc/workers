@@ -285,6 +285,22 @@ export function replaceDraft(editor: Editor, { doc }: OpenedDraft): void {
   )
 }
 
+/** Puts other chips in the place of these, as one step an undo takes back. */
+export function replaceChips(
+  editor: Editor,
+  ids: ReadonlyMap<string, string>,
+): void {
+  const tr = closeHistory(editor.state.tr)
+  editor.state.doc.descendants((node, pos) => {
+    const id = ids.get(node.attrs.id)
+    if (node.type.name === COMPOSER_ATTACHMENT_NODE && id !== undefined) {
+      // A chip is as long as the next: no place moves.
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, id })
+    }
+  })
+  if (tr.docChanged) editor.view.dispatch(tr)
+}
+
 /** Take chips out whose files are gone. It is no undo step of its own. */
 export function removeChips(editor: Editor, ids: ReadonlySet<string>): void {
   const tr = editor.state.tr.setMeta('addToHistory', false)
