@@ -78,7 +78,7 @@ impl Day {
         let at = |name: &str| folder.path().join(name);
         let state = json!({
             "viewer": "mira", "owner_is": "Organization", "host": "github.com",
-            "tokens": ["one"],
+            "tokens": ["gho_one"],
             "repository": {
                 "databaseId": 1, "nameWithOwner": "acme/shop", "visibility": "PRIVATE",
                 "viewerPermission": "ADMIN"
@@ -1107,8 +1107,8 @@ async fn it_is_done_as_who_it_was_read() {
     let day = Day::with(true, json!({ "token": "" })).await;
     let call = day.call_for("bo-lee").await;
     for (tokens, wants) in [
-        (json!(["one", "two"]), Some("account_changed")),
-        (json!(["one"]), None),
+        (json!(["gho_one", "gho_two"]), Some("account_changed")),
+        (json!(["gho_one"]), None),
     ] {
         day.change(|state| state["tokens"] = tokens);
         day.allows(How::Signs, &call);
