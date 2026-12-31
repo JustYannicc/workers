@@ -5090,15 +5090,23 @@ export function ChatView({
         }
         // No row shows a turn, yet iii's harness can hold one: the first was
         // stopped before its first word, or the person went back to before it.
-        // It would refuse the agent, now and with every later message.
+        // It would refuse the agent, now and with every later message. While the
+        // chat works, the message is queued and carries none.
         const asksForTurn =
           backend.id === 'real' &&
           harnessId === DEFAULT_HARNESS_ID &&
+          !isStreaming &&
+          !serverWorking &&
           !imported &&
           !unsent &&
           !turnEstablishedFrom(messagesRef.current)
-        const holdsTurn =
-          asksForTurn && (await harnessHoldsTurn(conversationId))
+        let holdsTurn = false
+        if (asksForTurn) {
+          const asked = harnessHoldsTurn(conversationId).then((held) => {
+            holdsTurn = held
+          })
+          if ((await keptOrStopped(asked)) === 'stopped') return void stopped()
+        }
         if (
           (optionsChange || reads || modeHolds || asksForTurn) &&
           (stopped() || movedOn())
