@@ -435,7 +435,7 @@ describe('an open composer, once its words were sent elsewhere', () => {
     sentElsewhere('water the beds')
     vi.mocked(listSessions).mockResolvedValue([session()])
     await act(async () => void (await api.retryConversations()))
-    const off = onComposerRefill('s_1', refilled, () => text() ?? '')
+    const off = onComposerRefill('s_1', refilled, () => 'water the beds')
     await comeBack()
     expect(text()).toBeUndefined()
     expect(refilled).toHaveBeenCalled()
