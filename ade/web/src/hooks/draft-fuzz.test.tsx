@@ -293,6 +293,8 @@ async function run(seed: number, withFile: boolean) {
   await act(async () => close())
   await act(async () => root.unmount())
   heard.clear()
+  // A closed page is gone, with everything it still waited for.
+  vi.clearAllTimers()
   return { wrong, log }
 }
 
