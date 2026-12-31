@@ -108,20 +108,17 @@ export function previewChains(chains: readonly PullRequestChain[]): {
 }
 
 /**
- * Open while one is, and nothing while one is unknown; then draft when all are,
- * open when only some of them are, merged when all are, else closed.
+ * Open while one is, and nothing while one is unknown; then draft while one is,
+ * merged when all are, else closed.
  */
 export function overallState(
   pullRequests: readonly LinkedItem[],
 ): LinkedItemCategory | undefined {
   const states = pullRequests.map((item) => item.state?.category)
-  const all = (category: LinkedItemCategory) =>
-    states.every((state) => state === category)
   if (states.includes('open')) return 'open'
   if (states.includes(undefined)) return undefined
-  if (all('draft')) return 'draft'
-  if (states.includes('draft')) return 'open'
-  return all('merged') ? 'merged' : 'closed'
+  if (states.includes('draft')) return 'draft'
+  return states.every((state) => state === 'merged') ? 'merged' : 'closed'
 }
 
 /** An issue's state; `dropped` is one closed without the work being done. */

@@ -18,15 +18,19 @@ export function pr(
   category?: LinkedItemCategory,
   extra: Partial<LinkedItem> = {},
 ): LinkedItem {
+  const [host, path] =
+    extra.provider === 'gitlab'
+      ? ['gitlab.com', '-/merge_requests']
+      : ['github.com', 'pull']
   return {
-    id: `pull_request:github.com/acme/shop#${number}`,
+    id: `pull_request:${host}/acme/shop#${number}`,
     kind: 'pull_request',
     provider: 'github',
-    host: 'github.com',
+    host,
     scope: 'acme/shop',
     key: String(number),
     label: `#${number}`,
-    url: `https://github.com/acme/shop/pull/${number}`,
+    url: `https://${host}/acme/shop/${path}/${number}`,
     title: `Change ${number}`,
     state: category && { category },
     ...extra,
@@ -38,14 +42,14 @@ export function issue(
   extra: Partial<LinkedItem> = {},
 ): LinkedItem {
   return {
-    id: `issue:acme.example/shop#${key}`,
+    id: `issue:acme.atlassian.net/shop#${key}`,
     kind: 'issue',
     provider: 'jira',
-    host: 'acme.example',
+    host: 'acme.atlassian.net',
     scope: 'SHOP',
     key,
     label: key,
-    url: `https://acme.example/browse/${key}`,
+    url: `https://acme.atlassian.net/browse/${key}`,
     title: `Ticket ${key}`,
     ...extra,
   }

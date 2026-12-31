@@ -154,7 +154,7 @@ describe('the issue badge', () => {
         text: 'SHOP-1204',
         label: 'Issue SHOP-1204: Ticket SHOP-1204, in review',
         icon: 'circle-dot',
-        href: 'https://acme.example/browse/SHOP-1204',
+        href: 'https://acme.atlassian.net/browse/SHOP-1204',
       },
     ])
     expect(badges([issue('7', { label: '#7' })])[0].text).toBe('7')
@@ -194,7 +194,8 @@ describe('linkedItemBadges', () => {
 describe('overall states', () => {
   it('is draft when all are, open while one is, merged when all are', () => {
     expect(overallState([pr(1, 'draft'), pr(2, 'draft')])).toBe('draft')
-    expect(overallState([pr(1, 'draft'), pr(2, 'merged')])).toBe('open')
+    expect(overallState([pr(1, 'draft'), pr(2, 'merged')])).toBe('draft')
+    expect(overallState([pr(1, 'draft'), pr(2, 'open')])).toBe('open')
     expect(overallState([pr(1), pr(2, 'open')])).toBe('open')
     // Unknown is not open: nobody read that one yet.
     for (const known of ['draft', 'merged', 'closed', undefined] as const)
