@@ -35,6 +35,7 @@ export function useDraftCatchUp({
   conversationsRef,
   draftTextsRef,
   draftAttachmentsRef,
+  writtenHereRef,
   lastSavedDraftRef,
   isSaving,
   setConversations,
@@ -46,6 +47,8 @@ export function useDraftCatchUp({
   conversationsRef: RefObject<Conversation[]>
   draftTextsRef: RefObject<Map<string, string>>
   draftAttachmentsRef: RefObject<DraftAttachmentStore>
+  /** The chats a person wrote in here. */
+  writtenHereRef: RefObject<Set<string>>
   lastSavedDraftRef: RefObject<Map<string, SavedDraft>>
   /** Something in the composer hasn't reached the session yet. */
   isSaving: (id: string) => boolean
@@ -130,11 +133,13 @@ export function useDraftCatchUp({
         wrote || text !== there.text || ids.join() !== there.files.join()
       // A save from here may have gone over theirs: only the next one tells.
       if (more) lastSavedDraftRef.current.delete(id)
-      else
+      else {
+        writtenHereRef.current.delete(id)
         lastSavedDraftRef.current.set(id, {
           text: there.text,
           attachmentIds: [...there.files],
         })
+      }
       setConversations((list) =>
         list.map((c) =>
           c.id === id
@@ -154,6 +159,7 @@ export function useDraftCatchUp({
       draftAttachmentsRef,
       draftTextsRef,
       lastSavedDraftRef,
+      writtenHereRef,
       setConversations,
     ],
   )
@@ -217,5 +223,12 @@ export function useDraftCatchUp({
     },
     [catchUp],
   )
-  return useMemo(() => ({ beforeKey, noteSaved }), [beforeKey, noteSaved])
+  /** An open composer was filled again, with what the session holds now. */
+  const refilled = useCallback((id: string, there: DraftContent) => {
+    if (filled.current.has(id)) filled.current.set(id, there)
+  }, [])
+  return useMemo(
+    () => ({ beforeKey, noteSaved, refilled }),
+    [beforeKey, noteSaved, refilled],
+  )
 }

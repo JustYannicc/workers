@@ -381,6 +381,45 @@ it('goes on following the session in a chat nobody wrote in', async () => {
   expect(draft).toBe('water the beds')
 })
 
+it('does not bring back what it followed and somebody replaced', async () => {
+  draft = 'water the beds'
+  await start()
+  await goes()
+  sendElsewhere('water the beds')
+  draft = 'buy seeds'
+  await comes()
+  await wait(6_000)
+  expect(text()).toBe('buy seeds')
+  await type('pears')
+  expect(text()).toBe('pears')
+  expect(draft).toBe('pears')
+})
+
+it('takes no answer from before the break over what it brought', async () => {
+  await start()
+  await type('water the beds')
+  // The answer to emptying it is lost: the session is read again soon.
+  losing = 'answers'
+  await type('')
+  losing = 'nothing'
+  const older = session()
+  let answer = () => {}
+  vi.mocked(getSession).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve(older)
+      }),
+  )
+  await wait(2_000)
+  await goes()
+  draft = 'buy seeds'
+  await comes()
+  expect(text()).toBe('buy seeds')
+  await act(async () => answer())
+  await wait(100)
+  expect(text()).toBe('buy seeds')
+})
+
 it('saves again what could not be saved after the break', async () => {
   await start()
   await goes()
