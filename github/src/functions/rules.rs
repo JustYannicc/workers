@@ -126,19 +126,23 @@ fn question(owner: &str, name: &str, entries: &[Entry]) -> (String, Value) {
     (query, Value::Object(vars))
 }
 
-/// `refuse` first, then whatever can't be told, then `ask`. `written` is the
-/// name in the call.
-fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete: bool) -> Place {
-    let there = &data["r0"];
-    // What is refused is so by its name too, while GitHub says nothing of it.
-    let is_named = |full: &str, entry: &Entry| match entry {
+/// Whether an entry has it by its name alone.
+fn is_named(full: &str, entry: &Entry) -> bool {
+    match entry {
         Entry::Repo(owner, name) => full.eq_ignore_ascii_case(&format!("{owner}/{name}")),
         Entry::Owner(owner) => {
             let now = full.split('/').next().unwrap_or_default();
             now.eq_ignore_ascii_case(owner)
         }
         Entry::Unknown(_) => false,
-    };
+    }
+}
+
+/// `refuse` first, then whatever can't be told, then `ask`. `written` is the
+/// name in the call.
+fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete: bool) -> Place {
+    let there = &data["r0"];
+    // What is refused is so by its name too, while GitHub says nothing of it.
     if refuse.iter().any(|entry| is_named(written, entry)) {
         return Place::Closed(written.into());
     }
@@ -247,6 +251,72 @@ async fn look(cfg: &Config, rules: &RepositoryRules, to: &repo::Repo) -> Result<
     )
 }
 
+/// Why nothing is done there whatever a person says, as far as the name in the call shows
+/// it, with the code of the error: for a line, which has no time to ask GitHub.
+pub(crate) async fn refusal_by_name(
+    iii: &IIIClient,
+    to: &repo::Repo,
+) -> Option<(&'static str, &'static str)> {
+    let rules = fetch_config(iii).await.ok()?.repository_rules;
+    let refuse: Vec<Entry> = rules.refuse.iter().flatten().map(Entry::from).collect();
+    let (_, owner, name) = to.parts();
+    let written = format!("{owner}/{name}");
+    if refuse.iter().any(|entry| is_named(&written, entry)) {
+        return Some((
+            "takes_none",
+            "It is on repository_rules.refuse, where this worker opens and changes nothing.",
+        ));
+    }
+    let is_open = refuse.iter().any(Entry::is_unknown);
+    is_open.then_some((
+        "rules_unreadable",
+        "An entry of repository_rules.refuse can't be read, and it may be the one.",
+    ))
+}
+
+/// An error where `refuse` has the repository, for what a person was asked about and
+/// opens no pull request. `nothing` says what did not happen.
+pub(crate) async fn refuse_saying(
+    iii: &IIIClient,
+    cfg: &Config,
+    to: &repo::Repo,
+    nothing: &str,
+) -> Result<(), Error> {
+    let written = to.as_str();
+    let rules = fetch_config(iii).await.map_err(|error| {
+        tracing::warn!(%error, "repository_rules can't be read: nothing is done");
+        failure(
+            "rules_unreadable",
+            format!(
+                "{nothing} repository_rules can't be read, so nobody can tell whether {written} is on refuse. Try again later, or give the change to your person."
+            ),
+        )
+    })?;
+    // What `ask` is for has happened.
+    let rules = RepositoryRules {
+        ask: Some(Vec::new()),
+        ..rules.repository_rules
+    };
+    match look(cfg, &rules, to).await? {
+        Place::Open(_) | Place::Ask(..) => Ok(()),
+        Place::Closed(full) => Err(failure(
+            "takes_none",
+            format!(
+                "{nothing} {full} is on the list of projects where this worker opens and changes nothing, such as those that take no work by AI. Give the change to your person instead."
+            ),
+        )),
+        Place::Unsure(why) => {
+            tracing::warn!(%why, "an entry of repository_rules is not known: nothing is done");
+            Err(failure(
+                "rules_unreadable",
+                format!(
+                    "{nothing} {why}, so nobody can tell whether {written} is meant. Whoever runs this worker has to correct the entry, or give the worker access to it. Until then give the change to your person."
+                ),
+            ))
+        }
+    }
+}
+
 /// `asked`: a person was, since only `github::pr::create-any` gets here so.
 pub(crate) async fn create(
     iii: &IIIClient,
@@ -349,7 +419,7 @@ fn call_of(r: &CreateRequest) -> Value {
 }
 
 /// As much as `approval-gate` shows of a line.
-const LINE: usize = 256;
+pub(crate) const LINE: usize = 256;
 /// What is left of it for the title and the text.
 const TEXTS: usize = 60;
 const TOO_LONG: &str = "The repository and the branches have to fit into the line a person reads, and here they don't.";
@@ -424,6 +494,17 @@ fn naming(names: &[String], most: usize) -> String {
         }
     }
     said(&shown)
+}
+
+/// In quotes and whole. A letter of another alphabet can look like one of ours:
+/// it is spelled out.
+pub(crate) fn whole(text: &str) -> String {
+    let plain = |c: char| match c {
+        '"' | '\\' => c.escape_default().to_string(),
+        c if c.is_ascii() && !c.is_ascii_control() => c.to_string(),
+        c => c.escape_unicode().to_string(),
+    };
+    format!("\"{}\"", text.chars().map(plain).collect::<String>())
 }
 
 /// In quotes, in at most so many characters: a longer one ends in `…`.

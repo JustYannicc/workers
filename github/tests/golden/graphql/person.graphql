@@ -1,0 +1,4 @@
+query($owner: String!, $login: String!) {
+  r1: user(login: $login) { databaseId login name }
+  r2: repositoryOwner(login: $owner) { ... on Organization { viewerIsAMember } }
+}

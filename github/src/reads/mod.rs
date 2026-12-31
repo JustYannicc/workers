@@ -243,6 +243,19 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "commit create",
             crate::functions::commits::COMMIT_MUTATION.into(),
         ),
+        (
+            "people",
+            crate::functions::collaborators::PEOPLE_QUERY.into(),
+        ),
+        ("forks", crate::functions::collaborators::FORKS_QUERY.into()),
+        (
+            "person",
+            crate::functions::collaborators::PERSON_QUERY.into(),
+        ),
+        (
+            "place",
+            crate::functions::actions_secrets::PLACE_QUERY.into(),
+        ),
     ]
 }
 

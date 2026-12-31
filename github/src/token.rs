@@ -18,8 +18,8 @@
 //!
 //! A value that looks like a reference but is not one this worker resolves
 //! (another scheme, a malformed name) is refused, never handed to `gh` as a
-//! token. Errors name the reference and say what to do; they never carry a
-//! resolved value, and nothing here logs one.
+//! token. `secret://copy.…` is refused too. Errors name the reference and say what
+//! to do; they never carry a resolved value, and nothing here logs one.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -40,6 +40,8 @@ use serde_json::{Value, json};
 use crate::gh::GhError;
 
 const RESOLVE_ID: &str = "secrets::resolve";
+/// Names that begin with this are refused.
+const REFUSED: &str = "copy.";
 /// A missing secrets worker answers `function_not_found` at once; this bounds a hung one.
 const RESOLVE_TIMEOUT_MS: u64 = 3_000;
 /// Re-read a resolved value at least this often, bounding staleness if an event is missed.
@@ -112,7 +114,15 @@ pub fn reference(configured: &str) -> Option<Result<String, GhError>> {
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    Some(if valid {
+    let start = name.get(..REFUSED.len());
+    let is_refused = start.is_some_and(|start| start.eq_ignore_ascii_case(REFUSED));
+    Some(if valid && store == "secret" && is_refused {
+        Err(GhError::new(
+            "invalid_token_reference",
+            "the github configuration's token begins with secret://copy., \
+             which is refused; name another secret",
+        ))
+    } else if valid {
         Ok(format!("{store}://{name}"))
     } else {
         Err(GhError::new(
@@ -496,6 +506,27 @@ mod tests {
                 "invalid_token_reference",
                 "{refused}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_begins_with_copy_is_refused() {
+        let tokens = Tokens::new(fixed(Ok("gho_resolved")));
+        for refused in ["secret://copy.x", " SECRET://Copy.x ", "secret://copy."] {
+            let error = tokens.token(refused).await.unwrap_err();
+            assert_eq!(error.code, "invalid_token_reference", "{refused}");
+            assert!(
+                error.message.contains("which is refused"),
+                "{}",
+                error.message
+            );
+        }
+        for fine in [
+            "secret://copy",
+            "secret://copyright.GH",
+            "secret://GH.copy.",
+        ] {
+            assert!(tokens.token(fine).await.is_ok(), "{fine}");
         }
     }
 

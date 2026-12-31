@@ -4,7 +4,8 @@
 # Read-only queries (list/view/diff/checks/attention/search, and gist
 # revisions/comments) are safe reads and allowed without approval.
 # Mutations (create/edit/merge/comment/reply/review/close/rerun/cancel/workflow
-# run/release create/branch create/commit create, and every gist write) and
+# run/release create/branch create/commit create, every gist write, giving
+# somebody access, taking it away and storing a secret) and
 # both escape hatches (github::exec runs arbitrary gh commands; github::api
 # reaches any REST endpoint including writes) deliberately stay at the
 # needs_approval default. So do github::gist::list and github::gist::view:
@@ -65,6 +66,8 @@ rules:
   - github::repo::recent
   - github::repo::overview
   - github::repo::choices
+  - github::collaborator::list
+  - github::actions-secret::list
   - github::pr::files
   - github::pr::artifacts
   - github::pr::artifact

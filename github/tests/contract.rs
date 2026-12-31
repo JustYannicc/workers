@@ -98,11 +98,11 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 42 curated functions + exec + api + info + 5 webhook monitoring operations + 6 writes and 10 reads of the native UI + a branch and a commit. The exact ids and order are pinned in
+/// 42 curated functions + exec + api + info + 5 webhook monitoring operations + 6 writes and 10 reads of the native UI + a branch and a commit + who has access, giving it and taking it away + the names of the workflows' secrets and storing one. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 69);
+    assert_eq!(catalog().len(), 74);
 }
 
 /// A worker that lost its configuration runs with one of these: with

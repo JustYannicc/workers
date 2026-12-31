@@ -1037,6 +1037,8 @@ rules:
   - github::repo::recent
   - github::repo::overview
   - github::repo::choices
+  - github::collaborator::list
+  - github::actions-secret::list
   - github::pr::files
   - github::pr::artifacts
   - github::pr::artifact

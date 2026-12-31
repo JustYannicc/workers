@@ -19,6 +19,9 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 /// What is on the wire: the path of its connection, and its bytes.
 pub type Wire = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
+/// Takes the function's id and the payload.
+pub type Other = Box<dyn Fn(&str, &Value) -> Option<Value> + Send>;
+
 pub struct Engine {
     pub port: u16,
     pub wire: Wire,
@@ -28,6 +31,9 @@ pub struct Engine {
     metadata: Arc<Mutex<HashMap<String, Value>>>,
     /// What the configuration worker says; without it there is none.
     pub configuration: Arc<Mutex<Option<Value>>>,
+    /// What another worker answers to a call of this one: none for a function
+    /// that is not there.
+    pub others: Mutex<Option<Other>>,
     calls: Mutex<u64>,
 }
 
@@ -43,6 +49,7 @@ impl Engine {
             registered: Arc::default(),
             metadata: Arc::default(),
             configuration: Arc::default(),
+            others: Mutex::default(),
             calls: Mutex::new(0),
         });
         let from_test = Arc::new(tokio::sync::Mutex::new(from_test));
@@ -125,8 +132,16 @@ impl Engine {
                         "function_id": frame["function_id"],
                     });
                     let configuration = self.configuration.lock().unwrap().clone();
-                    match configuration.filter(|_| frame["function_id"] == "configuration::get") {
-                        Some(value) => answer["result"] = json!({ "value": value }),
+                    let configuration = configuration
+                        .filter(|_| frame["function_id"] == "configuration::get")
+                        .map(|value| json!({ "value": value }));
+                    let other = || {
+                        let others = self.others.lock().unwrap();
+                        let function = frame["function_id"].as_str()?;
+                        others.as_ref()?(function, &frame["data"])
+                    };
+                    match configuration.or_else(other) {
+                        Some(result) => answer["result"] = result,
                         None => {
                             answer["error"] =
                                 json!({ "code": "function_not_found", "message": "not here" });
@@ -142,6 +157,17 @@ impl Engine {
     /// Calls the worker as anybody on the bus does, and gives its answer or its
     /// error.
     pub async fn ask(&self, function_id: &str, data: Value) -> Result<Value, Value> {
+        self.ask_with(function_id, data, json!({})).await
+    }
+
+    /// The same, with what the engine says beside the payload: `caller` and
+    /// `metadata`.
+    pub async fn ask_with(
+        &self,
+        function_id: &str,
+        data: Value,
+        beside: Value,
+    ) -> Result<Value, Value> {
         let known = |list: &Vec<String>| list.iter().any(|f| f == function_id);
         for _ in 0..600 {
             if known(&self.registered.lock().unwrap()) {
@@ -154,14 +180,12 @@ impl Engine {
             *calls += 1;
             format!("00000000-0000-4000-8000-{:012}", *calls)
         };
-        self.to_worker
-            .send(json!({
-                "type": "invokefunction",
-                "invocation_id": id,
-                "function_id": function_id,
-                "data": data,
-            }))
-            .unwrap();
+        let mut frame = beside;
+        frame["type"] = json!("invokefunction");
+        frame["invocation_id"] = json!(id);
+        frame["function_id"] = json!(function_id);
+        frame["data"] = data;
+        self.to_worker.send(frame).unwrap();
         for _ in 0..3000 {
             if let Some(mut answer) = self.answers.lock().unwrap().remove(&id) {
                 return match answer["error"].take() {

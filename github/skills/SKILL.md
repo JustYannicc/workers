@@ -112,6 +112,8 @@ an address: another host is refused unless a person listed it in
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
 - Find things org-wide: `github::search::repos` / `issues` / `prs` / `code`
   (qualifiers like `repo:o/r is:open` go in the query string).
+- See who has access to a repository, let somebody in, or take it from them:
+  `github::collaborator::list`, then `github::collaborator::invite` or `remove`.
 - Anything gh does that has no typed function → `github::exec { args: [...] }`.
 - Any REST endpoint → `github::api { path: "repos/o/r/…", jq? }`.
 
@@ -121,7 +123,8 @@ an address: another host is refused unless a person listed it in
   with code `gh_not_found` (functions still register without it).
 - Mutations (create/edit/merge/revert/comment/reply/review/dismiss-review/
   viewed/ready/disable-auto-merge/close/reopen/rerun/cancel/workflow run/release
-  create/branch create/commit create, and every gist write), both escape
+  create/branch create/commit create/collaborator invite and remove/actions-secret
+  set, and every gist write), both escape
   hatches, and gist list and view (secret gists) are approval-gated by default;
   the read-only surface is allowed (see iii-permissions.yaml).
 - Curated functions error on a non-zero gh exit (the message carries gh's
@@ -169,6 +172,33 @@ an address: another host is refused unless a person listed it in
   comment, close, reopen.
 - `github::repo::*` — view, list, recent, overview, choices (its labels,
   people and milestones, and who could review a pull request).
+- `github::collaborator::list` — who has access and who is invited, with what
+  gives it to each. Only for an admin of the repository.
+- `github::collaborator::remove` — takes it away, or an open invitation. Your
+  person decides each call and sees all of it. Copy `place` and the person's
+  entry of the list into `now: { place, person }` as they are. On
+  `not_what_was_approved` read the list again and ask with what it says; on
+  `outcome_unknown` read it before you ask again. Never use `github::api` or
+  `github::exec` for it instead.
+- `github::collaborator::invite` — gives somebody a role, in the same way: read the
+  list with their `login` first and copy `place` and `outside` into
+  `now: { place, person }`. On `not_as_allowed` GitHub made another invitation than
+  your person allowed, and it is there: tell them at once, read the list without a
+  `login`, find the entry whose `invitation` is the number in the error, and ask for
+  `github::collaborator::remove` with it. The error says when it is in another
+  repository: then your person takes it back on GitHub's page.
+- `github::actions-secret::list` — names and dates of the secrets that its workflows, or
+  those of one `environment`, run with. Never a value.
+- `github::actions-secret::set` — stores one from `value_from: "secret://NAME"`. Your
+  person decides each call. Read the list first with the same `environment`, `name` and
+  `value_from`, and copy its `now` as it is. Never ask for a value or put one into a call:
+  a person stores it with `secrets::set` for this worker alone. On `not_meant_for_it` tell
+  them that; on `outcome_unknown` read the list for a new date before you ask again. On
+  `no_such_value` nothing is stored under that name: a `secret://copy.…` is gone once it
+  was used, or when its time was over. Get a new one from the function that answered it, or
+  have your person store the value again. On `value_changed` or `not_what_was_approved`
+  nothing was stored: read the list again and ask with the `now` it answers. Each new call
+  needs a new yes, so never repeat one as it was.
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.

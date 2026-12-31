@@ -3,7 +3,10 @@
 //! golden-tested in `tests/schemas.rs`.
 
 pub mod actions;
+pub mod actions_secrets;
+pub mod asks;
 pub mod attention;
+pub mod collaborators;
 pub mod commits;
 pub mod gist;
 pub mod info;
@@ -832,6 +835,9 @@ pub fn register_all(
         |r: &writes::ReadyRequest| (r.about(), r.repo.as_str().into()),
         |cfg, r| async move { writes::ready(&cfg, &r).await },
     );
+    collaborators::register(iii, cell);
+    actions_secrets::register(iii, cell);
+    asks::register(iii, cell, emitter, repository_rules);
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -1025,6 +1031,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<writes::ReadyRequest, writes::ReadyResponse>(writes::READY_ID, writes::READY_DESC),
     ];
+    all.push(spec::<
+        collaborators::ListRequest,
+        collaborators::ListResponse,
+    >(collaborators::LIST_ID, collaborators::LIST_DESC));
+    all.push(spec::<
+        actions_secrets::ListRequest,
+        actions_secrets::ListResponse,
+    >(actions_secrets::LIST_ID, actions_secrets::LIST_DESC));
+    all.extend(asks::catalog());
     all.extend(crate::reads::catalog());
     all
 }

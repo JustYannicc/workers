@@ -1,0 +1,9 @@
+query($owner: String!, $name: String!, $after: String) {
+  r0: repository(owner: $owner, name: $name) {
+    forks(first: 100, after: $after, ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes { nameWithOwner owner { login } }
+    }
+  }
+}
