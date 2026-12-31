@@ -1,6 +1,10 @@
 import type { Editor } from '@tiptap/core'
 import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { type EditorState, TextSelection } from '@tiptap/pm/state'
+import {
+  type EditorState,
+  NodeSelection,
+  TextSelection,
+} from '@tiptap/pm/state'
 import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
 import {
   draftText,
@@ -175,13 +179,23 @@ function putWords(
   }
 }
 
+/** A press on a chip selects it, and the words would take its place. */
+function leaveChip({ state, view }: Editor): void {
+  const { doc, selection, tr } = state
+  if (!(selection instanceof NodeSelection) || !selection.node.isInline) return
+  view.dispatch(tr.setSelection(TextSelection.create(doc, selection.to)))
+}
+
 /** The caret or selection, or a place in the saved text, for text to come. */
 export function holdEditorPlace(
   editor: Editor,
   opened: () => OpenedDraft,
   saved?: SavedPlace | null,
 ): EditorPlace {
-  if (saved === undefined) readCaret(editor.view)
+  if (saved === undefined) {
+    readCaret(editor.view)
+    leaveChip(editor)
+  }
   const { state } = editor
   const end = TextSelection.atEnd(state.doc).from
   const read =
