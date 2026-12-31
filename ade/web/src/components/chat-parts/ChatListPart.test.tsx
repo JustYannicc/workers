@@ -19,6 +19,7 @@ import {
   swapChatList,
   useChatListSwitch,
 } from '@/lib/chat-parts'
+import { useExtensionScope } from '@/lib/ui-scope'
 import type { Conversation } from '@/types/chat'
 import type { ChatListProps } from '@/types/injectable-ui'
 import { ChatListPart } from './ChatListPart'
@@ -61,7 +62,7 @@ vi.mock('@/components/sidebar/ConversationRow', async (original) => {
     await original<typeof import('@/components/sidebar/ConversationRow')>()
   return {
     ConversationRow: (props: Parameters<typeof ConversationRow>[0]) => {
-      rowDraws(props.conversation.id, props)
+      rowDraws(props.conversation.id, props, useExtensionScope())
       return <ConversationRow {...props} />
     },
   }
@@ -217,6 +218,21 @@ describe('the place of the chat list', () => {
     expect(onDropFiles).toHaveBeenCalledWith('b', [])
   })
 
+  it('draws a row in one line where the list wants it', async () => {
+    offer(({ Row }) => (
+      <>
+        <Row chatId="a" compact />
+        <Row chatId="b" />
+      </>
+    ))
+    chooseChatList('worker/mine')
+    await draw()
+    const variants = new Map(
+      rowDraws.mock.calls.map(([id, { view }]) => [id, view.variant]),
+    )
+    expect([variants.get('a'), variants.get('b')]).toEqual(['folder', 'card'])
+  })
+
   it('leads on to the older chats, and to a pinned one among them', async () => {
     localStorage.setItem('iii-chat-pinned', JSON.stringify(['a', 'long-ago']))
     offer(({ Row }) => <Row chatId="b" />)
@@ -254,6 +270,18 @@ describe('the place of the chat list', () => {
     expect(undo?.textContent).toBe('Undo')
     act(() => (undo as HTMLElement).click())
     expect(rowDraws.mock.lastCall?.[1].archived).toBe(false)
+  })
+
+  it("keeps a row's pop-ups in the console's styles", async () => {
+    const around = vi.fn()
+    offer(({ Row }) => {
+      around(useExtensionScope())
+      return <Row chatId="b" />
+    })
+    chooseChatList('worker/mine')
+    await draw()
+    expect(around).toHaveBeenLastCalledWith('worker')
+    expect(rowDraws.mock.lastCall?.[2]).toBeUndefined()
   })
 
   it('takes away the row of a chat that is gone', async () => {

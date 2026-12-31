@@ -41,7 +41,7 @@ function render(List: typeof ByStatus, items: ChatListItem[]) {
     narrow: false,
     projects: [],
     actions: { open: vi.fn(), create: vi.fn() },
-    Row: ({ chatId }) => <div data-chat={chatId} />,
+    Row: ({ chatId, compact }) => <div data-chat={chatId} data-compact={compact} />,
     Section: ({ id, title, chatIds, children }) => (
       <section id={id} aria-label={title}>
         <h2>
@@ -114,6 +114,8 @@ it('places the console rows in one list with no headings and a final partial ste
   const items = chats('idle', 51)
   items[0].pinned = true
   render(OnlyTitles, items)
+  expect(container.querySelectorAll('[data-compact="false"]')).toHaveLength(0)
+  expect(container.querySelectorAll('[data-compact="true"]').length).toBeGreaterThan(0)
   expect(container.querySelector('h1,h2,h3,h4,h5,h6,[role=heading]')).toBeNull()
   const ids = () => Array.from(container.querySelectorAll('[data-chat]'), (row) => row.getAttribute('data-chat'))
   expect(ids()).toHaveLength(50)

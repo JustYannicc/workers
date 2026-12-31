@@ -9,10 +9,12 @@ import {
 } from 'react'
 import { ConversationRow } from '@/components/sidebar/ConversationRow'
 import { shortAge } from '@/lib/short-age'
+import { ConsoleScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import type { ConversationRowView } from '../sidebar/conversation-thread'
 import type { ListProps } from './ChatListPart'
+import type { RowViews } from './use-row-views'
 
 /** Everything a row draws. It redraws when one of these changed, not when any
  *  chat did: a reply being written touches one row. */
@@ -28,6 +30,8 @@ interface RowState {
   /** What waits unsent in its composer. */
   unsentText: string | undefined
   view: ConversationRowView
+  /** The same in one line. */
+  line: ConversationRowView
   pinned: boolean
   /** Filed under Archived, by itself or with its project. */
   archived: boolean
@@ -42,7 +46,7 @@ interface Filing {
   archived: ReadonlySet<string>
   archivedChats: ReadonlySet<string>
   unsent: ReadonlyMap<string, string>
-  viewOf: (conversation: Conversation) => ConversationRowView
+  viewOf: (conversation: Conversation) => RowViews
   /** Both can be undone for a few seconds. */
   togglePin: (id: string) => void
   toggleArchive: (id: string) => void
@@ -60,7 +64,13 @@ interface Rows {
 export const RowsContext = createContext<Rows | null>(null)
 
 /** The console's own row, with its menu, for any list to place. */
-export const Row = memo(function Row({ chatId }: { chatId: string }) {
+export const Row = memo(function Row({
+  chatId,
+  compact = false,
+}: {
+  chatId: string
+  compact?: boolean
+}) {
   const rows = useContext(RowsContext)
   if (!rows) throw new Error('Row belongs inside a chat list')
   const [, redraw] = useState(() => rows.state(chatId))
@@ -81,46 +91,50 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
       className={cn(uiClasses.tree, 'conversation-tree')}
       data-narrow={state.narrow || undefined}
     >
-      <ConversationRow
-        conversation={state.conversation}
-        active={state.active}
-        onSelect={() => rows.list().onSelect(chatId)}
-        onRename={(title) => rows.list().onRename(chatId, title)}
-        onRemove={() => rows.list().onRemove(chatId)}
-        onSaveDetails={
-          list.onSaveDetails
-            ? (draft) => rows.list().onSaveDetails?.(chatId, draft)
-            : undefined
-        }
-        // As in the ADE's own list: its place under a chat, and no project of
-        // its own.
-        depth={main ? 0 : 1}
-        projects={main ? state.projects : undefined}
-        onMoveToProject={
-          main && state.projects && list.onMoveToProject
-            ? (projectId) => rows.list().onMoveToProject?.(chatId, projectId)
-            : undefined
-        }
-        agentSwitch={state.agentSwitch}
-        finishedUnseen={state.unseen}
-        failureSeen={state.failureSeen}
-        view={state.view}
-        unsentText={state.unsentText}
-        onDiscardDraft={
-          list.onDiscardDraft
-            ? (keyboard) => rows.list().onDiscardDraft?.(chatId, keyboard)
-            : undefined
-        }
-        onDropFiles={
-          main && list.onDropFiles
-            ? (files) => rows.list().onDropFiles?.(chatId, files)
-            : undefined
-        }
-        pinned={state.pinned}
-        onTogglePin={state.archived ? undefined : () => rows.togglePin(chatId)}
-        archived={state.archivedItself}
-        onToggleArchive={main ? () => rows.toggleArchive(chatId) : undefined}
-      />
+      <ConsoleScope>
+        <ConversationRow
+          conversation={state.conversation}
+          active={state.active}
+          onSelect={() => rows.list().onSelect(chatId)}
+          onRename={(title) => rows.list().onRename(chatId, title)}
+          onRemove={() => rows.list().onRemove(chatId)}
+          onSaveDetails={
+            list.onSaveDetails
+              ? (draft) => rows.list().onSaveDetails?.(chatId, draft)
+              : undefined
+          }
+          // As in the ADE's own list: its place under a chat, and no project of
+          // its own.
+          depth={main ? 0 : 1}
+          projects={main ? state.projects : undefined}
+          onMoveToProject={
+            main && state.projects && list.onMoveToProject
+              ? (projectId) => rows.list().onMoveToProject?.(chatId, projectId)
+              : undefined
+          }
+          agentSwitch={state.agentSwitch}
+          finishedUnseen={state.unseen}
+          failureSeen={state.failureSeen}
+          view={compact ? state.line : state.view}
+          unsentText={state.unsentText}
+          onDiscardDraft={
+            list.onDiscardDraft
+              ? (keyboard) => rows.list().onDiscardDraft?.(chatId, keyboard)
+              : undefined
+          }
+          onDropFiles={
+            main && list.onDropFiles
+              ? (files) => rows.list().onDropFiles?.(chatId, files)
+              : undefined
+          }
+          pinned={state.pinned}
+          onTogglePin={
+            state.archived ? undefined : () => rows.togglePin(chatId)
+          }
+          archived={state.archivedItself}
+          onToggleArchive={main ? () => rows.toggleArchive(chatId) : undefined}
+        />
+      </ConsoleScope>
     </div>
   )
 })
@@ -160,7 +174,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
             unseen: props.finishedUnseen?.has(id) ?? false,
             failureSeen: props.seenFailures?.has(id) ?? false,
             unsentText: filing.unsent.get(id),
-            view: filing.viewOf(conversation),
+            ...filing.viewOf(conversation),
             pinned: filing.pinned.has(id),
             archived: filing.archived.has(id),
             archivedItself: filing.archivedChats.has(id),

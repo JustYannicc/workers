@@ -6,13 +6,21 @@ export function NoChats() {
   return <EmptyState compact title="No chats yet." description="" />
 }
 
-export function Rows({ chats, Row, narrow }: Pick<ChatListProps, 'chats' | 'Row' | 'narrow'>) {
+export function Rows({
+  chats,
+  Row,
+  narrow,
+  compact = false,
+}: Pick<ChatListProps, 'chats' | 'Row' | 'narrow'> & {
+  /** One line for each chat. */
+  compact?: boolean
+}) {
   const [steps, setSteps] = useState(1)
   const { rows, remaining } = page(chats, steps)
   return (
     <>
       {rows.map((chat) => (
-        <Row key={chat.id} chatId={chat.id} />
+        <Row key={chat.id} chatId={chat.id} compact={compact} />
       ))}
       {remaining > 0 && (
         <ShadcnButton
