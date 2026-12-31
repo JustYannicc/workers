@@ -6873,6 +6873,13 @@ export function useConversations(
       // It has its session already when a save waits for it: this list learns
       // so with the next render only.
       if (conv.draft && pendingDraftRef.current?.id !== id) return
+      // A composer also reports a draft it was only filled with. There is
+      // nothing to save, but the stash waits for it: a prompt that came back
+      // is reported once more when all of it is in the box.
+      if (!isChanged && !savesDraft(id)) {
+        if (!draftBreakRef.current?.holds(id)) settleStashed(id)
+        return
+      }
       queueDraftSave(id, { text })
     },
     [
@@ -6880,6 +6887,8 @@ export function useConversations(
       draftSync,
       noteReadDraft,
       noteWritten,
+      savesDraft,
+      settleStashed,
       queueDraftSave,
       keepUnsentText,
     ],

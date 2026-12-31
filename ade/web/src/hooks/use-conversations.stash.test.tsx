@@ -10,6 +10,7 @@ import {
   listSessions,
   setSessionDraft,
 } from '@/lib/sessions/api'
+import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 /** When the stash may let go of a prompt that is back in a chat. */
@@ -150,6 +151,30 @@ it('lets go when the words were saved already', async () => {
   await write('pears')
   expect(setSessionDraft).toHaveBeenCalledOnce()
   expect(letGo).toHaveBeenCalledWith(ID)
+})
+
+// The box reports a prompt that came back once more, with nothing changed: that
+// is what the stash waits for, though there is nothing to save.
+it('lets go at that report, and saves nothing for it', async () => {
+  await write('pears')
+  letGo.mockClear()
+  vi.mocked(setSessionDraft).mockClear()
+  await act(async () => api.setDraftText(ID, 'pears'))
+  expect(letGo).toHaveBeenCalledWith(ID)
+  await act(async () => vi.advanceTimersByTimeAsync(2_000))
+  expect(setSessionDraft).not.toHaveBeenCalled()
+})
+
+it('keeps it at that report while a file of it is not stored', async () => {
+  await write('pears')
+  letGo.mockClear()
+  await act(async () =>
+    api.setDraftAttachments(ID, [
+      { id: 'a', name: 'a.txt', type: 'text/plain', size: 1 } as Attachment,
+    ]),
+  )
+  await act(async () => api.setDraftText(ID, 'pears'))
+  expect(letGo).not.toHaveBeenCalled()
 })
 
 /** A new chat with its first message on the way, and what lets it arrive. */
