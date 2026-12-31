@@ -13,6 +13,7 @@ pub async fn handle(req: StatusRequest) -> Result<StatusResponse, ExecError> {
         .ok_or_else(|| no_such_job(&req.job_id))?;
     let h = handle.lock().await;
     Ok(StatusResponse {
+        note: h.record.note(),
         job: h.record.clone(),
     })
 }
@@ -25,8 +26,8 @@ pub(crate) fn no_such_job(job_id: &str) -> ExecError {
         "S211",
         format!(
             "no such job: {job_id} (job records live in this worker's memory: a record is \
-             forgotten job_retention_secs after its job ends, 1 h by default, and every record \
-             is forgotten when the worker restarts)"
+             forgotten job_retention_secs after its job ends, 1 h by default, and \
+             when the worker restarts only those of host jobs that a chat's agent had running are kept)"
         ),
     )
 }

@@ -66,10 +66,20 @@
 
 ### Fixed
 
+- **A sign-in's code and an account's token go to who asked.** `tmux::accounts::login_start`,
+  `login_code` and `credential` can no longer be observed (`NOT_OBSERVABLE`), as the terminal's
+  functions already couldn't. No call of this worker leaves its input or its answer in the
+  traces any more, whatever `III_DISABLE_TRACE_PAYLOADS` says: a span keeps the function, the time
+  and how it failed, without the error text for these three and for a terminal's `write` and
+  `upload`. An error no longer repeats a code or what was typed.
 - **A Claude account's reset time holds still.** Claude names the same reset a
   moment earlier or later in each answer. So the shown time jumped between, say,
   17:00 and 16:59, and a limit card somebody put away came back. A reset named
   within two seconds of a whole minute is now that minute.
+- On macOS a long list of ports or open files is read whole. It was given up after 5 seconds.
+- On Linux a port is shown for the program that holds it now. When the one that opened it had
+  handed it to another and closed its own, the first one stayed there for as long as it ran.
+  A port whose program couldn't be read is looked at again once a minute.
 
 ## 0.5.0
 

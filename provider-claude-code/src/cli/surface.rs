@@ -59,6 +59,7 @@ pub const BACKGROUND_LIST_DESC: &str = "Internal: the background shells and moni
      description?, state: running | stopping | exited | stopped | lost, exit_code? (exited only, \
      null when unknown), stopped_by? (stopped only: user | agent | timeout | null), stop_error?, \
      started_at_ms, ended_at_ms?, deadline_ms?, stop_requested_at_ms?, last_line?, bytes, \
+     groups? (names its process groups, as shell::servers::list does), \
      event_count? (monitors), output_gen? (shells: up when the output starts over; drop what was \
      read), rev }], now_ms }, oldest first; now_ms is the worker's clock; rev goes up on every \
      change of an item (apply an on-changed notice only when its rev is above the last applied). \
@@ -441,6 +442,9 @@ pub struct Capabilities {
     pub model: bool,
     pub effort: bool,
     pub attachments: bool,
+    /// `@attachment(id="…")` in a message's words is read as the file's name
+    /// (`cli/attachments/named.rs`).
+    pub attachment_mentions: bool,
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,
@@ -790,6 +794,10 @@ pub mod background_shape {
         pub last_line: Option<String>,
         /// The output `read` can serve so far.
         pub bytes: u64,
+        /// Names its process groups: a server of `shell::servers::list` with
+        /// one of them as `group` belongs to this command. Absent until its
+        /// processes were found, which does not raise `rev`.
+        pub groups: Option<Vec<String>>,
         /// Monitors only: the events so far.
         pub event_count: Option<u64>,
         /// Up on every change of the item, kept across restarts: apply a

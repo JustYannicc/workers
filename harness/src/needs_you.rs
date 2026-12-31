@@ -10,6 +10,8 @@
 //! - **Approvals.** A call approval-gate holds for a person is an `approval`
 //!   item from `approval::on-pending-created` until
 //!   `approval::on-pending-resolved` ([`approvals`]).
+//! - **Actions.** What an agent waits for that only the person can do is an
+//!   `action` item, by its own words (`harness::waiting::needs-person`).
 //!
 //! The index lives in memory: rebuilt at boot from the ask store and
 //! `approval::list-pending`, kept by a note after every ask entry write and
@@ -40,7 +42,8 @@ pub const LIST_ID: &str = "harness::needs-you::list";
 pub const LIST_DESC: &str = "Internal: what waits on a person across every session of this \
      harness, for the apps' Needs-you counts, rows and notifications: open question cards \
      (permission, question, trust, terminal, message), answers a worker's agent did not take \
-     (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or \
+     (relay_failed), calls approval-gate holds (approval) and what an agent waits for that only \
+     the person can do (action, nothing to answer). Filter by root_session_id or \
      session_id; items are ordered by since_ms. A permission item's quick holds two \
      harness::ask::answer call templates: the caller adds by before it calls. \
      harness::on-needs-you says when to read it again.";
@@ -49,6 +52,9 @@ pub const LIST_DESC: &str = "Internal: what waits on a person across every sessi
 const ASK_PREFIX: &str = "ny_q_";
 /// The id prefix of an approval's item.
 const APPROVAL_PREFIX: &str = "ny_a_";
+/// The id prefix of the item of a conversation whose agent waits for something only the
+/// person can do.
+const PERSON_PREFIX: &str = "ny_w_";
 /// How deep a session tree's root is looked for.
 const MAX_TREE_DEPTH: usize = 64;
 /// The risk marks that make a request high risk whatever level the
@@ -82,6 +88,9 @@ pub enum ItemKind {
     Message,
     RelayFailed,
     Approval,
+    /// The agent waits for something only the person can do
+    /// (`harness::waiting::needs-person`). Nothing to answer or to allow.
+    Action,
 }
 
 /// Whether a notification may carry actions (`normal`) or the person must
@@ -100,6 +109,9 @@ pub struct ItemRef {
     pub question_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_call_id: Option<String>,
+    /// The entries of `harness::waiting::list` that an `action` hangs on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_ids: Vec<String>,
 }
 
 /// The sub-agent that asks.
@@ -218,12 +230,26 @@ fn item_id(prefix: &str, session_id: &str, reference: &str) -> String {
     format!("{prefix}{}_{session_id}.{reference}", session_id.len())
 }
 
+/// The session an [`item_id`] names.
+fn session_of(id: &str) -> Option<&str> {
+    let rest = [ASK_PREFIX, APPROVAL_PREFIX, PERSON_PREFIX]
+        .iter()
+        .find_map(|prefix| id.strip_prefix(prefix))?;
+    let (length, rest) = rest.split_once('_')?;
+    rest.get(..length.parse().ok()?)
+}
+
 pub(crate) fn ask_item_id(session_id: &str, question_id: &str) -> String {
     item_id(ASK_PREFIX, session_id, question_id)
 }
 
 pub(crate) fn approval_item_id(session_id: &str, function_call_id: &str) -> String {
     item_id(APPROVAL_PREFIX, session_id, function_call_id)
+}
+
+/// One per conversation.
+pub(crate) fn person_item_id(session_id: &str) -> String {
+    item_id(PERSON_PREFIX, session_id, "waits")
 }
 
 fn is_approval_id(id: &str) -> bool {
@@ -318,7 +344,7 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         session_id: entry.session_id.clone(),
         reference: ItemRef {
             question_id: Some(entry.question_id.clone()),
-            function_call_id: None,
+            ..ItemRef::default()
         },
         since_ms,
         harness_hint: entry.deliver_to.clone(),
@@ -446,8 +472,8 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
         kind: ItemKind::Approval,
         session_id: session_id.clone(),
         reference: ItemRef {
-            question_id: None,
             function_call_id: Some(function_call_id.clone()),
+            ..ItemRef::default()
         },
         since_ms: record
             .get("pending_at")
@@ -600,6 +626,8 @@ pub struct NeedsYou {
     /// One write of the revision's high-water mark at a time, so the kept
     /// value only grows.
     persist: Arc<tokio::sync::Mutex<()>>,
+    /// Whether the stored `action` items are in the index.
+    marks_read: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Index {
@@ -612,12 +640,23 @@ struct Index {
     touched: HashMap<String, u64>,
     /// Approvals resolved, by when: a created event that arrives after its
     /// resolved one (delivery is unordered) sets nothing.
-    resolved: HashMap<String, i64>,
+    resolved: HashMap<String, Resolved>,
+    /// Approvals that a whole list of the gate's no longer had, by when they were held:
+    /// their created event can still be on its way. It says nothing against a later list,
+    /// since a gate that is away for a moment lists nothing either.
+    unlisted: HashMap<String, Resolved>,
     /// The trees of items, by item id, from lookups that answered.
     trees: HashMap<String, Tree>,
     /// The revision's high-water mark to keep in state, and the one kept.
     reserved: u64,
     written: u64,
+}
+
+/// A resolved approval. Two clocks: the gate's says which of two calls with one id an
+/// event is about, the harness's own how long it is remembered.
+struct Resolved {
+    resolved_at: i64,
+    heard_at: i64,
 }
 
 /// How long a resolved approval keeps a late created event out.
@@ -639,13 +678,24 @@ impl NeedsYou {
                 generation: 0,
                 touched: HashMap::new(),
                 resolved: HashMap::new(),
+                unlisted: HashMap::new(),
                 trees: HashMap::new(),
                 reserved: 0,
                 written: 0,
             })),
             locks: SessionLocks::new(),
             persist: Arc::new(tokio::sync::Mutex::new(())),
+            marks_read: Arc::default(),
         }
+    }
+
+    pub(crate) fn are_marks_read(&self) -> bool {
+        self.marks_read.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn marks_are_read(&self) {
+        self.marks_read
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Count on past `persisted`, the high-water mark a previous run kept:
@@ -711,6 +761,11 @@ impl NeedsYou {
         self.index().trees.get(id).cloned()
     }
 
+    /// Whether it is known below which conversation item `id` stands.
+    pub(crate) fn is_placed(&self, id: &str) -> bool {
+        self.known_tree(id).is_some()
+    }
+
     fn remember_tree(&self, id: &str, tree: &Tree) {
         if tree.known {
             self.index().trees.insert(id.to_owned(), tree.clone());
@@ -725,13 +780,19 @@ impl NeedsYou {
         self.index().revision
     }
 
-    /// Whether something waits for the person in the tree of `root`.
+    /// Whether something waits for the person's tap in the tree of `root`. What they have
+    /// to do elsewhere takes none.
     pub(crate) fn waits(&self, root: &str) -> bool {
         let index = self.index();
         index
             .items
             .values()
-            .any(|item| item.root_session_id == root)
+            .any(|item| item.root_session_id == root && item.kind != ItemKind::Action)
+    }
+
+    /// One change of item `id` at a time.
+    pub(crate) async fn guard(&self, id: &str) -> crate::locks::LockGuard {
+        self.locks.guard(id).await
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<Item> {
@@ -774,11 +835,17 @@ impl NeedsYou {
     }
 
     /// A live `on-pending-created`: set the item unless its resolved event
-    /// came first (within [`RESOLVED_MEMORY_MS`]).
+    /// came first (within [`RESOLVED_MEMORY_MS`]). One held after that is another
+    /// call: a model can use an id again. An event of an earlier call than the one
+    /// shown changes nothing.
     pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.forget_resolved(now_ms);
-        if index.resolved.contains_key(&item.id) {
+        let current = index.items.get(&item.id);
+        if current.is_some_and(|current| current.since_ms > item.since_ms) {
+            return Vec::new();
+        }
+        if index.resolved_after(&item) || is_over(&index.unlisted, &item) {
             index.trees.remove(&item.id);
             return Vec::new();
         }
@@ -789,14 +856,30 @@ impl NeedsYou {
         apply_locked(&mut index, &id, Some(item))
     }
 
-    /// A live `on-pending-resolved`: clear the item, and remember it.
-    pub(crate) fn approval_resolved(&self, id: &str, now_ms: i64) -> Vec<NeedsYouEvent> {
+    /// A live `on-pending-resolved` of a call the gate resolved at `resolved_at`: clear the
+    /// item, and remember it. One held after that has the id again, and stays.
+    pub(crate) fn approval_resolved(
+        &self,
+        id: &str,
+        resolved_at: i64,
+        now_ms: i64,
+    ) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.generation += 1;
         let generation = index.generation;
-        index.touched.insert(id.to_owned(), generation);
         index.forget_resolved(now_ms);
-        index.resolved.insert(id.to_owned(), now_ms);
+        // An earlier call's event can come last: the latest time counts.
+        let known = index.resolved.get(id).map(|known| known.resolved_at);
+        let resolved = Resolved {
+            resolved_at: known.map_or(resolved_at, |known| known.max(resolved_at)),
+            heard_at: now_ms,
+        };
+        index.resolved.insert(id.to_owned(), resolved);
+        let current = index.items.get(id);
+        if current.is_some_and(|item| item.since_ms > resolved_at) {
+            return Vec::new();
+        }
+        index.touched.insert(id.to_owned(), generation);
         apply_locked(&mut index, id, None)
     }
 
@@ -829,11 +912,23 @@ impl NeedsYou {
         let mut events = Vec::new();
         for id in ids {
             if index.touched.get(&id).is_some_and(|at| *at > started)
-                || (index.resolved.contains_key(&id) && pending.contains_key(&id))
+                || pending
+                    .get(&id)
+                    .is_some_and(|item| index.resolved_after(item))
             {
                 continue;
             }
-            events.extend(apply_locked(&mut index, &id, pending.get(&id).cloned()));
+            let listed = pending.get(&id).cloned();
+            if listed.is_none()
+                && let Some(gone) = index.items.get(&id)
+            {
+                let gone = Resolved {
+                    resolved_at: gone.since_ms,
+                    heard_at: now_ms,
+                };
+                index.unlisted.insert(id.clone(), gone);
+            }
+            events.extend(apply_locked(&mut index, &id, listed));
         }
         index.touched.retain(|_, at| *at > started);
         let Index { trees, items, .. } = &mut *index;
@@ -843,11 +938,17 @@ impl NeedsYou {
 }
 
 impl Index {
+    /// Whether the call of `item` was resolved since it was held.
+    fn resolved_after(&self, item: &Item) -> bool {
+        is_over(&self.resolved, item)
+    }
+
     /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
     /// created event or a gate listing after that is the truth again.
     fn forget_resolved(&mut self, now_ms: i64) {
-        self.resolved
-            .retain(|_, at| now_ms.saturating_sub(*at) < RESOLVED_MEMORY_MS);
+        for over in [&mut self.resolved, &mut self.unlisted] {
+            over.retain(|_, one| now_ms.saturating_sub(one.heard_at) < RESOLVED_MEMORY_MS);
+        }
     }
 
     /// The revision moved on: keep the high-water mark well ahead of it.
@@ -856,6 +957,11 @@ impl Index {
             self.reserved = self.revision.saturating_add(REVISION_RESERVE);
         }
     }
+}
+
+fn is_over(over: &HashMap<String, Resolved>, item: &Item) -> bool {
+    over.get(&item.id)
+        .is_some_and(|one| item.since_ms <= one.resolved_at)
 }
 
 /// Set `id` to `item` (`None` clears it): one change, one revision. The
@@ -932,6 +1038,40 @@ pub(crate) async fn place(deps: &Deps, draft: Draft) -> Item {
     finish(draft, &tree)
 }
 
+/// Show what the agent of `session_id` says only the person can do; `None` takes it away.
+/// The caller holds the item's guard ([`NeedsYou::guard`]).
+pub(crate) async fn set_person(
+    deps: &Deps,
+    session_id: &str,
+    mark: Option<&crate::functions::waiting::Mark>,
+) {
+    let id = person_item_id(session_id);
+    let item = match mark {
+        Some(mark) => {
+            let draft = Draft {
+                id: id.clone(),
+                kind: ItemKind::Action,
+                session_id: session_id.to_owned(),
+                reference: ItemRef {
+                    entry_ids: mark.entries.clone(),
+                    ..ItemRef::default()
+                },
+                since_ms: mark.since_ms,
+                harness_hint: None,
+                session_title: None,
+                summary: mark.what.clone(),
+                risk: Risk::Normal,
+                subagent: None,
+                quick: None,
+            };
+            Some(place(deps, draft).await)
+        }
+        None => None,
+    };
+    let events = deps.needs_you.apply(&id, item);
+    announce(deps, events).await;
+}
+
 /// The root of an ask's session tree, for its ask events: `None` when the
 /// tree does not resolve (never a guess). Shares the card's item tree; the
 /// note that follows every ask write keeps or drops it with the item.
@@ -949,10 +1089,15 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     let mut looked = std::collections::BTreeSet::new();
     for event in &events {
         // Before anybody can answer it, and once for the whole conversation.
-        if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
+        let takes_a_tap = !event.item_id.starts_with(PERSON_PREFIX);
+        if event.op == NeedsYouOp::Set && takes_a_tap && looked.insert(&event.root_session_id) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
         }
         deps.events.emit_needs_you(event).await;
+        let chats = [Some(&*event.root_session_id), session_of(&event.item_id)];
+        deps.events
+            .emit_waiting_changed(chats.into_iter().flatten())
+            .await;
     }
     persist_revision(deps).await;
 }

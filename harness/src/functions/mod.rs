@@ -34,6 +34,7 @@ pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
+pub mod waiting;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -56,7 +57,7 @@ pub const COMPACT_ID: &str = "harness::compact";
 pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait for the outcome: summarise its older \
      history with the session's (or the named) model, keep the recent tail verbatim, and tell \
      every client watching the session. `/compact` through harness::send starts the same \
-     compaction without waiting.";
+     compaction without waiting. Only a person does either: agents are refused.";
 
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
@@ -297,6 +298,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::chat_key::register_functions(iii, deps);
     register_internal(
         iii,
         deps,
@@ -403,6 +405,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::background::LIST_ID,
+        crate::background::LIST_DESC,
+        |d, r| async move { crate::background::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::READ_ID,
+        crate::background::READ_DESC,
+        |d, r| async move { crate::background::read(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::STOP_ID,
+        crate::background::STOP_DESC,
+        |d, r| async move { crate::background::stop(&d, r).await },
+    );
     register(
         iii,
         deps,
@@ -426,6 +449,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observe::UNOBSERVE_ID,
         observe::UNOBSERVE_DIRECT_DESC,
         |d, r| async move { observe::direct_unobserve(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        waiting::NEEDS_PERSON_ID,
+        waiting::NEEDS_PERSON_DESC,
+        |d, r| async move { waiting::needs_person(&d, r).await },
     );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe
@@ -512,6 +542,28 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observers_list::OBSERVERS_WAITING_ID,
         observers_list::OBSERVERS_WAITING_DESC,
         |d, r| async move { observers_list::waiting(&d, r).await },
+    );
+    // What a chat waits for: a client's row, and the person's Stop on one entry.
+    register_internal(
+        iii,
+        deps,
+        waiting::LIST_ID,
+        waiting::LIST_DESC,
+        |d, r| async move { waiting::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        waiting::STOP_ID,
+        waiting::STOP_DESC,
+        |d, r| async move { waiting::stop(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        waiting::ON_WORK_CHANGED_ID,
+        waiting::ON_WORK_CHANGED_DESC,
+        |d, r| async move { waiting::on_work_changed(&d, r).await },
     );
 
     // Trusted control-plane (console) — registered, kept off the agent catalog.
@@ -1028,6 +1080,7 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            crate::background::ON_CHANGED_ID,
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -1099,6 +1152,13 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::waiting::list",
+            "harness::waiting::stop",
+            "harness::waiting::on-work-changed",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
+            "iii::background::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",
@@ -1115,6 +1175,9 @@ mod tests {
             "harness::accounts::resolve",
             "harness::accounts::on-changed",
             "harness::accounts::on-tmux-changed",
+            crate::chat_key::REGISTER_ID,
+            crate::chat_key::REVOKE_ID,
+            crate::chat_key::CHECK_ID,
         ] {
             assert_eq!(
                 seen.get(id),
@@ -1148,6 +1211,7 @@ mod tests {
                 "harness::status",
                 "harness::todo",
                 "harness::unobserve",
+                "harness::waiting::needs-person",
             ]
         );
     }

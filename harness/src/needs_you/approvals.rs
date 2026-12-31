@@ -53,9 +53,12 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
                 return;
             };
             let id = approval_item_id(session_id, function_call_id);
+            // When the gate resolved it: this event can come after the next call's.
+            let now = AgentMessage::now_ms();
+            let resolved_at = event.get("resolved_at").and_then(Value::as_i64);
             let change = deps
                 .needs_you
-                .approval_resolved(&id, AgentMessage::now_ms());
+                .approval_resolved(&id, resolved_at.unwrap_or(now), now);
             super::announce(deps, change).await;
         }
         _ => {}
@@ -191,6 +194,7 @@ pub async fn reconcile(deps: &Deps) {
 pub async fn run(deps: Arc<Deps>) {
     loop {
         reconcile(&deps).await;
+        crate::functions::waiting::look_at_needs_person(&deps);
         next_round(&deps.kicks.needs_you).await;
     }
 }

@@ -201,6 +201,7 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::handoff::stop",
             "iii-cloud::agent::send",
             "iii-cloud::agent::answer",
+            "iii-cloud::agents::allow",
             "iii-cloud::values::save",
             "iii-cloud::values::skip",
             "iii-cloud::problem::skip",
@@ -330,10 +331,12 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "tenant::laptop::mesh-node::update",
         "laptop::shell::pty::open",
         "laptop::shell::pty::sessions",
+        "laptop::shell::servers::stop",
         "laptop::shell::scm::commit-message",
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
+        "laptop::shell::background::list",
         "laptop::shell::on-config-change",
     ] {
         assert!(
@@ -354,10 +357,16 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
     ] {
         for id in [
             "shell::pty::open",
+            "shell::servers::stop",
             "shell::scm::commit-message",
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",
+            "shell::background::list",
+            "shell::background::read",
+            "shell::background::stop",
+            "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "shell::on-config-change",
         ] {
             // The rules as written: they must hold without the old spelling.
@@ -368,6 +377,30 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
                 );
             }
         }
+    }
+}
+
+/// The person's background commands: a command line can hold a secret, and a
+/// stop reaches any session's process (chat-harnesses H26).
+#[test]
+fn background_commands_are_denied_to_agents() {
+    let permissions = repository_permissions();
+    for id in [
+        "iii::background::list",
+        "iii::background::read",
+        "iii::background::stop",
+        "iii::background::on-changed",
+        "harness::background::on-job-changed",
+        "shell::background::list",
+        "claude-code::background::list",
+    ] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
     }
 }
 
@@ -418,6 +451,26 @@ fn read_only_allows_cover_every_namespace() {
     }
     assert!(matches!(
         gate(&permissions, "laptop", "shell::pty::sessions"),
+        Decision::Deny { .. }
+    ));
+}
+
+/// An agent may look at the running servers, is asked for its own chat's, and
+/// never has the person's stop.
+#[test]
+fn running_servers_are_listed_freely_and_stopped_only_when_asked() {
+    let permissions = repository_permissions();
+    let decide = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(
+        decide("shell::servers::list"),
+        Decision::Allow { .. }
+    ));
+    assert!(matches!(
+        decide("shell::servers::stop-own"),
+        Decision::NeedsApproval
+    ));
+    assert!(matches!(
+        decide("shell::servers::stop"),
         Decision::Deny { .. }
     ));
 }
@@ -580,6 +633,19 @@ fn coder_scaffold_worker_needs_approval() {
     ));
 }
 
+#[test]
+fn worktree_reads_ask_first() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    for id in ["worktree::list", "worktree::get", "worktree::status"] {
+        assert_eq!(check(id), Decision::NeedsApproval, "{id}");
+    }
+    assert!(matches!(
+        check("worktree::validate"),
+        Decision::Allow { .. }
+    ));
+}
+
 /// Read-only cross-references (kanban #1384): allowed like kanban::ticket::get.
 #[test]
 fn kanban_ticket_links_is_allowed() {
@@ -608,6 +674,7 @@ fn kanban_reads_and_the_ticket_loop_are_allowed() {
         "kanban::ticket::links",
         "kanban::ticket::create",
         "kanban::ticket::update",
+        "kanban::ticket::claim",
         "kanban::ticket::move",
         "kanban::ticket::criterion",
         "kanban::ticket::plan",
@@ -621,6 +688,8 @@ fn kanban_reads_and_the_ticket_loop_are_allowed() {
         "kanban::comment::list",
         "kanban::activity::list",
         "kanban::agent::list",
+        "kanban::member::list",
+        "kanban::inbox::list",
     ] {
         assert!(
             matches!(
@@ -702,6 +771,40 @@ fn kanban_planning_and_ticket_deletion_are_denied() {
             ),
             "{id} should be denied"
         );
+    }
+}
+
+/// Who sees a board, what goes to the team's and what is restored is the
+/// person's to say, in the repository's policy and in kanban's own.
+#[test]
+fn sharing_a_kanban_board_is_denied_to_agents() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../kanban/iii-permissions.yaml")),
+    ] {
+        for id in [
+            "kanban::team::setup",
+            "kanban::team::join",
+            "kanban::team::leave",
+            "kanban::team::share",
+            "kanban::team::hello",
+            "kanban::team::call",
+            "kanban::team::import",
+            "kanban::member::invite",
+            "kanban::member::remove",
+            "kanban::board::rekey",
+            "kanban::backup::create",
+            "kanban::backup::restore",
+            "kanban::inbox::read",
+        ] {
+            assert!(
+                matches!(
+                    permissions.check(id, &json!({}), PermissionMode::Auto),
+                    Decision::Deny { .. }
+                ),
+                "{id} should be denied"
+            );
+        }
     }
 }
 
@@ -859,6 +962,19 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
             check(id),
             Decision::NeedsApproval,
             "{id} should wait for a person"
+        );
+    }
+}
+
+#[test]
+fn a_paid_text_of_the_router_is_denied_to_agents() {
+    for id in ["router::complete", "router::draft", "router::title"] {
+        assert!(
+            matches!(
+                repository_permissions().check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
         );
     }
 }

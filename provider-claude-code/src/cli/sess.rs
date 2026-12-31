@@ -145,6 +145,10 @@ pub struct Turn {
     /// The message it types waited behind a card: how many turns failed
     /// before they typed it.
     pub waited: Option<u8>,
+    /// The harness ran it when this worker started, and Claude Code does
+    /// not: over, unless the harness is only now handing it over
+    /// (`Worker::end_left_turn`).
+    pub left: bool,
 }
 
 impl Turn {
@@ -168,6 +172,7 @@ impl Turn {
             behind: false,
             borrowed: false,
             waited: None,
+            left: false,
         }
     }
 
@@ -261,9 +266,9 @@ pub struct FailedRelay {
 /// The most kept of [`Due`] in a conversation.
 const DUE_KEPT: usize = 256;
 
-/// A call of the harness about a message from another session, kept until it
-/// is taken, over a restart too: how the message's card went, or the entry of
-/// one Claude read. Each says the same however often it is sent.
+/// A call of the harness kept until it is taken, over a restart too: how the card
+/// of a message from another session went, the entry of one Claude read, or a
+/// notice of what ended ([`Sess::keep_notice`]). Each says the same however often it is sent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Due {
     pub function: String,
@@ -333,6 +338,14 @@ pub struct OpenCall {
 pub struct Pending {
     pub request: Value,
     pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
+}
+
+/// A card's answer that waits for the card's hook to come back.
+pub struct EarlyAnswer {
+    pub question: String,
+    pub answer: CardAnswer,
+    /// Told once the hook has it.
+    pub taken: oneshot::Sender<()>,
 }
 
 /// Runs a session's Chat writes one after another, in order.
@@ -429,6 +442,8 @@ pub struct Sess {
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.
     pub asks: Vec<(String, Pending)>,
+    /// Answers that were here before their hook ([`EarlyAnswer`]).
+    pub early_answers: Vec<EarlyAnswer>,
     pub waking: bool,
     /// What the last wake said in the Chat.
     pub woke_for: Option<String>,
@@ -437,6 +452,9 @@ pub struct Sess {
     pub last_activity: u64,
     pub last_child_scan: u64,
     pub last_end: Option<LastEnd>,
+    /// The turn left behind that ended ([`Turn::left`]): not accepted any
+    /// more, should the harness hand it over only now.
+    pub left_ended: Option<String>,
     pub quiet_until: u64,
     pub compacted_at: u64,
     /// Following a transcript Claude Code also rewrites in place (it shortens
@@ -652,12 +670,14 @@ impl Sess {
             streamed: BoundedSet::new(500),
             chain: Chain::new(),
             asks: Vec::new(),
+            early_answers: Vec::new(),
             waking: false,
             woke_for: None,
             ended_without_turn: false,
             last_activity: 0,
             last_child_scan: 0,
             last_end: None,
+            left_ended: None,
             quiet_until: 0,
             compacted_at: 0,
             tail_bytes: None,
@@ -742,6 +762,19 @@ impl Sess {
 
     pub fn turn_id(&self) -> Option<String> {
         self.turn.as_ref().map(|t| t.id.clone())
+    }
+
+    /// A notice kept until the Chat has it, over a restart too. Whoever makes it sends
+    /// it ([`Worker::send_kept`]).
+    ///
+    /// [`Worker::send_kept`]: crate::cli::worker::Worker::send_kept
+    pub fn keep_notice(&mut self, message: &str) -> Due {
+        let turn = self.turn_id();
+        let entry =
+            crate::cli::chat::notice_entry(&self.session_id, turn.as_deref(), message, None);
+        let due = Due::new("session::append", entry);
+        self.keep_due(due.clone());
+        due
     }
 
     /// Keeps `due` until the harness takes it.

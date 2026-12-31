@@ -41,7 +41,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::jobs::{JobRecord, JobStatus};
+use crate::jobs::{JobRecord, JobStatus, StoppedBy};
 
 /// The function a consumer observes to be notified when a job ends.
 pub const ON_JOB_FINISHED_FN: &str = "shell::on-job-finished";
@@ -75,6 +75,13 @@ pub struct JobFinishedEvent {
     pub started_at_ms: u64,
     pub finished_at_ms: u64,
     pub duration_ms: u64,
+    /// Who stopped a killed job, when known. `restart` when this worker was restarted:
+    /// `killed` with it, or `failed`, lost sight of and maybe still running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
+    /// Present when the person stopped the job: what the model is told of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl JobFinishedEvent {
@@ -91,6 +98,8 @@ impl JobFinishedEvent {
             started_at_ms: record.started_at_ms,
             finished_at_ms,
             duration_ms: finished_at_ms.saturating_sub(record.started_at_ms),
+            stopped_by: record.stopped_by,
+            note: record.note().map(str::to_string),
         })
     }
 }
@@ -327,7 +336,9 @@ pub fn register_job_finished(iii: &IIIClient) {
             .description(
                 "Called when a shell::exec_bg background job reaches a terminal status \
                  (finished, killed, or failed); observers receive { job_id, argv, status, \
-                 exit_code, started_at_ms, finished_at_ms, duration_ms }. Observe with args \
+                 exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }. \
+                 stopped_by: restart means this worker was restarted: killed, the job ended \
+                 with it; failed, it was lost sight of and may still run. Observe with args \
                  { job_id } to observe one job, or without args for every future completion. \
                  An observer of one job added after the job finished receives its completion \
                  while the job is retained, from a call for that observer alone (metadata \
@@ -451,6 +462,7 @@ mod tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         }
     }
 
@@ -463,7 +475,8 @@ mod tests {
             finalized,
             child: None,
             host_pid: None,
-            owner_session_id: None,
+            background: None,
+            origin: Default::default(),
         }))
     }
 

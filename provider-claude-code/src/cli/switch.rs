@@ -429,6 +429,8 @@ impl Worker {
             me.with(id, |s| {
                 s.account = before.clone();
                 s.switch_to = None;
+                // Claude Code goes on, and its background commands with it.
+                s.background.stop_named(false);
             });
             me.save_state();
         };
@@ -476,7 +478,10 @@ impl Worker {
             });
         }
         let commands = self
-            .with(id, |s| s.background.live_labels())
+            .with(id, |s| {
+                s.background.stopping(now_ms());
+                s.background.live_labels()
+            })
             .unwrap_or_default();
         stopped.commands = commands.len() as u32;
         let ended = Ended {
@@ -527,7 +532,7 @@ impl Worker {
         };
         match self.ensure_claude_for(id, &want, Owner::Wake, None).await {
             Ok(_) => Ok(Start::Started),
-            Err(crate::cli::turns::EnsureError::NotTrusted) => Err(
+            Err(crate::cli::turns::EnsureError::NotTrusted(_)) => Err(
                 "Claude Code does not trust the folder on this account yet; it asks with your next message".into(),
             ),
             // A message's turn came meanwhile: it starts Claude Code itself.

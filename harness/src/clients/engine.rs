@@ -115,6 +115,25 @@ pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
 }
 
+/// Beside [`SESSION_STAMP`], on a call the harness makes only to decide something
+/// for the session: a condition of its observers, its validator at the end of a
+/// turn. No observer of an agent is told of one: what it does then may bring the
+/// same check again, with nobody writing.
+pub const CHECK_STAMP: &str = "__harness_check";
+
+/// The call metadata of a check made for `session_id`.
+pub fn check_stamp(session_id: &str) -> Value {
+    json!({ SESSION_STAMP: session_id, CHECK_STAMP: true })
+}
+
+/// The call-metadata key naming the chat whose OWN turn makes the call. Only
+/// this harness's turn loop sets it ([`EngineClient::in_own_turn`]), so a
+/// function may let the chat act on what is its own.
+pub const OWN_TURN_STAMP: &str = "__harness_own_turn";
+
+/// The functions that get [`OWN_TURN_STAMP`]: those that read it.
+const OWN_TURN_FUNCTIONS: &[&str] = &["shell::servers::stop-own"];
+
 #[derive(Clone)]
 pub struct EngineClient {
     iii: Arc<IIIClient>,
@@ -122,6 +141,8 @@ pub struct EngineClient {
     compose: ComposeScope,
     /// The session [`Self::dispatch`] calls for, stamped on each call.
     session: Option<String>,
+    /// The call is made by that session's own turn, see [`OWN_TURN_STAMP`].
+    own_turn: bool,
 }
 
 impl EngineClient {
@@ -137,6 +158,16 @@ impl EngineClient {
             timeout_ms,
             compose: ComposeScope::from_env(),
             session: None,
+            own_turn: false,
+        }
+    }
+
+    /// This client, for a call the turn loop makes: a turn's own call, or one
+    /// of them that a hook held and a person released.
+    pub fn in_own_turn(&self) -> Self {
+        Self {
+            own_turn: true,
+            ..self.clone()
         }
     }
 
@@ -184,7 +215,11 @@ impl EngineClient {
         // Target the resolved namespace; the SDK defaults it when none is named.
         let mut request = request.namespace(target_namespace);
         if let Some(session) = &self.session {
-            request = request.metadata(session_stamp(session));
+            let mut metadata = session_stamp(session);
+            if self.own_turn && OWN_TURN_FUNCTIONS.contains(&function_id) {
+                metadata[OWN_TURN_STAMP] = json!(session);
+            }
+            request = request.metadata(metadata);
         }
         let call = self.iii.call(request);
         let result = match baseline {
@@ -232,12 +267,12 @@ impl EngineClient {
             .ok()
     }
 
-    /// List registry function descriptors (best-effort; empty on failure).
-    pub async fn functions_list(&self) -> Vec<FunctionDescriptor> {
+    /// List registry function descriptors. `None` on failure, so the caller
+    /// keeps its previous list instead of declaring every function gone.
+    pub async fn functions_list(&self) -> Option<Vec<FunctionDescriptor>> {
         self.list(json!({}))
             .await
             .map(|v| parse_descriptor_list(&v))
-            .unwrap_or_default()
     }
 
     /// Whether the approval gate can approve a call in another namespace. A
@@ -495,7 +530,7 @@ pub fn own_namespace() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
-fn nonempty_env(name: &str) -> Option<String> {
+pub(crate) fn nonempty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
@@ -1132,7 +1167,9 @@ mod tests {
                 if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
                     continue;
                 }
-                let result = if msg["function_id"] == "svc::work" {
+                let result = if msg["function_id"] == "svc::work"
+                    || msg["function_id"] == OWN_TURN_FUNCTIONS[0]
+                {
                     seen.lock().unwrap().push(msg.clone());
                     json!({})
                 } else {
@@ -1160,12 +1197,29 @@ mod tests {
             .await
             .unwrap();
         engine.dispatch("svc::work", None, json!({})).await.unwrap();
+        // The turn loop's own calls say so, to the one function that asks.
+        let own = engine.in_own_turn().for_session("s_1");
+        let stop = OWN_TURN_FUNCTIONS[0];
+        own.dispatch(stop, None, json!({})).await.unwrap();
+        own.dispatch("svc::work", None, json!({})).await.unwrap();
+        engine
+            .for_session("s_1")
+            .dispatch(stop, None, json!({}))
+            .await
+            .unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent.len(), 5, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
+        assert_eq!(
+            sent[2]["metadata"],
+            json!({ SESSION_STAMP: "s_1", OWN_TURN_STAMP: "s_1" })
+        );
+        for other in [&sent[3], &sent[4]] {
+            assert_eq!(other["metadata"], json!({ SESSION_STAMP: "s_1" }));
+        }
     }
 }

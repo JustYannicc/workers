@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
 use iii_sdk::{CallAction, IIIClient, RegisterFunction};
@@ -19,6 +20,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, RwLock, Semaphore};
 use uuid::Uuid;
 
 use crate::code::state::ResolverCell;
+use crate::exec::policy::worker_env_refusal;
 
 mod output_buffer;
 mod protocol;
@@ -33,6 +35,16 @@ pub use protocol::{
     SessionsRequest, SessionsResponse, WriteRequest, WriteResponse,
 };
 use session::{SessionControl, SessionStatus};
+
+/// The functions of [`register`] that carry what is typed in a terminal, what it
+/// shows, the environment of its program or the keys to its session. Nobody
+/// observes them, and `main` keeps their payloads out of the traces.
+pub const TERMINALS_OWN: [&str; 4] = [
+    "shell::pty::open",
+    "shell::pty::write",
+    "shell::pty::attach",
+    "shell::pty::adopt",
+];
 
 const MAX_SESSIONS: usize = 16;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -189,7 +201,10 @@ impl PtyManager {
         })
         .await
         .map_err(|error| format!("terminal spawn task failed: {error}"))?
-        .map_err(|error| format!("terminal spawn failed: {error}"))?;
+        .map_err(|error| {
+            let text = error.to_string();
+            format!("terminal spawn failed: {}", spawn_reason(&text))
+        })?;
 
         let session_id = Uuid::new_v4().to_string();
         let control = SessionControl::new(&caller_worker_id, &req.output_function_id);
@@ -250,7 +265,8 @@ impl PtyManager {
         let caller_worker_id = require_caller(req.caller_worker_id.as_deref())?;
         let data = BASE64_STANDARD
             .decode(&req.data)
-            .map_err(|error| format!("terminal input is not valid base64: {error}"))?;
+            // The decoder's own words name a character of the input.
+            .map_err(|_| "terminal input is not valid base64".to_string())?;
         if data.len() > MAX_INPUT_BYTES {
             return Err(format!("terminal input exceeds {MAX_INPUT_BYTES} bytes"));
         }
@@ -564,6 +580,17 @@ impl PtyManager {
         }
     }
 
+    /// The pid of every terminal whose program still runs.
+    pub(crate) async fn running(&self) -> Vec<u32> {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|session| !session_exited(session).unwrap_or(true))
+            .filter_map(|session| session.pid)
+            .collect()
+    }
+
     async fn session(&self, session_id: &str) -> Result<Arc<PtySession>, String> {
         let sessions = self.sessions.read().await;
         sessions
@@ -725,24 +752,26 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::open",
-            RegisterFunction::new_async(move |req: OpenRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<OpenRequest>| {
                 let manager = manager.clone();
                 async move { manager.open(req).await.map_err(Error::Handler) }
             })
             .description("Open a persistent host PTY running the user's login shell, or the program named in `program`.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::write",
-            RegisterFunction::new_async(move |req: WriteRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<WriteRequest>| {
                 let manager = manager.clone();
                 async move { manager.write(req).await.map_err(Error::Handler) }
             })
             .description("Write base64-encoded keyboard input to a PTY session.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
@@ -773,26 +802,28 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::attach",
-            RegisterFunction::new_async(move |req: AttachRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<AttachRequest>| {
                 let manager = manager.clone();
                 async move { manager.attach(req).await.map_err(Error::Handler) }
             })
             .description("Attach to a retained PTY session and replay buffered output.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::adopt",
-            RegisterFunction::new_async(move |req: AdoptRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<AdoptRequest>| {
                 let manager = manager.clone();
                 async move { manager.adopt(req).await.map_err(Error::Handler) }
             })
             .description(
                 "Take back an unattached PTY session whose reconnect token is gone, from the console page that owns it. Refuses a session someone is attached to, and a page that is not the session's own.",
             )
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
@@ -817,6 +848,17 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         .description("Terminate and close a PTY session.")
         .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
     );
+}
+
+/// Why a program did not start. On Windows the library's text for it holds the
+/// whole command line: only the system's reason is kept.
+fn spawn_reason(text: &str) -> &str {
+    match text.strip_prefix("CreateProcessW ") {
+        Some(rest) => rest
+            .rsplit_once(" failed: ")
+            .map_or("the program could not be started", |(_, why)| why),
+        None => text,
+    }
 }
 
 fn spawn_process(
@@ -848,6 +890,9 @@ fn spawn_process(
     // This path bypasses exec::host::build_command, so strip the worker's
     // identity here too (see IDENTITY_ENV_KEYS).
     for key in crate::exec::policy::IDENTITY_ENV_KEYS {
+        command.env_remove(key);
+    }
+    for key in crate::exec::policy::CHAT_ENV_KEYS {
         command.env_remove(key);
     }
     // Per-call env last: a caller may override TERM* for its own program, and
@@ -889,6 +934,9 @@ fn reject_dangerous_env(env: &BTreeMap<String, String>) -> Result<(), String> {
                 "terminal env key '{key}' is not an environment variable name \
                  ([A-Za-z_][A-Za-z0-9_]*); remove it"
             ));
+        }
+        if let Some(refusal) = worker_env_refusal(key) {
+            return Err(format!("terminal {refusal}"));
         }
         if crate::exec::policy::is_dangerous_env_key(key) {
             return Err(format!(
@@ -1265,6 +1313,23 @@ mod tests {
     use crate::code::path::PathResolver;
 
     use super::*;
+
+    #[test]
+    fn a_program_that_did_not_start_is_told_without_its_command_line() {
+        let windows = "CreateProcessW `\"mysql\" \"-pmade-up\"` in cwd `Some(\"C:\\\\x\")` failed: \
+             The system cannot find the file specified. (os error 2)";
+        assert_eq!(
+            super::spawn_reason(windows),
+            "The system cannot find the file specified. (os error 2)"
+        );
+        let unreadable = "CreateProcessW `\"mysql\" \"-pmade-up\"`";
+        assert_eq!(
+            super::spawn_reason(unreadable),
+            "the program could not be started"
+        );
+        let elsewhere = "No such file or directory (os error 2)";
+        assert_eq!(super::spawn_reason(elsewhere), elsewhere);
+    }
 
     #[derive(Debug)]
     struct HarnessOpen {
@@ -2537,30 +2602,44 @@ mod tests {
     }
 
     /// The PTY path does not go through `build_command`, so it strips the
-    /// worker identity on its own: a program printing `$III_NAMESPACE` sees
-    /// it empty even though the worker process has it set. (Uses a key the
-    /// exec::host twin does not touch, so the two never race on process env.)
+    /// worker identity on its own, and the chat the worker was started from: a
+    /// program printing `$III_NAMESPACE` sees it empty even though the worker
+    /// process has it set. (Uses keys the exec::host twin does not touch, so
+    /// the two never race on process env.)
     #[tokio::test]
     async fn worker_identity_env_never_reaches_the_program() {
-        const KEY: &str = "III_NAMESPACE";
-        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
-        unsafe { std::env::set_var(KEY, "leaked-namespace") };
+        const KEYS: [&str; 2] = ["III_NAMESPACE", "III_SESSION_ID"];
+        for key in KEYS {
+            // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+            unsafe { std::env::set_var(key, "leaked") };
+        }
         let harness = PtyTestHarness::unpinned().await;
         let opened = harness
             .open_request(
                 Some("/bin/sh"),
                 Some(vec![
                     "-c".to_string(),
-                    "printf 'ns=[%s]\\n' \"$III_NAMESPACE\"; sleep 30".to_string(),
+                    "printf 'ns=[%s%s]\\n' \"$III_NAMESPACE\" \"$III_SESSION_ID\"; sleep 30"
+                        .to_string(),
                 ]),
                 None,
             )
             .await
             .expect("session opens");
         harness.wait_for_output(&opened.session_id, "ns=[]").await;
-        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
-        unsafe { std::env::remove_var(KEY) };
+        for key in KEYS {
+            // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+            unsafe { std::env::remove_var(key) };
+        }
         let _ = harness.manager.close_all().await;
+    }
+
+    #[test]
+    fn a_terminal_cant_name_the_chat_it_was_started_from() {
+        use crate::exec::policy::STARTED_FROM_KEY;
+        let env = BTreeMap::from([(STARTED_FROM_KEY.to_string(), "another".to_string())]);
+        let error = reject_dangerous_env(&env).unwrap_err();
+        assert!(error.contains(STARTED_FROM_KEY), "{error}");
     }
 
     #[tokio::test]
