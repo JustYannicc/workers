@@ -2812,6 +2812,9 @@ export function useConversations(
   /** The chats a person wrote in here. What is unsent in any other is only a
       copy of what the session held when it was read. */
   const writtenHereRef = useRef(new Set<string>())
+  /** Of these, the ones another browser emptied in the session. The next change
+      here saves all of it, files as well. */
+  const emptiedRef = useRef(new Set<string>())
   const noteWritten = useCallback((id: string) => {
     const isEmpty =
       !draftTextsRef.current.get(id)?.trim() &&
@@ -2847,8 +2850,13 @@ export function useConversations(
         if (!isDraftIn(here, there)) {
           const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
           const sent = sentMessages(tail.items)
-          // Written on here meanwhile, or not sent yet: it stays.
-          if (savesDraft(id) || !isDraftIn(here, there, ...sent)) return
+          if (savesDraft(id)) return
+          // Not sent, or not yet: it stays.
+          if (!isDraftIn(here, there, ...sent)) {
+            if (!there.text.trim() && there.files.length === 0)
+              emptiedRef.current.add(id)
+            return
+          }
         }
       }
       if (open || watchCountsRef.current.has(id)) return
@@ -2857,6 +2865,7 @@ export function useConversations(
       loadedDraftFilesRef.current.delete(id)
       lastSavedDraftRef.current.delete(id)
       writtenHereRef.current.delete(id)
+      emptiedRef.current.delete(id)
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
@@ -5478,7 +5487,13 @@ export function useConversations(
       if (!conv || conv.draft) return
       // A composer also reports a draft it was only filled with.
       if (!isChanged && !savesDraft(id)) return
-      queueDraftSave(id, { text })
+      if (!isChanged || !emptiedRef.current.delete(id)) {
+        queueDraftSave(id, { text })
+        return
+      }
+      lastSavedDraftRef.current.set(id, { text: '', attachmentIds: [] })
+      const files = draftAttachmentsRef.current.get(id) ?? []
+      queueDraftSave(id, { text, attachmentIds: draftAttachmentIds(files) })
     },
     [serverEnabled, noteWritten, savesDraft, queueDraftSave, keepUnsentText],
   )
