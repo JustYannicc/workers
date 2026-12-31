@@ -38,6 +38,7 @@ use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::calling_chat::Sender;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
@@ -147,14 +148,20 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
 
 /// Hold what waited in `session_id` when it was stopped at `asked_at`
 /// ([`crate::functions::stop_and_hold`]). What a person wrote after that is not what
-/// they stopped. What another chat's agent sent is held too: no turn would answer it.
+/// they stopped. What another chat's agent sent is held too: no turn would answer it. Not
+/// when that chat asked for the stop: its next message goes on with them, and an agent's
+/// message lets nothing go that is held.
 pub(crate) async fn hold_session(
     deps: &Deps,
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
+    let stopper = deps.cancels.stopper_since(session_id, Some(asked_at - 1));
+    let stopper = stopper.as_ref().and_then(Sender::session_id);
+    let others = |sender: &Sender| stopper.is_none() || sender.session_id() != stopper;
     hold_those(deps, session_id, HeldFor::Stop, |row, now| {
-        (row.hold_on_restart || row.sender.is_some()) && came_before(row, asked_at, now)
+        (row.hold_on_restart || row.sender.as_ref().is_some_and(others))
+            && came_before(row, asked_at, now)
     })
     .await
 }
