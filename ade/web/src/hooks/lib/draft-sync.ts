@@ -423,8 +423,7 @@ export function createDraftSync(books: DraftBooks) {
         if (!books.shared()) throw new Error('The sessions are away.')
         // One lost answer is no reason to give up: asked twice.
         const meta = await getSession(id).catch(() => getSession(id))
-        if (turns.get(id) === turn && meta)
-          takeOver(id, draftIn(meta))
+        if (turns.get(id) === turn && meta) takeOver(id, draftIn(meta))
         if (turns.get(id) === turn) break
       } catch (error) {
         // Unless somebody told meanwhile what it holds.

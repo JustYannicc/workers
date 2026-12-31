@@ -3,8 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { uploadAttachments } from '@/lib/attachments/store'
-import { getIiiClient } from '@/lib/iii-client'
 import { onComposerRefill } from '@/lib/composer-refill'
+import { getIiiClient } from '@/lib/iii-client'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import {
   fetchTranscriptTail,
