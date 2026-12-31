@@ -258,25 +258,40 @@ eval::step  asks
 eval::sweep  asks
 github::api  each time
 github::branch::create  each time
+github::branch::create-any  each time
 github::commit::create  each time
+github::commit::create-any  each time
 github::exec  each time
 github::gist::comment  each time
+github::gist::comment-any  each time
 github::gist::comment::delete  each time
+github::gist::comment::delete-any  each time
 github::gist::comment::edit  each time
+github::gist::comment::edit-any  each time
 github::gist::comments  asks
 github::gist::create  each time
+github::gist::create-any  each time
 github::gist::delete  each time
+github::gist::delete-any  each time
 github::gist::edit  each time
+github::gist::edit-any  each time
 github::gist::list  asks
 github::gist::revisions  asks
 github::gist::view  asks
 github::info  read
 github::issue::close  each time
+github::issue::close-any  each time
 github::issue::comment  each time
+github::issue::comment-any  each time
 github::issue::create  each time
+github::issue::create-any  each time
 github::issue::edit  each time
+github::issue::edit-any  each time
+github::issue::label  each time
+github::issue::label-any  each time
 github::issue::list  read
 github::issue::reopen  each time
+github::issue::reopen-any  each time
 github::issue::view  read
 github::item  read
 github::pending  read
@@ -286,21 +301,30 @@ github::pr::artifacts  read
 github::pr::attention  read
 github::pr::checks  read
 github::pr::comment  each time
+github::pr::comment-any  each time
 github::pr::create  each time
 github::pr::create-any  each time
 github::pr::diff  read
 github::pr::disable-auto-merge  each time
+github::pr::disable-auto-merge-any  each time
 github::pr::dismiss-review  each time
 github::pr::edit  each time
+github::pr::edit-any  each time
 github::pr::event-detail  asks
 github::pr::files  read
+github::pr::label  each time
+github::pr::label-any  each time
 github::pr::list  read
 github::pr::merge  each time
+github::pr::merge-any  each time
 github::pr::ready  each time
+github::pr::ready-any  each time
 github::pr::recover  asks
 github::pr::reply  each time
+github::pr::reply-any  each time
 github::pr::revert  each time
 github::pr::review  each time
+github::pr::review-any  each time
 github::pr::unwatch  each time
 github::pr::view  read
 github::pr::viewed  act
@@ -316,9 +340,11 @@ github::repo::overview  read
 github::repo::recent  read
 github::repo::view  read
 github::run::cancel  act
+github::run::cancel-any  each time
 github::run::failed-log  read
 github::run::list  read
 github::run::rerun  each time
+github::run::rerun-any  each time
 github::run::view  read
 github::search::code  read
 github::search::issues  read
