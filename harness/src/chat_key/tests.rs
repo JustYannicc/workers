@@ -108,7 +108,10 @@ pub(crate) async fn end_turn(stack: &Stack, turn_id: &str) {
         context: None,
         failure: None,
         undelivered: false,
+        lost: Vec::new(),
+        read: Vec::new(),
         account: None,
+        stopped_by: None,
     };
     assert!(report(&stack.deps, req).await.unwrap().ok);
 }
