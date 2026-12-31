@@ -608,12 +608,44 @@ it('does not save words it kept when the window loses the focus', async () => {
   await comes()
   await reopen()
   expect(text()).toBe('water the beds')
+  expect(draft).toBe('')
   draft = 'cut the hedge'
   await act(async () => void window.dispatchEvent(new Event('blur')))
   await act(async () => void window.dispatchEvent(new Event('pagehide')))
   await wait(4_000)
   expect(draft).toBe('cut the hedge')
 })
+
+it.each(['saved', 'left behind'])(
+  'joins words it kept with those another window of this browser %s',
+  async (how) => {
+    await start()
+    await type('water the beds')
+    await goes()
+    draft = ''
+    await comes()
+    expect(text()).toBe('water the beds')
+    if (how === 'saved') draft = 'cut the hedge'
+    await act(async () =>
+      api.heardDraft({
+        id: 's_1',
+        page: 'another-window',
+        n: 1,
+        since: Date.now(),
+        heard: {},
+        text: 'cut the hedge',
+        files: [],
+        over: { text: '', attachmentIds: [] },
+        ...(how === 'saved' ? { savedAt: Date.now() } : {}),
+      }),
+    )
+    await wait(4_000)
+    for (const words of ['water the beds', 'cut the hedge']) {
+      expect(text()).toContain(words)
+      expect(draft).toContain(words)
+    }
+  },
+)
 
 it('keeps such words in a closed chat, also when an older message has them', async () => {
   messages.push({ id: 'older', text: 'continue' })

@@ -3341,6 +3341,7 @@ export function useConversations(
       shared: () => serverEnabledRef.current === true,
       held: (id) => draftBreakRef.current?.holds(id) ?? false,
       kept: (id) => keptDraftsRef.current.get(id),
+      letKeptGo: (id) => void keptDraftsRef.current.delete(id),
       conversation: (id) => conversationsRef.current.find((c) => c.id === id),
       patch: patchConversation,
       texts: draftTextsRef.current,
