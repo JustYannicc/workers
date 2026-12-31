@@ -56,7 +56,7 @@ export function ProjectsFolderRow() {
       control={
         <Input
           aria-label={PROJECTS_FOLDER_TITLE}
-          className="w-full font-mono @[30rem]:w-72"
+          className="w-full @[30rem]:w-72"
           placeholder="~"
           spellCheck={false}
           autoCapitalize="off"
