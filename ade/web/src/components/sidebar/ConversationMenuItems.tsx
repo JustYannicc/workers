@@ -35,7 +35,7 @@ interface ConversationMenuItemsProps {
   onMoveToProject?: (projectId: string) => Promise<void> | void
   /** Make a project of its folder; absent where that can't be. */
   onTurnIntoProject?: () => void
-  pinned: boolean
+  pinned?: boolean
   onTogglePin?: () => void
   afterPin?: ReactNode
   move?: ArrangeActions['move']
@@ -122,13 +122,15 @@ export function ConversationMenuItems({
           Turn into project
         </ChatMenuItem>
       ) : null}
-      <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
-        <PinIcon aria-hidden />
-        {pinned ? 'Unpin' : 'Pin'}
-        {keys && onTogglePin ? (
-          <DropdownMenuShortcut>{keyLabel(PIN_KEY)}</DropdownMenuShortcut>
-        ) : null}
-      </ChatMenuItem>
+      {pinned !== undefined ? (
+        <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
+          <PinIcon aria-hidden />
+          {pinned ? 'Unpin' : 'Pin'}
+          {keys && onTogglePin ? (
+            <DropdownMenuShortcut>{keyLabel(PIN_KEY)}</DropdownMenuShortcut>
+          ) : null}
+        </ChatMenuItem>
+      ) : null}
       {afterPin}
       <ArrangeMenuItems
         move={move}

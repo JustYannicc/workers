@@ -29,7 +29,6 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/shadcn/button'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
@@ -90,7 +89,12 @@ import {
 } from '@/lib/conversation-view'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
-import { listSections, openRows, startsFolded } from '@/lib/list-sections'
+import {
+  listSections,
+  openRows,
+  SETTLED_GROUP_KEY,
+  startsFolded,
+} from '@/lib/list-sections'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { projectStartFolder } from '@/lib/new-chat-places'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
@@ -106,6 +110,7 @@ import type { GroupActions } from '../chat/use-group-actions'
 import type { ChatArchiving } from '../chat/use-leave-archived'
 import type { SettleActions } from '../chat/use-settle-actions'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
+import { ArchiveQuestion } from './ArchiveQuestion'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { archiveSeveral, fromTheLastPin } from './archive-several'
 import {
@@ -128,6 +133,7 @@ import {
 } from './conversation-thread'
 import { FiledHereLine } from './FiledHereLine'
 import { GroupHeader } from './groups/GroupHeader'
+import { groupTint } from './groups/GroupMark'
 import { groupStatus } from './groups/GroupStatus'
 import { someNeedPerson } from './groups/group-status'
 import { groupPlace, projectPlace } from './groups/use-group-drag'
@@ -229,6 +235,7 @@ interface ConversationSidebarProps {
   sharedFolders?: readonly string[] | null
   /** "Turn into project" in the menu of a chat with a folder of its own. */
   onTurnIntoProject?: (id: string) => void
+  workingDirEnabled?: boolean
   /** "Edit project" from a project's menu. */
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
@@ -394,6 +401,7 @@ export function ConversationSidebar({
   onMoveToProject,
   sharedFolders = null,
   onTurnIntoProject,
+  workingDirEnabled,
   onEditProject,
   finishedUnseen,
   savedAt,
@@ -721,7 +729,12 @@ export function ConversationSidebar({
     [setCollapsedGroups],
   )
   const isFolded = useCallback(
-    (group: Pick<ConversationGroup, 'key' | 'archived' | 'shelf'>) =>
+    (
+      group: Pick<
+        ConversationGroup,
+        'key' | 'archived' | 'shelf' | 'chatGroup'
+      >,
+    ) =>
       startsFolded(group)
         ? !collapsedGroups.has(OPEN_PREFIX + group.key)
         : collapsedGroups.has(group.key),
@@ -739,6 +752,10 @@ export function ConversationSidebar({
   const held = useMemo(
     () => [...listed, ...inArchive, ...belowArchived],
     [listed, inArchive, belowArchived],
+  )
+  const known = useMemo(
+    () => [...conversations, ...inArchive, ...belowArchived],
+    [conversations, inArchive, belowArchived],
   )
   // Archived chats too: nothing else says that words wait in one.
   const unsentText = useUnsentTexts(held, activeId)
@@ -908,12 +925,15 @@ export function ConversationSidebar({
     chats: held,
     projects: chatProjects,
     archived: (id) => archivedGroups.has(CHAT_PROJECT_KEY_PREFIX + id),
+    harnesses: harnessCatalog,
     onMove: onMoveToProject,
+    openChat: workingDirEnabled ? onSelect : undefined,
   })
   const listGroups = useListGroups({
     actions: groupActions,
     snooze,
-    held,
+    settle,
+    held: known,
     pinned: savedPinned,
     archivedIds,
     archiveHolds: holds,
@@ -959,6 +979,10 @@ export function ConversationSidebar({
           {
             asleep,
             settled,
+            expandSettled:
+              canGroup &&
+              canSettle &&
+              !isFolded({ key: SETTLED_GROUP_KEY, shelf: 'settled' }),
             working,
             groupOrder: preview?.scope.startsWith(CHAT_GROUPS_SCOPE)
               ? preview.order
@@ -980,6 +1004,9 @@ export function ConversationSidebar({
       working,
       preview,
       archiveFailed,
+      canGroup,
+      canSettle,
+      isFolded,
     ],
   )
   const { groupOrder, archivedGroups: filedGroups } = shownArrangement
@@ -1037,7 +1064,7 @@ export function ConversationSidebar({
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
                 : group.chatProject || group.shelf || group.chatGroup
-                  ? group.roots.length
+                  ? group.roots.length + (group.inGroups ?? 0)
                   : countConversations(group.roots) + (group.inGroups ?? 0),
             hidden: folded ? 0 : capped.hidden,
             // What "N more" stands for, and speaks for.
@@ -1147,12 +1174,15 @@ export function ConversationSidebar({
           (group.key.startsWith('project:') &&
             group.key !== NO_PROJECT_GROUP_KEY)
         const expanded = projectsExpanded.has(group.key)
+        const tint = group.chatGroup && groupTint(group.chatGroup)
         return [
           ...(headers
             ? [
                 {
                   kind: 'header' as const,
                   key: `header:${group.key}`,
+                  tint,
+                  lastInGroup: rows.length === 0,
                   group,
                   folded,
                   count,
@@ -1172,6 +1202,8 @@ export function ConversationSidebar({
             : []),
           ...rows.map((row, position) => ({
             kind: 'row' as const,
+            tint,
+            lastInGroup: position === rows.length - 1,
             // Not by section: a chat changing bucket keeps its menu or dialog.
             key: isInactiveToggle(row)
               ? `inactive:${row.parentId}`
@@ -1761,7 +1793,10 @@ export function ConversationSidebar({
       const { chatGroup, lifted } = group
       // Its place among the headings of the same part of the list.
       const order = sections
-        .filter((s) => s.group.chatGroup && s.group.lifted === lifted)
+        .filter(
+          (s) =>
+            s.group.chatGroup && !s.group.shelf && s.group.lifted === lifted,
+        )
         .map((s) => ({ id: s.group.key, title: s.group.label }))
       return (
         <GroupHeader
@@ -1779,9 +1814,10 @@ export function ConversationSidebar({
           touch={touch}
           status={(iconOnly) => statusOf(group.roots, iconOnly)}
           pinned={lifted === true}
+          settled={group.shelf === 'settled'}
           folders={groupFolders(group)}
           reorder={
-            order.length > 1
+            !group.shelf && order.length > 1
               ? reorderFor(
                   `${CHAT_GROUPS_SCOPE}${lifted ? 'pinned' : ''}`,
                   group.key,
@@ -1947,6 +1983,10 @@ export function ConversationSidebar({
       data-flip-key={item.key}
       ref={windowed ? virtualizer.measureElement : undefined}
       data-index={index}
+      {...('tint' in item && item.tint)}
+      data-group-end={
+        'tint' in item && item.tint && item.lastInGroup ? '' : undefined
+      }
       data-place={placeOf(item)}
       data-drop-here={
         listGroups.drag.into !== undefined &&
@@ -2260,25 +2300,13 @@ export function ConversationSidebar({
       <UndoNotice />
       {listGroups.dialog}
       {projectMoves.dialog}
-      <ConfirmDialog
-        open={askArchive !== null}
-        onOpenChange={(open) => {
-          if (!open) setAskArchive(null)
-        }}
-        title={
-          (askArchive?.chats.length ?? 0) > 1
-            ? `Archive ${askArchive?.chats.filter(({ id }) => holds.get(id) !== 'work').length} chats?`
-            : 'Archive a chat that waits for you?'
+      <ArchiveQuestion
+        waiting={askArchive?.waiting ?? null}
+        count={
+          askArchive?.chats.filter(({ id }) => holds.get(id) !== 'work')
+            .length ?? 1
         }
-        description={
-          <>
-            {askArchive?.waiting.map(({ title }) => `“${title}”`).join(', ')}{' '}
-            {(askArchive?.waiting.length ?? 0) > 1
-              ? 'ask for an answer or an approval. Their questions stay open, and Archived shows that they wait.'
-              : 'asks for an answer or an approval. Its question stays open, and Archived shows that it waits.'}
-          </>
-        }
-        confirmLabel="Archive"
+        onClose={() => setAskArchive(null)}
         onConfirm={() => {
           if (!askArchive) return
           archiveSeveral(askArchive.chats, {

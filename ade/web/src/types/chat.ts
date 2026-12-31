@@ -9,11 +9,12 @@ import type { HeldCall } from '@/lib/backend/types'
 import type { ChatGroup } from '@/lib/chat-groups'
 import type { ChatSettled } from '@/lib/chat-settled'
 import type { ChatSnooze } from '@/lib/chat-snooze'
+import type { LinkReading } from '@/lib/linked-items'
 import type { MemoryNote } from '@/lib/memory-note'
-import type { ResultBrief } from '@/lib/sessions/types'
 import type { SentFrom } from '@/lib/sent-from'
-import type { TurnFailureCategory } from '@/lib/turn-failure'
 import type { ChatSender, MessageSender } from '@/lib/sessions/sender'
+import type { ResultBrief } from '@/lib/sessions/types'
+import type { TurnFailureCategory } from '@/lib/turn-failure'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -1083,6 +1084,11 @@ export interface Conversation {
   settled?: ChatSettled
   /** The group the person put it in (`session::groups`), joined on the same way. */
   chatGroup?: ChatGroup
+  /**
+   * How what the chat is linked to stands (`harness::links::standing`): its
+   * metadata only names it. Joined onto the list by the chat panel.
+   */
+  linkReadings?: readonly LinkReading[]
   /** When the current status began, for a change this tab heard. */
   statusSince?: StatusSince
   /** An unsent chat a page opened in a column with its own words: not the

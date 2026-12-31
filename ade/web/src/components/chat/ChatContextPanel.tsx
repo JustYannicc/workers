@@ -36,8 +36,8 @@ import {
   Fragment,
   type MouseEvent,
   type ReactNode,
-  useCallback,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -83,14 +83,16 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatLimits } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChecksOfEach } from '@/hooks/use-checks'
 import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useGhRunner } from '@/hooks/use-gh-runner'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
-import { LiveText } from '@/hooks/use-live-text'
 import { useLiveChecks } from '@/hooks/use-live-checks'
+import { LiveText } from '@/hooks/use-live-text'
 import {
   type ChatWatch,
   useWatches,
@@ -161,7 +163,6 @@ import {
 import { errText } from '@/lib/errors'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
-import { openLink } from '@/lib/open-link'
 import { keepsOwnMenu } from '@/lib/keeps-own-menu'
 import { sharedSource } from '@/lib/known-checks'
 import {
@@ -170,7 +171,6 @@ import {
   isPageOf,
   LINKED_PR_LIMIT,
   linkErrorText,
-  linkedItems,
   linkedPullRequests,
   linkHolder,
   newestOpenFirst,
@@ -183,16 +183,17 @@ import {
   useNeedsOpener,
   WhenItemOpens,
 } from '@/lib/open-item'
+import { openLink } from '@/lib/open-link'
 import { requestPanelOpen } from '@/lib/panel-context'
-import { checksLabel } from '@/lib/pull-request-checks'
-import { useRunningServers } from '@/lib/running-servers'
 import {
   builtOn,
   pullRequestButton,
   whyNoLonger,
   whyOld,
 } from '@/lib/pull-request-button'
+import { checksLabel } from '@/lib/pull-request-checks'
 import { watchedPullRequests } from '@/lib/pull-request-events'
+import { useRunningServers } from '@/lib/running-servers'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 import {
@@ -231,8 +232,6 @@ import {
   menuIcons,
   shareEntry,
 } from './context-items-rows'
-import { agentRows, deriveLineage } from './lineage/lineage-tree'
-import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
 import {
   deltaClassName,
   Row,
@@ -241,14 +240,16 @@ import {
   SectionMover,
   ShowMore,
 } from './context-panel-parts'
+import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
+import { focusProjectControl } from './folder-request'
 import type { ReadPullRequest } from './LinkItemDialog'
+import { agentRows, deriveLineage } from './lineage/lineage-tree'
+import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
 import {
   LinkedItemMenu,
   LinkItemButton,
   linkedItemRow,
 } from './linked-item-rows'
-import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
-import { focusProjectControl } from './folder-request'
 import {
   ObserverDetailDialog,
   ObserverStatus,
@@ -257,15 +258,15 @@ import {
 import { EditorMenuItems } from './OpenInEditor'
 import { PullRequestButton } from './PullRequestButton'
 import { PullRequestEye, watchOf } from './PullRequestEye'
-import { type ReorderTarget } from './ReorderHandle'
+import type { ReorderTarget } from './ReorderHandle'
+import { ServersSection, serversOfChat } from './ServersSection'
+import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { useMergeQuestion } from './use-merge-question'
 import {
   type PullRequestTask,
   usePullRequestTasks,
 } from './use-pull-request-tasks'
 import { WatchRow } from './WatchRow'
-import { ServersSection, serversOfChat } from './ServersSection'
-import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { WorktreeOf } from './WorktreeOf'
 
 const SECTION_CAP = 3
@@ -651,13 +652,11 @@ export function ChatContextPanel({
           },
     [fromEngine, conversation.messages],
   )
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversations,
-  )
-  const linked = useMemo(
-    () => linkedItems({ sessionMetadata: linkMetadata }),
-    [linkMetadata],
+  // Read again when a turn ends, which the status tells.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversations),
+    active,
+    conversation.status,
   )
   const namedLinks = useMemo<LinkRow[]>(
     () =>
@@ -750,7 +749,7 @@ export function ChatContextPanel({
   const worktreeOf = summary?.worktreeOf ?? null
   // `gh` for reads and actions.
   const ghVia = useGhRunner({ githubAvailable, shellAvailable, workingDir })
-  const withGh = useCallback(async () => ghVia ? ghVia() : null, [ghVia])
+  const withGh = useCallback(async () => (ghVia ? ghVia() : null), [ghVia])
   const readPullRequest = useCallback<ReadPullRequest>(
     async ({ repo, number }) => {
       const gh = await withGh()
@@ -883,14 +882,18 @@ export function ChatContextPanel({
       .filter((pr) => !readKeys.has(pullRequestKey(pr)))
       .map(withRead),
   ]
-  const dismissedPrs = (onRestorePullRequest ? [...dismissed].filter((key) => !linkedPrs.some((pr) => pullRequestKey(pr) === key)) : []).map(
-    (key) => ({
-      key,
-      title: [...pullRequests, ...engineRows].find(
-        (pr) => pullRequestKey(pr) === key,
-      )?.title,
-    }),
-  )
+  const dismissedPrs = (
+    onRestorePullRequest
+      ? [...dismissed].filter(
+          (key) => !linkedPrs.some((pr) => pullRequestKey(pr) === key),
+        )
+      : []
+  ).map((key) => ({
+    key,
+    title: [...pullRequests, ...engineRows].find(
+      (pr) => pullRequestKey(pr) === key,
+    )?.title,
+  }))
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
@@ -905,8 +908,13 @@ export function ChatContextPanel({
   const stateLinked = new Set(
     linked.filter((item) => item.state).map((item) => item.id),
   )
-  const listedPrs = allPrs.filter((pr) =>
-    shown(pr) && !(unknownState.has(pullRequestKey(pr)) && stateLinked.has(githubPullRequestId(pr))),
+  const listedPrs = allPrs.filter(
+    (pr) =>
+      shown(pr) &&
+      !(
+        unknownState.has(pullRequestKey(pr)) &&
+        stateLinked.has(githubPullRequestId(pr))
+      ),
   )
   useNeedsOpener(
     listedPrs.length > 0 || links.some(({ url }) => mayBeItem(url)),
@@ -917,6 +925,8 @@ export function ChatContextPanel({
   const otherLinked = newestOpenFirst(linked).filter(
     (item) => !listedPrIds.has(item.id),
   )
+  // For the checks in `linkedItemRow`.
+  useChecksOfEach(otherLinked)
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
@@ -1152,7 +1162,9 @@ export function ChatContextPanel({
         ),
         ...agentRows(related.rows).flatMap(({ threadId }) => {
           const child = related.graph.nodes.get(threadId)?.thread?.conversation
-          return child ? [[child.id, resolveSubagentAppearance(child).name] as const] : []
+          return child
+            ? [[child.id, resolveSubagentAppearance(child).name] as const]
+            : []
         }),
       ]),
     [items, related],
@@ -1397,8 +1409,7 @@ export function ChatContextPanel({
     (pr) => pr.checks === 'fail' && !checksUnavailable(pr),
   ).length
   const runningPrs = listedPrs.filter(
-    (pr) =>
-      pr.checks === 'pending' && !pr.checksOld && !checksUnavailable(pr),
+    (pr) => pr.checks === 'pending' && !pr.checksOld && !checksUnavailable(pr),
   )
 
   const tracking = useContextTracking({
@@ -1843,7 +1854,8 @@ export function ChatContextPanel({
       </Section>
     ) : null,
     prs:
-      listedPrs.length + dismissedPrs.length + otherLinked.length > 0 || canLink ? (
+      listedPrs.length + dismissedPrs.length + otherLinked.length > 0 ||
+      canLink ? (
         <Section
           id="prs"
           label="Pull requests and issues"
@@ -2777,11 +2789,11 @@ function PullRequestFacts({
       {checks || pr.autoMerge ? (
         <span className="flex max-w-full shrink-0 items-center gap-1.5">
           {pr.checks && !checksUnavailable(pr) ? (
-          <ChecksDot
-            state={pr.checks}
-            running={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
-            old={pr.checksOld}
-          />
+            <ChecksDot
+              state={pr.checks}
+              running={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+              old={pr.checksOld}
+            />
           ) : null}
           {checks ? (
             <span className="min-w-0 truncate text-ink tabular-nums">

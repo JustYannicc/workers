@@ -78,6 +78,7 @@ import {
 import { setKeepsHistory, useKeepsHistory } from '@/hooks/use-keeps-history'
 import { useLimitWaitEntry } from '@/hooks/use-limit-wait-entry'
 import { useLimitWait } from '@/hooks/use-limit-waits'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -316,7 +317,7 @@ import {
   limitDismissed,
   limitStands,
 } from '@/lib/limit-card'
-import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { linkedExtra, linkHolder } from '@/lib/linked-items'
 import { tellListFailure } from '@/lib/list-failure'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import { splitMessageBlocks } from '@/lib/message-blocks'
@@ -340,6 +341,7 @@ import {
 } from '@/lib/outbox'
 import { canAskForSecrets } from '@/lib/pasted-keys/card'
 import { projectOfChat } from '@/lib/project-clones'
+import { canChangeProjectFolder } from '@/lib/project-folder'
 import { promptWordsOf } from '@/lib/prompt-words'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { createPullRequestSearch } from '@/lib/pull-request-search'
@@ -546,6 +548,7 @@ import { GoBackContext, useGoBack } from './go-back'
 import { HarnessMark } from './HarnessMark'
 import { ComposerHarnessNotice, isFirstMessageTo } from './HarnessNotice'
 import { ChatHeader } from './header/ChatHeader'
+import type { ChatTitleActions } from './header/title-actions'
 import {
   canGoNow,
   editableRows,
@@ -755,6 +758,7 @@ interface ChatViewProps {
   density?: 'route' | 'dock'
   /** False while its pane is mounted behind another one. */
   visible?: boolean
+  titleActions?: ChatTitleActions
   /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
   /** What the list says of this chat, on a line above the composer. */
@@ -988,6 +992,7 @@ export function ChatView({
   density = 'route',
   visible = true,
   panelTitle,
+  titleActions,
   statusLine,
   onRequestClose,
   commands,
@@ -1348,13 +1353,11 @@ export function ChatView({
     engineSideChats,
   )
   const gathered = contextItems.items
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversationsCtx?.conversations ?? [],
-  )
-  const linked = useMemo(
-    () => linkedItems({ sessionMetadata: linkMetadata }),
-    [linkMetadata],
+  // The chat on screen: its text says how what is linked stands.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversationsCtx?.conversations ?? []),
+    realBackend && visible,
+    conversation.status,
   )
   const contextCount = useMemo(() => {
     if (!gathered) return relatedCount
@@ -8004,14 +8007,17 @@ export function ChatView({
     [folderRow],
   )
 
+  const canMoveFolder = canChangeProjectFolder(conversation, harnessCatalog)
   useEffect(
     () =>
-      onWorkingDirectoryChangeRequest(({ sessionId, path }) => {
+      onWorkingDirectoryChangeRequest(({ sessionId, path, from }) => {
         if (!workingDirEnabled || sessionId !== conversation.id) return false
+        if (from && (!canMoveFolder || workingDirRef.current !== from))
+          return false
         handleWorkingDirChange(path)
         return true
       }),
-    [conversation.id, handleWorkingDirChange, workingDirEnabled],
+    [conversation.id, handleWorkingDirChange, workingDirEnabled, canMoveFolder],
   )
 
   /* Same shape as the working-directory request above: the page asks, the
@@ -9432,6 +9438,7 @@ export function ChatView({
               </IconButton>
             ) : null}
             <ChatHeader
+              titleActions={titleActions}
               conversation={conversation}
               title={panelTitle ?? 'Chat'}
               project={chatProject}

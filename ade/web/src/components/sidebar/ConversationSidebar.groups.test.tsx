@@ -146,26 +146,24 @@ describe('groups in the list', () => {
     chat('r2', { chatGroup: red, workingDir: '/work/y' }),
   ]
 
-  it.each([
-    'none',
-    'recent',
-    'project',
-    'harness',
-  ])('lead every grouping, each chat once: %s', (grouping) => {
-    localStorage.setItem('iii-chat-grouping-chosen', '1')
-    localStorage.setItem('iii-chat-list-view', JSON.stringify({ grouping }))
-    render(chats)
-    expect(outline().slice(0, 6)).toEqual([
-      '[Red2]',
-      'r1',
-      'sub',
-      'r2',
-      '[Blue1]',
-      'b1',
-    ])
-    expect(ids().filter((id) => id === 'plain')).toHaveLength(1)
-    expect(ids()).toHaveLength(5)
-  })
+  it.each(['none', 'recent', 'project', 'harness'])(
+    'lead every grouping, each chat once: %s',
+    (grouping) => {
+      localStorage.setItem('iii-chat-grouping-chosen', '1')
+      localStorage.setItem('iii-chat-list-view', JSON.stringify({ grouping }))
+      render(chats)
+      expect(outline().slice(0, 6)).toEqual([
+        '[Red2]',
+        'r1',
+        'sub',
+        'r2',
+        '[Blue1]',
+        'b1',
+      ])
+      expect(ids().filter((id) => id === 'plain')).toHaveLength(1)
+      expect(ids()).toHaveLength(5)
+    },
+  )
 
   it('hold still while their chats work and finish', () => {
     render(chats)
@@ -551,6 +549,16 @@ describe('the heading’s menu', () => {
     expect(outline()[0]).toBe('[Red2]')
     expect(engine.calls).toEqual(['save Red', 'save Red'])
     await drag(heading('Red') ?? null, heading('Blue') ?? null)
+    expect(outline()[0]).toBe('[Blue1]')
+  })
+
+  it('shows the new place at once, with the pointer still in the list', async () => {
+    render(two)
+    act(() => {
+      row('b1')?.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }))
+    })
+    await menuOf(heading('Red'))
+    await click(line('Move down'))
     expect(outline()[0]).toBe('[Blue1]')
   })
 })
