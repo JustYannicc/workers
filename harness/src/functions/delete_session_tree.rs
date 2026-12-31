@@ -742,6 +742,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::steered::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
     crate::limit_wait::forget(deps, id).await?;
+    crate::chat_key::end(deps, id).await?;
     crate::side_chat::delete_lock(deps, id).await?;
     crate::file_ledger::forget(deps, id, timeout).await?;
     deps.context_items.forget(id);
@@ -934,6 +935,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         hold_on_restart: false,
         held: false,
         held_for: None,
+        editors: Vec::new(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);

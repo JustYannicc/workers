@@ -36,6 +36,7 @@ import {
   type Spread,
 } from 'lexical'
 import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
+import { useFreeEscape } from '@/hooks/use-free-escape'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -286,12 +287,13 @@ function AttachmentPreview({
   attachment: Attachment
   children: ReactNode
 }) {
+  const freeEscape = useFreeEscape()
   const src = attachment.type.startsWith('image/')
     ? attachment.dataUrl
     : undefined
   if (!src) return <>{children}</>
   return (
-    <TooltipPrimitive.Root>
+    <TooltipPrimitive.Root {...freeEscape}>
       <TooltipPrimitive.Trigger
         delay={120}
         closeDelay={0}
@@ -387,18 +389,6 @@ function EditableAttachmentChip({
 
   if (!attachment) return null
 
-  // A picture reads `Image #n`, numbered by its place among the draft's
-  // pictures (the composer's list order), not by its file name.
-  let label: string | undefined
-  if (attachment.type.startsWith('image/')) {
-    let n = 0
-    for (const entry of byId.values()) {
-      if (entry.type.startsWith('image/')) n += 1
-      if (entry.id === id) break
-    }
-    label = `Image #${n}`
-  }
-
   const remove = () => {
     editor.update(() => {
       $getNodeByKey(nodeKey)?.remove()
@@ -418,7 +408,6 @@ function EditableAttachmentChip({
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
-          label={label}
           onRemove={remove}
           className={cn(isSelected && 'ring-ring/50')}
         />

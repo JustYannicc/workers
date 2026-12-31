@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { insertIntoComposer } from '@/lib/composer-insert'
 import type { Message } from '@/types/chat'
 import type { PageCommand } from '@/types/injectable-ui'
 
@@ -124,7 +125,11 @@ const onQueuedMessage = (_id: string, listener: () => void) => {
   return noop
 }
 /** The chat, once per view on screen. */
-async function open(draft = '', views = ['a']) {
+async function open(
+  draft = '',
+  views = ['a'],
+  status: 'working' | 'idle' = 'working',
+) {
   mocks.draft = draft
   await act(async () =>
     root.render(
@@ -138,7 +143,7 @@ async function open(draft = '', views = ['a']) {
               model: 'openai::gpt-6-astra',
               started: true,
               hydrated: true,
-              status: 'working',
+              status,
               messages: [],
               createdAt: 1,
               updatedAt: 2,
@@ -202,7 +207,8 @@ const stop = async () => {
 }
 const pressStop = () =>
   act(async () => {
-    for (const { id, run } of commands) if (id === 'stop') run?.()
+    for (const { id, run, enabled } of commands)
+      if (id === 'stop' && enabled?.() !== false) run?.()
   })
 const cameBack = () => {
   expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', PLUMS.id)
@@ -449,20 +455,97 @@ it.each([
   },
 )
 
+it.each(['working', 'idle'] as const)(
+  'a second Escape takes back the Enter that waits for the Stop, with the agent %s by then',
+  async (by) => {
+    let back: () => void = () => {}
+    connected = () =>
+      new Promise<void>((resolve) => {
+        back = resolve
+      })
+    await open('No, the pears')
+    await read('fail')
+    await pressStop()
+    await pass()
+    await enter()
+    await open(mocks.draft, ['a'], by)
+    await pressStop()
+    await pass()
+    reads = []
+    await act(async () => back())
+    await pass()
+    while (reads.length > 0) await read([])
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('No, the pears')
+  },
+)
+
+it('and the text a page sent meanwhile', async () => {
+  let back: () => void = () => {}
+  connected = () =>
+    new Promise<void>((resolve) => {
+      back = resolve
+    })
+  await open('No, the pears')
+  await read('fail')
+  await pressStop()
+  await pass()
+  await act(async () => insertIntoComposer('next step', { submit: true }))
+  await pass()
+  await pressStop()
+  await pass()
+  reads = []
+  await act(async () => back())
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(mocks.draft).toContain('next step')
+})
+
+it('a second Stop of a turn leaves the next turn its own', async () => {
+  await open()
+  await read([])
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  // Out, and the agent works still.
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  const before = abortRun.mock.calls.length
+  await open(mocks.draft, ['a'], 'idle')
+  await pass()
+  await open(mocks.draft, ['a'], 'working')
+  await pass()
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  expect(abortRun.mock.calls.length).toBe(before + 1)
+})
+
 it.each([
   ['found during the Stop', false],
   ['known before', true],
-])('a Stop leaves a message whose files it does not have in the queue: %s', async (_when, known) => {
-  const withFiles = [{ ...PLUMS, plain: false }]
-  await open()
-  await read(known ? withFiles : 'fail')
-  await stop()
-  if (!known) await read(withFiles)
-  expect(removeQueued).not.toHaveBeenCalled()
-  expect(mocks.draft).toBe('')
-  expect(abortRun).toHaveBeenCalledOnce()
-  expect(spoken()).toEqual([expect.stringContaining('could not pause')])
-})
+])(
+  'a Stop leaves a message whose files it does not have in the queue: %s',
+  async (_when, known) => {
+    const withFiles = [{ ...PLUMS, plain: false }]
+    await open()
+    await read(known ? withFiles : 'fail')
+    await stop()
+    if (!known) await read(withFiles)
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('')
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(spoken()).toEqual([expect.stringContaining('could not pause')])
+  },
+)
 
 it('an Enter waits for the harness to answer the Stop', async () => {
   let stopped: () => void = () => {}

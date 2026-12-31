@@ -1000,7 +1000,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 15] = [
+const PRIVATE_SCOPES: [&str; 18] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1020,12 +1020,17 @@ const PRIVATE_SCOPES: [&str; 15] = [
     crate::todo::SCOPE,
     // A public state write could start a chat the person stopped.
     crate::limit_wait::SCOPE,
+    // A public write could point a key at another chat.
+    crate::chat_key::SCOPE,
+    crate::chat_key::FINGERPRINT_SCOPE,
     // What the person always allows in a conversation: no agent adds to it.
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
     crate::said::SCOPE,
     // What a chat's agent has read of its messages: closed to other workers.
     crate::steered::SCOPE,
+    // Command lines, which `shell::list` keeps from agents.
+    crate::background::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1042,9 +1047,12 @@ fn is_written_whole(scope: &str) -> bool {
             crate::ask_store::SCOPE
                 | IDEM_SCOPE
                 | crate::todo::SCOPE
+                | crate::chat_key::SCOPE
+                | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
                 | crate::steered::SCOPE
+                | crate::background::SCOPE
         )
 }
 
@@ -1168,6 +1176,10 @@ pub struct QueuedMessage {
     /// that never was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_for: Option<crate::held_queue::HeldFor>,
+    /// Who has it open to edit ([`crate::functions::hold_queued`]), while it is held for
+    /// that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editors: Vec<String>,
     /// It starts a fresh session, so no turn reads past it
     /// ([`crate::stands_alone`]). Absent on an ordinary message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1939,6 +1951,7 @@ mod tests {
                 hold_on_restart: false,
                 held: false,
                 held_for: None,
+                editors: Vec::new(),
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];
@@ -1983,9 +1996,12 @@ mod tests {
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
             crate::limit_wait::SCOPE,
+            crate::chat_key::SCOPE,
+            crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::steered::SCOPE,
+            crate::background::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

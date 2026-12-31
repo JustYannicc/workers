@@ -46,6 +46,8 @@ export type StreamEvent =
         errorCode?: string
         onceOnly?: boolean
       }
+      /** The gate's `pending_at` of the hold: an answer names it. */
+      pendingAt?: number
     }
   | {
       kind: 'fcall-end'
@@ -413,9 +415,9 @@ export interface ChatBackend {
     onEvent: (event: ApprovalStreamEvent) => void,
   ): () => void
   /**
-   * Resolve a pending approval. Returns when the iii bus accepts the
-   * decision; the actual session resume happens asynchronously via
-   * approval-gate's `resume_session` poll.
+   * Resolve a pending approval. Returns when an allowed call is over, and
+   * rejects when the answer decided nothing: the request is not waiting any
+   * more.
    */
   resolveApproval?(
     sessionId: string,
@@ -424,11 +426,13 @@ export interface ChatBackend {
     /**
      * Filesystem access duration: sent only for filesystem_access
      * resolutions. Namespace: the held call's, which the gate requires to
-     * allow a call held in another namespace.
+     * allow a call held in another namespace. Pending at: the hold the person
+     * was shown, the only one the answer settles.
      */
     opts?: {
       accessDuration?: 'once' | 'session' | 'always'
       namespace?: string
+      pendingAt?: number
     },
   ): Promise<void>
   /**
@@ -526,12 +530,14 @@ export interface ChatBackend {
   /**
    * Hold one queued message at its place while the person edits it, or let it go on
    * (`harness::hold_queued`). Resolves to whether it is held now: `false` for `true` when
-   * it has left the queue or can't be held.
+   * it has left the queue or can't be held. `editor`: the place it is open in. It goes on
+   * once each place is done; without one, whoever still has it open.
    */
   holdQueued?(
     sessionId: string,
     entryId: string,
     held: boolean,
+    editor?: string,
   ): Promise<boolean>
   /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),

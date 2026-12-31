@@ -132,6 +132,7 @@ async fn release_one(
     let rows = list_queued(&deps.iii, session_id, timeout).await?;
     let left = rows.iter().find(|left| left.entry_id == entry_id);
     Ok(match left {
+        Some(left) if deps.ext_turns.asked_unknowing(left, asked_at) => Sent::Unconfirmed,
         Some(left) if left.held => Sent::Held,
         Some(_) if running && row.alone.is_none() => Sent::Joined,
         Some(_) => Sent::Next,
@@ -154,6 +155,9 @@ async fn into_running(
     let Some((row, claimed)) = claim(deps, session_id, entry_id, true).await? else {
         return Ok(Sent::Gone);
     };
+    if deps.ext_turns.asked_unknowing(&row, asked_at) {
+        return Ok(Sent::Unconfirmed);
+    }
     let command = text_of(&row).starts_with(crate::delegation::COMMAND_PREFIXES);
     let takes = ext_turn::takes_messages(record)
         && !command
@@ -186,6 +190,7 @@ async fn into_running(
                 sender: row.sender.as_ref(),
             },
             row.turn_opts.as_ref().is_some_and(|opts| opts.person),
+            Some(asked_at),
         )
         .await;
         match offered {
@@ -209,11 +214,13 @@ async fn into_running(
     }
     // It waits for the end of the turn, and keeps nothing else from joining that. Words said
     // aloud wait as they did: they are given back when something else is to be waited for.
+    // As at any release, only the person's own keeps a stamp, and what stands alone.
+    let stamped = row.written_at.is_some() || row.alone.is_some();
     let next = QueuedMessage {
         held: false,
         held_for: held_queue::left_behind(row.held_for),
         after_turn: row.alone.is_none() && row.voice.is_none(),
-        written_at: Some(asked_at),
+        written_at: stamped.then_some(asked_at),
         ..row.clone()
     };
     enqueue_message(&deps.iii, &next, timeout).await?;

@@ -25,6 +25,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -47,7 +48,8 @@ import {
   MAX_ATTACHMENT_BYTES,
   splitOversized,
 } from '@/lib/attachments/from-files'
-import { promptPieces } from '@/lib/attachments/placement'
+import { withOwnNames } from '@/lib/attachments/names'
+import { chipsInOrder, promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
   hasPromptOffsets,
@@ -57,6 +59,7 @@ import {
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
+import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import {
@@ -260,6 +263,8 @@ export interface ComposerSubmitPayload {
   attachments: Attachment[]
   /** The person asked for the opposite of their follow-up setting. */
   opposite?: boolean
+  /** It takes the place of a waiting message: what stood behind that, in order. */
+  before?: readonly string[]
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -293,6 +298,25 @@ const actionPressSpring = {
   damping: 26,
   mass: 0.6,
 } as const
+
+/** Why a held send did not go out: what it waited for failed, the chat came
+ *  into a block that does not end by itself, or another composer took this
+ *  one's place first. */
+export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
+
+interface PendingSubmit {
+  text: string
+  /** The person's Enter; false for an insert that asked to be sent. */
+  own: boolean
+  /** How many texts of pages waited already: they go first. */
+  behind?: number
+  /** It does the opposite of the follow-up setting. */
+  opposite?: boolean
+  /** The folder it was sent in; none was known while the chat still loaded. */
+  folder?: string | null
+}
+
+const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
 
 /** The project row chevron folds the editor away on phones. */
 interface ComposerProps {
@@ -382,6 +406,13 @@ interface ComposerProps {
   blocked?: boolean
   /** Prevent sending without locking the editor (e.g. transcript hydration). */
   submitBlocked?: boolean
+  /** Counts up when what a held send waited for did not happen (a model
+   *  switch that failed): the send is off, its text stays in the editor. */
+  dropHeld?: number
+  /** A held send is off, because of `dropHeld`, because the chat came into a
+   *  block that `holdSubmit` does not wait for, or because the composer went
+   *  away. Say so: nothing went out. */
+  onHeldDropped?: (why: HeldDropReason) => void
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
    * it goes as soon as the composer can send, unless the draft was changed
@@ -389,6 +420,16 @@ interface ComposerProps {
    * a chat that has just opened, where an Enter would otherwise do nothing.
    */
   holdSubmit?: boolean
+  /** A message before this one is still on its way. A text a page asks to send
+   *  waits beside the draft then, not in the editor, where typing would call it
+   *  off. */
+  insertsWait?: boolean
+  /**
+   * Goes up when a held send must not go by itself any more: the chat's folder
+   * is gone, or the person pressed Stop. The text stays, and only a new send
+   * sends it. The same goes for a `workingDir` that changed since.
+   */
+  dropHeldSubmit?: number
   /**
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
@@ -602,10 +643,11 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 }
 
 /**
- * The chips with their place in `text`, the trimmed draft a send carries
- * (`lib/attachments/placement`), measured where each chip sits in the
- * editor. One it cannot place (inside a code block, or the draft changed
- * under the measure) goes without, and its reference after the words.
+ * The chips in the order they stand in the draft, each with its place in
+ * `text`, the trimmed draft a send carries (`lib/attachments/placement`),
+ * measured where each chip sits in the editor. One it cannot place (inside a
+ * code block, or the draft changed under the measure) goes last and without a
+ * place, and its reference after the words.
  */
 function chipsPlacedIn(
   editor: LexicalEditor | null,
@@ -613,21 +655,27 @@ function chipsPlacedIn(
   text: string,
 ): Attachment[] {
   const bare = attachments.map(withoutOffset)
-  if (!editor || bare.length === 0 || text === '') return bare
+  if (!editor || bare.length === 0) return bare
   const measured = editor
     .getEditorState()
     .read(() => $exportComposerMarkdownWithChips())
   if (measured.text.trim() !== text) return bare
   const lead = measured.text.length - measured.text.trimStart().length
+  // The first place of a chip that stands twice.
   const at = new Map(
-    measured.chips.map(({ id, offset }) => [
-      id,
-      Math.min(Math.max(offset - lead, 0), text.length),
-    ]),
+    [...measured.chips]
+      .reverse()
+      .map(({ id, offset }) => [
+        id,
+        Math.min(Math.max(offset - lead, 0), text.length),
+      ]),
   )
-  return bare.map((a) => {
+  return chipsInOrder(
+    bare,
+    measured.chips.map(({ id }) => id),
+  ).map((a) => {
     const offset = at.get(a.id)
-    return offset === undefined ? a : { ...a, offset }
+    return offset === undefined || text === '' ? a : { ...a, offset }
   })
 }
 
@@ -671,6 +719,10 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  dropHeldSubmit,
+  insertsWait,
+  dropHeld,
+  onHeldDropped,
   heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
@@ -736,9 +788,18 @@ export function Composer({
   // The draft a send waits for, as the editor writes it: an Enter held by
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
-  const pendingSubmitRef = useRef<string | null>(null)
-  // Whether that send does the opposite of the follow-up setting.
-  const pendingOppositeRef = useRef(false)
+  const pendingSubmitRef = useRef<PendingSubmit | null>(null)
+  // How many of those that waited went, so that the next one is looked at.
+  const [heldSent, setHeldSent] = useState(0)
+  // Texts of pages that wait beside the draft.
+  const ownHeldSendsRef = useRef<string[]>([])
+  const heldSendsRef = heldSends ?? ownHeldSendsRef
+  // The person's own send that waits, for the button to show it.
+  const [waits, setWaits] = useState(false)
+  const setPending = useCallback((next: PendingSubmit | null) => {
+    pendingSubmitRef.current = next
+    setWaits(next?.own === true)
+  }, [])
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
  the empty↔non-empty transition, and state updates for an unchanged
@@ -791,14 +852,16 @@ export function Composer({
   // Bumped on every browse change, so a reservation answer is matched to the
   // browse that asked for it, not just to a row id a later ↑ may share.
   const browseTokenRef = useRef(0)
+  // The browsed message as it was put into the editor.
   const setBrowse = useCallback(
     (id: string | null) => {
       browseTokenRef.current += 1
       browseIdRef.current = id
+      setPending(null)
       setBrowseId(id)
       onBrowseChange?.(id)
     },
-    [onBrowseChange],
+    [onBrowseChange, setPending],
   )
 
   const reportEditRef = useRef(() => {})
@@ -848,14 +911,36 @@ export function Composer({
   // only in this editor, so it goes to the host rather than vanish.
   const onAbandonQueuedRef = useRef(onAbandonQueued)
   onAbandonQueuedRef.current = onAbandonQueued
+  const onEditQueuedRef = useRef(onEditQueued)
+  onEditQueuedRef.current = onEditQueued
   useEffect(
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const isEmpty =
+        !textRef.current.trim() && attachmentsRef.current.length === 0
+      // Emptied and sent, only the chat couldn't yet: it is to be removed.
+      if (isEmpty && pendingSubmitRef.current?.own) {
+        onEditQueuedRef.current?.(id, null)
+        return
+      }
       onAbandonQueuedRef.current?.(id, {
         text: textRef.current.trim(),
         attachments: attachmentsRef.current,
       })
+    },
+    [],
+  )
+  // A send that waits is off when another box takes this one's place: the
+  // draft is that one's then.
+  const onHeldDroppedRef = useRef(onHeldDropped)
+  onHeldDroppedRef.current = onHeldDropped
+  useLayoutEffect(
+    () => () => {
+      // Of an edited message of the queue `onAbandonQueued` says it (above).
+      if (pendingSubmitRef.current?.own && browseIdRef.current === null) {
+        onHeldDroppedRef.current?.('replaced')
+      }
     },
     [],
   )
@@ -915,13 +1000,15 @@ export function Composer({
       setAttachments(next.attachments)
       textRef.current = next.text
       setHasText(next.text.trim().length > 0)
-      // The shell loads the text when this returns; the chips go in after
-      // it, at the head of the loaded message.
+      // The shell loads the text when this returns; the chips go in after it, each
+      // where it stood, or at the head.
       const chips = next.attachments
       if (chips.length > 0) {
+        const placed = chips.some((chip) => chip.offset !== undefined)
         queueMicrotask(() => {
           lexicalEditorRef.current?.update(() => {
-            $insertAttachmentNodes(chips, 'start')
+            if (placed) $fillPromptWithChips(next.text, chips)
+            else $insertAttachmentNodes(chips, 'start')
           })
         })
       }
@@ -931,8 +1018,14 @@ export function Composer({
           // It already went to the agent: the copy here would only be sent a
           // second time. What was typed until the answer came is kept.
           const text = textRef.current.trim()
-          if (changed || text !== next.text.trim()) {
-            const edit = { text, attachments: attachmentsRef.current }
+          const files = attachmentsRef.current
+          const sameFiles =
+            files.length === next.attachments.length &&
+            files.every((file) =>
+              next.attachments.some((other) => other.id === file.id),
+            )
+          if (changed || !sameFiles || text !== next.text.trim()) {
+            const edit = { text, attachments: files }
             onAbandonQueuedRef.current?.(
               target,
               edit,
@@ -1015,11 +1108,11 @@ export function Composer({
   const updateAttachments = useCallback(
     (next: Attachment[], change: DraftAttachmentChange) => {
       setAttachments(next)
-      pendingSubmitRef.current = null
+      setPending(null)
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
       else reportEditRef.current()
     },
-    [setAttachments, onAttachmentsChange],
+    [setAttachments, onAttachmentsChange, setPending],
   )
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
@@ -1028,22 +1121,41 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  // Before the effects that send: a send that is off must not go out in the
+  // same moment the chat can send again.
+  const dropped = useRef(dropHeld)
+  useEffect(() => {
+    const failed = dropped.current !== dropHeld
+    dropped.current = dropHeld
+    if (!pendingSubmitRef.current?.own) return
+    if (!failed && (!submitDisabled || holdSubmit)) return
+    setPending(null)
+    onHeldDropped?.(failed ? 'failed' : 'blocked')
+  }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
+
   const sendDraft = useCallback(
     (opposite: boolean) => {
       if (submitDisabled) {
-        // A chat that has just opened is still reading its transcript: the
-        // send is held and goes the moment it can (the pending-send effect
-        // below), its text left in the editor until then.
-        if (holdSubmit && browseId === null && textRef.current.trim()) {
+        // A block that ends by itself, like a chat still loading: the send is
+        // held and goes the moment it can (the pending-send effect below), its
+        // text left in the editor until then.
+        const written = textRef.current.trim() || attachments.length > 0
+        if (holdSubmit && (browseId !== null || written)) {
           // Not `textRef`: a restored draft can be spelled otherwise.
-          pendingSubmitRef.current =
-            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-            textRef.current
-          pendingOppositeRef.current = opposite
+          setPending({
+            text:
+              lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+              textRef.current,
+            own: true,
+            behind: heldSendsRef.current.length,
+            opposite,
+            // An edit goes back to its place in the queue, wherever the chat is.
+            folder: browseId === null ? (workingDir ?? null) : null,
+          })
         }
         return
       }
-      pendingSubmitRef.current = null
+      setPending(null)
       const text = textRef.current.trim()
       const empty = !text && attachments.length === 0
       // Each chip carries where it sits in the words, so the message keeps it.
@@ -1092,6 +1204,7 @@ export function Composer({
     [
       submitDisabled,
       holdSubmit,
+      heldSendsRef,
       attachments,
       onSubmit,
       browseId,
@@ -1099,6 +1212,8 @@ export function Composer({
       returnToDraft,
       onTextChange,
       updateAttachments,
+      workingDir,
+      setPending,
     ],
   )
   const handleSubmit = useCallback(() => sendDraft(false), [sendDraft])
@@ -1122,9 +1237,10 @@ export function Composer({
   const handleAttach = useCallback(
     (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (picked.length === 0) return
-      const { fit: next, notice } = splitOversized(picked)
+      const { fit, notice } = splitOversized(picked)
       setAttachNotice(notice)
-      if (next.length === 0) return
+      if (fit.length === 0) return
+      const next = withOwnNames(fit, attachmentsRef.current)
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
@@ -1197,9 +1313,10 @@ export function Composer({
           }
         }
         if (restored.length > 0) {
-          updateAttachmentsRef.current([...next, ...restored], {
-            reason: 'attach',
-          })
+          updateAttachmentsRef.current(
+            [...next, ...withOwnNames(restored, next)],
+            { reason: 'attach' },
+          )
         }
         if (strays.length > 0) {
           editor.update(() => {
@@ -1349,7 +1466,8 @@ export function Composer({
         return chip && present.has(id) ? [{ ...chip, id }] : []
       })
       if (back.length === 0) return
-      updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
+      const kept = attachmentsRef.current
+      updateAttachmentsRef.current([...kept, ...withOwnNames(back, kept)], {
         reason: 'attach',
       })
     }
@@ -1385,8 +1503,9 @@ export function Composer({
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty
   // editor, where the person sees it, or beside the draft they are writing.
-  const ownHeldSendsRef = useRef<string[]>([])
-  const heldSendsRef = heldSends ?? ownHeldSendsRef
+  // Behind a message that is on its way it always waits beside the draft.
+  const insertsWaitRef = useRef(insertsWait)
+  insertsWaitRef.current = insertsWait
   const sendNowRef = useRef<((text: string) => void) | null>(null)
   sendNowRef.current =
     submitDisabled || !model
@@ -1409,7 +1528,7 @@ export function Composer({
             $exportComposerMarkdown().trim() !== '' ||
             $attachmentIdsInDraft().size > 0,
         )
-      if (!editor || drafting) {
+      if (!editor || drafting || insertsWaitRef.current) {
         heldSendsRef.current.push(text)
         return
       }
@@ -1424,23 +1543,56 @@ export function Composer({
         },
         { discrete: true },
       )
-      pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
-      pendingOppositeRef.current = false
+      setPending({
+        text: editor.read(() => $exportComposerMarkdown()),
+        own: false,
+      })
     }, composerId)
-  }, [externalInput, composerId, heldSendsRef])
+  }, [externalInput, composerId, heldSendsRef, setPending])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
+  const droppedRef = useRef(dropHeldSubmit)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: heldSent brings the next one's turn.
   useEffect(() => {
-    if (submitDisabled || !model) return
-    if (pendingSubmitRef.current !== null && textRef.current.trim()) {
-      pendingSubmitRef.current = null
-      sendDraft(pendingOppositeRef.current)
+    const waiting = pendingSubmitRef.current
+    const folder = waiting?.folder ?? null
+    const moved = folder !== null && folder !== (workingDir ?? null)
+    if (moved || droppedRef.current !== dropHeldSubmit) {
+      droppedRef.current = dropHeldSubmit
+      setPending(null)
+      if (moved && waiting?.own) onHeldDroppedRef.current?.('blocked')
     }
-    for (const text of heldSendsRef.current.splice(0)) {
+    if (submitDisabled) return
+    const pending = pendingSubmitRef.current
+    const behind = pending?.behind ?? 0
+    const text =
+      model && (pending === null || behind > 0)
+        ? heldSendsRef.current.shift()
+        : undefined
+    if (text !== undefined) {
+      if (pending) setPending({ ...pending, behind: behind - 1 })
       onSubmit({ text, attachments: [] })
-    }
-  }, [submitDisabled, model, onSubmit, sendDraft, heldSendsRef])
+    } else if (pending !== null && (model || pending.own)) {
+      // Without a model the person's own goes too: the chat says what is
+      // missing, as for any Enter then.
+      setPending(null)
+      sendDraft(pending.opposite === true)
+    } else return
+    // One at a time: a message with files keeps the chat from sending until they
+    // are ready, and the next one would overtake it.
+    setHeldSent((count) => count + 1)
+  }, [
+    heldSent,
+    dropHeldSubmit,
+    workingDir,
+    submitDisabled,
+    model,
+    onSubmit,
+    sendDraft,
+    heldSendsRef,
+    setPending,
+  ])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1463,6 +1615,8 @@ export function Composer({
   // menu's footer names the chord and does the same on click.
   const selectedOption = modelOptions.find((option) => option.id === model)
   const takesEffort = harnessControls.model && harnessControls.effort
+  const permissionModeDecides =
+    showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
   const cycleEffort = useCallback(() => {
     if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
@@ -1589,16 +1743,23 @@ export function Composer({
                 if (showResume) onResume?.()
                 else sendDraft(!!followUp && (event.metaKey || event.ctrlKey))
               }}
-              disabled={submitDisabled || (resuming && nothingWritten)}
-              aria-busy={resuming || undefined}
+              // A click is held as an Enter is.
+              disabled={
+                (submitDisabled &&
+                  (inputDisabled || !holdSubmit || showResume)) ||
+                (resuming && nothingWritten)
+              }
+              aria-busy={resuming || waits || undefined}
               aria-label={
-                showResume
-                  ? 'resume'
-                  : isStreaming
-                    ? followUp === 'steer'
-                      ? 'steer message'
-                      : 'queue message'
-                    : 'send message'
+                waits
+                  ? 'waiting to send'
+                  : showResume
+                    ? 'resume'
+                    : isStreaming
+                      ? followUp === 'steer'
+                        ? 'steer message'
+                        : 'queue message'
+                      : 'send message'
               }
               className={cn(
                 actionButtonClass,
@@ -1607,7 +1768,7 @@ export function Composer({
                   : actionIdleClass,
               )}
             >
-              {resuming && nothingWritten ? (
+              {waits || (resuming && nothingWritten) ? (
                 <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
               ) : showResume ? (
                 <ResumeGlyph />
@@ -1618,10 +1779,12 @@ export function Composer({
           }
         />
         <TooltipContent side="top">
-          {showResume
-            ? 'Resume'
-            : `${sendLabel} · ${sendShortcutLabel(sendBinding(sendKey))}`}
-          {!showResume && followUp ? (
+          {waits
+            ? WAITS_TO_SEND
+            : showResume
+              ? 'Resume'
+              : `${sendLabel} · ${sendShortcutLabel(sendBinding(sendKey))}`}
+          {!waits && !showResume && followUp ? (
             <span className="block text-ink-faint">
               {followUp === 'steer' ? 'Queue it' : 'Steer'} ·{' '}
               {sendShortcutLabel(oppositeBinding(sendKey))}
@@ -1641,7 +1804,7 @@ export function Composer({
           setHasText(text.trim().length > 0)
           if (browseIdRef.current === null) onTextChange?.(text)
           else reportEditRef.current()
-          if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
+          if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}
         onSubmitOpposite={followUp ? submitOpposite : undefined}
@@ -1932,11 +2095,16 @@ export function Composer({
                   <AgentOptionsMenu
                     options={agentOptions}
                     running={!!isStreaming}
+                    permissionMode={
+                      showPermissionMode && !permissionModeLoading
+                        ? permissionMode
+                        : null
+                    }
                     disabled={blocked}
                   />
                 </span>
               ) : null}
-              {showPermissionMode ? (
+              {permissionModeDecides ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
                   data-fold="permissions"
@@ -2020,7 +2188,7 @@ export function Composer({
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
-        showPermissionMode={showPermissionMode}
+        showPermissionMode={permissionModeDecides}
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
