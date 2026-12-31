@@ -13,7 +13,7 @@ const Letter = memo(function Letter({ Body, Files, Foot }: MessageLookProps) {
   )
 })
 
-/** No bubble, smaller words, and the row of buttons beside them. */
+/** No bubble, and smaller words. */
 const Close = memo(function Close({ Body, Files, Foot }: MessageLookProps) {
   return (
     <div className="message-close">
