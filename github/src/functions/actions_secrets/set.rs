@@ -276,8 +276,8 @@ fn shown(environment: &str) -> String {
 }
 
 /// The ways to say it, the fullest first. Which value, who can get at it, where that is,
-/// whose it is and who can read it, the name, the environment, and what is lost or not
-/// used any more are in each of them; without room for that there is none.
+/// whose it is and who can read it, the name, the environment, and what is lost, deleted
+/// or not used any more are in each of them; without room for that there is none.
 fn lines(act: &SetRequest, now: &SetNow) -> Vec<String> {
     let place = &now.place;
     let open = match place.visibility.as_str() {
@@ -325,9 +325,16 @@ fn lines(act: &SetRequest, now: &SetNow) -> Vec<String> {
         ),
         None => ("", ""),
     };
+    let (copy, copy_too) = match vault::is_copy(&act.value_from) {
+        true => (
+            ". The secrets worker's value is then deleted",
+            "; the secrets worker's value is deleted",
+        ),
+        false => ("", ""),
+    };
     let me = format!(". As @{}", place.signed_in_as);
-    let long = format!("{who} through a workflow, {name}{review}{lost}{other}");
-    let short = format!("{who}, {name}{lost_too}{other_too}");
+    let long = format!("{who} through a workflow, {name}{review}{lost}{other}{copy}");
+    let short = format!("{who}, {name}{lost_too}{other_too}{copy_too}");
     vec![format!("{long}{me}"), long, format!("{short}{me}"), short]
 }
 
@@ -429,6 +436,50 @@ mod tests {
         ] {
             let says = format!("GitHub: secret://NPM_PUBLISH: {says}. As @mira");
             assert_eq!(line(&call), says);
+        }
+    }
+
+    /// A value that goes once GitHub has it is said to go, in whichever form fits, and no
+    /// other is.
+    #[test]
+    fn a_copy_that_is_deleted_is_said_to_be() {
+        let said = ["value is then deleted", "value is deleted"];
+        let is_said = |line: &str| said.iter().any(|said| line.contains(said));
+        for (from, is_deleted) in [
+            ("copy.npm", true),
+            ("copy.", true),
+            ("NPM_PUBLISH", false),
+            ("Copy.npm", false),
+            ("npm.copy.x", false),
+        ] {
+            for more in [
+                json!({}),
+                json!({ "last_set": SINCE, "environment": registry(true, true) }),
+                json!({ "instead_of": "organization" }),
+            ] {
+                let mut call = call(json!({}), more);
+                call["value_from"] = json!(format!("secret://{from}"));
+                let (act, now) = read(&call);
+                assert_eq!(is_said(&line(&call)), is_deleted, "{from}");
+                let forms = lines(&act, &now);
+                assert_eq!(forms.len(), 4);
+                for form in forms {
+                    assert_eq!(is_said(&form), is_deleted, "{form}");
+                }
+            }
+        }
+        // However much room there is: in full, in short, or no line at all.
+        let of = |repo: usize| {
+            let name = format!("{}/{}", "o".repeat(20), "r".repeat(repo));
+            let mut call = call(json!({ "name": name }), json!({ "last_set": SINCE }));
+            call["value_from"] = json!("secret://copy.npm");
+            let (act, now) = read(&call);
+            Set::line(&act, &now)
+        };
+        let found: Vec<String> = (1..=100).filter_map(of).collect();
+        assert!(found.len() < 100 && found.iter().all(|line| is_said(line)));
+        for said in said {
+            assert!(found.iter().any(|line| line.contains(said)), "{said}");
         }
     }
 

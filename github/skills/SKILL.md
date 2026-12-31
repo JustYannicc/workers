@@ -195,9 +195,8 @@ an address: another host is refused unless a person listed it in
   `value_from`, and copy its `now` as it is. Never ask for a value or put one into a call:
   a person stores it with `secrets::set` for this worker alone. On `not_meant_for_it` tell
   them that; on `outcome_unknown` read the list for a new date before you ask again. On
-  `no_such_value` nothing is stored under that name: a `secret://copy.…` is gone once it
-  was used, or when its time was over. Get a new one from the function that answered it, or
-  have your person store the value again. On `value_changed` or `not_what_was_approved`
+  `no_such_value` nothing is stored under that name: have your person store the value
+  again. On `value_changed` or `not_what_was_approved`
   nothing was stored: read the list again and ask with the `now` it answers. Each new call
   needs a new yes, so never repeat one as it was.
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).

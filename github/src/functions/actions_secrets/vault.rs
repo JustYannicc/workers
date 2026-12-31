@@ -109,10 +109,15 @@ pub(super) async fn value_of(iii: &IIIClient, from: &ValueFrom) -> Result<String
     }
 }
 
-/// A value whose name begins with `copy.` is deleted once GitHub has it. Whether it was;
-/// none for any other, which stays. That it stays changes nothing of what was done.
+/// A value whose name begins with `copy.` is deleted once GitHub has it.
+pub(super) fn is_copy(from: &ValueFrom) -> bool {
+    from.name().starts_with("copy.")
+}
+
+/// Whether a copy was deleted; none for any other value, which stays. That it stays
+/// changes nothing of what was done.
 pub(super) async fn delete_a_copy(iii: &IIIClient, from: &ValueFrom) -> Option<bool> {
-    if !from.name().starts_with("copy.") {
+    if !is_copy(from) {
         return None;
     }
     let asked_for = json!({ "name": from.name(), "store": "vault" });

@@ -649,8 +649,8 @@ rules as for [who has access](#who-has-access).
 - **A value whose name begins with `copy.` is deleted once GitHub has it,** and
   `value_deleted` says whether that went well. On any other answer than a clear yes of
   GitHub's it stays, and so does every other value. That name is for copies that a
-  worker makes of a value kept elsewhere. Don't name a value of your own so: you would
-  lose it with the first yes, and the line doesn't say it.
+  worker makes of a value kept elsewhere. The line says that it goes. Don't name a
+  value of your own so: you would lose it with the first yes.
 - **What it can't take back:** a value that a workflow has read. Whoever takes it away
   later has to make a new one where it came from.
 
