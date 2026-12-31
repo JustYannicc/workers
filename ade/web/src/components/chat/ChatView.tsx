@@ -8012,7 +8012,14 @@ export function ChatView({
     () =>
       onWorkingDirectoryChangeRequest(({ sessionId, path, from }) => {
         if (!workingDirEnabled || sessionId !== conversation.id) return false
-        if (from && (!canMoveFolder || workingDirRef.current !== from))
+        // Asked by a move or its undo: a turn may have started since.
+        if (
+          from &&
+          (!canMoveFolder ||
+            turnRunningRef.current ||
+            isChatStarting(sessionId) ||
+            workingDirRef.current !== from)
+        )
           return false
         handleWorkingDirChange(path)
         return true
