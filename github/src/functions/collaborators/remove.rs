@@ -284,14 +284,6 @@ fn lines(now: &RemoveNow) -> Vec<String> {
     let (place, person) = (&now.place, &now.person);
     let who = format!("@{}", person.login);
     let repo = place.full();
-    let (merges, merges_too) = if person.nobody_else_writes {
-        (
-            "Nobody else can write there then, so agents may merge without asking",
-            "; agents may merge unasked",
-        )
-    } else {
-        ("", "")
-    };
     let (fork, fork_too) = fork(now);
     let said = |parts: &[&str]| {
         let parts: Vec<&str> = parts
@@ -306,11 +298,9 @@ fn lines(now: &RemoveNow) -> Vec<String> {
         let role = role_word(&person.role);
         let goes = format!("{who} is no longer invited to {repo} with the role {role}");
         return vec![
-            said(&[&goes, "They can't say yes to it any more", merges, &me]),
-            said(&[&format!(
-                "{who} is no longer invited to {repo} as {role}{merges_too}"
-            )]),
-            said(&[&format!("{who} is no longer invited to {repo}{merges_too}")]),
+            said(&[&goes, "They can't say yes to it any more", &me]),
+            said(&[&format!("{who} is no longer invited to {repo} as {role}")]),
+            said(&[&format!("{who} is no longer invited to {repo}")]),
         ];
     };
     let role = role_word(here);
@@ -347,17 +337,14 @@ fn lines(now: &RemoveNow) -> Vec<String> {
             format!("{who} loses {role} in {repo} and maybe all access"),
         ],
     };
-    let with = |lost: &str| {
-        let end = format!("{fork_too}{merges_too}");
-        match lost {
-            "" => said(&[&format!("{middle}{end}")]),
-            _ => said(&[&middle, &format!("{lost}{end}")]),
-        }
+    let with = |lost: &str| match lost {
+        "" => said(&[&format!("{middle}{fork_too}")]),
+        _ => said(&[&middle, &format!("{lost}{fork_too}")]),
     };
-    let mut forms = vec![said(&[&full, &lost, &fork, merges, &me]), with(&lost)];
+    let mut forms = vec![said(&[&full, &lost, &fork, &me]), with(&lost)];
     forms.extend(lost_in_short(now, here).map(with));
     forms.push(with(""));
-    forms.push(said(&[&format!("{short}{fork_too}{merges_too}")]));
+    forms.push(said(&[&format!("{short}{fork_too}")]));
     forms
 }
 
@@ -461,11 +448,6 @@ mod tests {
                 "private",
                 json!({ "role": "admin", "keeps": [design("Release crew"), everybody("admin")] }),
                 "@bo-lee loses the role Write in acme/shop, keeps Admin through the organization acme, \"Release crew\" through the team acme/design. They can still do everything there",
-            ),
-            (
-                "private",
-                json!({ "nobody_else_writes": true, "here": "read", "role": "read" }),
-                "@bo-lee loses all access to acme/shop, where they have the role Read. Can no longer: read it. Nobody else can write there then, so agents may merge without asking",
             ),
             (
                 "private",
@@ -654,12 +636,9 @@ mod tests {
         for (visibility, more) in [
             (
                 "private",
-                json!({ "fork": fork, "nobody_else_writes": true, "here": "maintain", "role": "maintain" }),
+                json!({ "fork": fork, "here": "maintain", "role": "maintain" }),
             ),
-            (
-                "public",
-                json!({ "nobody_else_writes": true, "here": "maintain", "role": "maintain" }),
-            ),
+            ("public", json!({ "here": "maintain", "role": "maintain" })),
             (
                 "internal",
                 json!({ "fork": fork, "here": "maintain", "role": "maintain" }),
@@ -670,7 +649,7 @@ mod tests {
             ),
             (
                 "private",
-                json!({ "here": null, "invitation": 5, "role": "maintain", "nobody_else_writes": true }),
+                json!({ "here": null, "invitation": 5, "role": "maintain" }),
             ),
         ] {
             let mut call = call(visibility, more.clone());
@@ -682,11 +661,6 @@ mod tests {
             assert!(line.chars().count() <= LINE, "{line}");
             assert!(line.contains(&repo) && line.contains(&who), "{line}");
             assert_eq!(line.contains("fork"), !more["fork"].is_null(), "{line}");
-            assert_eq!(
-                line.contains("agents may merge"),
-                more["nobody_else_writes"] == true,
-                "{line}"
-            );
             // With a server beside them there is no room, and so no line.
             call["now"]["place"]["host"] = json!("github.a-company-with-a-long-name.example");
             let (act, now) = read(&call);
@@ -715,7 +689,6 @@ mod tests {
             with("place", "signed_in_as", json!("nora")),
             with("person", "here", json!("admin")),
             with("person", "fork", json!("bo-lee/shop-2")),
-            with("person", "nobody_else_writes", json!(true)),
             with("person", "keeps", json!([])),
             with(
                 "person",
@@ -755,6 +728,10 @@ mod tests {
                 "is what the sources give together, and those are in the line; for an invitation it is in the line, below",
             ),
             ("now.person.sources_known", "a call without them is refused"),
+            (
+                "now.person.nobody_else_writes",
+                "is about everybody else and changes nothing here; it is compared",
+            ),
             (
                 "now.person.invitation",
                 "whether there is one is in the line; its number is compared",

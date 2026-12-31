@@ -114,8 +114,7 @@ pub struct Person {
     pub fork: Option<String>,
     /// The number of their invitation, while they have not said yes.
     pub invitation: Option<u64>,
-    /// True when nobody but the signed-in account could write there without
-    /// them. github::pr::merge can merge in such a repository without a question.
+    /// True when nobody but the signed-in account could write there without them.
     pub nobody_else_writes: bool,
 }
 

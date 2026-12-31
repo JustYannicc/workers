@@ -48,7 +48,7 @@
             "type": "string"
           },
           "nobody_else_writes": {
-            "description": "True when nobody but the signed-in account could write there without them. github::pr::merge can merge in such a repository without a question.",
+            "description": "True when nobody but the signed-in account could write there without them.",
             "type": "boolean"
           },
           "role": {
