@@ -517,3 +517,21 @@ describe('an open composer, once its words were sent elsewhere', () => {
     expect(files()).toEqual(['plan'])
   })
 })
+
+// Prevents: a sent text that comes back. The box reports what it was filled
+// with, that counts as something being saved, and an answer from before then
+// saves the copy.
+it('saves nothing when a slow answer meets a box that was only filled', async () => {
+  await boot()
+  const answer = answersLater()
+  await open()
+  await act(async () => close())
+  vi.mocked(listSessions).mockResolvedValue([session('water the beds')])
+  await act(async () => void (await api.retryConversations()))
+  await open()
+  await type('water the beds')
+  await answer(session('water the beds'))
+  await wait(5_000)
+  expect(setSessionDraft).not.toHaveBeenCalled()
+  expect(text()).toBe('water the beds')
+})
