@@ -26,7 +26,7 @@ let outcomes: Record<string, SendOutcome>
 function write(id: string, more: Partial<NewWaitingSend> = {}) {
   const conversationId = more.conversationId ?? 's'
   const { place, settled } = sendStarts(conversationId, id)
-  waitForConnection({
+  const message: NewWaitingSend = {
     id,
     conversationId,
     place,
@@ -39,8 +39,10 @@ function write(id: string, more: Partial<NewWaitingSend> = {}) {
       sent.push(text)
       return outcomes[id] ?? 'sent'
     },
-    ...more,
-  })
+  }
+  // Not spread: one can say anew each time whether its chat is new.
+  Object.defineProperties(message, Object.getOwnPropertyDescriptors(more))
+  waitForConnection(message)
   settled('notConnected')
 }
 async function comeBack() {
@@ -364,6 +366,98 @@ it('sends nothing by itself to an engine that was started anew', async () => {
   await settle()
   expect(sent).toEqual(['plums'])
   expect(rows()).toEqual([['pears', 'unknown']])
+})
+
+it('a Stop also reaches one that is on its way, until it has left', async () => {
+  let goOn: () => void = () => {}
+  write('plums', {
+    send: async (_content, _follows, cut) => {
+      await new Promise<void>((resolve) => {
+        goOn = resolve
+      })
+      return cut() === 'stopped' ? 'stopped' : 'sent'
+    },
+  })
+  write('pears')
+  await comeBack()
+  stopWaitingSends('s')
+  goOn()
+  await settle()
+  expect(sent).toEqual([])
+  expect(rows()).toEqual([
+    ['plums', 'stopped'],
+    ['pears', 'stopped'],
+  ])
+})
+
+it('one that was stopped on its way stays, also when only the connection kept it', async () => {
+  write('plums', {
+    send: async () => {
+      stopWaitingSends('s')
+      setConnectionGone(true)
+      return 'notConnected'
+    },
+  })
+  await comeBack()
+  await comeBack()
+  expect(rows()).toEqual([['plums', 'stopped']])
+})
+
+it('one on its way hears of another break', async () => {
+  const cuts: unknown[] = []
+  write('plums', {
+    send: async (_content, _follows, cut) => {
+      cuts.push(cut())
+      setConnectionGone(true)
+      cuts.push(cut())
+      return 'notConnected'
+    },
+  })
+  await comeBack()
+  expect(cuts).toEqual([null, 'broke'])
+  expect(rows()).toEqual([['plums', undefined]])
+})
+
+// Prevents: a message sent to an engine that was started anew, because the look at the chat
+// began before the second break and ended after it.
+it('sends nothing on an answer from before a break after which nobody says it is back', async () => {
+  let answer: (went: 'no') => void = () => {}
+  vi.mocked(chatWentOn).mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve
+    }),
+  )
+  write('plums')
+  await comeBack()
+  setConnectionGone(true)
+  setConnectionGone(false)
+  answer('no')
+  await settle()
+  expect(sent).toEqual([])
+  expect(rows()).toEqual([['plums', 'unknown']])
+})
+
+it('a new chat whose session a try has made is looked at like any other', async () => {
+  let isNew = true
+  let tries = 0
+  write('plums', {
+    get newChat() {
+      return isNew
+    },
+    send: async () => {
+      tries += 1
+      if (tries > 1) return 'sent'
+      isNew = false
+      setConnectionGone(true)
+      return 'notConnected'
+    },
+  } as Partial<NewWaitingSend>)
+  await comeBack()
+  expect(chatWentOn).not.toHaveBeenCalled()
+  vi.mocked(chatWentOn).mockResolvedValue('unknown')
+  await comeBack()
+  expect(tries).toBe(1)
+  expect(rows()).toEqual([['plums', 'unknown']])
 })
 
 it('one that was left half-changed goes on once it is finished', async () => {

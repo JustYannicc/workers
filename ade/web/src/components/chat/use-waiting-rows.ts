@@ -48,7 +48,12 @@ function noteOf(
  * The chat's messages that wait for the connection, as rows of the queue, and the message
  * box's edits for both: these are only in this page, all others are the harness's.
  */
-export function useWaitingRows(conversationId: string, edits: Edits) {
+export function useWaitingRows(
+  conversationId: string,
+  edits: Edits,
+  /** The edit of one of these is over: what was kept of it for a reload can go. */
+  onSettled: (id: string) => void,
+) {
   const waiting = useWaitingSends(conversationId)
   const gone = useConnectionGone()
   const rows = useMemo<QueuedStripRow[]>(
@@ -81,6 +86,7 @@ export function useWaitingRows(conversationId: string, edits: Edits) {
       has: (id: string) => find(id) !== undefined,
       edit: (id: string, payload: QueuedEditPayload | null) => {
         const isOurs = opened.delete(id) || find(id) !== undefined
+        if (isOurs) onSettled(id)
         if (!isOurs) edit(id, payload)
         else if (!payload) removeWaitingSend(conversationId, id)
         // It went out meanwhile: the new words go to the message box.
@@ -94,9 +100,10 @@ export function useWaitingRows(conversationId: string, edits: Edits) {
         return Promise.resolve(editWaitingSend(conversationId, id, true))
       },
       release: (id: string) => {
-        if (opened.delete(id) || find(id))
+        if (opened.delete(id) || find(id)) {
+          onSettled(id)
           editWaitingSend(conversationId, id, false)
-        else release(id)
+        } else release(id)
       },
       abandon: (
         id: string,
@@ -110,6 +117,7 @@ export function useWaitingRows(conversationId: string, edits: Edits) {
           abandon(id, payload, delivered, changed)
           return
         }
+        onSettled(id)
         const isEmpty = !payload.text.trim() && payload.attachments.length === 0
         if (isEmpty || samePayload(original, payload))
           editWaitingSend(conversationId, id, false)
@@ -117,5 +125,14 @@ export function useWaitingRows(conversationId: string, edits: Edits) {
           abandon(id, payload, true, true)
       },
     }
-  }, [conversationId, rows, forEdit, edit, reserve, release, abandon])
+  }, [
+    conversationId,
+    rows,
+    forEdit,
+    edit,
+    reserve,
+    release,
+    abandon,
+    onSettled,
+  ])
 }

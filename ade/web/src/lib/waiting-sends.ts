@@ -32,8 +32,13 @@ export type StaysBecause =
   | 'stopped'
   | 'edited'
 
-/** The harness has it, it is back in the message box, or it never left this page. */
-export type SendOutcome = 'sent' | 'back' | 'notConnected'
+/** The harness has it, it is back in the message box, or it never left this page: for want
+ *  of a connection, or because the person pressed Stop first. */
+export type SendOutcome = 'sent' | 'back' | 'notConnected' | 'stopped'
+
+/** Why one on its way must not go out any more: a Stop, or another break, after which the
+ *  engine can be another one and the chat has to be looked at again. */
+export type Cut = 'stopped' | 'broke'
 
 export interface WaitingSend extends WaitingContent {
   id: string
@@ -56,11 +61,17 @@ export interface NewWaitingSend extends WaitingContent {
   seen: string | null
   /** What else it showed: no news on return. */
   known: Iterable<string>
-  /** The chat has no session yet, so nobody else can have written there. */
-  newChat: boolean
-  /** Its turn has come. `follows`: one that waited before it went out already. Resolves
-   *  once it is clear what became of it, not when the reply is there. */
-  send: (content: WaitingContent, follows: boolean) => Promise<SendOutcome>
+  /** The chat has no session yet, so nobody else can have written there. Read each time:
+   *  a try that failed can have made it. */
+  readonly newChat: boolean
+  /** Its turn has come. `follows`: one that waited before it went out already. `cut` is to
+   *  be asked right before it leaves. Resolves once it is clear what became of it, not when
+   *  the reply is there. */
+  send: (
+    content: WaitingContent,
+    follows: boolean,
+    cut: () => Cut | null,
+  ) => Promise<SendOutcome>
   /** Its words or files are others now. */
   onChange?: (content: WaitingContent) => void
   onRemove?: () => void
@@ -71,6 +82,8 @@ interface Entry {
   message: NewWaitingSend
   /** The person said it goes, whatever became of the chat. */
   anyway: boolean
+  /** They pressed Stop while it was on its way. */
+  stopped?: boolean
 }
 
 interface Chat {
@@ -94,6 +107,8 @@ let waitingChats: ReadonlySet<string> = new Set()
 let isBack = true
 /** How often it came back: an answer from before the last time says nothing. */
 let returns = 0
+/** How often it went. Not each time is it said to be back. */
+let breaks = 0
 
 function chatOf(conversationId: string): Chat {
   const chat = chats.get(conversationId) ?? {
@@ -254,13 +269,13 @@ async function run(conversationId: string): Promise<void> {
       if (waitsForOther) return
       const isFirstOfNew = message.newChat && chat.sent.size === 0
       if (!anyway && !isFirstOfNew) {
-        const before = returns
+        const before = breaks
         const known = new Set([...message.known, ...chat.sent])
         const answer = await chatWentOn(conversationId, message.seen, known)
         // Changed, sent on or taken out meanwhile, or the connection went again.
         if (chat.entries[0] !== entry || isConnectionGone()) continue
         if (entry.row.editing || entry.row.stays || entry.anyway) continue
-        if (returns !== before) continue
+        if (breaks !== before) continue
         if (answer !== 'no') {
           patch(conversationId, entry, {
             stays: answer === 'yes' ? 'wentOn' : 'unknown',
@@ -271,9 +286,22 @@ async function run(conversationId: string): Promise<void> {
       patch(conversationId, entry, { going: true, stays: undefined })
       const { text, attachments } = entry.row
       const before = returns
+      const breaksBefore = breaks
+      entry.stopped = false
+      const cut = () => {
+        if (entry.stopped) return 'stopped'
+        return breaks === breaksBefore ? null : 'broke'
+      }
       const outcome = await message
-        .send({ text, attachments }, chat.sent.size > 0)
+        .send({ text, attachments }, chat.sent.size > 0, cut)
         .catch(() => 'back' as const)
+      if (
+        outcome === 'stopped' ||
+        (outcome === 'notConnected' && entry.stopped)
+      ) {
+        patch(conversationId, entry, { going: false, stays: 'stopped' })
+        return
+      }
       if (outcome === 'notConnected') {
         // On return it goes; where nobody says that it is back, the person does. What they
         // said of the chat holds for the moment they said it.
@@ -302,6 +330,7 @@ async function run(conversationId: string): Promise<void> {
 watchConnectionGone(() => {
   if (isConnectionGone()) {
     isBack = false
+    breaks += 1
     for (const { entries } of chats.values())
       for (const entry of entries) entry.anyway = false
     return
@@ -405,9 +434,10 @@ export function sendWaitingAnyway(conversationId: string, id: string): void {
 
 /** The person pressed Stop: what waits starts no new turn by itself. */
 export function stopWaitingSends(conversationId: string): void {
-  for (const entry of chats.get(conversationId)?.entries ?? [])
-    if (!entry.row.going)
-      patch(conversationId, entry, { stays: entry.row.stays ?? 'stopped' })
+  for (const entry of chats.get(conversationId)?.entries ?? []) {
+    if (entry.row.going) entry.stopped = true
+    else patch(conversationId, entry, { stays: entry.row.stays ?? 'stopped' })
+  }
 }
 
 /** The chat is deleted. */

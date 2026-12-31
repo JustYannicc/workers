@@ -237,6 +237,7 @@ import {
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
+  type Cut,
   goesBehindWaiting,
   noteWaitingEdit,
   removeWaitingSend,
@@ -467,6 +468,8 @@ interface WaitedSend {
   /** The harness and what its model can see, as they were at Send. */
   harness: { current: { harness?: string; compact: boolean } }
   vision: { current: { supports?: boolean; model: string | null } }
+  /** Whether it must not go out any more. */
+  cut: () => Cut | null
 }
 
 /** `undefined` when nobody answers. */
@@ -1686,6 +1689,7 @@ export function ChatView({
       const timer = window.setTimeout(() => {
         if (waitingSends(conversation.id).some((row) => row.id === id)) {
           noteWaitingEdit(conversation.id, id, edit)
+          forgetEdit(id)
           return
         }
         const row = queuedDraftsRef.current.find((d) => d.id === id)
@@ -1803,7 +1807,7 @@ export function ChatView({
   })
   const heldQueued = queuedEdits.held
   // What was sent without a connection stands behind the harness's queue.
-  const waiting = useWaitingRows(conversation.id, queuedEdits)
+  const waiting = useWaitingRows(conversation.id, queuedEdits, forgetQueuedEdit)
   // Rows taken out by the strip's Remove, hidden while the harness answers.
   const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -3430,11 +3434,17 @@ export function ChatView({
       const harnessBefore = harnessRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
       // Stop gives back what waits, as it does with the queue.
-      const stopped = () => {
-        if ((stops.get(conversationId) ?? 0) === stopsBefore) return false
+      const stopped = (): 'back' | 'waits' | undefined => {
+        const cut = now?.cut()
+        if (cut === 'broke' && waitsAgain) {
+          waitsAgain()
+          return 'waits'
+        }
+        const isStopped = (stops.get(conversationId) ?? 0) !== stopsBefore
+        if (!cut && !isStopped) return undefined
         restoreDraft(payload)
         onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
-        return true
+        return 'back'
       }
       const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
@@ -3533,7 +3543,7 @@ export function ChatView({
           kept.hasSession()
         } catch (err) {
           if (waitsAgain && isNotConnected(err)) {
-            waitsAgain()
+            if (!stopped()) waitsAgain()
             return
           }
           // Nothing was sent: the text goes back into the composer (and into
@@ -3616,6 +3626,7 @@ export function ChatView({
           return true
         }
         if (neverLeft && waitsAgain) {
+          if (endsHere()) return true
           conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
             keepRow: false,
           })
@@ -3668,6 +3679,18 @@ export function ChatView({
         markQuoteSent()
       }
 
+      // A Stop pressed meanwhile did not find it in the queue.
+      const endsHere = () => {
+        const end = stopped()
+        if (!end) return false
+        // An older harness's Stop would take it for delivered.
+        if (end === 'back') backInComposer.add(userMsg.id)
+        conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
+          keepRow: false,
+        })
+        return true
+      }
+
       // Mid-stream send (MOT-3837): a turn is already streaming, so the
       // harness queues the message and delivers it when the stream ends. No
       // second stream loop — the live one keeps rendering. The draft chip
@@ -3683,13 +3706,7 @@ export function ChatView({
         try {
           const noted = kept.out()
           if (noted) await noted
-          // A Stop pressed meanwhile did not find it in the queue.
-          if (stopped()) {
-            // An older harness's Stop would take it for delivered.
-            backInComposer.add(userMsg.id)
-            conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
-              keepRow: false,
-            })
+          if (endsHere()) {
             setQueuedDrafts((drafts) =>
               drafts.filter((d) => d.id !== userMsg.id),
             )
@@ -3760,6 +3777,7 @@ export function ChatView({
           try {
             const noted = kept.out()
             if (noted) await noted
+            if (endsHere()) return
             const { queued } = await sendIt()
             kept.done()
             // The agent works after all: it stands in the queue, not in the chat.
@@ -4088,6 +4106,7 @@ export function ChatView({
           onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
           return
         }
+        if (now?.cut() && endsHere()) return
         // Not before the wait above: the next message would overtake this one.
         handedOver()
         for await (const event of backend.stream(
@@ -4510,6 +4529,7 @@ export function ChatView({
         },
         isConnectionGone(),
       )
+      let hasSession = !isNewChat
       let back = false
       const isBack = () => {
         if (back || !kept.open) return
@@ -4529,6 +4549,10 @@ export function ChatView({
           ...kept,
           get open() {
             return kept.open
+          },
+          hasSession: () => {
+            hasSession = true
+            kept.hasSession()
           },
           done: () => {
             kept.done()
@@ -4576,17 +4600,21 @@ export function ChatView({
             ...serverQueuedRef.current.map((row) => row.id),
             ...queuedDraftsRef.current.map((draft) => draft.id),
           ],
-          newChat: isNewChat,
+          get newChat() {
+            return !hasSession
+          },
           onChange: kept.waits,
           onRemove: kept.done,
-          send: async (content, follows) => {
+          send: async (content, follows, cut) => {
             const agent =
-              isNewChat && !follows
+              !hasSession && !follows
                 ? { working: false, established: false }
                 : await readAgentNow(conversationId)
             // Nobody answers: it has not left this page.
             if (!agent) return 'notConnected'
-            const now = { ...agent, follows, harness, vision }
+            const ends = cut()
+            if (ends) return ends === 'stopped' ? 'stopped' : 'notConnected'
+            const now = { ...agent, follows, harness, vision, cut }
             return new Promise((clear) => {
               attemptLater(content, clear, now).catch((error) =>
                 console.warn('[chat] a send that waited', error),
@@ -4814,13 +4842,13 @@ export function ChatView({
       onAppendMessage(conversation.id, makeSystemNotice(STOP_NOT_SENT, 'warn'))
     // Also when the Stop itself can't go out: what waits starts no new turn.
     stopWaitingSends(conversation.id)
+    stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
     if (isConnectionGone()) {
       stopNotSent()
       return
     }
     stopRequestedRef.current = true
     stopSeenRef.current = true
-    stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
     setStopping(true)
     setStopRequested(true)
     setStopHolds(!!stopAndHold)

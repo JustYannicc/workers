@@ -18,10 +18,11 @@ const edits = {
   release: vi.fn(),
   abandon: vi.fn(),
 }
+const settled = vi.fn()
 let view: ReturnType<typeof useWaitingRows>
 let root: Root
 function View() {
-  view = useWaitingRows('s', edits)
+  view = useWaitingRows('s', edits, settled)
   return null
 }
 const plums = { text: 'two plums', attachments: [] }
@@ -97,3 +98,22 @@ it('one that is closed unchanged takes nothing back that another view changed', 
   )
   expect(waitingSends('s')[0].text).toBe('three plums')
 })
+
+// Prevents: words that were taken out or sent back after a reload, from what was kept of
+// their edit.
+it.each(['edit', 'remove', 'release', 'abandon'] as const)(
+  'what a reload would bring back of an edit goes with its end: %s',
+  async (how) => {
+    await act(() => view.reserve('plums'))
+    expect(settled).not.toHaveBeenCalled()
+    await act(async () => {
+      if (how === 'edit') view.edit('plums', plums)
+      else if (how === 'remove') view.edit('plums', null)
+      else if (how === 'release') view.release('plums')
+      else view.abandon('plums', plums)
+    })
+    expect(settled).toHaveBeenCalledExactlyOnceWith('plums')
+    view.edit('other', plums)
+    expect(settled).toHaveBeenCalledOnce()
+  },
+)

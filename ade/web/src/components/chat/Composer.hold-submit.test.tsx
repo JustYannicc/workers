@@ -276,6 +276,23 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(onSubmit).toHaveBeenCalledOnce()
   })
 
+  it('goes there with a text of a page that waited behind it', async () => {
+    const onSubmit = vi.fn()
+    const busy = { submitBlocked: true, holdSubmit: true, insertsWait: true }
+    await render(onSubmit, busy)
+    await pressEnter()
+    await act(async () => insertIntoComposer('two', { submit: true }))
+    await act(async () => {
+      setConnectionGone(true)
+      await render(onSubmit, { waitsForConnection: true })
+    })
+    expect(onSubmit.mock.calls.map(([sent]) => sent.text)).toEqual([
+      PROMPT,
+      'two',
+    ])
+    await act(async () => setConnectionGone(false))
+  })
+
   it('an insert that sends itself stays in the box without a connection', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit)
