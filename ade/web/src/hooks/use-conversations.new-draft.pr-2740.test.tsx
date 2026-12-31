@@ -1255,7 +1255,10 @@ describe('unsent text in a started chat', () => {
     await act(async () => close())
   })
 
-  it('has a file where the iii app put it, also in a draft read again', async () => {
+  // The console reads a file's place out of a draft's words since iii's merged
+  // #3218, which came after this branch's base. Until then the mark that
+  // harness-tui writes shows as text.
+  it.skip('has a file where the iii app put it, also in a draft read again', async () => {
     const mark = '@attachment(id="shot")'
     const held = (draft: string) => ({
       ...session(draft),

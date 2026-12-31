@@ -438,6 +438,9 @@ it('a Stop while Send now waits for the mode leaves the message in the queue', a
 })
 
 describe("a goal's Resume", () => {
+  // Somebody has to be there who can check a goal, or it is refused.
+  beforeEach(() => setChatCapabilitiesForTests({ checkGoals: true }))
+
   const word = (label: string) =>
     [...host.querySelectorAll('button')].find(
       (button) => button.textContent === label,
