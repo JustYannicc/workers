@@ -6814,8 +6814,6 @@ export function useConversations(
       // It has its session already when a save waits for it: this list learns
       // so with the next render only.
       if (conv.draft && pendingDraftRef.current?.id !== id) return
-      // A composer also reports a draft it was only filled with.
-      if (!isChanged && !savesDraft(id)) return
       queueDraftSave(id, { text })
     },
     [
@@ -6823,7 +6821,6 @@ export function useConversations(
       draftSync,
       noteReadDraft,
       noteWritten,
-      savesDraft,
       queueDraftSave,
       keepUnsentText,
     ],
