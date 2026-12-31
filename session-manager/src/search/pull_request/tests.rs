@@ -77,6 +77,27 @@ fn every_way_to_write_a_pull_request_finds_the_chat_that_links_it() {
     }
 }
 
+/// Prevents: a chat that links the pull request behind its own words, and is found by
+/// neither the number nor the address.
+#[test]
+fn a_link_with_words_of_its_own_is_found_by_its_pull_request() {
+    for (text, marked) in [
+        (format!("Opened [the fix]({LINK})."), 0),
+        (format!("Opened [#2616]({LINK}/files)."), 1),
+    ] {
+        for query in ["#2616", "acme/shop#2616", LINK] {
+            let found = find(query, &[said(1, "assistant", &text)]).expect(query);
+            assert_eq!(found.tier, Tier::PullRequestMentioned, "{query}");
+            let snippet = found.snippet.expect("snippet");
+            assert!(snippet.text.starts_with("Opened "), "{}", snippet.text);
+            assert_eq!(snippet.ranges.len(), marked, "{text}");
+        }
+    }
+    // Its words are what it is searched by.
+    let chat = [said(1, "assistant", &format!("Opened [the fix]({LINK})."))];
+    assert!(find("acme", &chat).is_none());
+}
+
 #[test]
 fn another_pull_request_is_no_hit() {
     let chat = [said(1, "assistant", &format!("Opened {LINK}."))];

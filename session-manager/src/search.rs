@@ -51,7 +51,7 @@ use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_m
 mod branch;
 mod pull_request;
 
-use pull_request::{ChatPullRequests, Reference};
+use pull_request::{ChatPullRequests, PullRequest, Reference, links_in};
 pub use pull_request::{PullRequestHit, PullRequestSource, match_session};
 
 /// How strongly one query word matched one transcript word.
@@ -313,6 +313,9 @@ pub struct SearchDocBuilder {
     nodes: HashMap<String, Node>,
     messages: Vec<DocMessage>,
     pull_requests: ChatPullRequests,
+    /// The pull requests each message links, by its entry: a message's text lacks the
+    /// addresses behind a link's words.
+    linked: HashMap<String, Vec<PullRequest>>,
 }
 
 /// What the stamps need of one entry.
@@ -380,6 +383,18 @@ impl SearchDocBuilder {
         if text.trim().is_empty() {
             return;
         }
+        let linked: Vec<PullRequest> = content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .flat_map(links_in)
+            .map(|(pull_request, _)| pull_request)
+            .collect();
+        if !linked.is_empty() {
+            self.linked.insert(id.clone(), linked);
+        }
         self.messages.push(DocMessage {
             entry_id: id.clone(),
             role,
@@ -429,7 +444,7 @@ impl SearchDocBuilder {
                 parent = up.parent.as_deref();
             }
         }
-        let mut messages = self.messages;
+        let (mut messages, mut linked) = (self.messages, self.linked);
         messages.sort_by(|a, b| {
             a.created_at
                 .cmp(&b.created_at)
@@ -442,8 +457,10 @@ impl SearchDocBuilder {
         for mut message in messages {
             message.stamp = stamps.get(message.entry_id.as_str()).cloned().flatten();
             add_words(&mut doc.vocabulary, &message.text);
-            doc.pull_requests
-                .add_said(&message.text, doc.messages.len());
+            doc.pull_requests.add_said(
+                linked.remove(&message.entry_id).unwrap_or_default(),
+                doc.messages.len(),
+            );
             doc.messages.push(message);
         }
         doc

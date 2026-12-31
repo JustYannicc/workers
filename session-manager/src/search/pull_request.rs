@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::branch::match_words_or_branch;
-use super::{DocMatch, Query, SearchDoc, Tier, mark, match_doc};
+use super::{DocMatch, Query, SearchDoc, Tier, mark, match_doc, words};
 use crate::types::{AgentMessage, ContentBlock, SessionMeta};
 
 /// The function whose result names the pull request a chat created.
@@ -31,7 +31,7 @@ const GITHUB: &str = "https://github.com/";
 
 /// A pull request on GitHub.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct PullRequest {
+pub(super) struct PullRequest {
     /// `owner/name`, lower case: GitHub ignores it, and one spelling is one
     /// pull request.
     repo: String,
@@ -181,7 +181,7 @@ fn pull_request_at(path: &str) -> Option<(PullRequest, usize)> {
 
 /// The pull request links in `text`, in order, each with the byte offset of
 /// its number.
-fn links_in(text: &str) -> impl Iterator<Item = (PullRequest, usize)> + '_ {
+pub(super) fn links_in(text: &str) -> impl Iterator<Item = (PullRequest, usize)> + '_ {
     text.match_indices(GITHUB).filter_map(|(at, _)| {
         let path = at + GITHUB.len();
         pull_request_at(&text[path..]).map(|(pr, number)| (pr, path + number))
@@ -229,10 +229,10 @@ impl ChatPullRequests {
         }
     }
 
-    /// The pull requests linked in the doc's message at `index`; call it in
+    /// The pull requests `linked` in the doc's message at `index`; call it in
     /// message order.
-    pub(super) fn add_said(&mut self, text: &str, index: usize) {
-        for (pr, _) in links_in(text) {
+    pub(super) fn add_said(&mut self, linked: Vec<PullRequest>, index: usize) {
+        for pr in linked {
             self.0.entry(pr).or_default().said = Some(index);
         }
     }
@@ -303,8 +303,17 @@ pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Opti
     };
     let snippet = said.and_then(|index| {
         let message = &doc.messages[index];
-        let (_, anchor) = links_in(&message.text).find(|(linked, _)| linked == pr)?;
-        Some(message.snippet(anchor..anchor + number.len(), marked))
+        // The address may stand behind other words, which the text has alone.
+        let written = links_in(&message.text).find(|(linked, _)| linked == pr);
+        let anchor = written.map_or_else(
+            || {
+                let mut words = words(&message.text).into_iter();
+                let named = words.find(|&(from, to)| opens_with(&message.text[from..to], &number));
+                named.map_or(0..0, |(from, to)| from..to)
+            },
+            |(_, at)| at..at + number.len(),
+        );
+        Some(message.snippet(anchor, marked))
     });
     Some(DocMatch {
         tier: match source {
