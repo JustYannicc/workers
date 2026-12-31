@@ -330,6 +330,7 @@ github::pr::view  read
 github::pr::viewed  act
 github::pr::watch  each time
 github::pr::watch-status  read
+github::ref::view  asks
 github::release::create  each time
 github::release::list  read
 github::release::view  read
