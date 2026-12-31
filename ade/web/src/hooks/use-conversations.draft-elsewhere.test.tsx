@@ -534,4 +534,29 @@ it('saves nothing when a slow answer meets a box that was only filled', async ()
   await wait(5_000)
   expect(setSessionDraft).not.toHaveBeenCalled()
   expect(text()).toBe('water the beds')
+  // What a person writes from there on is saved, whole.
+  await type('water the beds, and the roses')
+  await wait(600)
+  expect(vi.mocked(setSessionDraft).mock.lastCall?.[1]).toBe(
+    'water the beds, and the roses',
+  )
+})
+
+it('saves what is written right after the box was filled', async () => {
+  await boot('water the beds')
+  await open()
+  await type('water the beds')
+  await type('water the beds!')
+  await wait(600)
+  expect(setSessionDraft).toHaveBeenCalledOnce()
+  expect(vi.mocked(setSessionDraft).mock.lastCall?.[1]).toBe('water the beds!')
+})
+
+it('saves an empty box after its text was only filled in', async () => {
+  await boot('water the beds')
+  await open()
+  await type('water the beds')
+  await type('')
+  await wait(600)
+  expect(vi.mocked(setSessionDraft).mock.lastCall?.[1]).toBeNull()
 })
