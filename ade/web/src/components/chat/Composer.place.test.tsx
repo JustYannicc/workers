@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import {
+  $createNodeSelection,
   $getSelection,
   $isRangeSelection,
+  $nodesOfType,
   $selectAll,
+  $setSelection,
   type LexicalEditor,
   REDO_COMMAND,
   UNDO_COMMAND,
 } from 'lexical'
 import { Composer } from './Composer'
+import { AttachmentNode } from './lexical/AttachmentNode'
 import { $selectedLetters, $selectLetters } from './lexical/letters'
 import { describePlaces } from './place-cases.fixture'
 
@@ -37,22 +41,23 @@ describePlaces(Composer, {
       },
       { discrete: true },
     ),
-  moveUnheard(dom, to) {
-    const deaf = (event: Event) => event.stopImmediatePropagation()
-    window.addEventListener('selectionchange', deaf, true)
-    const text = document
-      .createTreeWalker(dom, NodeFilter.SHOW_TEXT)
-      .nextNode() as Text
-    getSelection()?.collapse(text, to)
-    setTimeout(
-      () => window.removeEventListener('selectionchange', deaf, true),
-      10,
-    )
-  },
   undo: (dom) => editorOf(dom).dispatchCommand(UNDO_COMMAND, undefined),
   redo: (dom) => editorOf(dom).dispatchCommand(REDO_COMMAND, undefined),
   selectAll(dom) {
     dom.focus()
     editorOf(dom).update(() => void $selectAll(), { discrete: true })
   },
+  selectChip(dom) {
+    dom.focus()
+    editorOf(dom).update(
+      () => {
+        const chip = $createNodeSelection()
+        chip.add($nodesOfType(AttachmentNode)[0].getKey())
+        $setSelection(chip)
+      },
+      { discrete: true },
+    )
+  },
+  // A selected chip leaves this box no caret: the words go to the end.
+  saidOnChip: 'see  now it!',
 })
