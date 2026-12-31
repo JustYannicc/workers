@@ -1339,6 +1339,12 @@ describe('unsent text in a started chat', () => {
       expect(setSessionDraft).not.toHaveBeenCalled()
       expect(api.getDraftText('s_1') ?? '').toBe(text)
       expect(fileIds()).toEqual(['pears'])
+      // Written on, all of it is saved, the file too.
+      await act(async () => api.setDraftText('s_1', `${text} more`))
+      await wait(600)
+      expect(setSessionDraft).toHaveBeenLastCalledWith('s_1', `${text} more`, [
+        'pears',
+      ])
       await act(async () => close())
     },
   )
