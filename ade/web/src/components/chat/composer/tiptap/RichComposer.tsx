@@ -56,6 +56,7 @@ import {
   UseSuggestion,
 } from '../next-prompt/NextPromptHint'
 import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
+import { useSuggestionRoom } from '../next-prompt/use-suggestion-room'
 import { useSendLock } from '../send-lock/use-send-lock'
 import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
@@ -296,6 +297,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     editorRef.current?.focus()
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
+  const suggestionRoom = useSuggestionRoom(suggestion, !state.hasContent)
 
   const { folder } = files
   const inFolder = folder.shown || folder.pending
@@ -658,6 +660,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         ) : null}
         <div
           ref={cardRef}
+          data-suggestion-room={suggestionRoom || undefined}
           className={cn(
             'composer-card relative',
             composerCardClass,

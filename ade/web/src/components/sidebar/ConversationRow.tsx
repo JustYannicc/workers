@@ -126,6 +126,8 @@ export interface ConversationRowProps {
   onTurnIntoProject?: () => void
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
+  /** Another chat in its folder; absent when it has none. */
+  onNewChatHere?: () => void
   /** Keep its last result for later; absent when there is none to keep. */
   onMarkUnread?: () => void
   /** The chat was opened since its last turn failed. */
@@ -209,6 +211,7 @@ export function ConversationRow({
   onMoveToProject,
   onTurnIntoProject,
   finishedUnseen = false,
+  onNewChatHere,
   onMarkUnread,
   failureSeen = false,
   archived = false,
@@ -419,6 +422,7 @@ export function ConversationRow({
                 <>
                   <ChatWindowItem conversation={conversation} />
                   <ConversationRowMenu
+                    onNewChatHere={onNewChatHere}
                     onMarkUnread={onMarkUnread}
                     snooze={snooze}
                     settle={settle}

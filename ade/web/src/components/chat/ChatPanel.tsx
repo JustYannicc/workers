@@ -103,6 +103,7 @@ import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import {
+  chatInFolderOf,
   draftFromStart,
   NOTHING_PASTED,
   unsentChat,
@@ -1476,6 +1477,11 @@ export function ChatPanel({
               pinning={pinning}
               onCreateInGroup={handleCreateInGroup}
               finishedUnseen={finishedUnseen}
+              onCreateInFolderOf={(chat) =>
+                openChatUnsent(
+                  chatInFolderOf(chat, { text: '', keepFolder: true }),
+                )
+              }
               onMarkUnread={reading.available ? markUnread : undefined}
               seenFailures={seenFailures}
               badgesOf={conversationBadges}

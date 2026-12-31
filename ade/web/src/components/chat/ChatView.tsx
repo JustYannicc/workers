@@ -326,6 +326,7 @@ import {
   type ProviderListEntry,
   preferredStartingModel,
 } from '@/lib/models-catalog'
+import { chatInFolderOf } from '@/lib/new-chat-draft'
 import { parseNextPromptSetting } from '@/lib/next-prompt'
 import {
   onboardingWizardAvailable,
@@ -8745,19 +8746,8 @@ export function ChatView({
   const changeMemoryBank = useStableCallback((next: string | null) =>
     conversationsCtx?.setMemoryBank(conversation.id, next),
   )
-  // Another chat on this one's folder and model, left unsent.
-  const openAnother = (
-    more: Pick<NewChatDraft, 'text' | 'keepFolder' | 'ownWorktree'>,
-  ) =>
-    onOpenNewChat?.({
-      ...more,
-      model: conversation.model ?? null,
-      thinkingLevel,
-      workingDir: conversation.workingDir ?? null,
-      projectId: conversation.projectId,
-      systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
-      attachments: [],
-    })
+  const openAnother = (more: Parameters<typeof chatInFolderOf>[1]) =>
+    onOpenNewChat?.(chatInFolderOf(conversation, more))
   const canOpenAnother = Boolean(onOpenNewChat && conversation.workingDir)
   const newChatHere = canOpenAnother
     ? () => openAnother({ text: '', keepFolder: true })

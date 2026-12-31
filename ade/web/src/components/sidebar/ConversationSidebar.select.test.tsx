@@ -95,6 +95,25 @@ afterEach(async () => {
   host.remove()
 })
 
+describe('a new chat in the folder of a listed one', () => {
+  it('is in its menu, and only for a chat that has a folder', async () => {
+    const onCreateInFolderOf = vi.fn()
+    const there = chat('b', { updatedAt: 8, workingDir: '/work/shop' })
+    await render([chat('a', { updatedAt: 9 }), there], { onCreateInFolderOf })
+    const name = 'New chat in this folder'
+    expect(entry(await menu('a'), name)).toBeUndefined()
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      )
+    })
+    await click(entry(await menu('b'), name))
+    expect(onCreateInFolderOf).toHaveBeenCalledExactlyOnceWith(there)
+    // It doesn't open the chat itself.
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+})
+
 describe('picking several chats', () => {
   it('picks with Ctrl, a range with Shift, and opens none of them', async () => {
     await render()

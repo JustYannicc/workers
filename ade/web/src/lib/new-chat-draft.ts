@@ -31,6 +31,23 @@ export function unsentChat(
   )
 }
 
+/** Another chat on this one's folder and model, left unsent. */
+export const chatInFolderOf = (
+  chat: Pick<
+    Conversation,
+    'model' | 'thinkingLevel' | 'workingDir' | 'projectId'
+  >,
+  more: Pick<NewChatDraft, 'text' | 'keepFolder' | 'ownWorktree'>,
+): NewChatDraft => ({
+  ...more,
+  model: chat.model ?? null,
+  thinkingLevel: chat.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
+  workingDir: chat.workingDir ?? null,
+  projectId: chat.projectId,
+  systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
+  attachments: [],
+})
+
 /** What was pasted while the list was open. */
 export interface Pasted {
   text: string

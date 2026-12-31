@@ -137,6 +137,7 @@ import {
   UseSuggestion,
 } from './composer/next-prompt/NextPromptHint'
 import { useNextPromptKeys } from './composer/next-prompt/use-next-prompt-keys'
+import { useSuggestionRoom } from './composer/next-prompt/use-suggestion-room'
 import {
   SendLockLatch,
   SendLockStrike,
@@ -2160,6 +2161,10 @@ export function Composer({
     target?.focus()
   }
   useNextPromptKeys(shell, suggestion, fillFromSuggestion)
+  const suggestionRoom = useSuggestionRoom(
+    suggestion,
+    !hasText && attachments.length === 0,
+  )
   const dragging = useFileDrop({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
@@ -2572,6 +2577,7 @@ export function Composer({
       ) : null}
       <div
         ref={card}
+        data-suggestion-room={suggestionRoom || undefined}
         className={cn(
           'composer-card relative',
           composerCardClass,

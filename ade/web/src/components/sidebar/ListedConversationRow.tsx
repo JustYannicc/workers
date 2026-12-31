@@ -40,6 +40,7 @@ export type ConversationRowActions = {
   snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
   wake: (id: string, keyboard: boolean) => void
   settle: (id: string, to: boolean, keyboard: boolean) => void
+  newChatHere: (chat: Conversation) => void
   markUnread: (id: string) => void
   askGroup: (id: string) => void
   leaveGroup: (id: string, keyboard: boolean) => void
@@ -61,6 +62,7 @@ interface ListedConversationRowProps {
       | 'snooze'
       | 'settle'
       | 'group'
+      | 'newChatHere'
       | 'markUnread',
       boolean
     >
@@ -197,6 +199,11 @@ export const ListedConversationRow = memo(function ListedConversationRow({
               onToggle: (keyboard) =>
                 actions.settle(id, settleState === 'open', keyboard),
             }
+          : undefined
+      }
+      onNewChatHere={
+        can.newChatHere && !saved && conversation.workingDir
+          ? () => actions.newChatHere(conversation)
           : undefined
       }
       onMarkUnread={

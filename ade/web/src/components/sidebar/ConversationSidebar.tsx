@@ -245,6 +245,8 @@ interface ConversationSidebarProps {
    * nothing here changes them until the engine has answered.
    */
   savedAt?: number
+  /** "New chat in this folder" in a row's menu. */
+  onCreateInFolderOf?: (chat: Conversation) => void
   /** Keep their last results for later; absent when the engine can't. */
   onMarkUnread?: (ids: readonly string[]) => void
   /** Failed chats that were opened since. */
@@ -405,6 +407,7 @@ export function ConversationSidebar({
   onEditProject,
   finishedUnseen,
   savedAt,
+  onCreateInFolderOf,
   onMarkUnread,
   seenFailures,
   badgesOf,
@@ -806,6 +809,7 @@ export function ConversationSidebar({
   const canSettle = settle?.available === true
   const canGroup = groupActions?.available === true
   const canMarkUnread = onMarkUnread !== undefined
+  const canCreateInFolder = onCreateInFolderOf !== undefined
   const wakeTime = useWakeTime(held)
   const asleep = useMemo(
     () => asleepRows(roots, asleepChats(held, wakeTime), byId),
@@ -1622,6 +1626,7 @@ export function ConversationSidebar({
       to
         ? settle?.settle([id], { order: awakeOrder(), keyboard })
         : settle?.reopen([id], { keyboard }),
+    newChatHere: (chat) => onCreateInFolderOf?.(chat),
     markUnread: (id) => onMarkUnread?.([id]),
     askGroup: (id) => listGroups.askAdd([id]),
     leaveGroup: (id, keyboard) => listGroups.leave([id], keyboard),
@@ -1665,6 +1670,7 @@ export function ConversationSidebar({
       snooze: canSnooze,
       settle: canSettle,
       group: canGroup,
+      newChatHere: canCreateInFolder,
       markUnread: canMarkUnread,
     }),
     [
@@ -1675,6 +1681,7 @@ export function ConversationSidebar({
       canSnooze,
       canSettle,
       canGroup,
+      canCreateInFolder,
       canMarkUnread,
     ],
   )
