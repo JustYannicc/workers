@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State, told_as};
+use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State};
 use super::phone::Line;
 use super::route::REACTION_MS;
 use super::{Asks, Kind, Notice};

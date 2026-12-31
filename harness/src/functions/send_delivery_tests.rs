@@ -3477,6 +3477,8 @@ mod child_reports {
                 what: "Wake the Mac".into(),
                 entries: vec!["command:build".into()],
                 standing: Vec::new(),
+                hooks: Vec::new(),
+                need: Default::default(),
                 since_ms: 1,
                 said_at_ms,
             };
