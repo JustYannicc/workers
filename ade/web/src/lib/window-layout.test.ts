@@ -4,10 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SerializedConfigWriter } from '@/hooks/lib/serialized-config-writer'
 import { loadPaneChat, savePaneChat } from '@/lib/chat-pane-selection'
 import { parseChatPanels } from '@/lib/chat-panels'
+import { setChatWindowSessionForTests } from '@/lib/chat-window-identity'
 import { knownLayout, withFunctionChanges } from '@/lib/layout-merge'
 import { WindowIdentity } from '@/lib/window-id'
 import { WindowLayout } from '@/lib/window-layout'
-import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
+import {
+  fetchWorkspaceLayout,
+  setWorkspaceLayout,
+  type WorkspaceLayoutValue,
+} from '@/lib/workspace-layout'
 import {
   defaultTabs,
   parseWorkspaceTabs,
@@ -747,5 +752,95 @@ describe('without the ADE worker', () => {
     expect(a.layout.canBeNamed()).toBe(false)
     expect(a.layout.needsWrite()).toBe(false)
     expect(screens(await a.look())).toEqual([HOME, ['workers']])
+  })
+})
+
+describe("a chat's own window", () => {
+  let identity: WindowIdentity
+  /** With the storage functions it really has. */
+  const open = (session: Session) => {
+    vi.stubGlobal('sessionStorage', session)
+    setChatWindowSessionForTests('c1')
+    identity = new WindowIdentity()
+    return new WindowLayout(
+      { readStored: fetchWorkspaceLayout, writeStored: setWorkspaceLayout },
+      identity,
+    )
+  }
+  const leave = (layout: WindowLayout) => {
+    layout.mark(true)
+    identity.mark(true)
+  }
+  const change = async (layout: WindowLayout, update: Update) => {
+    const base = (await layout.readForWrite()) ?? {}
+    const value = update(base)
+    layout.keep(value)
+    await layout.write(value, base)
+  }
+  afterEach(() => setChatWindowSessionForTests(null))
+
+  it('starts as the chat alone, whatever the main window shows', async () => {
+    const main = new Window()
+    await main.use(withTab('second', ['workers']))
+    // A window that is opened gets a copy of its opener's sessionStorage.
+    for (const session of [memoryStorage(), main.session.copy()]) {
+      const layout = open(session)
+      expect(screens(layout.initial() ?? {})).toEqual([['chat:c1']])
+      expect(screens((await layout.read()) ?? {})).toEqual([['chat:c1']])
+    }
+  })
+
+  it('turned into a main one, starts from the tabs used last, not from those at its start', async () => {
+    const main = new Window()
+    await main.use()
+    const popup = main.session.copy()
+    const layout = open(popup)
+    await layout.read()
+    leave(layout)
+    setChatWindowSessionForTests(null)
+    await main.use(withTab('second', ['workers']))
+    main.close()
+
+    const back = new Window(popup)
+    expect(screens(back.layout.initial() ?? {})).toEqual([HOME, ['workers']])
+  })
+
+  it('gives a main window its own tabs back that was a chat for a while', async () => {
+    const main = new Window()
+    await main.use(withTab('second', ['workers']))
+    main.close()
+    leave(open(main.session))
+    setChatWindowSessionForTests(null)
+    const back = new Window(main.session)
+    expect(ids(back.layout.initial() ?? {})).toEqual(
+      ids(main.layout.initial() ?? {}),
+    )
+  })
+
+  it('keeps what is opened in it over a reload, and to itself', async () => {
+    const main = new Window()
+    await main.use()
+    main.close()
+    const device = Object.fromEntries(
+      ['iii-workspace-window', 'iii-workspace-window-closed'].map((key) => [
+        key,
+        localStorage.getItem(key),
+      ]),
+    )
+    const before = stored
+    const session = memoryStorage()
+    const layout = open(session)
+    // Not in use: what is opened in it counts all the same.
+    focused = false
+    await change(layout, withTab('files', ['ext:ide']))
+    const own = layout.initial() ?? {}
+    leave(layout)
+
+    const again = open(session)
+    expect(screens(again.initial() ?? {})).toEqual([['chat:c1'], ['ext:ide']])
+    expect(ids(again.initial() ?? {})).toEqual(ids(own))
+    expect(stored).toBe(before)
+    for (const [key, value] of Object.entries(device))
+      expect(localStorage.getItem(key)).toBe(value)
   })
 })

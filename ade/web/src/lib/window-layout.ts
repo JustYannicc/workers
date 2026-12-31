@@ -20,9 +20,14 @@
  * names follows those changes at once. If that one is gone, the next window
  * used takes over what was opened meanwhile (`lib/layout-merge.ts`). One that is
  * on screen then counts as used.
+ *
+ * A chat's own window keeps its layout itself (`lib/chat-window-layout.ts`). It
+ * takes nothing from the main windows and leaves them nothing.
  */
 
 import { errorCode } from '@iii-dev/console-ui/format'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { readChatWindowLayout } from '@/lib/chat-window-layout'
 import { withOwnIds } from '@/lib/layout-ids'
 import {
   type KnownLayout,
@@ -74,7 +79,24 @@ interface Kept {
   left?: boolean
 }
 
+/** Whether this is a chat's own window. All that is stored here is between the
+    main windows. */
+const isChatWindow = () => chatWindowSession() !== null
+
+/** A window gets a copy of its opener's sessionStorage. It must not come back
+    to those tabs, old by then, when it turns from a chat's into a main one. */
+function forgetOpener(windowId: string): void {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+    if (kept && kept.windowId !== windowId)
+      sessionStorage.removeItem(STORAGE_KEY)
+  } catch {
+    // Storage blocked: there is no copy either.
+  }
+}
+
 function read<T>(name: StorageName, key: string): T | null {
+  if (isChatWindow()) return null
   try {
     return JSON.parse(globalThis[name].getItem(key) ?? 'null') as T | null
   } catch {
@@ -83,6 +105,7 @@ function read<T>(name: StorageName, key: string): T | null {
 }
 
 function save(name: StorageName, key: string, value: unknown): void {
+  if (isChatWindow()) return
   try {
     globalThis[name].setItem(key, JSON.stringify(value))
   } catch {
@@ -133,6 +156,11 @@ const inUse = () => isVisible() && document.hasFocus()
 /** What this window starts with: its own state from before a reload, else a
     copy of the window last used on this device. */
 function firstState(windowId: string): Kept {
+  const chatId = chatWindowSession()
+  if (chatId !== null) {
+    forgetOpener(windowId)
+    return { windowId, layout: readChatWindowLayout(chatId), named: true }
+  }
   const last = load('localStorage')
   const mine = load('sessionStorage')
   const ids = newTabId()
@@ -395,8 +423,9 @@ export class WindowLayout {
       another window may have taken over those it had before. */
   private isMine(stored: WorkspaceLayoutValue): boolean {
     return (
-      stored.windowId === this.windowId &&
-      (stored.layoutIds ?? stored.windowId) === this.ids
+      isChatWindow() ||
+      (stored.windowId === this.windowId &&
+        (stored.layoutIds ?? stored.windowId) === this.ids)
     )
   }
 
