@@ -543,7 +543,7 @@ const pressChord = (key: string) =>
         bubbles: true,
         cancelable: true,
         ...(mac
-          ? { ctrlKey: true, metaKey: key === 'P', shiftKey: key === 'N' }
+          ? { ctrlKey: true, metaKey: key === 'G', shiftKey: key === 'N' }
           : { altKey: true, shiftKey: true }),
       }),
     )
@@ -569,7 +569,7 @@ it.each([
   await click('[data-new]')
   await rerender()
   expect(list()).not.toBeNull()
-  await pressChord('P')
+  await pressChord('G')
   expect(list()).toBeNull()
   expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
 })
@@ -580,7 +580,7 @@ it('means the chat that is shown once the question is gone', async () => {
   await click('[data-new]')
   await rerender()
   await act(async () => leaveNewChatPage())
-  await pressChord('P')
+  await pressChord('G')
   expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/web')
 })
 

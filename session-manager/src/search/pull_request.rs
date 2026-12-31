@@ -301,7 +301,7 @@ pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Opti
             .into_iter()
             .collect()
     };
-    let snippet = said.and_then(|index| {
+    let snippet = said.map(|index| {
         let message = &doc.messages[index];
         // The address may stand behind other words, which the text has alone.
         let written = links_in(&message.text).find(|(linked, _)| linked == pr);
@@ -313,7 +313,7 @@ pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Opti
             },
             |(_, at)| at..at + number.len(),
         );
-        Some(message.snippet(anchor, marked))
+        message.snippet(anchor, marked)
     });
     Some(DocMatch {
         tier: match source {
