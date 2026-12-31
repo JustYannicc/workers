@@ -69,6 +69,18 @@ fn is_without(event: &Yaml, keys: [&str; 2]) -> Option<bool> {
     filters.is_empty().then_some(true)
 }
 
+/// The same for a new tag.
+pub(super) fn takes_tag(push: &Yaml, tag: &str) -> Option<bool> {
+    if let Some(ignored) = part(push, "tags-ignore") {
+        return last_fit(&texts(ignored)?, tag, fits).map(|is| !is);
+    }
+    match part(push, "tags") {
+        Some(listed) => last_fit(&texts(listed)?, tag, fits),
+        // With branches alone no tag counts.
+        None => is_without(push, ["branches", "branches-ignore"]),
+    }
+}
+
 /// Whether a list of names of workflows takes one. GitHub does not say whether a `*`
 /// stops at a `/` there, nor whether capitals count: nobody can tell where that matters.
 pub(super) fn takes_name(listed: &Yaml, name: &str) -> Option<bool> {
@@ -291,6 +303,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_filter_takes_a_tag_or_not() {
+        for (event, wants) in [
+            ("", Some(true)),
+            ("{ paths: [src] }", Some(true)),
+            ("{ branches: [main] }", Some(false)),
+            ("{ branches-ignore: [main] }", Some(false)),
+            ("{ tags: ['v*'] }", Some(true)),
+            ("{ tags: ['v*'], branches: [main] }", Some(true)),
+            ("{ tags: ['next-*'] }", Some(false)),
+            ("{ tags: ['v*', '!v2*'] }", Some(false)),
+            ("{ tags: ['v[0-9]+'] }", None),
+            ("{ tags: }", None),
+            ("{ tags-ignore: ['v*'] }", Some(false)),
+            ("{ tags-ignore: ['next-*'] }", Some(true)),
+        ] {
+            assert_eq!(takes_tag(&yaml(event), "v2.4.0"), wants, "{event}");
+        }
+    }
+
     /// GitHub says that these take patterns, and how a sign is written that is itself.
     #[test]
     fn a_list_takes_the_name_of_a_workflow_or_not() {
@@ -375,7 +407,9 @@ mod tests {
             "{ tags: ['!v1'] }",
             "{ branches: }",
             "{ branches-ignore: [] }",
-        ] {}
+        ] {
+            assert_eq!(takes_tag(&yaml(event), "v2.4.0"), None, "{event}");
+        }
         for event in ["{ paths: [] }", "{ paths: ['!docs/**'] }"] {
             let files = ["src/a".to_string()];
             assert_eq!(touches(&yaml(event), &files, true), None, "{event}");

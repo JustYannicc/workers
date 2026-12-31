@@ -665,8 +665,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
   const yes = async (go: typeof approve = approve) => {
     if (busy()) return
     setBusy(true)
-    const review = mine()
-    if (said() && review) await dismissMine(card(), review.id, true)
+    if (said()) await dismissMine(props.item)
     else await go(card(), props.seen.sha())
     setBusy(false)
   }
@@ -1066,7 +1065,7 @@ export const pullMenu = (item: Item, reload: () => unknown): MenuItem[] => {
     items.push([
       mine.approved ? 'Take your approval back' : 'Take your review back',
       'undo-2',
-      () => dismissMine(card, mine.id, mine.approved),
+      () => dismissMine(item),
       true,
     ])
   }

@@ -3,7 +3,7 @@
 use github::config::Config;
 use github::configuration;
 use github::events::{ON_CALLED_FN, register_on_called};
-use github::functions::own::{GISTS, TABLE};
+use github::functions::own::{ASKED, GISTS, TABLE};
 
 /// What the worker registers with `--repository-rules`.
 async fn all() -> iii_function_titles::Functions {
@@ -28,7 +28,7 @@ async fn every_public_function_has_a_title() {
     assert_eq!(iii_function_titles::problems(&registered), [""; 0]);
 }
 
-const READS: [&str; 36] = [
+const READS: [&str; 37] = [
     "github::gist::revisions",
     "github::gist::comments",
     "github::pending",
@@ -59,6 +59,7 @@ const READS: [&str; 36] = [
     "github::workflow::list",
     "github::release::list",
     "github::release::view",
+    "github::ref::view",
     "github::search::code",
     "github::search::issues",
     "github::search::prs",
@@ -73,15 +74,11 @@ const READS: [&str; 36] = [
 const ASKED_TO_READ: [&str; 2] = ["github::gist::list", "github::gist::view"];
 
 /// One function for all repositories, on purpose: the README's limits name them.
-const WHOLE: [&str; 15] = [
-    "github::pr::revert",
-    "github::pr::dismiss-review",
+const WHOLE: [&str; 11] = [
     "github::pr::viewed",
     "github::pr::watch",
     "github::pr::unwatch",
     "github::pr::recover",
-    "github::workflow::run",
-    "github::release::create",
     "github::api",
     "github::exec",
     "github::setup::enable-http-listener",
@@ -101,7 +98,8 @@ async fn every_write_has_a_row_or_none_on_purpose() {
         .iter()
         .map(|row| row.any)
         .chain(GISTS.iter().map(|pair| pair.any))
-        .map(|any| format!("{any}::describe"))
+        .chain(ASKED)
+        .map(|id| format!("{id}::describe"))
         .collect();
     let mut known = vec![
         "github::on-config-change",
@@ -121,6 +119,8 @@ async fn every_write_has_a_row_or_none_on_purpose() {
     ];
     known.extend(READS);
     known.extend(WHOLE);
+    // A person is always asked, with a line of its own.
+    known.extend(ASKED);
     known.extend(TABLE.iter().flat_map(|row| [row.id, row.any]));
     known.extend(GISTS.iter().flat_map(|pair| [pair.id, pair.any]));
     known.extend(ASKED_TO_READ);
@@ -135,6 +135,13 @@ async fn every_write_has_a_row_or_none_on_purpose() {
     let pairs = pairs.chain(GISTS.iter().map(|pair| [pair.id, pair.any]));
     for id in pairs.flatten() {
         assert!(registered.contains_key(id), "{id} is not there");
+    }
+    for id in ASKED {
+        let asks = &registered[id];
+        assert!(
+            registered.contains_key(&format!("{id}::describe")),
+            "{asks:?}"
+        );
     }
     let readme = include_str!("../README.md");
     let limits = readme.split("### Limits of the flag").nth(1).unwrap();

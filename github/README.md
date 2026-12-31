@@ -760,6 +760,49 @@ count for them.
 describer has to answer `may_start: true` for it. The pages go by that alone and
 ask nothing at `false`.
 
+### What a person is always asked about
+
+Four functions have no open one, since each can start or publish something, or takes
+away what somebody else said. With the flag each keeps its name, takes what the
+person has to read, and has a describer, `…::describe`:
+
+| Function | It takes, beside what it took | Its line says |
+|---|---|---|
+| `github::workflow::run` | `ref`, which has to be named, and `head_sha`, the commit that it is at | the workflow and its file, the branch or the tag, the commit, the inputs of the call, those that the file sets by default, and which environment it deploys to. That it may publish beside that, when a job has no environment or another workflow follows it. Without any environment: that it may publish or deploy |
+| `github::release::create` | `commit` in place of `target`, `branch` for a new tag at a commit that the default branch does not have, and `latest` (true when omitted, but for a draft and a prerelease) | whether everybody sees it, whether it is the latest, whether its tag is there or made, at which commit, of which branch when it is named, and the workflows that start with it or follow one of those |
+| `github::pr::revert` | nothing | which pull request goes back out of which branch, and that a workflow may start with the new one, unless none listens and the old one changed nothing under `.github` |
+| `github::pr::dismiss-review` | `author`, an app with its `[bot]` (`github::item` gives the login without it, and `bot: true`), and `state` (`approved` or `changes_requested`) | whose review it is and what it says. That the pull request may need another approval then, may be free to merge, or may be merged by auto-merge. Then that a workflow may start with it, unless none listens |
+
+**What could not be looked up is said, or the worst is.** GitHub can be down, too slow for
+the line, or keep a part of its answer back. Then the line has words such as "branch or
+tag", "defaults unknown" or "maybe making its tag", and every warning that could apply.
+While a part is kept back, nothing is written either (`github_error`).
+
+**A new tag is made only at a commit that a branch of the repository has,** a draft's too,
+which comes with publishing it. GitHub makes it at any commit that it finds, also at one
+of a stranger's fork. So the default branch has to have it, or the one that the call
+names in `branch`, and that is looked at. Without that it is refused with
+`not_in_branch`. For a commit that is in no branch any more, make one first. For a tag
+that is there already `branch` is refused (`has_tag`). The tag goes by its name alone: `v1`,
+and not `refs/tags/v1` (`invalid_tag`).
+
+`github::ref::view { repo, ref }` gives the commit of a branch or a tag. It reads
+alone, and is there without the flag too.
+
+Right before it writes, each looks whether that is still so, and does nothing when it
+isn't: `head_moved` and `tag_moved` for another commit, `review_changed` for another
+author or state. A name that a branch and a tag have is refused with `ambiguous_ref`.
+A workflow that the commit does not have, that does not start by hand or is switched
+off, an input that it does not have (`unknown_input`), that it needs
+(`input_missing`) or that is there twice in other capitals (`input_twice`), a tag that
+leads to no commit, a release that is there and a pull request that is not merged are
+refused as well. The describer says so too, before anybody answers. On `refuse` all
+four write nothing (`takes_none`), and `ask` changes nothing for them.
+
+What a workflow does is read from its files at the commit that the call names. The
+worker keeps them for half an hour after `github::ref::view`, so that the line has
+them even when GitHub is slow.
+
 ### The worker's own pages
 
 A person writes or chooses it there and presses the button, so with the flag the
@@ -776,20 +819,24 @@ approval gate is in between.
 ### Limits of the flag
 
 - One function each for all repositories, so a policy has to decide them as a
-  whole: `github::pr::revert`, `github::pr::dismiss-review`,
-  `github::pr::viewed`, `github::workflow::run`, `github::release::create`,
-  `github::api`, `github::exec`,
+  whole: `github::pr::viewed`, `github::api`, `github::exec`,
   `github::pr::watch`, `github::pr::unwatch`, `github::pr::recover`,
   `github::setup::*` and `github::webhooks::*`.
-- Of these `github::pr::revert` opens nothing in a repository on `refuse`. For the
-  others the lists don't count, and for this one `ask` doesn't.
+  The lists don't count for them.
+- GitHub starts a workflow on a branch or a tag, and takes no commit. What is pushed in
+  the moment between the last look and the start runs instead. A new tag of a release
+  has the same gap: when somebody makes it elsewhere in that moment, the release is of
+  that one.
+- GitHub's own notes of a release (`generate_notes`) are written after the yes, and
+  can name people. The line says that they come, and not what is in them.
 - Not said of a merge: workflows of another repository that listen to an issue there which
   it closes, those of `closed` for the pull requests that are merged along, by the files of
   these, and those of `edited` for one that GitHub sends to another branch.
 - **What a workflow or an app does in turn is not followed:** another workflow that a
   script starts (`workflow_dispatch`, `repository_dispatch`), a release, a tag or a
   package that a job makes, what runs by the clock (`schedule`), and all that a webhook
-  outside of GitHub sets off.
+  outside of GitHub sets off. Nor does the line of a release or a revert know the
+  workflows of GitHub's own that have no file, such as CodeQL.
 - A workflow that deploys without an environment isn't named when neither its name nor its
   file's name says so, nor those of a workflow that it calls: one called `CI` with a
   deploy command in a step.
@@ -945,6 +992,7 @@ merging or committing a change to a workflow file also needs `workflow`
 |---|---|---|
 | `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
 | `github::run::failed-log` | `repo` | Actions: read |
+| `github::ref::view` | `repo` for private repositories | Contents: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::ready` | `repo` (`public_repo` for public ones) | Pull requests: write |
@@ -1015,6 +1063,7 @@ fails with `too_big` only when one of those is as large.
 | `github::repo::choices` | `{ repo, number? }` | Its labels, people and milestones; with `number`, whom GitHub suggests for the review of that pull request, in `suggested` |
 | `github::pr::files` | `{ repo, number, path?, patches? }` | The files with their patches, the threads on their lines, and which the person has read |
 | `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
+| `github::ref::view` | `{ repo, ref }` | The commit that a branch or a tag is at, whole: `{ repo, kind, commit, is_default }`. An annotated tag is followed to its commit |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |
 | `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, width?, login?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large the whole one is. With `width`, a picture made smaller; with `login`, refused (`account_changed`) when somebody else is signed in |
@@ -1049,7 +1098,8 @@ The writes that came with them need approval, as the others do:
 to one with `undo`),
 `github::pr::revert { repo, number, title?, body?, draft? }` (opens a pull
 request that undoes another) and `github::pr::viewed { repo, number, path,
-viewed }` (the "Viewed" mark of a file).
+viewed }` (the "Viewed" mark of a file). With `--repository-rules`
+`github::pr::dismiss-review` takes `author` and `state` too.
 
 **Out of draft, and who looks at it.** These are two writes on GitHub, and
 `github::pr::ready` says what came of each: `draft` is how it is now,

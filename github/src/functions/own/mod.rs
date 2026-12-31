@@ -14,6 +14,7 @@
 //! GitHub's ids are compared, never names. What it leaves out of an answer
 //! counts against the call: a mistake asks more often, never less.
 
+mod asked;
 mod branches;
 mod calls;
 mod conditions;
@@ -33,7 +34,8 @@ use serde_json::{Map, Value, json};
 
 use self::calls::{ForBot, Needs, Write};
 use self::memory::Key;
-use self::workflows::{Acts, Also, OF_COMMIT, OF_START};
+pub(crate) use self::workflows::OF_COMMIT;
+use self::workflows::{Acts, Also, OF_START};
 use super::line::{Heard, Held, Said};
 use super::rules::Lists;
 use super::strict::Strict;
@@ -45,6 +47,7 @@ use crate::reads::gh::{failure, graphql, rest};
 use crate::reads::who;
 use crate::repo::Repo;
 
+pub use self::asked::ASKED;
 pub use self::gists::GISTS;
 
 /// Where the open one of a row runs. Each also asks when a text has an `@` or
@@ -338,6 +341,7 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
     .question();
     let listed = (takes, asks);
     let mut all = merging::documents();
+    all.extend(asked::documents());
     all.extend([
         ("own", own(Lets::Own, &needs(None))),
         ("own, a start", own(Lets::Own, &start)),
@@ -1060,6 +1064,7 @@ fn register_both<W: Write>(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledE
 pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     each_write!(register_both(iii, cell, emitter));
     merging::register(iii, cell, emitter);
+    asked::register(iii, cell, emitter);
     gists::register(iii, cell, emitter);
 }
 
@@ -1076,6 +1081,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     let mut all = Vec::new();
     each_write!(add_specs(&mut all));
     all.extend(merging::catalog());
+    all.extend(asked::catalog());
     all.extend(gists::catalog());
     all
 }

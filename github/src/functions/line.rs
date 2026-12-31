@@ -24,7 +24,7 @@ pub(crate) const LINE: usize = 256;
 pub(crate) const TEXTS: usize = 60;
 /// As much as it shows of a title that GitHub gave.
 const TITLE: usize = 60;
-const STARTS: &str = "may start a workflow with the repository's secrets";
+pub(crate) const STARTS: &str = "may start a workflow with the repository's secrets";
 /// Said when there is room for it, so that the warning means more without it.
 const UNKNOWN: &str = " (couldn't look it up in time)";
 const PUBLISHES: &str = "may publish or deploy with the repository's secrets";
