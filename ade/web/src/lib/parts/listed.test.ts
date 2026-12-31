@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import { BUILT_IN_STYLES } from '../style/styles'
 import { partKinds } from './kinds'
 import { listedParts } from './listed'
+import { madeKinds } from './part-kind'
 
 const SRC = resolve('src')
 const read = (path: string) => readFileSync(path, 'utf8')
@@ -34,6 +35,12 @@ function reaches(start: string): Set<string> {
   return seen
 }
 
+/** Every file that makes a part, whether or not something loads it. */
+const makers = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
+  .filter((file) => /(?<!\.test)\.tsx?$/.test(file))
+  .map((file) => join(SRC, file))
+  .filter((file) => /createPartKind(<[^(]*>)?\(\{/.test(read(file)))
+
 it('lists every part once, and each one is made', () => {
   const ids = listedParts.map(({ id }) => id)
   expect(new Set(ids).size).toBe(ids.length)
@@ -44,11 +51,18 @@ it('lists every part once, and each one is made', () => {
   expect(partKinds.map(({ entry }) => entry)).toEqual(ids)
 })
 
+// A merge can drop the line of a part without a clash, in the list, in
+// `kinds.ts` or in both.
+it('misses no part that is made', () => {
+  const ids = listedParts.map(({ id }) => id).sort()
+  expect([...madeKinds.keys()].sort()).toEqual(ids)
+  const written = makers.flatMap(
+    (file) => read(file).match(/(?<=')console-[a-z-]+(?=')/g) ?? [],
+  )
+  expect([...new Set(written)].sort()).toEqual(ids)
+})
+
 it('has a place on the page that draws each part', () => {
-  const makers = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
-    .filter((file) => /(?<!\.test)\.tsx?$/.test(file))
-    .map((file) => join(SRC, file))
-    .filter((file) => read(file).includes('createPartKind'))
   const page = reaches(join(SRC, 'main.tsx'))
   for (const { id, place } of listedParts) {
     const file = join(SRC, place)
