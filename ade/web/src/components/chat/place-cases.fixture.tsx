@@ -20,12 +20,28 @@ export interface EditorDriver {
   undo(dom: HTMLElement): void
   redo(dom: HTMLElement): void
   selectAll(dom: HTMLElement): void
+  /** As a press on it does. */
+  selectChip(dom: HTMLElement): void
+  /** `see [chip] now` once ` it` was said with the chip selected, and `!` typed. */
+  saidOnChip: string
   /** Nest the list item the caret is in, where the box has that. */
   nest?(dom: HTMLElement): void
   /** Make what is selected bold, where the box has that. */
   bold?(dom: HTMLElement): void
-  /** The caret on the page moves, and the editor doesn't hear of it. */
-  moveUnheard?(dom: HTMLElement, to: number): void
+}
+
+/** The caret on the page moves, and the editor doesn't hear of it. */
+function moveUnheard(dom: HTMLElement, to: number): void {
+  const deaf = (event: Event) => event.stopImmediatePropagation()
+  window.addEventListener('selectionchange', deaf, true)
+  const text = document
+    .createTreeWalker(dom, NodeFilter.SHOW_TEXT)
+    .nextNode() as Text
+  getSelection()?.collapse(text, to)
+  setTimeout(
+    () => window.removeEventListener('selectionchange', deaf, true),
+    10,
+  )
 }
 
 type Props = React.ComponentProps<typeof ComposerType>
@@ -150,21 +166,48 @@ export function describePlaces(
   }
 
   describe('where it goes', () => {
-    it.runIf(driver.moveUnheard)(
-      'where the person sees the caret, when the editor missed that it moved',
-      async () => {
-        await open('Check now, please')
-        await select(17)
-        await run(() => driver.moveUnheard?.(box(), 6))
-        expect(driver.selection(box())).toEqual([17, 17])
-        const place = await hold()
-        expect(place.around().before).toBe('Check ')
-        await put(place, 'it ')
-        expect(draft()).toBe('Check it now, please')
-        await type('all ')
-        expect(draft()).toBe('Check it all now, please')
-      },
-    )
+    it('where the person sees the caret, when the editor missed that it moved', async () => {
+      await open('Check now, please')
+      await select(17)
+      await run(() => moveUnheard(box(), 6))
+      expect(driver.selection(box())).toEqual([17, 17])
+      const place = await hold()
+      expect(place.around().before).toBe('Check ')
+      await put(place, 'it ')
+      expect(draft()).toBe('Check it now, please')
+      await type('all ')
+      expect(draft()).toBe('Check it all now, please')
+    })
+
+    it('where the person sees the caret, when a press took the focus and the editor missed that it moved', async () => {
+      await open('Check now, please')
+      await select(17)
+      const mic = document.body.appendChild(document.createElement('button'))
+      await run(() => {
+        moveUnheard(box(), 6)
+        mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+        // jsdom takes the caret along to the button; a browser leaves it.
+        const caret = getSelection()?.getRangeAt(0).cloneRange() as Range
+        mic.focus()
+        getSelection()?.removeAllRanges()
+        getSelection()?.addRange(caret)
+      })
+      expect(document.activeElement).toBe(mic)
+      const place = await hold()
+      await put(place, 'it ')
+      expect(draft()).toBe('Check it now, please')
+    })
+
+    it('leaves the caret where the person just put it, also when the editor missed that', async () => {
+      await open('Check now, please')
+      await select(6)
+      const place = await hold()
+      await run(() => moveUnheard(box(), 17))
+      expect(driver.selection(box())).toEqual([6, 6])
+      await put(place, 'it ')
+      expect(draft()).toBe('Check it now, please')
+      expect(driver.selection(box())).toEqual([20, 20])
+    })
 
     it('into the sentence, with the caret behind it', async () => {
       await open('Check now')
@@ -668,6 +711,39 @@ export function describePlaces(
       })
       await put(place, ' it')
       expect(draft()).toBe('see  it now')
+    })
+
+    it.runIf(driver.bold).each([
+      // The caret is behind the last word: styled ones hide their marks then.
+      ['in styled words', '**see  now** a', 6, ' it', '**see  it now** a'],
+      ['before styled words', '**now** a', 0, 'it ', 'it **now** a'],
+    ])(
+      'goes behind a selected file %s',
+      async (_, text, offset, said, left) => {
+        drafts.set('one', text)
+        await show(chat('one', { initialAttachments: [{ ...plan, offset }] }))
+        await run(() => driver.selectChip(box()))
+        await put(await hold(), said)
+        expect(draft()).toBe(left)
+        expect((await hold()).around().before).toMatch(
+          new RegExp(`\uFFFC${said}$`),
+        )
+      },
+    )
+
+    it('leaves a file alone that is selected', async () => {
+      drafts.set('one', 'see  now')
+      await show(chat('one', { initialAttachments: [{ ...plan, offset: 4 }] }))
+      await run(() => driver.selectChip(box()))
+      const selected = driver.selection(box())
+      const place = await hold()
+      // Until words come nothing has happened.
+      expect(driver.selection(box())).toEqual(selected)
+      await put(place, ' it')
+      await type('!')
+      expect(draft()).toBe(driver.saidOnChip)
+      const { before, after } = (await hold()).around()
+      expect(before + after).toContain('\uFFFC')
     })
 
     it('stays in its list item', async () => {

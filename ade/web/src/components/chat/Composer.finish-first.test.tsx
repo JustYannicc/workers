@@ -3,6 +3,7 @@ import { act, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { type ComposerPlace, holdComposerPlace } from '@/lib/composer-place'
 import { ComposerSendingContext } from '@/lib/composer-send'
 import type { ComposerSending } from '@/types/injectable-ui'
 import { Composer } from './Composer'
@@ -25,10 +26,11 @@ afterEach(async () => {
   document.body.innerHTML = ''
 })
 
-async function render(onSubmit: () => void, sessionId = 'one') {
+async function render(onSubmit: () => void, sessionId = 'one', key = 'same') {
   await act(async () =>
     root?.render(
       <Composer
+        key={key}
         model="anthropic::claude-sonnet-5-5"
         modelOptions={[]}
         permissionMode="manual"
@@ -69,6 +71,46 @@ describe('a send while an action still has words for the draft', () => {
     expect(finish).toHaveBeenCalledOnce()
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(onSubmit.mock.calls[0]?.[0].text).toBe('Bring bread and milk')
+  })
+  it('waits for them after Enter too', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit)
+    sending?.finishFirst(async () => {
+      insertIntoComposer('and milk', { inline: true })
+      return true
+    })
+    await act(async () =>
+      document.querySelector('[contenteditable="true"]')?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    await wait()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0]?.[0].text).toBe('Bring bread and milk')
+  })
+  it('sends words that went to the place marked for them', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit)
+    let place: ComposerPlace | null = null
+    await act(async () => {
+      place = holdComposerPlace(document.querySelector('[contenteditable]'))
+    })
+    const marked = place as ComposerPlace | null
+    expect(marked).not.toBeNull()
+    sending?.finishFirst(async () => marked?.insert(' and milk') ?? false)
+    await press('send message')
+    await wait()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0]?.[0].text).toContain(' and milk')
+    expect(onSubmit.mock.calls[0]?.[0].text.replace(' and milk', '')).toBe(
+      'Bring bread',
+    )
   })
   it('sends nothing twice, nor the draft alone, when Send is pressed again meanwhile', async () => {
     const onSubmit = vi.fn()
@@ -115,6 +157,20 @@ describe('a send while an action still has words for the draft', () => {
     await act(async () => done(true))
     await wait()
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+  it('sends nothing once the composer has left, also when its chat is open again', async () => {
+    // As the panel does it: a chat that is opened gets a composer of its own.
+    for (const next of ['two', 'one']) {
+      const onSubmit = vi.fn()
+      await render(onSubmit)
+      let done!: (value: boolean) => void
+      sending?.finishFirst(() => new Promise((resolve) => (done = resolve)))
+      await press('send message')
+      await render(onSubmit, next, `${next} again`)
+      await act(async () => done(true))
+      await wait()
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
   })
   it('sends at once when the action took its wish back', async () => {
     const onSubmit = vi.fn()

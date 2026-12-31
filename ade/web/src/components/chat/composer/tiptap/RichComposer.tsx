@@ -23,6 +23,7 @@ import {
 import { requestsRule } from '@/lib/backend/acp-options'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { markComposerUsed } from '@/lib/composer-insert'
+import { ComposerSendingContext } from '@/lib/composer-send'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { formatMention } from '@/lib/mentions/token'
 import { keptReference } from '@/lib/pasted-keys/store'
@@ -60,6 +61,7 @@ import { useSuggestionRoom } from '../next-prompt/use-suggestion-room'
 import { useSendLock } from '../send-lock/use-send-lock'
 import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
+import { useFinishFirst } from '../use-finish-first'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { usePromptWords } from './prompt-words'
@@ -236,8 +238,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       undefined,
       way,
     )
+  // A dictation in this composer: its words belong to the message that is sent.
+  const { sending, send: sendDraft } = useFinishFirst(submit, chat.sessionId)
   const background = send.submitInBackground
-    ? { newChat: send.newChat === true, submit }
+    ? { newChat: send.newChat === true, submit: sendDraft }
     : undefined
 
   // The running turn keeps the options it started with.
@@ -359,8 +363,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       keys={{
         sendKey,
         sendLocked,
-        submit: () => submit(),
-        submitOpposite: send.followUp ? () => submit('opposite') : undefined,
+        submit: () => sendDraft(),
+        submitOpposite: send.followUp ? () => sendDraft('opposite') : undefined,
         background,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
@@ -397,7 +401,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           waits={state.waits}
           lock={lock}
           followUp={send.followUp}
-          onSend={(opposite) => submit(opposite ? 'opposite' : undefined)}
+          onSend={(opposite) => sendDraft(opposite ? 'opposite' : undefined)}
           onStop={send.stop}
           onResume={chat.blocked ? undefined : send.resume}
           resuming={send.resuming}
@@ -804,7 +808,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                   </Fold>
                 ) : null}
                 <span className="ml-auto flex shrink-0 items-center gap-1">
-                  {workers.actions}
+                  <ComposerSendingContext.Provider value={sending}>
+                    {workers.actions}
+                  </ComposerSendingContext.Provider>
                   {sendButton}
                 </span>
               </div>

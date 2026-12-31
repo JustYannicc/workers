@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import type { Editor } from '@tiptap/core'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { describePlaces, type EditorDriver } from '../../place-cases.fixture'
 import { RichComposerFromProps } from './like-classic/props.fixture'
+import { COMPOSER_ATTACHMENT_NODE } from './nodes'
 
 // ProseMirror measures the caret; jsdom has no layout.
 const nowhere = new DOMRect()
@@ -12,6 +13,8 @@ for (const prototype of [Range.prototype, Element.prototype]) {
     getBoundingClientRect: () => nowhere,
   })
 }
+
+Object.assign(document, { elementFromPoint: () => null })
 
 const editorOf = (dom: HTMLElement) =>
   (dom as unknown as { editor: Editor }).editor
@@ -69,6 +72,19 @@ const driver: EditorDriver = {
     view.dispatch(state.tr.addMark(from, to, state.schema.marks.bold.create()))
   },
   selectAll: (dom) => editorOf(dom).commands.selectAll(),
+  selectChip(dom) {
+    const { view } = editorOf(dom)
+    view.focus()
+    // Outside its box, so ProseMirror sets no caret: only the button is held.
+    dom.dispatchEvent(new MouseEvent('mousedown', { clientX: 99, clientY: 99 }))
+    const { state } = view
+    state.doc.descendants((node, at) => {
+      if (node.type.name !== COMPOSER_ATTACHMENT_NODE) return
+      view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, at)))
+    })
+    window.dispatchEvent(new MouseEvent('mouseup'))
+  },
+  saidOnChip: 'see  it! now',
 }
 
 describePlaces(RichComposerFromProps as never, driver)
