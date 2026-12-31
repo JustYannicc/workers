@@ -224,7 +224,7 @@ export interface HarnessQueuedMessage {
   alone?: { compact?: boolean }
   /** Set on words said aloud. */
   voice?: unknown
-  /** The chat that queued it (`parseChatSender`); absent when none is known. */
+  /** What queued it (`parseMessageSender`); absent when nothing is known. */
   sender?: unknown
   queued_at: number
 }

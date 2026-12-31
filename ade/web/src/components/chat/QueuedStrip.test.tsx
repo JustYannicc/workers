@@ -117,6 +117,36 @@ it('a message this chat queued itself says so, without a link', async () => {
   expect(host.querySelector('[data-chat-name]')).toBeNull()
 })
 
+it('says which worker queued a message, and what kind it is', async () => {
+  await show({
+    rows: [
+      {
+        id: 'nightly',
+        text: 'Sort the inbox',
+        sender: { kind: 'schedule', worker: 'cron', name: 'Every morning' },
+      },
+      {
+        id: 'bot',
+        text: 'Hello',
+        // It picks this name itself.
+        sender: { kind: 'worker', worker: 'slack', name: 'Yours truly' },
+      },
+      {
+        id: 'nameless',
+        text: 'Next step',
+        sender: { kind: 'workflow', worker: 'workflow' },
+      },
+    ],
+  })
+  const [schedule, worker, workflow] = [...host.querySelectorAll('li')].map(
+    (row) => row.textContent,
+  )
+  expect(schedule).toContain('Schedule “Every morning”')
+  expect(worker).toContain('Worker “slack”')
+  expect(worker).not.toContain('Yours truly')
+  expect(workflow).toContain('Workflow')
+})
+
 it('says nothing of a pause when nothing is held', async () => {
   await show({ rows: [{ id: 'a', text: 'waits' }], onResume: () => {} })
   expect(host.textContent).not.toContain('aused')

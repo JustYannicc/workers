@@ -20,6 +20,18 @@ vi.mock('@/lib/clipboard', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   copyTextToClipboard: copied,
 }))
+const panels = vi.hoisted(() => ({
+  pages: [] as { id: string }[],
+  open: vi.fn(),
+}))
+vi.mock('@/lib/ui-slots', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useExtPages: () => panels.pages,
+}))
+vi.mock('@/lib/panel-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  requestPanelOpen: panels.open,
+}))
 
 const TEXT = '\nTests are green\n\nThe branch is ready for you.'
 const messages: Message[] = [
@@ -39,6 +51,7 @@ let root: Root
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  panels.pages = []
   Element.prototype.scrollTo ??= () => {}
   publishLiveMentionViews(
     'session',
@@ -75,6 +88,9 @@ describe('a message another chat sent', () => {
     await render()
     expect(row()?.querySelector('[data-chat-name]')?.textContent).toBe(
       'Fix login bug',
+    )
+    expect(row()?.querySelector('[data-chat-name]')?.className).toContain(
+      'text-muted-foreground',
     )
     expect(toggle()?.textContent).toBe('Tests are green')
     expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
@@ -154,14 +170,50 @@ describe('a message another chat sent', () => {
     expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('copies the whole message while folded', async () => {
+  it('answers the commands for the focused message, folded too', async () => {
     await render()
-    const copy = row()?.querySelector<HTMLButtonElement>(
-      '[data-message-action="copy"]',
-    )
-    await act(async () => copy?.click())
+    const action = (name: string) =>
+      row()?.querySelector<HTMLButtonElement>(`[data-message-action="${name}"]`)
+    // Nothing behind the arrow: Copy shows once it is open.
+    expect(action('copy')?.closest('[hidden]')).not.toBeNull()
+    await act(async () => action('copy')?.click())
     expect(copied).toHaveBeenCalledExactlyOnceWith(TEXT)
-    expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => action('toggle')?.click())
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+    expect(action('copy')?.closest('[hidden]')).toBeNull()
+  })
+
+  it('keeps a file at its place in the sentence, on the row and open', async () => {
+    const file = (id: string, name: string, offset?: number) => ({
+      id,
+      name,
+      size: 1,
+      type: 'text/plain',
+      ...(offset === undefined ? {} : { offset }),
+    })
+    await render({
+      messages: [
+        {
+          id: 'theirs',
+          role: 'user',
+          content: 'Compare  with ',
+          sender: { kind: 'session', sessionId: 's_login' },
+          attachments: [
+            file('a', 'before.txt', 8),
+            file('b', 'after.txt', 14),
+            file('c', 'notes.txt'),
+          ],
+          createdAt: 1,
+        },
+      ],
+    })
+    expect(toggle()?.textContent).toBe('Compare before.txt with after.txt')
+    const prose = row()?.querySelector('.chat-prose')
+    expect(prose?.textContent).toContain('before.txt')
+    expect(prose?.textContent).toContain('after.txt')
+    // One without a place stands above, as in a person's own message.
+    expect(prose?.textContent).not.toContain('notes.txt')
+    expect(row()?.textContent).toContain('notes.txt')
   })
 
   it('says so when the chat wrote to itself, without a link to itself', async () => {
@@ -172,7 +224,25 @@ describe('a message another chat sent', () => {
 
   it('keeps a heading while folded, for a reader that moves by headings', async () => {
     await render()
-    expect(row()?.querySelector('h3')?.textContent).toBe('Fix login bug')
+    expect(row()?.querySelector('h3')?.textContent).toBe(
+      'From the chat “Fix login bug”',
+    )
+  })
+
+  it('says that it is from a chat, whatever the chat is called', async () => {
+    publishLiveMentionViews(
+      'session',
+      chatMentionViews([{ id: 's_login', title: 'iii' }]),
+    )
+    await render()
+    const heading = 'From the chat “iii”'
+    expect(row()?.querySelector('h3')?.textContent).toBe(heading)
+    const name = row()?.querySelector('[data-chat-name]')
+    expect(name?.textContent).toBe('iii')
+    expect(name?.getAttribute('aria-label')).toBe('Open chat iii')
+    // On the row, and in full under the pointer.
+    expect(name?.closest('.truncate.flex')?.textContent).toBe('Chat “iii”')
+    expect(row()?.querySelector(`[title="${heading}"]`)).not.toBeNull()
   })
 
   it('sums up the words, not a block a worker draws', () => {
@@ -202,6 +272,133 @@ describe('a message another chat sent', () => {
       ],
     })
     expect(toggle()?.textContent).toBe('report.pdf')
-    expect(row()?.querySelector('h3')?.textContent).toBe('Another chat')
+    expect(row()?.querySelector('h3')?.textContent).toBe('From another chat')
+  })
+})
+
+describe('a message a worker sent by itself', () => {
+  const from = (sender: UserMessage['sender']): Message[] => [
+    messages[0] as Message,
+    { id: 'theirs', role: 'user', content: TEXT, sender, createdAt: 2 },
+  ]
+  const own = () =>
+    container.querySelector<HTMLElement>('[data-message-role="sent-by-worker"]')
+
+  it('is one line under the name of the schedule, and opens', async () => {
+    await render({
+      messages: from({
+        kind: 'schedule',
+        worker: 'cron',
+        name: 'Morning check',
+        id: 's1',
+      }),
+    })
+    const button = own()?.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )
+    // The name, not the prompt: that is the same each time.
+    expect(button?.textContent).toBe('ScheduleMorning check')
+    expect(own()?.querySelector('h3')?.textContent).toBe(
+      'From the schedule Morning check',
+    )
+    expect(row()).toBeNull()
+    await act(async () => button?.click())
+    expect(button?.getAttribute('aria-expanded')).toBe('true')
+    expect(own()?.textContent).toContain('The branch is ready for you.')
+  })
+
+  it('leads to the schedule once it is open', async () => {
+    const schedule = {
+      kind: 'schedule',
+      worker: 'cron',
+      name: 'Morning check',
+      id: 's1',
+    } as const
+    const link = () =>
+      own()?.querySelector<HTMLButtonElement>('[aria-label^="Open schedule"]')
+    panels.pages = [{ id: 'cron' }]
+    await render({ messages: from(schedule) })
+    expect(link()?.closest('[hidden]')).not.toBeNull()
+    await act(async () =>
+      own()?.querySelector<HTMLElement>('button[aria-expanded]')?.click(),
+    )
+    expect(link()?.closest('[hidden]')).toBeNull()
+    expect(link()?.getAttribute('aria-label')).toBe(
+      'Open schedule Morning check',
+    )
+    await act(async () => link()?.click())
+    expect(panels.open).toHaveBeenCalledExactlyOnceWith({
+      pageId: 'cron',
+      context: { action: 'saved', id: 's1' },
+    })
+
+    // Nothing to open: no id, another kind, or no page for schedules.
+    await render({ messages: from({ ...schedule, id: undefined }) })
+    expect(link()).toBeNull()
+    await render({ messages: from({ ...schedule, kind: 'workflow' }) })
+    expect(link()).toBeNull()
+    panels.pages = []
+    await render({ messages: from(schedule) })
+    expect(link()).toBeNull()
+    expect(own()?.textContent).toContain('Morning check')
+  })
+
+  it('names what it can without a name', async () => {
+    await render({ messages: from({ kind: 'workflow', worker: 'workflow' }) })
+    expect(own()?.querySelector('h3')?.textContent).toBe('From a workflow')
+    // Its first line then.
+    expect(own()?.querySelector('button[aria-expanded]')?.textContent).toBe(
+      'WorkflowTests are green',
+    )
+    await render({ messages: from({ kind: 'worker', worker: 'slack' }) })
+    expect(own()?.querySelector('h3')?.textContent).toBe(
+      'From the worker slack',
+    )
+    expect(own()?.querySelector('button')?.textContent).toContain('slack')
+  })
+
+  it("shows the worker's own name on the row, not the one it picked", async () => {
+    await render({
+      messages: from({ kind: 'worker', worker: 'slack', name: 'Fix login' }),
+    })
+    const button = own()?.querySelector('button[aria-expanded]')
+    expect(button?.textContent).toContain('slack')
+    expect(button?.textContent).not.toContain('Fix login')
+    expect(own()?.querySelector('h3')?.textContent).toBe(
+      'From the worker slack, Fix login',
+    )
+  })
+
+  it('says under the pointer what the icon alone would say', async () => {
+    await render({
+      messages: from({ kind: 'schedule', worker: 'cron', name: 'Ada' }),
+    })
+    expect(own()?.querySelector('[title="From the schedule Ada"]')).not.toBe(
+      null,
+    )
+  })
+
+  it('names the file of a message without a word', async () => {
+    const [mine, theirs] = from({ kind: 'schedule', worker: 'cron' })
+    await render({
+      messages: [
+        mine as Message,
+        {
+          ...(theirs as UserMessage),
+          content: '',
+          attachments: [
+            {
+              id: 'f1',
+              name: 'report.pdf',
+              type: 'application/pdf',
+              size: 10,
+            },
+          ],
+        } as Message,
+      ],
+    })
+    expect(
+      own()?.querySelector('button[aria-expanded]')?.textContent,
+    ).toContain('report.pdf')
   })
 })

@@ -16,7 +16,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { Markdown } from '@/lib/markdown'
-import type { ChatSender } from '@/lib/sessions/sender'
+import type { MessageSender, WorkerSender } from '@/lib/sessions/sender'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
 import { ChatName } from './chat-name/ChatName'
@@ -36,8 +36,8 @@ export interface QueuedStripRow {
   editing?: boolean
   /** The running turn reads it, between two steps. */
   joins?: boolean
-  /** The chat that queued it, when it was not the person. */
-  sender?: ChatSender
+  /** The chat or worker that queued it, when it was not the person. */
+  sender?: MessageSender
 }
 
 export interface QueuedStripProps {
@@ -69,6 +69,18 @@ export interface QueuedStripProps {
 /** A click leaves the caret in the message box, also when the button goes away
  *  with its message; the keyboard still works. */
 const keepCaret = (event: PointerEvent) => event.preventDefault()
+
+const WORKER_WORDS = {
+  schedule: 'Schedule',
+  workflow: 'Workflow',
+  worker: 'Worker',
+} as const
+
+/** What kind of worker it was comes first, as for a chat: its name can be anything. */
+function workerWords({ kind, worker, name }: WorkerSender): string {
+  const known = kind === 'worker' ? worker : name
+  return known ? `${WORKER_WORDS[kind]} “${known}”` : WORKER_WORDS[kind]
+}
 
 /** A longer queue shows its first messages and a button that shows the rest. */
 const VISIBLE_ROWS = 3
@@ -196,7 +208,9 @@ export function QueuedStrip({
               ) : null}
               {row.sender ? (
                 <span className="me-1 flex min-w-0 max-w-4/5 text-sm text-ink-faint">
-                  {row.sender.sessionId === sessionId ? (
+                  {row.sender.kind !== 'session' ? (
+                    <span className="truncate">{workerWords(row.sender)}</span>
+                  ) : row.sender.sessionId === sessionId ? (
                     'This chat'
                   ) : (
                     <ChatName
