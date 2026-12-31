@@ -9,7 +9,8 @@
 # Everything it makes is in .try/ beside this folder. It runs in an empty environment with a home
 # folder of its own, so it finds no logins, keys or addresses of yours, and listens on 127.0.0.1 only.
 # TRY_PORT (18113), TRY_ENGINE_PORT (18134) and TRY_MODEL_PORT (18180) change the ports.
-# TRY_MORE="browser voice" adds workers of this repository to the ones that run.
+# TRY_MORE="browser acp-client" adds workers of this repository to the ones that run. voice needs cmake and Vulkan's
+# headers to build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD; D=$ROOT/.try
@@ -139,6 +140,8 @@ case "${1:-start}" in
   start) start ;;
   build) engine; build ;;
   stop) stop; echo "Stopped." ;;
-  delete) stop; rm -rf "$D"; echo "Stopped, and .try/ is deleted." ;;
-  *) sed -n '2,14p' "$ROOT/try/start.sh"; exit 2 ;;
+  delete)
+    stop; rm -rf "$D"; echo "Stopped. The programs, the downloads, the chats and the settings are deleted (.try/)."
+    [ ! -d node_modules ] || echo "Packages and built pages are still in this folder. To remove them too, delete the folder: rm -rf '$ROOT'" ;;
+  *) sed -n '2,15p' "$ROOT/try/start.sh"; exit 2 ;;
 esac

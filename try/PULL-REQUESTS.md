@@ -1,8 +1,10 @@
-# The 877 pull requests in this branch
+# The 878 pull requests in this branch
 
-As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d80e0`. "At" is the commit of the pull request that is in here.
+As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d80e0`. "At" is the commit of the pull request that is in here. Eight are newer, up to 31 December: #2668, #2759, #2835, #3201, #3214, #3252, #3624 and #3650. Of those, their own changes are in, without the newer `main` they stand on. Two later changes of your `main` are in as well: #3642 and #3647.
 
-## ade (385)
+By 30 December you had merged 36 of them, and 161 were joined into one pull request per topic. So a number here can be closed by now; its last comment says which one goes on.
+
+## ade (386)
 
 | Pull request | What | At |
 |---|---|---|
@@ -24,7 +26,7 @@ As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d
 | [#2662](https://github.com/iii-hq/workers/pull/2662) | fix(ade): search finds a chat however old it is | `70c23dbdd1` |
 | [#2666](https://github.com/iii-hq/workers/pull/2666) | perf(ade): a streamed reply redraws only its own row | `a3c1a541d4` |
 | [#2667](https://github.com/iii-hq/workers/pull/2667) | feat(ade): the CI count of a pull request, live | `a911d57946` |
-| [#2668](https://github.com/iii-hq/workers/pull/2668) | feat(ade): a row says what happened in the worker's words, and links to it | `838472e9e7` |
+| [#2668](https://github.com/iii-hq/workers/pull/2668) | feat(ade): a row says what happened in the worker's words, and links to it | `1e8fbb82f1` |
 | [#2671](https://github.com/iii-hq/workers/pull/2671) | feat(harness, ade): context-items counts a pull request's checks | `01a9c27b23` |
 | [#2674](https://github.com/iii-hq/workers/pull/2674) | feat(ade): the text engine for a TipTap composer, reading today's drafts | `ac3c19b315` |
 | [#2675](https://github.com/iii-hq/workers/pull/2675) | perf(ade): a screen's code loads when it is opened | `c245e8f008` |
@@ -74,7 +76,7 @@ As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d
 | [#2829](https://github.com/iii-hq/workers/pull/2829) | fix(ade): open no pane before the stored layout has arrived | `72119df8da` |
 | [#2830](https://github.com/iii-hq/workers/pull/2830) | test(ade): the shared controls by keyboard, in a real browser | `6322e7fc92` |
 | [#2834](https://github.com/iii-hq/workers/pull/2834) | feat(ade): look at a related chat without opening it, or open it beside this one | `17a6b32e3a` |
-| [#2835](https://github.com/iii-hq/workers/pull/2835) | feat(ade, harness): a question from the agent takes the composer's place | `82e022f1a6` |
+| [#2835](https://github.com/iii-hq/workers/pull/2835) | feat(ade, harness): a question from the agent takes the composer's place | `0d86a3cf7c` |
 | [#2836](https://github.com/iii-hq/workers/pull/2836) | fix(ade): an Enter in the chat is never lost | `ea78426483` |
 | [#2839](https://github.com/iii-hq/workers/pull/2839) | feat(ade): broadcast mode hides personal details on a shared screen | `236762b9ef` |
 | [#2840](https://github.com/iii-hq/workers/pull/2840) | feat(ade, harness): the send button goes on where a chat stopped | `a81761365f` |
@@ -233,14 +235,14 @@ As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d
 | [#3196](https://github.com/iii-hq/workers/pull/3196) | feat(ade): GitHub's notes are drawn as notes | `3d655ffa10` |
 | [#3198](https://github.com/iii-hq/workers/pull/3198) | feat(ade): the browser's tab names the open chat | `f7c82d14b0` |
 | [#3199](https://github.com/iii-hq/workers/pull/3199) | feat(ade): archiving the open chat opens the next one | `be1b823969` |
-| [#3201](https://github.com/iii-hq/workers/pull/3201) | feat(ade): the way to an answer is one line | `cd8ac291d4` |
+| [#3201](https://github.com/iii-hq/workers/pull/3201) | feat(ade): the way to an answer is one line | `5a2da059e2` |
 | [#3202](https://github.com/iii-hq/workers/pull/3202) | feat(ade): several chats of the list at once | `938cfcbf1f` |
 | [#3203](https://github.com/iii-hq/workers/pull/3203) | feat(ade): archive and pin the open chat by key | `e4cf0b2df0` |
 | [#3204](https://github.com/iii-hq/workers/pull/3204) | fix(ade): pictures reach the model in the order the sentence names them | `22dc6fb257` |
 | [#3208](https://github.com/iii-hq/workers/pull/3208) | fix(ade): a tap in the phone composer's row gets its click in WebKit | `3d438de539` |
 | [#3211](https://github.com/iii-hq/workers/pull/3211) | feat(ade): go through the chats by keyboard | `69b588bcd8` |
 | [#3212](https://github.com/iii-hq/workers/pull/3212) | feat(ade): a new chat says what waits for you and where you left off | `6b7e3d5724` |
-| [#3214](https://github.com/iii-hq/workers/pull/3214) | feat(ade): what goes wrong around the model is one quiet row | `a36cb2773b` |
+| [#3214](https://github.com/iii-hq/workers/pull/3214) | feat(ade): what goes wrong around the model is one quiet row | `ba6f10f45e` |
 | [#3217](https://github.com/iii-hq/workers/pull/3217) | feat(ade): the chat list is there at once after a reload | `4333dfad71` |
 | [#3218](https://github.com/iii-hq/workers/pull/3218) | feat(ade): what you attached stays in your sentence | `caa45f3a8f` |
 | [#3223](https://github.com/iii-hq/workers/pull/3223) | refactor(ade): the limit card and the failed turn's card look like the other warnings | `d59a00ec63` |
@@ -263,7 +265,7 @@ As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d
 | [#3249](https://github.com/iii-hq/workers/pull/3249) | feat(ade,cron): an agent's reminders stand beside the chat's schedules | `ee36bd3bba` |
 | [#3250](https://github.com/iii-hq/workers/pull/3250) | fix(ade): a message just sent keeps its bubble | `8abeb4227b` |
 | [#3251](https://github.com/iii-hq/workers/pull/3251) | feat(ade): work without an answer yet folds as "so far" | `5867ad6a6a` |
-| [#3252](https://github.com/iii-hq/workers/pull/3252) | feat(ade): an update that a newer answer replaces folds away | `aa07c5105a` |
+| [#3252](https://github.com/iii-hq/workers/pull/3252) | feat(ade): an update that a newer answer replaces folds away | `9f1442480f` |
 | [#3254](https://github.com/iii-hq/workers/pull/3254) | feat(ade, harness): a sub-agent's chat says where to write, and a card says who asks | `4dc5c400e9` |
 | [#3255](https://github.com/iii-hq/workers/pull/3255) | feat: a project shows the icon from its repository, or letters | `fe3d36b7ef` |
 | [#3259](https://github.com/iii-hq/workers/pull/3259) | feat(ade): the model's button says the level by its name, and the picker says who serves it | `0b23ad2fd5` |
@@ -390,7 +392,8 @@ As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d
 | [#3609](https://github.com/iii-hq/workers/pull/3609) | feat(ade): you say which workers' pages the ADE loads | `f657cb3798` |
 | [#3612](https://github.com/iii-hq/workers/pull/3612) | feat(ade): the top left and the tab's icon say which build runs | `11f3ac835e` |
 | [#3622](https://github.com/iii-hq/workers/pull/3622) | feat(ade): a voice memo in a message can be played, and the agent gets its words | `aac549dc88` |
-| [#3624](https://github.com/iii-hq/workers/pull/3624) | feat(ade): your own keyboard shortcuts | `7b166aade1` |
+| [#3624](https://github.com/iii-hq/workers/pull/3624) | feat(ade): your own keyboard shortcuts | `8492bf6e39` |
+| [#3650](https://github.com/iii-hq/workers/pull/3650) | feat(ade): drag a tab to another pane, or split and stack panes with it | a part: tabs that can be dragged and stacked |
 
 ## harness (118)
 
@@ -658,7 +661,7 @@ As of 29 December 2026, on iii's `main` at `1ff18cd4fd6bbd95bdd38f03ab89721c692d
 |---|---|---|
 | [#2711](https://github.com/iii-hq/workers/pull/2711) | feat(session-manager): a session remembers which harnesses ran it before | `4827d2ac0f` |
 | [#2738](https://github.com/iii-hq/workers/pull/2738) | feat(session-manager): find a chat by its pull request | `905c8bab37` |
-| [#2759](https://github.com/iii-hq/workers/pull/2759) | perf(session-manager): trim superseded lines out of a chat's file | `4f82fea015` |
+| [#2759](https://github.com/iii-hq/workers/pull/2759) | perf(session-manager): trim superseded lines out of a chat's file | `70257a4312` |
 | [#2777](https://github.com/iii-hq/workers/pull/2777) | feat(session-manager,ade,context-manager): what old tool output would go, and a chat that shows what is gone | `6bc97945d8` |
 | [#2787](https://github.com/iii-hq/workers/pull/2787) | feat(session-manager): delete old tool output each night, if switched on | `5e2a6c291c` |
 | [#2799](https://github.com/iii-hq/workers/pull/2799) | feat(session-manager): session::changes tells a client which sessions changed while it was away | `68f79e0ece` |
