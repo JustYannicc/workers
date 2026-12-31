@@ -1,5 +1,6 @@
 /**
- * The chats at a usage limit, for the whole tab: listed once when the engine
+ * The chats at a usage limit, and those the harness tries again because their
+ * provider was away, for the whole tab: listed once when the engine
  * has them and again after a lost connection, kept current by
  * `harness::usage-limits::on-changed`. What a press did shows only through that
  * record, so two devices never say different things.
@@ -25,6 +26,8 @@ let off: (() => void)[] = []
 let told = new Set<string>()
 let lists = 0
 let again: ReturnType<typeof setTimeout> | undefined
+/** Who waits for the next list that could be read. */
+let readers: (() => void)[] = []
 const listeners = new Set<() => void>()
 
 /** When a chat carries on by itself. In the past, something holds it still. */
@@ -39,7 +42,9 @@ function thoseThatCarryOn(
 ): ReadonlyMap<string, CarriesOn> {
   const next = new Map<string, CarriesOn>()
   let same = true
-  for (const { sessionId, state, trying, dueAtMs } of all.values()) {
+  for (const wait of all.values()) {
+    const { sessionId, reason, state, trying, dueAtMs } = wait
+    if (reason !== 'limit') continue
     if (state !== 'waiting' || trying || dueAtMs === null) continue
     const was = before.get(sessionId)
     const kept = was?.untilMs === dueAtMs ? was : undefined
@@ -49,10 +54,25 @@ function thoseThatCarryOn(
   return same && next.size === before.size ? before : next
 }
 
-function set(next: ReadonlyMap<string, LimitWait>): void {
+const isSame = (a: LimitWait, b: LimitWait) =>
+  (Object.keys(b) as (keyof LimitWait)[]).every((key) => a[key] === b[key])
+
+/** A record that says the same stays the same object: a press on it goes on. */
+function set(all: ReadonlyMap<string, LimitWait>): void {
+  const next = new Map(all)
+  for (const [id, wait] of all) {
+    const was = waits.get(id)
+    if (was && isSame(was, wait)) next.set(id, was)
+  }
   waits = next
   carryingOn = thoseThatCarryOn(next, carryingOn)
   for (const listener of listeners) listener()
+}
+
+function letReadersGo(): void {
+  const waiting = readers
+  readers = []
+  for (const go of waiting) go()
 }
 
 const AGAIN_MS = 5_000
@@ -75,6 +95,7 @@ async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
       else next.delete(id)
     }
     set(next)
+    letReadersGo()
   } catch {
     // Keep the last answer, and ask again: nothing else would before the next
     // connection.
@@ -84,17 +105,30 @@ async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
   }
 }
 
-/** Ask the harness how the chats stand, where an event can't be relied on. */
+/**
+ * Ask the harness how the chats stand, where an event can't be relied on.
+ * Done only when it has said so: a list that fails is asked for again.
+ */
 export async function readLimitWaitsAgain(): Promise<void> {
-  if (active) await list(await getIiiClient())
+  if (!active) return
+  const client = await getIiiClient()
+  if (!active) return
+  await new Promise<void>((read) => {
+    readers.push(read)
+    void list(client)
+  })
 }
 
 function changed(payload: unknown): void {
-  const event = payload as { session_id?: unknown; wait?: unknown } | null
+  const event = payload as {
+    session_id?: unknown
+    wait?: unknown
+    provider_wait?: unknown
+  } | null
   if (typeof event?.session_id !== 'string') return
   told.add(event.session_id)
   const next = new Map(waits)
-  const wait = parseLimitWait(event.wait)
+  const wait = parseLimitWait(event.wait ?? event.provider_wait)
   if (wait) next.set(event.session_id, wait)
   else next.delete(event.session_id)
   set(next)
@@ -134,6 +168,7 @@ function stop(): void {
   for (const dispose of off) dispose()
   off = []
   set(new Map())
+  letReadersGo()
 }
 
 function subscribe(listener: () => void): () => void {
@@ -164,7 +199,7 @@ export function useLimitWaits(enabled = true): ReadonlyMap<string, CarriesOn> {
   return useSyncExternalStore(subscribe, getCarryingOn, getCarryingOn)
 }
 
-/** The chat's record, null when it stands at no limit. A change of another chat's draws nothing here. */
+/** The chat's record, null when it stands at no limit and waits for no provider. A change of another chat's draws nothing here. */
 export function useLimitWait(
   sessionId: string | null | undefined,
   enabled = true,
@@ -180,18 +215,25 @@ export function useWordsNow(wait: LimitWait | null): number {
   useEffect(() => {
     if (!wait) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let next = 0
     const tick = () => {
       clearTimeout(timer)
       const at = Date.now()
       setNow(at)
-      timer = setTimeout(tick, nextWordsChange(wait, at) - at)
+      next = nextWordsChange(wait, at)
+      timer = setTimeout(tick, next - at)
     }
     tick()
-    // A timer stands still while the computer sleeps.
+    // A timer stands still while the computer sleeps. The list that is read
+    // after it brings the same record, and nothing else may tell.
+    const unsubscribe = subscribe(() => {
+      if (Date.now() >= next) tick()
+    })
     window.addEventListener('focus', tick)
     document.addEventListener('visibilitychange', tick)
     return () => {
       clearTimeout(timer)
+      unsubscribe()
       window.removeEventListener('focus', tick)
       document.removeEventListener('visibilitychange', tick)
     }

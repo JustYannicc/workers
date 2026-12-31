@@ -17,6 +17,7 @@ vi.mock('./use-limit-waits', async (original) => ({
 const HOUR = 3_600_000
 const waiting = (patch: Partial<LimitWait> = {}): LimitWait => ({
   sessionId: 's1',
+  reason: 'limit',
   turnId: 't1',
   state: 'waiting',
   resetsAtMs: Date.now() + HOUR,
@@ -114,6 +115,30 @@ describe('useLimitWaitEntry', () => {
       expect([entry?.error, entry?.busy]).toEqual([null, false])
     },
   )
+
+  it.each([
+    ['is done', () => Promise.resolve()],
+    ['fails', () => Promise.reject(new Error('No connection'))],
+  ])('leaves a newer press alone when an older one %s', async (_, ends) => {
+    let end = () => {}
+    vi.mocked(dontWait).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          end = () => resolve(ends() as never)
+        }),
+    )
+    await say(waiting())
+    await press('dont-wait')
+    // Another device turned it off meanwhile, and this person presses again.
+    await say(waiting({ state: 'off', dueAtMs: null }))
+    const read = readsWhen()
+    await press('carry-on')
+    expect(entry?.busy).toBe(true)
+    await act(async () => end())
+    expect([entry?.busy, entry?.error]).toEqual([true, null])
+    await read()
+    expect(entry?.busy).toBe(false)
+  })
 
   it('is gone while an answer runs, and offers nothing it could not keep', async () => {
     await say(waiting({ trying: true }))

@@ -1220,8 +1220,8 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
-  const limitRecord = useLimitWait(conversation.id, realBackend)
-  const limitWait = useLimitWaitEntry(limitRecord)
+  const waitRecord = useLimitWait(conversation.id, realBackend)
+  const limitWait = useLimitWaitEntry(waitRecord)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -1913,13 +1913,19 @@ export function ChatView({
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
         now: Date.now(),
-        record: limitRecord,
+        record: waitRecord,
       })
     : null
-  // At its limit, but it carries on by itself: no failure, and no error.
+  // It carries on by itself: no failure, and no error. Another harness's turn ends a
+  // moment before the harness says when the next try is.
+  const goesOn =
+    limitWait?.waits ||
+    (waitRecord?.trying &&
+      waitRecord.reason === 'provider_away' &&
+      waitRecord.state === 'waiting')
   const shownStatus = streamingIndicator
     ? 'working'
-    : limitWait?.waits
+    : goesOn
       ? 'waiting'
       : conversation.status === 'error'
         ? 'error'
@@ -5235,7 +5241,7 @@ export function ChatView({
                     lastFailureId={lastFailure?.id ?? null}
                     stands={
                       chatCaps.limits
-                        ? limitStands(limitRecord, Date.now())
+                        ? limitStands(waitRecord, Date.now())
                         : null
                     }
                   >

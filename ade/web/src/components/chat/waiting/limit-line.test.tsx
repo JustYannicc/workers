@@ -73,14 +73,38 @@ it('says when the chat carries on, with what the person can do', async () => {
   expect(spoken('alert')).toBe('The harness did not answer.')
 })
 
+it('keeps the keyboard on what is left when the limit is back', async () => {
+  await show()
+  button('Try now')?.focus()
+  await show({ actions: [{ action: 'try-now', label: 'Carry on' }] })
+  expect(document.activeElement).toBe(button('Carry on'))
+  // Also for somebody who is in another window meanwhile.
+  await show()
+  button('Try now')?.focus()
+  await act(
+    async () =>
+      void button('Try now')?.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true }),
+      ),
+  )
+  await show({ actions: [{ action: 'try-now', label: 'Carry on' }] })
+  expect(document.activeElement).toBe(button('Carry on'))
+  // Whoever is somewhere else stays there.
+  await show()
+  button('Try now')?.focus()
+  button('Try now')?.blur()
+  await show({ actions: [{ action: 'try-now', label: 'Carry on' }] })
+  expect(document.activeElement).toBe(document.body)
+})
+
 it('leaves the keyboard in the chat when the line goes', async () => {
-  const chat = (line: boolean) =>
+  const chat = (line: boolean, patch: Partial<LimitWaitEntry> = {}) =>
     act(async () =>
       root.render(
         <section tabIndex={-1}>
           <ThreadNow
             attention={null}
-            lines={line ? [limitLine(limit, false)] : []}
+            lines={line ? [limitLine({ ...limit, ...patch }, false)] : []}
           />
         </section>,
       ),
@@ -88,6 +112,11 @@ it('leaves the keyboard in the chat when the line goes', async () => {
   await chat(true)
   button('Try now')?.focus()
   await chat(false)
+  expect(document.activeElement).toBe(host.querySelector('section'))
+  // The line stays, with nothing left to press.
+  await chat(true)
+  button('Try now')?.focus()
+  await chat(true, { actions: [] })
   expect(document.activeElement).toBe(host.querySelector('section'))
   // Not from somewhere else.
   await chat(true)

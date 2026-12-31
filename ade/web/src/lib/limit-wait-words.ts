@@ -16,7 +16,7 @@ import type { LimitWait } from '@/lib/limit-waits'
 /** The switch in Settings › Chat. */
 export const CARRY_ON_TITLE = 'Carry on after a usage limit'
 export const CARRY_ON_DESCRIPTION =
-  'A chat that hit its limit goes on by itself once the limit is back, also while you are away.'
+  'A chat that hit its limit goes on by itself once the limit is back, also while you are away. One that answers a schedule or a notification does so either way, until you stop it.'
 
 /** Under the failure in the transcript, while its chat waits. */
 export const CARRIES_ON_LATER =
@@ -62,12 +62,35 @@ function waitLine(
   return `${REACHED}. ${verb} ${until(untilMs, style)}`
 }
 
-/** Null while an answer runs that tries the limit: nothing waits then. */
+/** Null for a chat that no longer waits: its failure says what is wrong. */
+function providerWaitWords(
+  { reason, state, dueAtMs }: LimitWait,
+  style: TimeStyle,
+): LimitWaitWords | null {
+  if (state !== 'waiting') return null
+  const signedOut = reason === 'signed_out'
+  // Maybe nobody asked the provider: the router or an agent can be away too.
+  const why = signedOut ? 'A new sign-in is needed' : 'No answer came through'
+  const at = dueAtMs ?? 0
+  const when = at <= style.now ? 'as soon as it can' : until(at, style)
+  return {
+    line: `${why}. Tries again ${when}`,
+    actions: [
+      { action: 'dont-wait', label: DONT_WAIT },
+      { action: 'try-now', label: TRY_NOW },
+    ],
+    // A sign-in is the person's to do.
+    waits: !signedOut,
+  }
+}
+
+/** Null while an answer runs that tries it again: nothing waits then. */
 export function limitWaitWords(
   wait: LimitWait,
   style: TimeStyle,
 ): LimitWaitWords | null {
   if (wait.trying) return null
+  if (wait.reason !== 'limit') return providerWaitWords(wait, style)
   const { resetsAtMs, dueAtMs, lastTriedAtMs, canCarryOn } = wait
   const tryNow = { action: 'try-now', label: TRY_NOW } as const
 

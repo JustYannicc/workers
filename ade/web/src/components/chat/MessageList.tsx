@@ -1693,6 +1693,7 @@ export function MessageList({
     messages.length === 0 &&
     header === undefined &&
     !isThinking &&
+    !now &&
     transcriptHydrated
   ) {
     return (

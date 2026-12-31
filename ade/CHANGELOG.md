@@ -88,6 +88,9 @@
   When you have scrolled up, the button that jumps to the end says it too ("Waits for you",
   "Waiting"). It takes the place of the background tray and the sub-agent chips above the
   composer, which stay with a harness that has no `harness::waiting::list`.
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat at its usage limit says so at its end, with what you can do.** "Usage limit reached. Carries
   on at 23:00" with "Don't wait" and "Try now", or "Back at 23:00" with "Carry on at 23:00" where it
   doesn't go on by itself. The card of the failure asks for nothing while the chat waits, once the
@@ -95,12 +98,13 @@
   composer keeps to the other accounts, and the time stands in one place. "Carry on after a usage
   limit" in Settings › Chat turns waiting on or off; it is off at first. Needs a harness with
   `harness::usage-limits::list`.
-- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
-  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
-  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A schedule's chat says that it waits for its provider.** Where the harness runs a message again by
+  itself because no answer came through, the chat's end says so and when, with "Don't wait" and
+  "Try now", and the failure's card asks for nothing. Where a new sign-in is needed it says that. Needs
+  a harness with `options.carry_on`, and a message sent with it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

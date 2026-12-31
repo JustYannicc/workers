@@ -40,20 +40,27 @@ export const LockedAccountContext = createContext<LockedAccount>(null)
 /**
  * How a usage limit in the transcript stands by now. `holds`: the person has
  * to do something; `waits`: the chat carries on by itself; `back`: it can go
- * on; `past`: the chat has tried again since.
+ * on; `past`: the chat has tried again since. `tries`: no limit, but the
+ * provider gave no answer, and the harness tries again.
  */
-export type LimitStands = 'holds' | 'waits' | 'back' | 'past'
+export type LimitStands = 'holds' | 'waits' | 'back' | 'past' | 'tries'
 
 /** In the transcript, where a limit asks for nothing any more. */
 export const CAN_GO_ON = 'The limit is back, so the chat can go on.'
 export const TRIED_SINCE = 'The chat has tried again since.'
+export const TRIES_AGAIN = 'iii tries again by itself.'
 
 /** What the harness's record says of the limit the chat ends with. */
 export function limitStands(
-  record: Pick<LimitWait, 'trying' | 'state' | 'resetsAtMs'> | null,
+  record: Pick<LimitWait, 'reason' | 'trying' | 'state' | 'resetsAtMs'> | null,
   now: number,
 ): LimitStands {
   if (!record) return 'holds'
+  // Also while it tries: that failure is still the last one in the transcript.
+  if (record.reason !== 'limit')
+    return record.reason === 'provider_away' && record.state === 'waiting'
+      ? 'tries'
+      : 'holds'
   if (record.trying) return 'past'
   if (record.state === 'waiting') return 'waits'
   const { resetsAtMs } = record
@@ -107,10 +114,11 @@ export function limitCardModel(input: {
   account: (id: string | null | undefined) => ClaudeAccount | null
   /** The clock the reset is read against. */
   now: number
-  /** What the harness says of the chat's limit; null without a record. */
-  record?: Pick<LimitWait, 'trying' | 'resetsAtMs'> | null
+  /** What the harness says the chat stands at; null without a record. */
+  record?: Pick<LimitWait, 'reason' | 'trying' | 'resetsAtMs'> | null
 }): LimitCardModel | null {
-  const { sessionId, failure, record } = input
+  const { sessionId, failure } = input
+  const record = input.record?.reason === 'limit' ? input.record : null
   // A turn on its way (the retry "Continue in" started) puts it away.
   if (!input.idle) return null
   // Another provider's limit (the turn before a switch to Claude Code) is no

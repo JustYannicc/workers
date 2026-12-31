@@ -9,7 +9,9 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import type { LimitWait } from '@/lib/limit-waits'
 import {
+  readLimitWaitsAgain,
   resetLimitWaitsForTests,
+  seedLimitWaitsForTests,
   useLimitWait,
   useLimitWaits,
   useWordsNow,
@@ -100,6 +102,39 @@ describe('useLimitWait', () => {
     expect(shown.get('a')).toBeNull()
   })
 
+  // Prevents: a chat that waits for its provider missing after a reload, taken for one
+  // at its limit in the list of chats, or calm for a reason nobody here knows.
+  it('has the chats that wait for their provider too, apart from the limits', async () => {
+    const away = { ...raw('a', 1), reason: 'provider_away' }
+    const odd = { ...raw('b', 1), reason: 'under_water' }
+    answer = async () => ({ waits: [], provider_waits: [away, odd] })
+    let list: ReadonlyMap<string, unknown> = new Map()
+    function List() {
+      list = useLimitWaits()
+      return null
+    }
+    await open()
+    await act(async () =>
+      root.render(
+        <>
+          <Chat id="a" />
+          <Chat id="b" />
+          <List />
+        </>,
+      ),
+    )
+    expect([shown.get('a')?.reason, shown.get('b')]).toEqual([
+      'provider_away',
+      null,
+    ])
+    const provider_wait = { ...raw('b', 2), reason: 'signed_out' }
+    await act(async () => event({ session_id: 'b', wait: null, provider_wait }))
+    expect(shown.get('b')?.reason).toBe('signed_out')
+    expect(list.size).toBe(0)
+    await act(async () => event({ session_id: 'a', wait: null }))
+    expect(shown.get('a')).toBeNull()
+  })
+
   it('shows what the harness says after a lost connection', async () => {
     await open()
     await act(async () => connection('disconnected'))
@@ -139,6 +174,43 @@ describe('useLimitWait', () => {
     const calls = call.mock.calls.length
     await act(async () => vi.advanceTimersByTimeAsync(600_000))
     expect(call.mock.calls).toHaveLength(calls)
+  })
+
+  it('has read again only when the harness has answered', async () => {
+    await open()
+    vi.useFakeTimers()
+    answer = () => Promise.reject(new Error('timeout'))
+    const done = vi.fn()
+    await act(async () => void readLimitWaitsAgain().then(done))
+    expect(done).not.toHaveBeenCalled()
+    answer = async () => ({ waits: [raw('a', 7)] })
+    await act(async () => vi.advanceTimersByTimeAsync(5_000))
+    expect([due('a'), done.mock.calls.length]).toEqual([7, 1])
+  })
+
+  it.each([
+    ['a later list answers', () => connection('connected')],
+    ['nobody looks any more', () => resetLimitWaitsForTests()],
+  ])('lets go of who waits for a list when %s', async (_, meanwhile) => {
+    await open()
+    // Never answered: the connection went.
+    answer = () => new Promise(() => {})
+    const done = vi.fn()
+    await act(async () => void readLimitWaitsAgain().then(done))
+    expect(done).not.toHaveBeenCalled()
+    answer = async () => ({ waits: [] })
+    await act(async () => meanwhile())
+    expect(done).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a record that says the same as it is', async () => {
+    await open()
+    const before = shown.get('a')
+    await act(async () => connection('connected'))
+    await act(async () => event({ session_id: 'a', wait: raw('a', 1) }))
+    expect(shown.get('a')).toBe(before)
+    await act(async () => event({ session_id: 'a', wait: raw('a', 2) }))
+    expect(due('a')).toBe(2)
   })
 
   it('asks nothing of an engine without it', async () => {
@@ -206,5 +278,9 @@ describe('useWordsNow', () => {
     vi.setSystemTime(start + 10 * 3_600_000)
     await act(async () => window.dispatchEvent(new Event('focus')))
     expect(times.at(-1)).toBe(10 * 3_600_000)
+    // Again, in front of an open page: only the list is read anew.
+    vi.setSystemTime(start + 20 * 3_600_000)
+    await act(async () => seedLimitWaitsForTests([]))
+    expect(times.at(-1)).toBe(20 * 3_600_000)
   })
 })
