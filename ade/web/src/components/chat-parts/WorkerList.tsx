@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useUnsentTexts } from '@/hooks/use-unsent-rows'
 import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import {
   keepMarkFresh,
@@ -18,11 +19,17 @@ import { projectGroupKeyOf } from '@/lib/conversation-groups'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import type { ChatListProps } from '@/types/injectable-ui'
+import { LoadMore } from '../sidebar/ConversationSidebar'
+import { ListedConversations } from '../sidebar/listed-conversations'
+import { UndoNotice } from '../sidebar/UndoNotice'
+import { UnreadPinned } from '../sidebar/UnreadPinned'
+import { useUndoableList } from '../sidebar/use-undoable-list'
 import type { ListProps } from './ChatListPart'
 import { createListItems } from './list-items'
 import { Row, RowsContext, useRows } from './Row'
 import { Section, SectionsContext } from './Section'
 import { PATIENCE_MS, useAfter } from './use-loaded-list'
+import { useRowViews } from './use-row-views'
 
 /** A list a worker draws, with what it gets and the scope of its styles. */
 export function WorkerList({
@@ -46,9 +53,24 @@ export function WorkerList({
   onStuck: () => void
 }) {
   const pins = usePinnedConversations()
-  const { archivedChats, archivedGroups, toggleArchiveChat } =
-    useChatListArrangement()
-  const { conversations, finishedUnseen, activeId, chatProjects } = props
+  const filing = useChatListArrangement()
+  const { archivedChats, archivedGroups } = filing
+  const undoable = useUndoableList(pins, filing)
+  const {
+    conversations,
+    finishedUnseen,
+    activeId,
+    chatProjects,
+    onLoadMore,
+    single,
+  } = props
+  // As in the console's own list: a pinned chat past the loaded ones is read
+  // by itself.
+  const missing = useMemo(() => {
+    const loaded = new Set(conversations.map(({ id }) => id))
+    return [...pins.pinned].filter((id) => !loaded.has(id))
+  }, [conversations, pins.pinned])
+  useEffect(() => single?.read(missing), [single, missing])
   /* As the ADE's own list files them: a chat by itself, or with its project.
      A sub-agent goes with its main chat. */
   const archived = useMemo(() => {
@@ -96,12 +118,16 @@ export function WorkerList({
       })),
     [chatProjects],
   )
+  const unsent = useUnsentTexts(conversations, activeId)
+  const viewOf = useRowViews(props, archived)
   const rows = useRows(props, {
     pinned: pins.pinned,
     archived,
     archivedChats,
-    togglePin: pins.togglePin,
-    toggleArchiveChat,
+    unsent,
+    viewOf,
+    togglePin: undoable.pin,
+    toggleArchive: undoable.archive,
   })
   const narrow = props.narrow ?? false
   const sections = useMemo(
@@ -130,32 +156,43 @@ export function WorkerList({
   }, [mark])
   return (
     <ExtensionScopeProvider scope={part.scope}>
+      {single ? (
+        <UnreadPinned
+          count={single.unread.filter((id) => missing.includes(id)).length}
+          reading={single.readingUnread}
+          onRetry={single.readUnread}
+        />
+      ) : null}
       <div
         data-iii-ui={part.scope}
         className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
       >
-        <RowsContext.Provider value={rows}>
-          <SectionsContext.Provider value={sections}>
-            <Suspense fallback={<Waits mark={mark} onStuck={onStuck} />}>
-              <Body
-                chats={chats}
-                activeId={activeId}
-                projects={projects}
-                narrow={narrow}
-                actions={actions}
-                Row={Row}
-                Section={Section}
-              />
-              <Drawn
-                onDrawn={() => {
-                  mark.end()
-                  onDrawn()
-                }}
-              />
-            </Suspense>
-          </SectionsContext.Provider>
-        </RowsContext.Provider>
+        <ListedConversations value={conversations}>
+          <RowsContext.Provider value={rows}>
+            <SectionsContext.Provider value={sections}>
+              <Suspense fallback={<Waits mark={mark} onStuck={onStuck} />}>
+                <Body
+                  chats={chats}
+                  activeId={activeId}
+                  projects={projects}
+                  narrow={narrow}
+                  actions={actions}
+                  Row={Row}
+                  Section={Section}
+                />
+                <Drawn
+                  onDrawn={() => {
+                    mark.end()
+                    onDrawn()
+                  }}
+                />
+              </Suspense>
+            </SectionsContext.Provider>
+          </RowsContext.Provider>
+        </ListedConversations>
+        {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
+      <UndoNotice />
     </ExtensionScopeProvider>
   )
 }

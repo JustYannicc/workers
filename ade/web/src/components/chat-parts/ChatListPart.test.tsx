@@ -83,7 +83,10 @@ const offers: (() => void)[] = []
 const onSelect = vi.fn()
 const onCreate = vi.fn()
 
-async function draw(conversations = chats) {
+async function draw(
+  conversations = chats,
+  more: Partial<Parameters<typeof ChatListPart>[0]> = {},
+) {
   await act(async () => {
     root.render(
       <TooltipProvider>
@@ -94,6 +97,7 @@ async function draw(conversations = chats) {
           onCreate={onCreate}
           onRename={() => undefined}
           onRemove={() => undefined}
+          {...more}
         />
       </TooltipProvider>,
     )
@@ -184,6 +188,72 @@ describe('the place of the chat list', () => {
     )
     await draw([chats[0], { ...chats[1], title: 'Another name' }, kid])
     expect(host.textContent).toContain('Another name')
+  })
+
+  it("shows on a row what the console's own list shows", async () => {
+    offer(({ Row }) => <Row chatId="b" />)
+    chooseChatList('worker/mine')
+    const onDiscardDraft = vi.fn()
+    const onDropFiles = vi.fn()
+    const b = chat('b', {
+      status: 'error',
+      workingDir: '/work/harbour',
+      draftText: 'Half a thought',
+    })
+    await draw([chats[0], b], {
+      onDiscardDraft,
+      onDropFiles,
+      seenFailures: new Set(['b']),
+    })
+    const row = rowDraws.mock.lastCall?.[1]
+    expect(row).toMatchObject({
+      failureSeen: true,
+      unsentText: 'Half a thought',
+      view: { variant: 'card', project: { name: 'harbour' } },
+    })
+    row.onDiscardDraft(true)
+    expect(onDiscardDraft).toHaveBeenCalledWith('b', true)
+    row.onDropFiles([])
+    expect(onDropFiles).toHaveBeenCalledWith('b', [])
+  })
+
+  it('leads on to the older chats, and to a pinned one among them', async () => {
+    localStorage.setItem('iii-chat-pinned', JSON.stringify(['a', 'long-ago']))
+    offer(({ Row }) => <Row chatId="b" />)
+    chooseChatList('worker/mine')
+    const onLoadMore = vi.fn(async () => undefined)
+    const read = vi.fn()
+    const readUnread = vi.fn()
+    const single = {
+      read,
+      unread: ['long-ago'],
+      readingUnread: false,
+      readUnread,
+    }
+    await draw(chats, { onLoadMore, single })
+    expect(read).toHaveBeenLastCalledWith(['long-ago'])
+    const press = (words: RegExp) =>
+      act(async () =>
+        [...host.querySelectorAll('button')]
+          .find((button) => words.test(button.textContent ?? ''))
+          ?.click(),
+      )
+    await press(/^Load more$/)
+    expect(onLoadMore).toHaveBeenCalledOnce()
+    await press(/pinned/i)
+    expect(readUnread).toHaveBeenCalledOnce()
+  })
+
+  it('can take back a chat that was archived from its row', async () => {
+    offer(({ Row }) => <Row chatId="b" />)
+    chooseChatList('worker/mine')
+    await draw()
+    act(() => rowDraws.mock.lastCall?.[1].onToggleArchive())
+    expect(rowDraws.mock.lastCall?.[1].archived).toBe(true)
+    const undo = [...host.querySelectorAll('[data-undo-notice] button')].at(-1)
+    expect(undo?.textContent).toBe('Undo')
+    act(() => (undo as HTMLElement).click())
+    expect(rowDraws.mock.lastCall?.[1].archived).toBe(false)
   })
 
   it('takes away the row of a chat that is gone', async () => {

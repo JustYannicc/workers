@@ -51,6 +51,7 @@ import {
   toSkillOptions,
   toSystemPromptOptions,
 } from './harness-send'
+import { listNeedsYou, startNeedsYouSubscription } from './needs-you'
 import {
   disposeSessionObserver,
   listSessionObservers,
@@ -364,7 +365,7 @@ function realWatchApprovals(
 
   let disposed = false
   let stop = () => {}
-  const seenPending = new Map<string, string>()
+  const seenPending = new Map<string, PendingApprovalRecord>()
   const emit = (event: TurnSourceEvent) => {
     if (disposed) return
     for (const streamEvent of translateTurnSource(event)) {
@@ -829,26 +830,43 @@ function realOnObserversChanged(
   }
 }
 
-/** `harness::on-observers-changed` for every session, with the same
- *  reconnect catch-up as `realOnObserversChanged`. */
-function realOnAnyObserversChanged(onEvent: () => void): () => void {
-  let disposed = false
-  let off: (() => void) | null = null
-  let offConn: (() => void) | null = null
-  getIiiClient()
-    .then((client) => {
-      if (disposed) return
-      off = startAnyObserversChangedSubscription(client, onEvent)
-      offConn = client.addConnectionStateListener((state) => {
-        if (state === 'connected') onEvent()
+/** A doorbell for every session, with the same reconnect catch-up as
+ *  `realOnObserversChanged`. */
+function everySessionDoorbell(
+  start: (
+    client: Awaited<ReturnType<typeof getIiiClient>>,
+    onEvent: () => void,
+  ) => () => void,
+): (onEvent: () => void) => () => void {
+  return (onEvent) => {
+    let disposed = false
+    let off: (() => void) | null = null
+    let offConn: (() => void) | null = null
+    getIiiClient()
+      .then((client) => {
+        if (disposed) return
+        off = start(client, onEvent)
+        offConn = client.addConnectionStateListener((state) => {
+          if (state === 'connected') onEvent()
+        })
       })
-    })
-    .catch(() => {})
-  return () => {
-    disposed = true
-    off?.()
-    offConn?.()
+      .catch(() => {})
+    return () => {
+      disposed = true
+      off?.()
+      offConn?.()
+    }
   }
+}
+
+const realOnAnyObserversChanged = everySessionDoorbell(
+  startAnyObserversChangedSubscription,
+)
+
+const realOnNeedsYouChanged = everySessionDoorbell(startNeedsYouSubscription)
+
+async function realListNeedsYou() {
+  return listNeedsYou(await getIiiClient())
 }
 
 async function realListWaitingSessions() {
@@ -1020,17 +1038,24 @@ async function realResolveApproval(
   opts?: {
     accessDuration?: 'once' | 'session' | 'always'
     namespace?: string
+    pendingAt?: number
   },
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.call('approval::resolve', {
+  const reply = await client.call<{ resolved?: boolean }>('approval::resolve', {
     session_id: sessionId,
     function_call_id: functionCallId,
     decision,
     // Only ride `access_duration` on filesystem_access resolutions.
     ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
     ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
+    ...(opts?.pendingAt !== undefined ? { pending_at: opts.pendingAt } : {}),
   })
+  if (reply?.resolved === false) {
+    throw new Error(
+      'This request is no longer waiting, so your answer changed nothing.',
+    )
+  }
 }
 
 async function realAbortRun(sessionId: string): Promise<void> {
@@ -1263,6 +1288,8 @@ export const realBackend: ChatBackend = {
   onObserversChanged: realOnObserversChanged,
   listWaitingSessions: realListWaitingSessions,
   onAnyObserversChanged: realOnAnyObserversChanged,
+  listNeedsYou: realListNeedsYou,
+  onNeedsYouChanged: realOnNeedsYouChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,

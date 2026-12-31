@@ -11,6 +11,7 @@ import { ConversationRow } from '@/components/sidebar/ConversationRow'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
+import type { ConversationRowView } from '../sidebar/conversation-thread'
 import type { ListProps } from './ChatListPart'
 
 /** Everything a row draws. It redraws when one of these changed, not when any
@@ -23,6 +24,10 @@ interface RowState {
   age: string
   active: boolean
   unseen: boolean
+  failureSeen: boolean
+  /** What waits unsent in its composer. */
+  unsentText: string | undefined
+  view: ConversationRowView
   pinned: boolean
   /** Filed under Archived, by itself or with its project. */
   archived: boolean
@@ -36,8 +41,11 @@ interface Filing {
   pinned: ReadonlySet<string>
   archived: ReadonlySet<string>
   archivedChats: ReadonlySet<string>
+  unsent: ReadonlyMap<string, string>
+  viewOf: (conversation: Conversation) => ConversationRowView
+  /** Both can be undone for a few seconds. */
   togglePin: (id: string) => void
-  toggleArchiveChat: (id: string) => void
+  toggleArchive: (id: string) => void
 }
 
 interface Rows {
@@ -75,7 +83,6 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
     >
       <ConversationRow
         conversation={state.conversation}
-        conversations={list.conversations}
         active={state.active}
         onSelect={() => rows.list().onSelect(chatId)}
         onRename={(title) => rows.list().onRename(chatId, title)}
@@ -96,6 +103,19 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
         }
         agentSwitch={state.agentSwitch}
         finishedUnseen={state.unseen}
+        failureSeen={state.failureSeen}
+        view={state.view}
+        unsentText={state.unsentText}
+        onDiscardDraft={
+          list.onDiscardDraft
+            ? (keyboard) => rows.list().onDiscardDraft?.(chatId, keyboard)
+            : undefined
+        }
+        onDropFiles={
+          main && list.onDropFiles
+            ? (files) => rows.list().onDropFiles?.(chatId, files)
+            : undefined
+        }
         pinned={state.pinned}
         onTogglePin={state.archived ? undefined : () => rows.togglePin(chatId)}
         archived={state.archivedItself}
@@ -118,13 +138,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
       state: (id) => states.get(id),
       list: () => now.current.props,
       togglePin: (id) => now.current.filing.togglePin(id),
-      toggleArchive(id) {
-        const { pinned, archivedChats, togglePin, toggleArchiveChat } =
-          now.current.filing
-        // An archived chat leaves Pinned too: it is out of the way.
-        if (!archivedChats.has(id) && pinned.has(id)) togglePin(id)
-        toggleArchiveChat(id)
-      },
+      toggleArchive: (id) => now.current.filing.toggleArchive(id),
     }
     return {
       rows,
@@ -144,6 +158,9 @@ export function useRows(props: ListProps, filing: Filing): Rows {
             age: shortAge(conversation.updatedAt),
             active: id === props.activeId,
             unseen: props.finishedUnseen?.has(id) ?? false,
+            failureSeen: props.seenFailures?.has(id) ?? false,
+            unsentText: filing.unsent.get(id),
+            view: filing.viewOf(conversation),
             pinned: filing.pinned.has(id),
             archived: filing.archived.has(id),
             archivedItself: filing.archivedChats.has(id),
