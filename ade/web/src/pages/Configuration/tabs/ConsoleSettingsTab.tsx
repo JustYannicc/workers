@@ -107,10 +107,8 @@ const PERMISSION_MODE_OPTIONS: { value: PermissionMode; label: string }[] = [
   { value: 'full', label: 'Full' },
 ]
 
-/* A row's dropdown: the shadcn trigger at Linear's width, white on the
- card so it reads as a control and not a chip. */
-const ROW_SELECT_TRIGGER =
-  'h-8 min-w-40 border-input bg-background text-sm hover:bg-surface-hover dark:bg-input/30'
+/* A row's dropdown: the shared trigger, wide enough that a column of them lines up. */
+const ROW_SELECT_TRIGGER = 'h-8 min-w-40'
 
 interface ConsoleSettingsTabProps {
   theme: ThemePreference

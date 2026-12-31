@@ -234,7 +234,7 @@ export function SettingsNavigation({
             aria-keyshortcuts="/"
             autoComplete="off"
             spellCheck={false}
-            className="h-auto min-w-0 flex-1 rounded-none border-0 bg-transparent p-0 text-sm font-medium text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0 dark:bg-transparent [&::-webkit-search-cancel-button]:hidden"
+            className="h-auto min-w-0 flex-1 border-0 p-0 text-sm font-medium text-foreground shadow-none focus-visible:ring-0 dark:bg-transparent [&::-webkit-search-cancel-button]:hidden"
             onKeyDown={(event) => {
               if (event.key === 'Escape' && query) {
                 // Clear first; a second Escape closes settings.

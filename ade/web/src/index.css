@@ -1015,6 +1015,9 @@
 /* Settings are T3 Code's app modal (MIT, Copyright (c) 2026 T3 Tools Inc.):
    the whole window on a phone, else a sheet with the workspace around it. */
 .settings-sheet {
+  gap: 0;
+  padding: 0;
+  background: var(--background);
   width: 100vw;
   max-width: none;
   height: 100dvh;

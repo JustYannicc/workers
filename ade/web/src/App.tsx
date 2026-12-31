@@ -2083,7 +2083,7 @@ export function ConfigurationOverlay({
         }
         // T3 Code's app modal: the whole window on a phone, else a large
         // sheet with the workspace still showing around it.
-        className="settings-sheet flex flex-col gap-0 overflow-hidden bg-background p-0"
+        className="settings-sheet flex flex-col overflow-hidden"
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
