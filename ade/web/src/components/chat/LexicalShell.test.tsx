@@ -227,6 +227,22 @@ describe('workspace chords through the composer', () => {
   })
 })
 
+describe('what the composer reports', () => {
+  it('is what changed, not a caret that moved or the focus', async () => {
+    const { editor, onChange } = await renderComposer()
+    onChange.mockClear()
+    await act(async () => {
+      editor.focus()
+      editor.update(() => void $getRoot().selectStart())
+    })
+    await settle()
+    expect(onChange).not.toHaveBeenCalled()
+    await act(async () => editor.update(() => $paragraph('more')))
+    await settle()
+    expect(onChange).toHaveBeenCalled()
+  })
+})
+
 describe('composer keyboard submission', () => {
   it('Cmd+Enter does the opposite while a turn runs, and only sends otherwise', async () => {
     const onSubmitOpposite = vi.fn()

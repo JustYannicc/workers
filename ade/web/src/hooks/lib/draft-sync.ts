@@ -115,6 +115,8 @@ export interface DraftBooks {
   sent: Map<string, SavedDraft[]>
   /** The last save, where it failed. */
   failed: Map<string, PendingDraft>
+  /** What is here is only what the session holds, nothing written here. */
+  onlyRead: (id: string) => void
   /** Drop the save that waits for the person to stop typing. */
   cancel: (id: string) => void
   /** Save what the store has for `id`, as if it had just been written. */
@@ -152,8 +154,10 @@ export function createDraftSync(books: DraftBooks) {
     string,
     { timer?: ReturnType<typeof setTimeout>; times: number }
   >()
-  /** News heard per chat: a read that began before them is out of date. */
+  /** News heard per chat, and saves from here that ended: a read that began
+      before one of them is out of date. */
   const turns = new Map<string, number>()
+  const nextTurn = (id: string) => void turns.set(id, (turns.get(id) ?? 0) + 1)
 
   const draftOf = (id: string) => {
     const conv = books.conversation(id)
@@ -254,6 +258,7 @@ export function createDraftSync(books: DraftBooks) {
     sent.set(id, [...others, next].slice(-MAX_SENT))
     try {
       const { refused } = await saveDraftWithFiles(id, text, attachmentIds)
+      nextTurn(id)
       if (isOver()) return
       const got = refused === undefined ? next : { ...over, text }
       failed.delete(id)
@@ -277,6 +282,7 @@ export function createDraftSync(books: DraftBooks) {
       mine.set(id, announce(id, what, heard))
       return refused
     } catch (error) {
+      nextTurn(id)
       if (isOver()) return
       if (errText(error).includes('session/not_found')) {
         // A deleted chat has no draft to save.
@@ -335,13 +341,14 @@ export function createDraftSync(books: DraftBooks) {
     }
     changed.delete(id)
     failed.delete(id)
+    books.onlyRead(id)
     books.cancel(id)
   }
 
   const heardDraft = (news: DraftNews) => {
     const { id } = news
     heardOf.set(news.page, news.n)
-    turns.set(id, (turns.get(id) ?? 0) + 1)
+    nextTurn(id)
     // Both sides put the same one ahead, and end up with the same words.
     const first = page < news.page
     if (news.savedAt === undefined) {
