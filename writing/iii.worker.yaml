@@ -7,7 +7,7 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: writing
 tags: [writing, title, draft, text, naming]
-description: Writes short texts with one small model, for every worker — `writing::title` names any text, `writing::draft` writes a commit message, an email or any kind another worker adds, in your style. The model is one setting, and a fallback order picks the first small model the router really has.
+description: Writes short texts with one small model, for every worker — `writing::title` names any text, `writing::draft` writes a commit message, an email or any kind another worker adds, in your style, `writing::check` says whether an agent's turn shows that a goal is met. The model is one setting, and a fallback order picks the first small model the router really has.
 dependencies:
   configuration: "latest"
   llm-router: "latest"

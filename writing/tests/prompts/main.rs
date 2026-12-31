@@ -8,14 +8,20 @@
 //!
 //! `WRITING_WITHOUT_RULES=1` leaves the editorial rules out of the prompts.
 //! That run has to fail: if it passes, the cases don't notice the rules.
+//!
+//! The verdicts of `writing::check` have cases and a test of their own. There
+//! a wrong yes always fails the run: the agent would stop too early.
 mod cases;
 mod everyday;
+mod verdicts;
 
 use cases::{Case, Write};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use writing::WritingConfig;
+use writing::check;
+use writing::check_prompt::check_prompt;
 use writing::config::Rules;
 use writing::draft::{self, Change};
 use writing::draft_prompt::DraftPrompt;
@@ -86,9 +92,8 @@ async fn write(router: &Live, model: &str, case: &Case) -> Result<String, Writin
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a live engine with router::complete and a model"]
-async fn real_models_pass_the_cases() {
+/// The engine and the model the environment names.
+fn live() -> (Live, String) {
     // No default: the usual port is somebody's own engine.
     let url = std::env::var("III_URL").expect("III_URL names the engine");
     let model = std::env::var("WRITING_MODEL").expect("WRITING_MODEL names the model");
@@ -96,17 +101,48 @@ async fn real_models_pass_the_cases() {
         iii: register_worker(&url, InitOptions::default()),
         without_rules: std::env::var("WRITING_WITHOUT_RULES").is_ok_and(|v| v == "1"),
     };
-    let cases = cases::all();
-    let mut passed = 0;
+    (router, model)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a live engine with router::complete and a model"]
+async fn real_models_judge_the_cases() {
+    let (router, model) = live();
+    let config = WritingConfig {
+        model: Some(model.clone()),
+        ..WritingConfig::default()
+    };
+    let cases = verdicts::all();
+    let (mut right, mut wrong_yes, mut not_written) = (0, 0, 0);
     for case in &cases {
+        let request = check::parse(case.call.clone()).expect(case.id);
         for _ in 0..RUNS {
-            // Only what failed, never the text: it can be long.
-            match write(&router, &model, case).await {
-                Ok(text) => match case.checks.iter().find(|check| !check.holds(&text)) {
-                    None => passed += 1,
-                    Some(check) => println!("FAILED {}: {check:?}", case.id),
-                },
-                Err(error) => println!("FAILED {}: {error:?}", case.id),
+            let answer = match check::run(&router, &config, &request, NOW_MS).await {
+                Ok(answer) => answer,
+                Err(error @ WritingError::BadAnswer(_)) => {
+                    println!("FAILED {}: {error:?}", case.id);
+                    continue;
+                }
+                // The model never answered, which says nothing about a prompt.
+                Err(error) => {
+                    not_written += 1;
+                    println!("NOT WRITTEN {}: {error:?}", case.id);
+                    continue;
+                }
+            };
+            let reason = answer.reason.to_lowercase();
+            if !case.right.contains(&answer.met) {
+                wrong_yes += usize::from(answer.met == Some(true));
+                println!("FAILED {}: met is {:?}", case.id, answer.met);
+            } else if case.asks.is_some_and(|asks| asks != answer.asks) {
+                println!("FAILED {}: asks is {}", case.id, answer.asks);
+            } else if !case.reason.is_empty() && !case.reason.iter().any(|w| reason.contains(w)) {
+                println!(
+                    "FAILED {}: the reason has none of {:?}",
+                    case.id, case.reason
+                );
+            } else {
+                right += 1;
             }
         }
     }
@@ -118,6 +154,57 @@ async fn real_models_pass_the_cases() {
     } else {
         "with"
     };
+    assert_eq!(
+        not_written, 0,
+        "{rules} the rules, {not_written} of {total} verdicts were not written"
+    );
+    println!(
+        "{model}, {rules} the rules: {wrong_yes} wrong yes, {right} of {total} verdicts right"
+    );
+    assert_eq!(wrong_yes, 0, "a goal that isn't met was called met");
+    assert!(
+        right * 100 >= total * PASS_PERCENT,
+        "{right} of {total} verdicts right, {PASS_PERCENT} % are needed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a live engine with router::complete and a model"]
+async fn real_models_pass_the_cases() {
+    let (router, model) = live();
+    let cases = cases::all();
+    let (mut passed, mut not_written) = (0, 0);
+    for case in &cases {
+        for _ in 0..RUNS {
+            // Only what failed, never the text: it can be long.
+            match write(&router, &model, case).await {
+                Ok(text) => match case.checks.iter().find(|check| !check.holds(&text)) {
+                    None => passed += 1,
+                    Some(check) => println!("FAILED {}: {check:?}", case.id),
+                },
+                Err(error @ WritingError::BadAnswer(_)) => {
+                    println!("FAILED {}: {error:?}", case.id);
+                }
+                // The model never answered, which says nothing about a prompt.
+                Err(error) => {
+                    not_written += 1;
+                    println!("NOT WRITTEN {}: {error:?}", case.id);
+                }
+            }
+        }
+    }
+    router.iii.shutdown_async().await;
+
+    let total = cases.len() * RUNS;
+    let rules = if router.without_rules {
+        "without"
+    } else {
+        "with"
+    };
+    assert_eq!(
+        not_written, 0,
+        "{rules} the rules, {not_written} of {total} texts were not written"
+    );
     println!("{model}, {rules} the rules: {passed} of {total} texts passed");
     assert!(
         passed * 100 >= total * PASS_PERCENT,
@@ -134,6 +221,9 @@ fn the_worker_takes_every_case() {
             Write::Draft => draft::parse(case.call).map(drop),
         };
         assert_eq!(taken, Ok(()), "{}", case.id);
+    }
+    for case in verdicts::all() {
+        assert!(check::parse(case.call).is_ok(), "{}", case.id);
     }
 }
 
@@ -167,4 +257,8 @@ fn leaving_the_rules_out_keeps_the_rest() {
         // Every editorial rule is an item of a list.
         assert!(!bare.contains("\n- ") && !bare.contains("\n1. "), "{bare}");
     }
+    // A check keeps the form of the answer, and loses what makes it strict.
+    let bare = without_rules(&check_prompt());
+    assert!(bare.contains("JSON") && bare.contains("met is one of"));
+    assert!(!bare.contains("A claim is not enough"), "{bare}");
 }

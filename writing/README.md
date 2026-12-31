@@ -1,6 +1,6 @@
 # writing
 
-One small model writes the short texts of a whole iii project: a title for any text, and drafts such as a commit message or an email, in your style. Any worker can ask for one, without a conversation and without choosing a model, and can add kinds of text of its own. A draft is only returned; sending it stays your decision.
+One small model writes the short texts of a whole iii project: a title for any text, and drafts such as a commit message or an email, in your style. It also checks whether an agent's text shows that a goal is reached. Any worker can ask for one, without a conversation and without choosing a model, and can add kinds of text of its own. A draft is only returned; sending it stays your decision.
 
 ## Install
 
@@ -34,6 +34,7 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
 | `writing::draft` | `{ kind, text, answering?, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
+| `writing::check` | `{ goal, text, scope? }` | Checks whether the end of an agent's turn shows that a goal is met. Returns `{ met, asks, reason, model, usage? }` |
 | `writing::kinds` | `{ scope? }` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings, defaults, asks }], refused: [{ id, function, worker, problem }], automatic_model, chosen_model, model_chosen, complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
 | `writing::configuration-id` | `{}` | Internal: the id of the settings entry, `{ id }` |
@@ -71,6 +72,32 @@ iii call writing::draft kind=message text="tell the team the release waits until
 
 A worker that knows better, such as one for a single mail service, brings a kind with the same id, and that one counts while it runs.
 
+### Checks
+
+`goal` is what a person wants to reach, in their own words, and `text` the end of what an agent wrote in its last turn. The answer says whether that text shows the goal is met:
+
+```bash
+iii call writing::check goal="All tests of the parser pass" text="I fixed the two broken cases. cargo test: 41 passed, 1 failed (empty_input)"
+```
+
+```json
+{ "met": false, "asks": false, "reason": "The test empty_input still fails.", "model": "openai-codex::codex/gpt-6-luna" }
+```
+
+| `met` | Meaning | `reason` |
+|---|---|---|
+| `true` | The text shows that every part of the goal is reached | What shows it |
+| `false` | Something is still missing | What is missing, so that the agent can go on with it |
+| `null` | The model can't tell from the text, for example because the agent only claims to be done | What the text would have to show |
+
+`asks` is `true` when the agent waits for an answer or a decision of the person. Don't start another turn then: it would answer in their place.
+
+`reason` is one line of at most 200 characters, never empty. Of a text over 8,000 characters only the end is read; a goal over 8,000 characters keeps its start and its end, and is never called met. If you cut the text yourself, leave more than 8,000 characters: the model is told that something is missing only when this worker cut it.
+
+The model judges the text alone. It runs nothing and opens no file, so an agent that makes up an output can still pass. Only `met: true` means met: an error or `null` never does. An answer with anything around the verdict is not read, but asked for again.
+
+Your style, instructions, templates and the settings of kinds don't apply to a check. `model`, `thinking` and `fallback_models` do, and the `model` and `thinking` of a scope. Unlike in the other functions, a field that doesn't exist is refused.
+
 ### Add a kind of text
 
 A worker adds a kind by putting `writing_kind` into the metadata of a function it registers anyway:
@@ -101,8 +128,8 @@ The error's `code` says what to do:
 | Code | Meaning | What to do |
 |---|---|---|
 | `writing/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, or the engine didn't list the kinds | Try again later, a limited number of times |
-| `writing/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
-| `writing/invalid_request` | `text` is empty, `kind` is malformed, or `change` comes without `previous` | Fix the call |
+| `writing/bad_answer` | A model answered twice, without a usable text or verdict | Keep your own title, let the person write, or take the goal as not checked |
+| `writing/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `change` comes without `previous`, or `writing::check` got a field it doesn't know | Fix the call |
 | `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 While the worker is stopped, the engine answers `function_not_found`. Treat it like `writing/no_model`.
@@ -158,19 +185,19 @@ scopes:
 
 ## Privacy
 
-The text goes to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
+The text, and the goal of a check, go to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps them out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
 
 ## Tests
 
 `tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
 
-`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template, the everyday kinds and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
+`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template, the everyday kinds and more. Run them before and after a change to a prompt. `run.sh` starts an engine of its own with the released `llm-router` and `provider-anthropic`, and makes about 180 short calls:
 
 ```bash
-III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture
+ANTHROPIC_API_KEY=… tests/prompts/run.sh
 ```
 
-Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. With `WRITING_WITHOUT_RULES=1` the editorial rules are left out of the prompts, and the run should fail: if it passes, the cases don't notice the rules. CI doesn't run these cases, because this repository has no model key for this worker.
+Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. The script runs them a second time without the editorial rules, and that has to fail: if it passes, the cases don't notice the rules. The verdicts of `writing::check` have cases of their own, also three times each and with the same 90 %, where one goal called met that isn't fails the whole run. CI does this every Monday with a fixed model (`writing-prompts.yml`), and the result is in the run's summary. For another provider, run the test itself on an engine that has it: `III_URL`, `III_NAMESPACE` and `WRITING_MODEL=<provider::model>`, then `cargo test --test prompts -- --ignored --nocapture`.
 
 ## License
 
