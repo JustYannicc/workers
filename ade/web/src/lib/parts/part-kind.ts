@@ -29,6 +29,9 @@ export interface PartView<T extends PartOffer> {
   asked: string
   /** Chosen elsewhere: drawn here once the person says so. */
   question?: T
+  /** The engine didn't take the last choice made here. It counts in this
+   *  browser, and goes up with the engine's next answer. */
+  notStored?: true
 }
 
 /** What was asked for isn't what is drawn: not agreed to here, or not there. */
@@ -146,6 +149,7 @@ export function createPartKind<T extends PartOffer>({
   /** Chosen on this visit and not stored yet: no older word replaces it. */
   let chosenNow = false
   let fromStyle: string | null = null
+  let notStored = false
   let current: PartView<T>
 
   const kept = (): Kept => {
@@ -191,6 +195,7 @@ export function createPartKind<T extends PartOffer>({
       wanted,
       asked: wanted,
     }
+    if (notStored) view.notStored = true
     if (plain || isOwn(wanted)) {
       if (!part) view = { ...view, wanted: standIn }
     } else {
@@ -237,6 +242,12 @@ export function createPartKind<T extends PartOffer>({
     settle({ writes: false })
   }
 
+  const say = (failed: boolean) => {
+    if (failed === notStored) return
+    notStored = failed
+    settle()
+  }
+
   /** One at a time, so the engine ends up with the choice made last. */
   const store = () => {
     const { choice, sent } = kept()
@@ -249,9 +260,12 @@ export function createPartKind<T extends PartOffer>({
           if (now.choice !== choice) return
           chosenNow = false
           keep({ ...now, sent: true })
+          say(false)
         },
-        // It counts here, and goes up with the engine's next answer.
-        (error) => console.error(`[console] ${entry} wasn't stored`, error),
+        (error) => {
+          console.error(`[console] ${entry} wasn't stored`, error)
+          say(true)
+        },
       )
       .finally(() => {
         saving = false
@@ -298,6 +312,7 @@ export function createPartKind<T extends PartOffer>({
       if (key !== null) onChoose?.(key, current.wanted)
       const now = kept()
       chosenNow = true
+      notStored = false
       keep({
         ...(key === null ? now : agree(now, key)),
         choice: key,

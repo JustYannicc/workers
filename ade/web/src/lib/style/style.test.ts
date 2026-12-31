@@ -8,6 +8,7 @@ import {
   FORCED_COLORS_QUERY,
   writeAppearance,
 } from '../appearance-prefs'
+import { pickerLeavesOut, pickerLooks } from '../model-picker-look'
 import { colorKinds } from '../theme/colors'
 import {
   followStyleEverywhere,
@@ -114,6 +115,33 @@ describe('the chosen style', () => {
     }))
     repaintStyle()
     expect(token('--color-selected')).toBe('')
+  })
+
+  it('brings its own look of the model picker, which exists', () => {
+    for (const [style, picker] of [
+      ['ade:calm', 'ade:iii'],
+      ['ade:t3-code', 'ade:t3'],
+      [OWN_STYLE, 'ade:classic'],
+    ]) {
+      styleKind.choose(style)
+      expect(pickerLooks.view()).toMatchObject({ choice: null, wanted: picker })
+    }
+  })
+
+  it('says what its picker leaves out, if iii shows it', () => {
+    const [{ picker, ...offer }] = pickerLooks.view().offers
+    const answers = { ...picker.answers, payment: 'left out' } as const
+    const off = pickerLooks.offer({
+      ...offer,
+      key: 'ade:zen',
+      picker: { ...picker, id: 'zen', answers },
+    })
+    // No look of today shows a limit, so that one isn't news.
+    expect(pickerLeavesOut()).toEqual([])
+    pickerLooks.followStyle('ade:zen')
+    expect(pickerLeavesOut()).toEqual(['how it is paid for'])
+    pickerLooks.followStyle(null)
+    off()
   })
 
   it('leaves a part alone that the person chose for, until they say so', () => {

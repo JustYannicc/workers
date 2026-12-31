@@ -22,6 +22,10 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
+  the model doesn't say which level is its default, the button says nothing; the picker still says
+  "Default". Who serves the model and how it is paid for has no button of its own beside it any
+  more: it is the picker's last line.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - **Shared parts have names a style can use.** A button, a menu's row, a dialog or a card says what it
@@ -32,7 +36,8 @@
 - **One style for the whole console**, in Settings under Appearance. "iii" is how it looks today and
   stays the default. "Calm" has fewer frames and lines: space makes the groups, and the chosen one is
   bold. "T3 Code" has that app's lower rows and soft fill. A style counts in every page, a worker's
-  too, and your colours stay as you chose them. Whoever asks for more contrast keeps every line and
+  too, and brings its own look of the model picker; your colours stay, and so does a picker you chose
+  yourself. Whoever asks for more contrast keeps every line and
   every mark. Ctrl+Cmd+S (Alt+Shift+S) goes to iii's own look and back.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
@@ -53,6 +58,29 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **A model's name in the picker comes first.** In Line and T3 Code's style it has the row to
+  itself: where two providers serve the same model, the provider stands under the name, and a long
+  name takes a second line. In Classic the provider stays beside it and gives way first.
+- **Providers have a dialog of their own.** Who serves iii's models, their settings and adding
+  one: from the picker's +, Settings and ⌘K. "Manage models" is about models alone now: which ones
+  are starred, and the five that stand first. It does so for every harness. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  one picker for all three: the harnesses in a thin column, their models beside them, and with
+  those the effort, speed and other options of the current model. It searches all harnesses and
+  works by keyboard alone. It says what a switch of harness does to the chat before you click, and why something
+  can't be changed. The separate harness button is gone.
+- **Three styles for the model picker.** Classic is the one you know, with the thin column of
+  harnesses and, where a model has a choice, its context size; on a phone it stays the sheet with
+  each provider's models, and the harnesses stand over them. Line shows harness, model and effort
+  in three columns with one line through what is set, and a dotted one to what you only look at.
+  T3 Code's has T3 Code's own look. Change it in the picker's last line or in Settings › Appearance;
+  it changes at once, and on every device.
+- **The models you use come first.** A harness with many models shows your starred ones, in the
+  order you give them, the ones you used last there, and then the newest of each line. All the
+  others are one row below. You can star as many as you like; Classic shows the first five.
+  A search goes over all.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -125,6 +153,14 @@
   More while it is there. Approvals and opened calls lie on a solid card.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A star on every model.** A click on it puts the model among the starred ones, or takes it out.
+  There is no limit of five any more. A star belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
+- **A default model for new chats.** Settings › New chats has the model they start on, with its
+  effort and options, in any harness. A project can have its own. The harness keeps them, so they
+  count on every device and for chats a schedule starts; one on iii also for those of agents and the
+  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
+  harness with `harness::new-chat-model`.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -158,7 +194,7 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
-  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  Claude Code provider's own screen (Providers › Claude Code) has the same switch after
   its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
   `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
   Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
@@ -174,6 +210,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The effort one step up or down with a key.** `Ctrl+Shift+.` goes one level up and
+  `Ctrl+Shift+,` one down, with Control on a Mac too. `⌘⇧/` still goes round in one direction.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -249,11 +287,6 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
-  pane the group of controls on the left shrank under its own buttons, and the harness picker
-  and the model sat on top of them. That group now keeps the width of its buttons, the harness
-  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
-  gives way.
 - **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
   that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
   it was.

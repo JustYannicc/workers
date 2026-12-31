@@ -2,7 +2,7 @@ import type { Mode } from '../theme/palette'
 import type { StyleValues } from './values'
 
 /** The parts a style can name a look for, beside the colours. */
-export type StyledPart = 'chat-list'
+export type StyledPart = 'model-picker' | 'chat-list'
 
 /**
  * How the whole console looks: a few values, and for a part where values
@@ -47,6 +47,7 @@ export const BUILT_IN_STYLES: readonly Style[] = [
       'selected-weight': '600',
       'selected-tick': 'hidden',
     },
+    parts: { 'model-picker': 'ade:iii' },
   },
   {
     // The sizes and the marks of T3 Code's own menus, selects and sidebar (see
@@ -64,5 +65,6 @@ export const BUILT_IN_STYLES: readonly Style[] = [
       'selected-edge': 'transparent',
       'selected-weight': '500',
     },
+    parts: { 'model-picker': 'ade:t3' },
   },
 ]

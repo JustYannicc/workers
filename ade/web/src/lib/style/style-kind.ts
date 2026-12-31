@@ -6,6 +6,7 @@ import {
 } from '../appearance-prefs'
 import { changeColorsAtOnce } from '../at-once'
 import { chatLists } from '../chat-parts'
+import { pickerLooks } from '../model-picker-look'
 import { partEntries } from '../part-entries'
 import {
   createPartKind,
@@ -49,6 +50,7 @@ interface Follower {
   wants: (style: Style) => string | undefined
 }
 const partKindOf: Record<StyledPart, { name: string; kind: PartKind }> = {
+  'model-picker': { name: 'model picker', kind: pickerLooks },
   'chat-list': { name: 'chat list', kind: chatLists },
 }
 const FOLLOWERS: readonly Follower[] = [

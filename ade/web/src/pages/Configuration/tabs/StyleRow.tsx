@@ -1,6 +1,7 @@
 import { type CSSProperties, useMemo, useSyncExternalStore } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { usePart } from '@/hooks/use-part-choices'
+import { pickerLeavesOut } from '@/lib/model-picker-look'
 import {
   followStyleEverywhere,
   partsOnTheirOwn,
@@ -77,10 +78,15 @@ const named = () =>
     .map(({ name }) => name)
     .join('\n')
 
+const leftOut = () => pickerLeavesOut().join('\n')
+
 /** One style for everything, and what doesn't follow it. */
 export function StyleRow() {
   const { offers, asked, wanted } = usePart(styleKind)
   const onTheirOwn = useSyncExternalStore(subscribeFollowers, named, named)
+    .split('\n')
+    .filter(Boolean)
+  const missing = useSyncExternalStore(subscribeFollowers, leftOut, leftOut)
     .split('\n')
     .filter(Boolean)
   const looks = offers.map(({ key, title, path, style }) => ({
@@ -109,11 +115,16 @@ export function StyleRow() {
         >
           {onTheirOwn.length > 0 ? (
             <p className="col-span-full flex flex-wrap items-center gap-x-2 text-sm text-ink-faint">
-              You chose the {inWords(onTheirOwn)} yourself, so{' '}
+              You chose the {inWords(onTheirOwn, 'the ')} yourself, so{' '}
               {onTheirOwn.length > 1 ? 'they stay' : 'it stays'}.
               <Button variant="link" size="xs" onClick={followStyleEverywhere}>
                 Use the style there, too
               </Button>
+            </p>
+          ) : null}
+          {missing.length > 0 ? (
+            <p className="col-span-full text-sm text-ink-faint">
+              The model picker leaves out {inWords(missing)}.
             </p>
           ) : null}
         </LookCards>
@@ -122,7 +133,8 @@ export function StyleRow() {
   )
 }
 
-const inWords = (names: string[]): string =>
+/** `article` stands before the last one of several, too. */
+const inWords = (names: string[], article = ''): string =>
   names.length < 2
     ? names.join('')
-    : `${names.slice(0, -1).join(', ')} and the ${names.at(-1)}`
+    : `${names.slice(0, -1).join(', ')} and ${article}${names.at(-1)}`

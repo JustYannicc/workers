@@ -1,5 +1,6 @@
 import '@/components/chat-parts/own-list'
 import { chatLists } from '@/lib/chat-parts'
+import { pickerLooks } from '@/lib/model-picker-look'
 import { styleKind } from '@/lib/style/style-kind'
 import { colorKinds } from '@/lib/theme/colors'
 import type { PartKind } from './part-kind'
@@ -8,6 +9,7 @@ import type { PartKind } from './part-kind'
  *  the console itself offers. */
 export const partKinds: readonly PartKind[] = [
   styleKind,
+  pickerLooks,
   chatLists,
   colorKinds.light,
   colorKinds.dark,

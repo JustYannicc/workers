@@ -6,8 +6,9 @@ use super::{
 const MARK: &str = "part";
 
 /// The parts of the console that come in more than one look.
-const PARTS: [(&str, &str); 4] = [
+const PARTS: [(&str, &str); 5] = [
     ("console-style", "Style"),
+    ("console-model-picker", "Model picker"),
     ("console-chat-list", "Chat list"),
     ("console-colors-light", "Light theme"),
     ("console-colors-dark", "Dark theme"),
@@ -79,6 +80,12 @@ mod tests {
             assert!(can_register(id, &[reloaded]));
             assert!(!can_register(id, &[json!({"id": id, "schema": null})]));
         }
+    }
+
+    // The page saves the picker's style here, and has no way to say that it is missing.
+    #[test]
+    fn keeps_the_model_pickers_style() {
+        assert!(PARTS.iter().any(|(id, _)| *id == "console-model-picker"));
     }
 
     #[test]

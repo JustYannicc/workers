@@ -7,6 +7,7 @@ import {
 /** The entries that say which look of a part is drawn (parts.rs). */
 export const partEntries = {
   style: 'console-style',
+  modelPicker: 'console-model-picker',
   chatList: 'console-chat-list',
   colorsLight: 'console-colors-light',
   colorsDark: 'console-colors-dark',
