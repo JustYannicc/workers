@@ -491,6 +491,24 @@ describe('unsent chats', () => {
     return { id, name: file.name, size: 1, type: file.type, file }
   }
 
+  // Prevents: a text that is gone after a reload. The box reports what it was
+  // filled with; before there is a session that is no draft of one.
+  it('gives a text from before a reload to the session that came all the same', async () => {
+    const chat = { id: 'console-left', text: 'left from before', createdAt: 5 }
+    localStorage.setItem(KEY + chat.id, JSON.stringify(chat))
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await boot()
+    await act(async () => api.setDraftText(chat.id, 'left from before'))
+    await created(chat.id)
+    await settle()
+    expect(vi.mocked(setSessionDraft).mock.calls[0]?.slice(0, 2)).toEqual([
+      chat.id,
+      'left from before',
+    ])
+    expect(api.getDraftText(chat.id)).toBe('left from before')
+    expect(record(chat.id)).toBeNull()
+  })
+
   it('never offers again what another tab sent, typed here or not', async () => {
     // Typed in the other tab: this one only opened it.
     const chat = { id: 'console-both', text: 'only once', createdAt: 5 }

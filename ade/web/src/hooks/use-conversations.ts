@@ -3293,7 +3293,8 @@ export function useConversations(
     const touched =
       draftTextsRef.current.has(id) ||
       draftAttachmentsRef.current.get(id) !== undefined
-    if (!conv || touched) return
+    // Before there is a session, nothing is saved in one.
+    if (!conv || conv.draft || touched) return
     lastSavedDraftRef.current.set(id, {
       text: conv.draftText ?? '',
       attachmentIds: draftAttachmentIds(conv.draftAttachments ?? []),
