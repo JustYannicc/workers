@@ -269,7 +269,7 @@ it('says why a Stop did nothing, and can be pressed again', async () => {
   // As the browser's SDK rejects: with what came over the wire, not an Error.
   stopWaiting.mockRejectedValue({
     code: 'invocation_failed',
-    message: 'harness/dependency: shell::stop-job: handler error: no such job',
+    message: 'harness/dependency: shell::background::stop: handler error: no such job',
   })
   await show()
   await click('Stop Run the tests')

@@ -15,7 +15,7 @@
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `waiting`        | `harness::waiting::list`    | the tray for background work and the sub-agent chips above the composer, no row at the end of the chat |
- * | `namesCommands`  | `shell::list-session-jobs`  | the row says nothing of commands it can't check, unless the chat had some |
+ * | `namesCommands`  | `shell::background::list`   | the row says nothing of commands it can't check, unless the chat had some |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `limits`         | `harness::usage-limits::list`     | a chat at its usage limit only shows its failure |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
@@ -66,7 +66,7 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `harness::waiting::list`: one list of what a chat waits for. */
   waiting: boolean
-  /** `shell::list-session-jobs`: the shell can name a chat's commands, so not
+  /** `shell::background::list`: the shell can name a chat's commands, so not
    *  being told of them is a failure. */
   namesCommands: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -134,7 +134,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   waiting: 'harness::waiting::list',
-  namesCommands: 'shell::list-session-jobs',
+  namesCommands: 'shell::background::list',
   harnessRetry: 'harness::retry',
   limits: 'harness::usage-limits::list',
   tmuxAccounts: 'tmux::accounts::list',
