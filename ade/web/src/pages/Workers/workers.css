@@ -1873,7 +1873,7 @@
   background: var(--popover);
 }
 
-.wk-menu [data-slot="dropdown-menu-item"] {
+.wk-menu [data-slot="menu-item"] {
   min-height: 2.25rem;
   padding-inline: 0.75rem;
   border-radius: var(--radius-lg);

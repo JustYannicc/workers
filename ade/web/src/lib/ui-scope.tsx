@@ -34,3 +34,23 @@ export function PortalScope({ children }: { children: ReactNode }) {
     </div>
   )
 }
+
+const containers = new Map<string, HTMLElement>()
+
+/**
+ * Where a popup is drawn that takes an element instead of wrapping itself: the
+ * page's body, or for a worker one element there that carries its CSS scope.
+ */
+export function popupContainer(scope: string | undefined) {
+  if (typeof document === 'undefined') return undefined
+  if (!scope) return document.body
+  let container = containers.get(scope)
+  if (!container?.isConnected) {
+    container = document.createElement('div')
+    container.dataset.iiiUi = scope
+    container.style.display = 'contents'
+    document.body.append(container)
+    containers.set(scope, container)
+  }
+  return container
+}

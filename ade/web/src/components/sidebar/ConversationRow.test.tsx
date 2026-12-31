@@ -388,7 +388,7 @@ describe('ConversationRow menu', () => {
   }
 
   const items = () =>
-    [...document.querySelectorAll('[data-slot="dropdown-menu-item"]')].map(
+    [...document.querySelectorAll('[data-slot="menu-item"]')].map(
       // The item's name, without its keyboard shortcut (⌥↑).
       (el) => el.textContent?.replace(/⌥.$/, '').trim(),
     )
@@ -399,14 +399,14 @@ describe('ConversationRow menu', () => {
     open()
     expect(items()).toEqual(['Conversation details', 'Pin', 'Delete'])
     for (const item of document.querySelectorAll(
-      '[data-slot="dropdown-menu-item"]',
+      '[data-slot="menu-item"]',
     )) {
       expect(item.querySelector('svg')).not.toBeNull()
     }
     expect(
       document
         .querySelector(
-          '[data-slot="dropdown-menu-item"][data-variant="destructive"]',
+          '[data-slot="menu-item"][data-variant="destructive"]',
         )
         ?.textContent?.trim(),
     ).toBe('Delete')
@@ -433,7 +433,7 @@ describe('ConversationRow menu', () => {
     expect(items()).toEqual(['Conversation details', 'Unpin', 'Delete'])
     const del = [
       ...document.querySelectorAll<HTMLElement>(
-        '[data-slot="dropdown-menu-item"]',
+        '[data-slot="menu-item"]',
       ),
     ].find((el) => el.textContent?.trim() === 'Delete') as HTMLElement
     act(() => del.click())
@@ -463,7 +463,7 @@ describe('ConversationRow menu', () => {
     const item = (text: string) =>
       [
         ...document.querySelectorAll<HTMLElement>(
-          '[data-slot="dropdown-menu-item"]',
+          '[data-slot="menu-item"]',
         ),
       ].find((el) => el.textContent?.replace(/⌥.$/, '').trim() === text)
     expect(item('Move down')?.hasAttribute('data-disabled')).toBe(true)

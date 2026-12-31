@@ -289,12 +289,12 @@
 
 /* The open menu's rows: 14px Inter with an icon column, on the popover
    canon; the destructive row keeps its own tone. */
-[data-row-menu] [data-slot="dropdown-menu-item"] svg {
+[data-row-menu] [data-slot="menu-item"] svg {
   color: var(--color-ink-faint);
 }
 
 [data-row-menu]
-  [data-slot="dropdown-menu-item"][data-variant="destructive"]
+  [data-slot="menu-item"][data-variant="destructive"]
   svg {
   color: inherit;
 }
