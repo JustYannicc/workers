@@ -86,13 +86,12 @@ export function asksIfSent({
  * - `join`: both changed. The next key here would save over theirs.
  * - `keep` it here only: another device emptied it, and nobody sent it.
  *
- * `sent`: whether it was sent since the break, `undefined` when that can't be
- * told. Then a draft the session had and has no more goes, and words it never
- * had stay.
+ * `sent`: it stands in a message that was sent since the break. Without one
+ * the words stay: sent twice is better than lost.
  */
 export function draftAfterBreak(
   facts: DraftFacts,
-  sent: boolean | undefined,
+  sent: boolean,
 ): 'done' | 'take' | 'save' | 'join' | 'keep' {
   const { here, confirmed, attempts, there } = facts
   if (isSameDraft(here, there)) return 'done'
@@ -100,7 +99,7 @@ export function draftAfterBreak(
     if (sent) return 'take'
     if (isEmptyDraft(there)) {
       if (!isSameDraft(here, confirmed)) return 'save'
-      return sent === false ? 'keep' : 'take'
+      return 'keep'
     }
   }
   if ([confirmed, ...attempts].some((draft) => isSameDraft(draft, there)))
