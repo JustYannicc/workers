@@ -260,7 +260,12 @@ export function harnessRowSummary(message: FunctionCallMessage): Words {
     return say(message, ['hand in', 'handing in', 'handed in'], 'the result')
   if (message.functionId !== 'harness::spawn') return null
   const name = text(fields(inputOf(message).display).name)
-  const summary = say(message, START, name ?? 'a sub-agent')
+  // The agent chose the name: in quotes, so it can't pass for our own words.
+  const summary = say(
+    message,
+    START,
+    name ? `the sub-agent “${name}”` : 'a sub-agent',
+  )
   const session = text(outputOf(message).child_session_id)
   return name && session
     ? { ...summary, link: { text: name, to: { session } } }

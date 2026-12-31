@@ -309,9 +309,24 @@ describe('the rest', () => {
         ),
       ),
     ).toEqual({
-      title: 'Started Checker',
+      title: 'Started the sub-agent “Checker”',
       link: { text: 'Checker', to: { session: 's2' } },
     })
+  })
+
+  it('says whose word the name of a sub-agent is, also while it waits', () => {
+    const waiting = (name?: string) =>
+      harnessRowSummary(
+        call(
+          'harness::spawn',
+          { display: { name } },
+          { output: undefined, pendingApproval: true },
+        ),
+      )?.title
+    expect(waiting('a harmless check')).toBe(
+      'Start the sub-agent “a harmless check”',
+    )
+    expect(waiting()).toBe('Start a sub-agent')
   })
 
   it('does not claim to have removed what was not there', () => {
