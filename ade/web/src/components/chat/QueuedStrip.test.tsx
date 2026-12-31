@@ -136,15 +136,22 @@ it('says which worker queued a message, and what kind it is', async () => {
         text: 'Next step',
         sender: { kind: 'workflow', worker: 'workflow' },
       },
+      { id: 'strange', text: 'Hm', sender: { kind: 'unknown' } },
     ],
   })
-  const [schedule, worker, workflow] = [...host.querySelectorAll('li')].map(
-    (row) => row.textContent,
+  await act(async () =>
+    [...host.querySelectorAll('button')]
+      .find((item) => item.textContent?.startsWith('Show'))
+      ?.click(),
   )
+  const [schedule, worker, workflow, unknown] = [
+    ...host.querySelectorAll('li'),
+  ].map((row) => row.textContent)
   expect(schedule).toContain('Schedule “Every morning”')
   expect(worker).toContain('Worker “slack”')
   expect(worker).not.toContain('Yours truly')
   expect(workflow).toContain('Workflow')
+  expect(unknown).toContain('An unknown sender')
 })
 
 it('says nothing of a pause when nothing is held', async () => {

@@ -864,11 +864,6 @@
   client, in iii's own loop and in the harnesses that declare `clear`. Before,
   the model got the word as a sentence, and Claude Code started a session the
   chat didn't follow. Only a person's own message clears a chat.
-- **An agent is told that another chat wrote to it, not the user.** A message
-  with a `sender` opens with one line in the model's request that says so and
-  names the chat. The transcript and pre-generate hooks do not get it. Other
-  harnesses' workers get it in the message they are handed, except before a
-  command or skill.
 - **A queued message moved while another one is edited ends where it was asked for.**
   `harness::move_queued` could answer `moved: true` with the message one place off. And one moved
   while the queue is written into the chat no longer lets those behind it go first.

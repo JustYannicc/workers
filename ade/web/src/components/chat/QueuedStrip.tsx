@@ -208,7 +208,9 @@ export function QueuedStrip({
               ) : null}
               {row.sender ? (
                 <span className="me-1 flex min-w-0 max-w-4/5 text-sm text-ink-faint">
-                  {row.sender.kind !== 'session' ? (
+                  {row.sender.kind === 'unknown' ? (
+                    'An unknown sender'
+                  ) : row.sender.kind !== 'session' ? (
                     <span className="truncate">{workerWords(row.sender)}</span>
                   ) : row.sender.sessionId === sessionId ? (
                     'This chat'
