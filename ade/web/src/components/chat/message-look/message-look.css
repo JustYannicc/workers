@@ -1,12 +1,13 @@
 /* A message in a look (MessageFrame). The look has one box, and paints in no
    other: who wrote it and the console's own rows stand above that box. */
-.message-frame {
+/* Both names: `.chat-message` has a gap of its own. */
+.chat-message.message-frame {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 6px 16px;
+  gap: 4px 16px;
 }
 
-.message-frame[data-author="beside"] {
+.chat-message.message-frame[data-author="beside"] {
   grid-template-columns: 9rem minmax(0, 1fr);
 }
 
@@ -76,6 +77,15 @@
   isolation: isolate;
 }
 
+/* The frame has the room around the words. */
+.message-frame-look .chat-prose :is(p, ul, ol, pre, blockquote):first-child {
+  margin-block-start: 0;
+}
+
+.message-frame-look .chat-prose :is(p, ul, ol, pre, blockquote):last-child {
+  margin-block-end: 0;
+}
+
 .message-frame-rest,
 .message-frame-held {
   position: relative;
@@ -94,10 +104,14 @@
   display: none;
 }
 
+.message-frame-held > button {
+  margin-inline-start: 0;
+}
+
 .message-letter {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .message-close {
@@ -113,6 +127,15 @@
   flex: 1 1 0;
   flex-direction: column;
   gap: 6px;
+}
+
+/* The person's row is one small button: it stays beside the words. */
+.message-frame[data-message-role="user"] .message-close {
+  flex-wrap: nowrap;
+}
+
+.message-frame[data-message-role="user"] .message-close-words {
+  min-width: 0;
 }
 
 .message-close-words .chat-prose :is(p, ul, ol) {

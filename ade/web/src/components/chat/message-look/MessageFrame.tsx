@@ -22,7 +22,6 @@ import {
 } from '@/lib/message-looks'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import { useLoadedLook } from '../../chat-parts/use-loaded-look'
-import { HoldPlace } from './HoldPlace'
 import { Body, Files, Foot, type Pieces, PiecesShelf } from './pieces'
 import { useWordsShown } from './use-words-shown'
 import './message-look.css'
@@ -45,19 +44,25 @@ const PlaceContext = createContext<Place | null>(null)
 /** The look to draw a message in; `null` for the console's own bubble. */
 export const useMessageLook = () => useContext(PlaceContext)?.look ?? null
 
+const names = new WeakMap<object, string>()
+let named = 0
+/** The same for the same code. */
+function nameOf(code: object): string {
+  const name = names.get(code) ?? String(++named)
+  names.set(code, name)
+  return name
+}
+
 /**
  * One look for a whole conversation: when it fails in one message, all of them
  * go back to the console's own. New code of it is tried again.
  */
 export function MessageLookPlace({
   list,
-  holds,
   sent,
   children,
 }: {
   list: RefObject<HTMLElement | null>
-  /** The list corrects its offset itself when rows change height. */
-  holds: boolean
   /** No person started this chat, so its messages aren't said to be theirs. */
   sent: boolean
   children: ReactNode
@@ -126,9 +131,7 @@ export function MessageLookPlace({
               : null
   return (
     <>
-      <HoldPlace list={list} look={place?.look} active={!holds}>
-        <PlaceContext.Provider value={place}>{children}</PlaceContext.Provider>
-      </HoldPlace>
+      <PlaceContext.Provider value={place}>{children}</PlaceContext.Provider>
       <div role="status" className="message-frame-why" hidden={!why}>
         {why ? (
           <>
@@ -205,7 +208,10 @@ export function MessageFrame({
         {before}
         {empty ? null : (
           <HeldPicturesContext.Provider value={held}>
+            {/* A shelf of its own for each look: the words are there on its
+                first layout, or the list would shrink and lose its place. */}
             <PiecesShelf
+              key={nameOf(Look)}
               pieces={pieces}
               rest={(left) => <div className="message-frame-rest">{left}</div>}
             >

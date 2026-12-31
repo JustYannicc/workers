@@ -1930,11 +1930,7 @@ export function MessageList({
               onLoadOlder={onLoadOlder}
             />
           ) : null}
-          <MessageLookPlace
-            holds={windowed}
-            list={containerRef}
-            sent={startedBy !== undefined}
-          >
+          <MessageLookPlace list={containerRef} sent={startedBy !== undefined}>
             {virtualItems
               ? rowsWithSpacers(
                   virtualItems,

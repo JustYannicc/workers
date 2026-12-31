@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentType, useRef } from 'react'
+import { act, type ComponentType, useLayoutEffect, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -52,7 +52,7 @@ function List({ sent = false, said }: { sent?: boolean; said: Said[] }) {
   return (
     <TooltipProvider>
       <div ref={list}>
-        <MessageLookPlace holds list={list} sent={sent}>
+        <MessageLookPlace list={list} sent={sent}>
           {said.map((message) => (
             <Message key={message.id} message={message} />
           ))}
@@ -122,6 +122,23 @@ describe('the look of a message', () => {
 })
 
 describe('what the console draws around a look', () => {
+  it('has the words there from the first layout, also after another look', async () => {
+    const seen: number[] = []
+    const Watches = ({ Body }: MessageLookProps) => {
+      useLayoutEffect(() => {
+        seen.push(times('Three coins.'))
+      }, [])
+      return <Body />
+    }
+    await act(async () => messageLooks.choose('ade:letter'))
+    await draw([answer])
+    expect(times('Three coins.')).toBe(1)
+    await wear(Watches)
+    // Before that the list would have shrunk, and lost its place.
+    expect(seen).toEqual([1])
+    expect(times('Three coins.')).toBe(1)
+  })
+
   it('puts below what it leaves out', async () => {
     await wear(() => <p>Nothing else</p>)
     await draw()
