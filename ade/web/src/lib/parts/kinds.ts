@@ -1,16 +1,14 @@
+// Each of these makes a part of the console and offers the console's own looks
+// of it, before any worker's script runs.
 import '@/components/chat-parts/own-list'
-import { chatLists } from '@/lib/chat-parts'
-import { pickerLooks } from '@/lib/model-picker-look'
-import { styleKind } from '@/lib/style/style-kind'
-import { colorKinds } from '@/lib/theme/colors'
-import type { PartKind } from './part-kind'
+import '@/lib/model-picker-look'
+import '@/lib/theme/colors'
+import { startStyles } from '@/lib/style/style-kind'
+import { listedParts } from './listed'
+import { madeKinds, type PartKind } from './part-kind'
 
-/** Every part of the console that comes in more than one look, with the looks
- *  the console itself offers. */
-export const partKinds: readonly PartKind[] = [
-  styleKind,
-  pickerLooks,
-  chatLists,
-  colorKinds.light,
-  colorKinds.dark,
-]
+/** Every part in `parts.json`, in that order. */
+export const partKinds: readonly PartKind[] = listedParts.flatMap(
+  ({ id }) => madeKinds.get(id) ?? [],
+)
+startStyles(partKinds)

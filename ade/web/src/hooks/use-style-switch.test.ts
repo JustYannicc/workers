@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest'
+import '@/lib/parts/kinds'
 import { styleKind } from '@/lib/style/style-kind'
 import { OWN_STYLE } from '@/lib/style/styles'
 import { swapStyle } from './use-style-switch'

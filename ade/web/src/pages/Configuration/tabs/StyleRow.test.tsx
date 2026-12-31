@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import '@/lib/parts/kinds'
 import { styleKind } from '@/lib/style/style-kind'
 import { colorKinds } from '@/lib/theme/colors'
 import { StyleRow } from './StyleRow'

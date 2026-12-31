@@ -6,7 +6,6 @@ import type {
 } from '@/components/chat/model-picker/looks/look'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePart } from '@/hooks/use-part-choices'
-import { partEntries } from './part-entries'
 import { createPartKind, type PartOffer } from './parts/part-kind'
 
 /** Which look draws the model picker: chosen and kept as the look of any part
@@ -21,7 +20,7 @@ interface OfferedPickerLook extends PartOffer {
 const keyOf = (look: PickerLookId) => `ade:${look}`
 
 export const pickerLooks = createPartKind<OfferedPickerLook>({
-  entry: partEntries.modelPicker,
+  entry: 'console-model-picker',
   standard: keyOf(LOOKS[0]?.id ?? ''),
 })
 for (const picker of LOOKS) {

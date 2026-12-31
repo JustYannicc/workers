@@ -5,21 +5,14 @@ import {
   readAppearance,
 } from '../appearance-prefs'
 import { changeColorsAtOnce } from '../at-once'
-import { chatLists } from '../chat-parts'
-import { pickerLooks } from '../model-picker-look'
-import { partEntries } from '../part-entries'
+import { listedParts } from '../parts/listed'
 import {
   createPartKind,
   type PartKind,
   type PartOffer,
 } from '../parts/part-kind'
 import { colorKinds } from '../theme/colors'
-import {
-  BUILT_IN_STYLES,
-  OWN_STYLE,
-  type Style,
-  type StyledPart,
-} from './styles'
+import { BUILT_IN_STYLES, OWN_STYLE, type Style } from './styles'
 import { putStyleTokens, styleTokens } from './values'
 
 export interface OfferedStyle extends PartOffer {
@@ -29,7 +22,7 @@ export interface OfferedStyle extends PartOffer {
 /** Which style the person chose. It is chosen and kept as the look of any part
  *  is; what it says about the parts, they follow. */
 export const styleKind = createPartKind<OfferedStyle>({
-  entry: partEntries.style,
+  entry: 'console-style',
   standard: OWN_STYLE,
   plain: true,
 })
@@ -43,46 +36,43 @@ export function chosenStyle(): Style | undefined {
   return offers.find((offer) => offer.key === wanted)?.style
 }
 
-/** Every part that follows a style, by the name Settings has for it. */
+/** A part that follows the style, by the name Settings has for it. */
 interface Follower {
   name: string
   kind: PartKind
-  wants: (style: Style) => string | undefined
 }
-const partKindOf: Record<StyledPart, { name: string; kind: PartKind }> = {
-  'model-picker': { name: 'model picker', kind: pickerLooks },
-  'chat-list': { name: 'chat list', kind: chatLists },
+let followers: readonly Follower[] = []
+
+const wants = ({ colors, parts }: Style, kind: PartKind) => {
+  if (kind === colorKinds.light) return colors?.light
+  if (kind === colorKinds.dark) return colors?.dark
+  return parts?.[kind.entry]
 }
-const FOLLOWERS: readonly Follower[] = [
-  {
-    name: 'light theme',
-    kind: colorKinds.light,
-    wants: (style) => style.colors?.light,
-  },
-  {
-    name: 'dark theme',
-    kind: colorKinds.dark,
-    wants: (style) => style.colors?.dark,
-  },
-  ...Object.entries(partKindOf).map(([part, { name, kind }]) => ({
-    name,
-    kind,
-    wants: (style: Style) => style.parts?.[part as StyledPart],
-  })),
-]
 
 function pass(): void {
   const style = chosenStyle()
-  for (const { kind, wants } of FOLLOWERS)
-    kind.followStyle((style && wants(style)) ?? null)
+  for (const { kind } of followers)
+    kind.followStyle((style && wants(style, kind)) ?? null)
 }
-pass()
-styleKind.subscribe(pass)
+
+/** From here on every part follows the style. Called once, with all of them. */
+export function startStyles(kinds: readonly PartKind[]): void {
+  followers = kinds
+    .filter((kind) => kind !== styleKind)
+    .map((kind) => ({
+      kind,
+      name:
+        listedParts.find(({ id }) => id === kind.entry)?.name.toLowerCase() ??
+        kind.entry,
+    }))
+  pass()
+  styleKind.subscribe(pass)
+}
 
 /** The parts that keep a look the person chose for them alone, though the
  *  style has another one. */
 export function partsOnTheirOwn(): readonly Follower[] {
-  return FOLLOWERS.filter(({ kind }) => {
+  return followers.filter(({ kind }) => {
     const { choice, fromStyle } = kind.view()
     return choice !== null && fromStyle !== null && choice !== fromStyle
   })
@@ -95,7 +85,7 @@ export function followStyleEverywhere(): void {
 
 /** For a component that shows `partsOnTheirOwn`. */
 export function subscribeFollowers(listener: () => void): () => void {
-  const offs = FOLLOWERS.map(({ kind }) => kind.subscribe(listener))
+  const offs = followers.map(({ kind }) => kind.subscribe(listener))
   return () => {
     for (const off of offs) off()
   }

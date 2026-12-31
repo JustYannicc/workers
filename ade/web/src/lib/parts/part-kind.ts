@@ -110,6 +110,9 @@ function readKept(raw: string | null): Kept {
   }
 }
 
+/** Every kind that was made, by its entry. */
+export const madeKinds = new Map<string, PartKind>()
+
 /**
  * One kind of part: who offers a look, which one is chosen, and which one may
  * be drawn here. The console offers its own as a worker does, before any
@@ -279,7 +282,7 @@ export function createPartKind<T extends PartOffer>({
   }
 
   settle()
-  return {
+  const kind: PartKind<T> = {
     entry,
     standIn,
     view: () => current,
@@ -357,4 +360,6 @@ export function createPartKind<T extends PartOffer>({
       save = next
     },
   }
+  madeKinds.set(entry, kind)
+  return kind
 }

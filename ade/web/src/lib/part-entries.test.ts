@@ -4,12 +4,11 @@ import * as api from '@/pages/Configuration/tabs/WorkersTab/api'
 import {
   isPartConfiguration,
   loadPartChoice,
-  partEntries,
   readPartChoice,
   storePartChoice,
 } from './part-entries'
 
-const id = partEntries.chatList
+const id = 'console-chat-list'
 const ours = { id, metadata: { iii_console: 'part' } }
 
 it("reads the console's own looks and a worker's, and nothing else", () => {

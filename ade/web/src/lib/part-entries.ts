@@ -1,21 +1,15 @@
+import { listedParts } from '@/lib/parts/listed'
 import {
   getConfiguration,
   getConfigurationSchema,
   setConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
 
-/** The entries that say which look of a part is drawn (parts.rs). */
-export const partEntries = {
-  style: 'console-style',
-  modelPicker: 'console-model-picker',
-  chatList: 'console-chat-list',
-  colorsLight: 'console-colors-light',
-  colorsDark: 'console-colors-dark',
-} as const
-
+/** One of the entries that say which look of a part is drawn, and not a
+ *  worker's of the same name. */
 export function isPartConfiguration(entry: { id: string; metadata?: unknown }) {
   return (
-    Object.values<string>(partEntries).includes(entry.id) &&
+    listedParts.some(({ id }) => id === entry.id) &&
     entry.metadata !== null &&
     typeof entry.metadata === 'object' &&
     'iii_console' in entry.metadata &&

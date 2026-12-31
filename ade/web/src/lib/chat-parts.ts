@@ -2,7 +2,7 @@ import { type ComponentType, useEffect, useSyncExternalStore } from 'react'
 import type { ListProps } from '@/components/chat-parts/ChatListPart'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { registerPageCommands } from '@/lib/page-commands'
-import { partEntries, readPartChoice } from '@/lib/part-entries'
+import { readPartChoice } from '@/lib/part-entries'
 import { partCommands } from '@/lib/parts/part-commands'
 import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
 import type { LookOffer, PageCommand } from '@/types/injectable-ui'
@@ -53,7 +53,7 @@ export interface OwnChatList extends PartOffer {
 }
 
 export const chatLists = createPartKind<OwnChatList | RegisteredChatList>({
-  entry: partEntries.chatList,
+  entry: 'console-chat-list',
   standard: BUILT_IN_PART,
   onChoose(key, before) {
     try {

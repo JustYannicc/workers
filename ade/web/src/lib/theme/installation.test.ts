@@ -6,7 +6,6 @@ import {
   readAppearance,
   writeAppearance,
 } from '../appearance-prefs'
-import { partEntries } from '../part-entries'
 import { showAgentLook } from './agent-look'
 import {
   canKeep,
@@ -365,7 +364,7 @@ describe("an agent's look", () => {
     expect(painted().id).toBe('iris')
     const other = chooseOffered(offered('agent-6'), { dark: 'agent-6' })
     const off = subscribeColors(() => {})
-    const key = `iii-part:${partEntries.colorsDark}`
+    const key = 'iii-part:console-colors-dark'
     localStorage.setItem(
       key,
       JSON.stringify({ choice: 'ade:grove', sent: true, met: true }),

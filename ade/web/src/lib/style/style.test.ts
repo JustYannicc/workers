@@ -9,6 +9,7 @@ import {
   writeAppearance,
 } from '../appearance-prefs'
 import { pickerLeavesOut, pickerLooks } from '../model-picker-look'
+import '../parts/kinds'
 import { colorKinds } from '../theme/colors'
 import {
   followStyleEverywhere,

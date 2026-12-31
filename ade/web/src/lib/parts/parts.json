@@ -1,0 +1,29 @@
+{
+  "parts": [
+    {
+      "id": "console-style",
+      "name": "Style",
+      "place": "main.tsx"
+    },
+    {
+      "id": "console-model-picker",
+      "name": "Model picker",
+      "place": "components/chat/model-picker/DockedModelPicker.tsx"
+    },
+    {
+      "id": "console-chat-list",
+      "name": "Chat list",
+      "place": "components/chat-parts/ChatListPart.tsx"
+    },
+    {
+      "id": "console-colors-light",
+      "name": "Light theme",
+      "place": "hooks/use-theme.ts"
+    },
+    {
+      "id": "console-colors-dark",
+      "name": "Dark theme",
+      "place": "hooks/use-theme.ts"
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+use serde::Deserialize;
+
 use super::{
     IIIClient, Value, call_configuration_with_retry, config_id, ensure_configuration, json,
 };
@@ -5,21 +7,32 @@ use super::{
 /// Marks the entries below as the console's own, for its Settings.
 const MARK: &str = "part";
 
-/// The parts of the console that come in more than one look.
-const PARTS: [(&str, &str); 5] = [
-    ("console-style", "Style"),
-    ("console-model-picker", "Model picker"),
-    ("console-chat-list", "Chat list"),
-    ("console-colors-light", "Light theme"),
-    ("console-colors-dark", "Dark theme"),
-];
+/// The page reads the same list (`lib/parts/listed.ts`): a part stands once.
+const LIST: &str = include_str!("../../web/src/lib/parts/parts.json");
+
+#[derive(Deserialize)]
+struct List {
+    parts: Vec<Part>,
+}
+
+#[derive(Deserialize)]
+struct Part {
+    id: String,
+    name: String,
+}
+
+fn parts() -> Vec<Part> {
+    serde_json::from_str::<List>(LIST)
+        .expect("parts.json is part of this program, and a test reads it")
+        .parts
+}
 
 // One entry per part, so two devices can change different ones at once. The
 // looks aren't listed here: workers bring some, and come and go.
 fn entries() -> Vec<Value> {
-    PARTS
-        .iter()
-        .map(|(id, name)| {
+    parts()
+        .into_iter()
+        .map(|Part { id, name }| {
             json!({
                 "id": id,
                 "name": name,
@@ -85,7 +98,7 @@ mod tests {
     // The page saves the picker's style here, and has no way to say that it is missing.
     #[test]
     fn keeps_the_model_pickers_style() {
-        assert!(PARTS.iter().any(|(id, _)| *id == "console-model-picker"));
+        assert!(parts().iter().any(|part| part.id == "console-model-picker"));
     }
 
     #[test]

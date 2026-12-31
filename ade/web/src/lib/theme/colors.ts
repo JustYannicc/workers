@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { partEntries, readPartChoice } from '../part-entries'
+import { readPartChoice } from '../part-entries'
 import { createPartKind, type PartOffer } from '../parts/part-kind'
 import type { Mode } from './palette'
 import { BUILT_IN_THEMES, isThemeId, OWN_LOOK, type Theme } from './themes'
@@ -54,7 +54,7 @@ function keptBefore(mode: Mode): string | null {
 
 const kindFor = (mode: Mode) =>
   createPartKind<OfferedColors>({
-    entry: mode === 'light' ? partEntries.colorsLight : partEntries.colorsDark,
+    entry: mode === 'light' ? 'console-colors-light' : 'console-colors-dark',
     standard: keyOfTheme(OWN_LOOK),
     plain: true,
     keptBefore: () => keptBefore(mode),

@@ -1,9 +1,6 @@
 import type { Mode } from '../theme/palette'
 import type { StyleValues } from './values'
 
-/** The parts a style can name a look for, beside the colours. */
-export type StyledPart = 'model-picker' | 'chat-list'
-
 /**
  * How the whole console looks: a few values, and for a part where values
  * aren't enough, which of its looks. What a style doesn't say stays as it is
@@ -16,7 +13,8 @@ export interface Style {
   /** The themes that go with it, by the key they are chosen with. */
   colors?: Partial<Record<Mode, string>>
   values?: StyleValues
-  parts?: Partial<Record<StyledPart, string>>
+  /** A look of the console's own for a part, by the part's id in `parts.json`. */
+  parts?: Readonly<Record<string, string>>
 }
 
 /** iii's own look: every part as it is without a style. */
@@ -47,7 +45,7 @@ export const BUILT_IN_STYLES: readonly Style[] = [
       'selected-weight': '600',
       'selected-tick': 'hidden',
     },
-    parts: { 'model-picker': 'ade:iii' },
+    parts: { 'console-model-picker': 'ade:iii' },
   },
   {
     // The sizes and the marks of T3 Code's own menus, selects and sidebar (see
@@ -65,6 +63,6 @@ export const BUILT_IN_STYLES: readonly Style[] = [
       'selected-edge': 'transparent',
       'selected-weight': '500',
     },
-    parts: { 'model-picker': 'ade:t3' },
+    parts: { 'console-model-picker': 'ade:t3' },
   },
 ]
