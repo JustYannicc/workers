@@ -23,6 +23,7 @@ import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
+import { commandFailure } from '@/components/function-call/command-outcome'
 import { RemovedOutputNote } from '@/components/function-call/RemovedOutputNote'
 import { removedOutput } from '@/components/function-call/removed-output'
 import {
@@ -69,6 +70,7 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { briefOutput } from '@/lib/sessions/brief-rows'
 import { errText } from '@/lib/errors'
+import { useFunctionTitle } from '@/lib/function-titles'
 import { callKey, useKeptOpen } from '@/lib/kept-open'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
@@ -457,7 +459,7 @@ interface FunctionCallRowTextProps {
 /**
  * The row's title and what may follow it on the line. The title is what the
  * worker says happened (`rowSummary`), else the agent's short description, else
- * the function id. A worker's words are followed by
+ * the function's published title, else its id. A worker's words are followed by
  * the description, and a call that waits for approval says both, the agent's
  * words marked as the agent's. A failure's reason fades in beside a title
  * already on screen.
@@ -477,12 +479,27 @@ function FunctionCallRowText({
   textId,
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
+  const functionTitle = useFunctionTitle(
+    functionId,
+    // A call that waits is approved by its id, not by what its worker calls it.
+    status !== 'pending' &&
+      !title &&
+      functionId !== OBSERVE_FUNCTION_ID &&
+      !summaryTitle &&
+      !description &&
+      !unresolvedTarget,
+  )
   const worded = !title && functionId !== OBSERVE_FUNCTION_ID && !!summaryTitle
   const agentWords = title
     ? !('functionId' in title)
     : functionId !== OBSERVE_FUNCTION_ID && !worded && !!description
   // The row cuts a long summary title (often a whole command): hover shows it.
-  const summaryShown = worded ? summaryTitle : undefined
+  // Under a function's own title it shows which function that is.
+  const summaryShown = worded
+    ? summaryTitle
+    : functionTitle
+      ? functionId
+      : undefined
   // Why it failed or what it waits for: that is never pushed off the line.
   const reason =
     line !== null && (linkFailed || (status !== 'done' && status !== 'running'))
@@ -531,6 +548,8 @@ function FunctionCallRowText({
             description
           ) : status === 'running' && unresolvedTarget ? (
             <span className="text-ink-faint">…</span>
+          ) : functionTitle ? (
+            functionTitle
           ) : (
             <FunctionIdLabel functionId={functionId} />
           )}
@@ -988,11 +1007,16 @@ export function FunctionCallCard({
     message.functionId === OBSERVE_FUNCTION_ID
       ? observeRowTitle(message.input, description)
       : undefined
+  // A worker's page words this itself; one that does not still shows it.
+  const commandFailed = pending || running ? null : commandFailure(message)
   const status: FunctionCallStatus = pending
     ? 'pending'
     : running
       ? 'running'
-      : errored || summary?.failed || (unloaded && message.failed)
+      : errored ||
+          summary?.failed ||
+          commandFailed !== null ||
+          (unloaded && message.failed)
         ? 'error'
         : (unloaded ? !message.resultEntryId : message.output === undefined)
           ? 'unanswered'
@@ -1015,7 +1039,9 @@ export function FunctionCallCard({
           message.pendingApproval !== false &&
           !summary?.subtitle
         ? 'No result: the turn ended first'
-        : null
+        : summary
+          ? null
+          : commandFailed
   const summaryLine = !pending && !denied ? (summary?.subtitle ?? null) : null
   const collapsedActivityKind =
     !expandedSurface && message.functionId === OBSERVE_FUNCTION_ID
