@@ -920,7 +920,7 @@ def carry_out(graph, query, variables):
         elif 'first' in args:
             before = int(args['after']) if args.get('after') else 0
             rows = rows[before:before + args['first']]
-        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r, **({'permission': r['may']} if 'may' in r else {})} for n, r in enumerate(rows)], 'totalCount': total, 'filteredCount': total, 'issueCount': total,
+        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r, **({'permission': r['may']} if r and 'may' in r else {})} for n, r in enumerate(rows)], 'totalCount': total, 'filteredCount': total, 'issueCount': total,
                 'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > before + len(rows), 'endCursor': str(before + len(rows))},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 
