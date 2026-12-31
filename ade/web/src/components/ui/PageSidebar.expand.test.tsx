@@ -239,7 +239,8 @@ describe('PageSidebar drawer without a rail', () => {
   it('leaves nothing at the edge while it is closed', () => {
     const { render, aside } = mount(props)
     expect(aside().style.width).toBe('0px')
-    expect(aside().style.borderWidth).toBe('0px')
+    expect(aside().className).toContain('border-0')
+    expect(aside().className).not.toMatch(/\bborder-[lr]\b/)
     expect(aside().textContent).not.toContain('in the rail')
     expect(aside().querySelector('[aria-controls]')).toBeNull()
     render({ ...props, expandRequest: 1 })

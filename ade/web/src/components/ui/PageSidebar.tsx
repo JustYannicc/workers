@@ -690,7 +690,6 @@ export function PageSidebar({
         {
           ...style,
           width: effectiveWidth,
-          borderWidth: railless ? 0 : undefined,
           // Where the drawer's scrim, panel and toggle start (0 unset).
           '--page-sidebar-drawer-top': drawerOffsetTop
             ? `${drawerOffsetTop}px`
@@ -714,6 +713,8 @@ export function PageSidebar({
           '[transition-duration:var(--panel-duration)] [transition-timing-function:var(--motion-ease-standard)]',
         isResizing && 'select-none',
         className,
+        // After the caller's own border.
+        railless && 'border-0',
       )}
       {...rest}
       onBlurCapture={(event) => {
