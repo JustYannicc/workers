@@ -442,6 +442,14 @@ fn the_line_says_what_is_done_and_where() {
             }))),
             r#"approve pull request #7 in "acme/shop", at "9f2c1ab0", 1 comment, which may start a workflow with the repository's secrets, auto-merge it, or maybe be a landing bot's sign: "One""#,
         ),
+        (
+            said::<writes::ReadyRequest>(seven(json!({ "reviewers": ["mira", "acme/web"] }))),
+            r#"end the draft of pull request #7 in "acme/shop", asking for a review: "mira", "acme/web", which may start a workflow with the repository's secrets, auto-merge it, or maybe be a landing bot's sign"#,
+        ),
+        (
+            said::<writes::ReadyRequest>(seven(json!({ "undo": true }))),
+            r#"make a draft again of pull request #7 in "acme/shop", which may start a workflow with the repository's secrets, auto-merge it, or maybe be a landing bot's sign"#,
+        ),
     ] {
         let line = line.unwrap();
         assert_eq!(line, format!("GitHub: {wants}"));
@@ -526,7 +534,7 @@ fn every_field_of_a_call_is_on_its_line() {
             }
             let other = match field.as_str() {
                 "number" | "run_id" | "comment_id" => json!(2),
-                "failed" | "remove_milestone" => json!(true),
+                "failed" | "remove_milestone" | "undo" => json!(true),
                 "reason" => json!("completed"),
                 "event" => json!("approve"),
                 "files" => json!([{ "path": "y", "content": "" }]),

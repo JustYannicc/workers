@@ -1197,16 +1197,35 @@ async fn an_edit_and_a_merge_wait_for_each_other() {
         &on_shop(json!({ "number": 482 }), json!({})),
         json!({ "base": "production" }),
     );
-    let slow = day.folder.path().join("slow");
-    let later = tokio::time::Duration::from_millis(700);
+    let hold = day.folder.path().join("hold-graphql");
+    let held = day.folder.path().join("graphql-held");
+    let release = day.folder.path().join("release-graphql");
+    let begin = || {
+        for path in [&held, &release] {
+            if path.exists() {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        std::fs::write(&hold, "").unwrap();
+    };
+    let release_first = async || {
+        tokio::time::timeout(tokio::time::Duration::from_secs(15), async {
+            while !held.exists() {
+                tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first operation reached its locked look");
+        std::fs::write(&release, "").unwrap();
+    };
     let edits = ["github::pr::edit", "github::pr::edit-any"];
     for merge in [OPEN, ANY] {
         for edit in edits {
             // It begins while the merge looks, and comes after it.
             day.change(|s| *s = start.clone());
-            std::fs::write(&slow, "0.3").unwrap();
+            begin();
             let (merged, _) = tokio::join!(day.engine.ask(merge, read_as(json!({}))), async {
-                tokio::time::sleep(later).await;
+                release_first().await;
                 day.engine.ask(edit, away.clone()).await
             });
             assert!(merged.is_ok(), "{merge} {edit}: {merged:?}");
@@ -1217,11 +1236,11 @@ async fn an_edit_and_a_merge_wait_for_each_other() {
             );
             // The other way round nothing is merged: it goes elsewhere by then.
             day.change(|s| *s = start.clone());
+            begin();
             let (edited, merged) = tokio::join!(day.engine.ask(edit, away.clone()), async {
-                tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+                release_first().await;
                 day.engine.ask(merge, read_as(json!({}))).await
             });
-            std::fs::remove_file(&slow).unwrap();
             assert!(edited.is_ok(), "{edited:?}");
             let said = merged.unwrap_err();
             assert_eq!(said["code"], "base_moved", "{said}");
