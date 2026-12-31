@@ -8,6 +8,7 @@ import {
 import { joinFiles, joinTexts } from '@/lib/join-drafts'
 import { replaceLiveDraft } from '@/lib/live-drafts'
 import { getSession } from '@/lib/sessions/api'
+import type { SessionMeta } from '@/lib/sessions/types'
 import type { DraftContent } from '@/lib/unsent-elsewhere'
 import type { Conversation } from '@/types/chat'
 import type { SavedDraft } from './use-conversations'
@@ -26,8 +27,8 @@ const isEmpty = ({ text, files }: DraftContent) =>
  * older text over it. What is written here until the answer comes is kept
  * with it (`joinTexts`).
  *
- * One that is empty there takes nothing away here: it may have been emptied
- * by a browser that never knew this draft.
+ * One that is empty there takes away only what was sent (`follow`): it may
+ * have been emptied by a browser that never knew this draft.
  */
 export function useDraftCatchUp({
   enabled,
@@ -40,6 +41,7 @@ export function useDraftCatchUp({
   isSaving,
   setConversations,
   save,
+  follow,
 }: {
   enabled: boolean
   /** The chats that are open in this window (server-backed ones). */
@@ -54,6 +56,7 @@ export function useDraftCatchUp({
   isSaving: (id: string) => boolean
   setConversations: (change: (list: Conversation[]) => Conversation[]) => void
   save: (id: string, draft: { text: string; attachmentIds: string[] }) => void
+  follow: (id: string, meta: SessionMeta) => Promise<void>
 }) {
   /** What this tab saved while a read was under way, by chat. A read whose
    *  entry is gone belongs to a connection that is. */
@@ -64,12 +67,19 @@ export function useDraftCatchUp({
   /** The draft of the session that each open composer was filled with. A list
    *  that is read again changes the conversation, not the composer. */
   const filled = useRef(new Map<string, DraftContent>())
+  /** What the open composer of a chat was filled with. */
+  const shown = useCallback((id: string) => filled.current.get(id), [])
+  /** It was emptied: a read under way compares with older words. */
+  const emptied = useCallback((id: string) => {
+    written.current.delete(id)
+    if (filled.current.has(id)) filled.current.set(id, { text: '', files: [] })
+  }, [])
   /** When a key was last pressed in each chat, or its draft was read. */
   const lastKey = useRef(new Map<string, number>())
 
-  const latest = useRef({ isSaving, save })
+  const latest = useRef({ isSaving, save, follow })
   useEffect(() => {
-    latest.current = { isSaving, save }
+    latest.current = { isSaving, save, follow }
   })
 
   const catchUp = useCallback(
@@ -103,8 +113,8 @@ export function useDraftCatchUp({
         text: meta.draft ?? '',
         files: draftAttachmentIds(parked),
       }
+      if (isEmpty(there)) return latest.current.follow(id, meta)
       if (
-        isEmpty(there) ||
         ours.has(there.text) ||
         ((there.text === before.text ||
           (!there.text.trim() && !before.text.trim())) &&
@@ -228,7 +238,7 @@ export function useDraftCatchUp({
     if (filled.current.has(id)) filled.current.set(id, there)
   }, [])
   return useMemo(
-    () => ({ beforeKey, noteSaved, refilled }),
-    [beforeKey, noteSaved, refilled],
+    () => ({ beforeKey, noteSaved, refilled, shown, emptied }),
+    [beforeKey, noteSaved, refilled, shown, emptied],
   )
 }
