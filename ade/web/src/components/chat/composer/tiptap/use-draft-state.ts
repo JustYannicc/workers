@@ -89,6 +89,8 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 }
 
 const WAITS_FOR_FILES = 'This goes out as soon as its files are here.'
+const STASH_WAITS_FOR_FILES =
+  'This can be stashed as soon as the pasted files are here.'
 
 /** A send that waits: what was written then, and the skills that were lit. */
 interface HeldSend {
@@ -642,6 +644,8 @@ export function useDraftState(
       } else if (sends) {
         setNotice(null)
         submitRef.current(undefined, sends.skills, sends.way)
+      } else if (arriving.current === 0) {
+        setNotice((now) => (now === STASH_WAITS_FOR_FILES ? null : now))
       }
     },
     [editorRef],
@@ -1063,7 +1067,10 @@ export function useDraftState(
       return
     }
     if (arriving.current > 0) {
-      setNotice('This can be stashed as soon as the pasted files are here.')
+      // Whoever puts it aside doesn't want it sent any more.
+      waitsForFiles.current = null
+      if (waiting.current?.own) setWaiting(null)
+      setNotice(STASH_WAITS_FOR_FILES)
       return
     }
     const inner = editorRef.current?.editor()
@@ -1071,6 +1078,8 @@ export function useDraftState(
     const ids = filesRef.current.map(({ id }) => id).join()
     const { text, attachments } = read()
     if (!text && attachments.length === 0) return
+    // Before it is stored: a send that waits would go out meanwhile.
+    setWaiting(null)
     try {
       await stashPrompt(
         text,
@@ -1094,7 +1103,6 @@ export function useDraftState(
       filesRef.current.map(({ id }) => id).join() === ids
     if (!same) return
     recalled.current = null
-    setWaiting(null)
     setNotice(null)
     clear()
     hostRef.current.draft.onTextChange('')
@@ -1103,7 +1111,7 @@ export function useDraftState(
 
   const unstash = useCallback(
     async ({ id, text, files: stashed }: StashedPrompt) => {
-      const back = await Promise.all(
+      const read = await Promise.all(
         stashed.map(async ({ name, type, data, offset }) => {
           const file = new File([data], name, { type })
           const [attachment] = await attachmentsFromFiles([file])
@@ -1117,6 +1125,7 @@ export function useDraftState(
         setNotice('First finish the message from the queue that is in the box.')
         return false
       }
+      const back = withOwnNames(read, filesRef.current)
       // In the list first: a chip the list doesn't know is not drawn.
       reportFiles([...filesRef.current, ...back.map(withoutOffset)], {
         reason: 'attach',
