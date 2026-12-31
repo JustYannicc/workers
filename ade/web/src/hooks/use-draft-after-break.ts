@@ -5,7 +5,7 @@ import {
   draftAttachmentsFromMeta,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
-import { getTurnStatus } from '@/lib/backend/harness-send'
+import { getTurnStatus, lastQueued } from '@/lib/backend/harness-send'
 import {
   asksIfSent,
   type DraftContent,
@@ -31,7 +31,7 @@ const RETRY_MOST_MS = 30_000
 const OLD_SAVE_MS = 3_000
 /** The newest messages; further back only when none of them is known. */
 const TAIL_LIMITS = [15, 200]
-/** After so many failures it counts as unknown whether a draft was sent. */
+/** After so many failures nobody knows whether a draft was sent: it stays. */
 const READ_TRIES = 3
 /** A message that was just sent is in neither place for a moment: the harness
  *  reads the agent and the folder's rules before it writes it down. */
@@ -46,16 +46,13 @@ export interface HeldDraft {
   attachments: Attachment[]
 }
 
-interface NewMessages {
-  messages: Message[]
-  /** Whether that is all of them. */
-  isAll: boolean
-}
-
 interface Break {
   /** The entries the chat had when the connection went. A closed one hears of
    *  no new ones, so some that it doesn't know can be older, too. */
   known: ReadonlySet<string>
+  /** The messages that waited for the agent already: none of them is this
+   *  draft, whatever it says. */
+  waited: ReadonlySet<string>
   /** What its composer showed then: reading the list again changes the chat's
    *  own copy, not the composer. */
   shown: HeldDraft
@@ -177,6 +174,9 @@ export function useDraftAfterBreak(drafts: {
     if (how === 'closed' && isBlank && shown.attachments.length === 0) return
     breaks.current.set(id, {
       known: new Set(entries(id)),
+      // Opened after the break, what was asked last can be from after it.
+      waited:
+        how === 'opening' && !offline.current ? new Set() : lastQueued(id),
       isSaving: attempts(id).length > 0,
       shown,
       confirmed,
@@ -187,20 +187,29 @@ export function useDraftAfterBreak(drafts: {
   /** What was sent to the chat since the break. The queue first: a message
    *  only ever moves from there to the others. */
   const readNew = useCallback(
-    async (id: string, known: Break['known']): Promise<NewMessages> => {
+    async (
+      id: string,
+      { known, waited }: Pick<Break, 'known' | 'waited'>,
+    ): Promise<Message[]> => {
       const queued = await readQueued(id)
       for (const limit of TAIL_LIMITS) {
         const { items, hasMore } = await latest.current.newest(id, {
           limit,
           timeoutMs: READ_MS,
         })
-        const isAll = !hasMore || items.some(({ entry_id: e }) => known.has(e))
+        const lastKnown = items
+          .map(({ entry_id: e }) => known.has(e))
+          .lastIndexOf(true)
+        const isAll = !hasMore || lastKnown >= 0
         if (isAll || limit === TAIL_LIMITS.at(-1)) {
-          const news = items.filter(({ entry_id: e }) => !known.has(e))
-          return { messages: transcriptToMessages([...news, ...queued]), isAll }
+          // What stands before one that is known is older than the break.
+          const news = [...items.slice(lastKnown + 1), ...queued].filter(
+            ({ entry_id: e }) => !waited.has(e),
+          )
+          return transcriptToMessages(news)
         }
       }
-      return { messages: [], isAll: false }
+      return []
     },
     [],
   )
@@ -224,7 +233,7 @@ export function useDraftAfterBreak(drafts: {
       }
       hasOldSaveArrived()
       let meta = await getSession(id)
-      let news: (NewMessages & { asked: DraftContent }) | undefined
+      let news: { messages: Message[]; asked: DraftContent } | undefined
       let hasLookedAgain = false
       for (let round = 1; ; round++) {
         if (!isCurrent()) return
@@ -254,17 +263,18 @@ export function useDraftAfterBreak(drafts: {
           news && (isSameDraft(news.asked, there) || round > ROUNDS_MOST)
         if (!isAsked && asksIfSent(facts)) {
           news = {
-            ...(await readNew(id, since.known).catch((error: unknown) => {
+            messages: await readNew(id, since).catch((error: unknown) => {
               if (failures < READ_TRIES) throw error
-              return { messages: [], isAll: false }
-            })),
+              return []
+            }),
             asked: there,
           }
           // It may hold another draft by now, and this tab too.
           meta = await getSession(id)
           continue
         }
-        const wasSent = news && isDraftSent(facts.here, news.messages)
+        const wasSent =
+          news !== undefined && isDraftSent(facts.here, news.messages)
         const isGone = asksIfSent(facts) && isEmptyDraft(there)
         if (isGone && !wasSent && !hasLookedAgain) {
           hasLookedAgain = true
@@ -273,10 +283,7 @@ export function useDraftAfterBreak(drafts: {
           meta = await getSession(id)
           continue
         }
-        const step = draftAfterBreak(
-          facts,
-          wasSent || (news?.isAll ? false : undefined),
-        )
+        const step = draftAfterBreak(facts, wasSent)
         let draft = mine
         if (step === 'take')
           draft = {

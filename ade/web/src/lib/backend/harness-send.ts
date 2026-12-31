@@ -396,17 +396,28 @@ export const isObserving = (status: HarnessStatusReport): boolean =>
  * Call `harness::status`: a point-in-time read of the session's turn
  * record. Returns `null` when no turn has ever run for the session.
  */
-export function getTurnStatus(
+export async function getTurnStatus(
   client: Pick<IiiClient, 'call'>,
   sessionId: string,
   options?: { timeoutMs: number },
 ): Promise<HarnessStatusReport | null> {
-  return client.call<HarnessStatusReport | null>(
+  const status = await client.call<HarnessStatusReport | null>(
     'harness::status',
     { session_id: sessionId, verbose: true },
     ...(options ? [options] : []),
   )
+  const queued = status?.queued ?? []
+  if (queued.length > 0)
+    waiting.set(sessionId, new Set(queued.map(({ entry_id: id }) => id)))
+  else waiting.delete(sessionId)
+  return status
 }
+
+const waiting = new Map<string, ReadonlySet<string>>()
+
+/** The messages that waited in the session when it was last asked. */
+export const lastQueued = (sessionId: string): ReadonlySet<string> =>
+  waiting.get(sessionId) ?? new Set()
 
 /** The words of a message that has only files: the harness takes no empty one. */
 export const ATTACHMENTS_ONLY = '(attachments only)'

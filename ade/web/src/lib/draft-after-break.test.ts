@@ -16,7 +16,7 @@ const step = (
     attempts = [],
     ...facts
   }: Partial<DraftFacts> & Omit<DraftFacts, 'attempts'>,
-  sent?: boolean,
+  sent = false,
 ) => draftAfterBreak({ attempts, ...facts }, sent)
 
 describe('only the session changed', () => {
@@ -29,13 +29,12 @@ describe('only the session changed', () => {
     )
   })
 
-  it('lets go of a draft that was sent, and where that cannot be told', () => {
+  it('lets go of a draft that was sent', () => {
     expect(step({ ...facts, there: none }, true)).toBe('take')
-    expect(step({ ...facts, there: none }, undefined)).toBe('take')
   })
 
-  it('keeps words that were only emptied over there', () => {
-    expect(step({ ...facts, there: none }, false)).toBe('keep')
+  it('keeps words that were only emptied over there, or where nobody knows', () => {
+    expect(step({ ...facts, there: none })).toBe('keep')
   })
 })
 
