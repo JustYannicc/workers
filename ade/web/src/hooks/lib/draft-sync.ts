@@ -19,6 +19,7 @@ import { refillComposers } from '@/lib/composer-refill'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import { publishLiveDraft } from '@/lib/live-drafts'
 import { getSession } from '@/lib/sessions/api'
+import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment, Conversation } from '@/types/chat'
 import type { PendingDraft, SavedDraft } from '../use-conversations'
 import {
@@ -124,6 +125,11 @@ export interface DraftBooks {
   /** Save what the store has for `id`, as if it had just been written. */
   save: (id: string) => void
 }
+
+const draftIn = (meta: SessionMeta): Draft => ({
+  text: typeof meta.draft === 'string' ? meta.draft : '',
+  files: storedFiles(draftAttachmentsFromMeta(meta) ?? []),
+})
 
 /** Unconfirmed saves remembered per chat, while the server is away for long. */
 const MAX_SENT = 10
@@ -417,11 +423,7 @@ export function createDraftSync(books: DraftBooks) {
         if (!books.shared()) throw new Error('The sessions are away.')
         // One lost answer is no reason to give up: asked twice.
         const meta = await getSession(id).catch(() => getSession(id))
-        if (turns.get(id) === turn && meta)
-          takeOver(id, {
-            text: typeof meta.draft === 'string' ? meta.draft : '',
-            files: storedFiles(draftAttachmentsFromMeta(meta) ?? []),
-          })
+        if (turns.get(id) === turn && meta) takeOver(id, draftIn(meta))
         if (turns.get(id) === turn) break
       } catch (error) {
         // Unless somebody told meanwhile what it holds.
@@ -452,6 +454,11 @@ export function createDraftSync(books: DraftBooks) {
     draftChanged: (id: string) => void changed.add(id),
     /** The session was read elsewhere: what is still being read is older. */
     readElsewhere: nextTurn,
+    /** The same, where nothing is unsaved here: its draft is what counts. */
+    takeDraft: (id: string, meta: SessionMeta) => {
+      nextTurn(id)
+      takeOver(id, draftIn(meta))
+    },
     /** Before a save that counts: rejects when the session can't be read. */
     lookFirst: async (id: string) => {
       if (unread.has(id) || doubt.has(id)) await readDraft(id)
