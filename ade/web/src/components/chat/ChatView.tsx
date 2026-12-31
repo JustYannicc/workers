@@ -279,7 +279,13 @@ import {
   sendInOrder,
   useFreshSession,
 } from '@/lib/fresh-session'
-import { changeGoal, describeGoal, type GoalWord, goalOf } from '@/lib/goal'
+import {
+  changeGoal,
+  describeGoal,
+  type GoalWord,
+  goalOf,
+  NOBODY_CHECKS,
+} from '@/lib/goal'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_CATALOG,
@@ -3187,6 +3193,7 @@ export function ChatView({
     },
     [claudeAccounts],
   )
+  const newGoalFixed = chatCaps.checkGoals ? null : NOBODY_CHECKS
   const changeThisGoal = useCallback(
     async (word: GoalWord) => {
       const id = conversation.id
@@ -3196,6 +3203,7 @@ export function ChatView({
       try {
         // The only word that sets the agent to work.
         if (word === 'resume') {
+          if (newGoalFixed) throw new Error(newGoalFixed)
           await modeIsSet()
           // The harness dates it when it arrives: after a Stop, a Pause or a Clear that
           // came meanwhile it would set the goal going again.
@@ -3214,7 +3222,14 @@ export function ChatView({
         onAppendMessage(conversation.id, makeSystemNotice(errText(err), 'warn'))
       }
     },
-    [conversation.id, goal, modeIsSet, streamingIndicator, onAppendMessage],
+    [
+      conversation.id,
+      goal,
+      modeIsSet,
+      newGoalFixed,
+      streamingIndicator,
+      onAppendMessage,
+    ],
   )
 
   // Switches of model or harness that did not happen. An Enter pressed while
@@ -4666,9 +4681,13 @@ export function ChatView({
           ? "A side chat can't have a goal. Set it in the main chat."
           : conversation.parentId
             ? 'This chat belongs to a sub-agent. Set the goal in the chat that started it.'
-            : clearHarness.capabilities.goal
-              ? null
-              : 'Needs a newer harness worker.',
+            : !clearHarness.capabilities.goal
+              ? 'Needs a newer harness worker.'
+              : // A goal that is there can still be paused and cleared.
+                goal
+                ? null
+                : newGoalFixed,
+    newGoalFixed,
     describeGoal: () => describeGoal(goal, streamingIndicator, Date.now()),
     changeGoal: changeThisGoal,
     showSideChat: (id) => {

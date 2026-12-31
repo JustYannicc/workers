@@ -81,6 +81,7 @@ async function chat(over: Partial<Host> = {}) {
       usageLimitsPending: false,
       clearFixed: null,
       goalFixed: null,
+      newGoalFixed: null,
       modelIsTheAgents: false,
       stopCount: () => stops,
       ...host,
@@ -412,6 +413,20 @@ describe('/goal', () => {
     expect(host.warn).toHaveBeenLastCalledWith(
       expect.stringContaining('takes no files'),
     )
+  })
+
+  // Prevents: a goal that nobody can check, stopped after its first turn; and one
+  // that is there and can't be stopped any more.
+  it('sets none that nobody can check, and still stops the one there is', async () => {
+    await chat({ newGoalFixed: 'Nobody checks.' })
+    const typed = { text: '/goal All tests pass', attachments: [] }
+    expect(await current.run(typed)).toBe(true)
+    expect(host.giveBack).toHaveBeenLastCalledWith(typed)
+    expect(host.warn).toHaveBeenLastCalledWith('Nobody checks.')
+    for (const word of ['pause', 'clear']) {
+      expect(await run(`/goal ${word}`)).toBe(true)
+      expect(host.changeGoal).toHaveBeenLastCalledWith(word)
+    }
   })
 
   it("leaves another agent's own /goal to that agent", async () => {

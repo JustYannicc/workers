@@ -138,6 +138,7 @@ describe('chat capabilities (spec §0.2)', () => {
       failedLog: false,
       agentRegistry: false,
       regenerateTitle: false,
+      checkGoals: false,
       notices: false,
       notifications: false,
       adoptHarnesses: [],
@@ -185,7 +186,7 @@ describe('chat capabilities (spec §0.2)', () => {
   })
 
   it('asks for every function it looks for, in a few questions', async () => {
-    expect(CAPABILITY_QUESTIONS).toHaveLength(11)
+    expect(CAPABILITY_QUESTIONS).toHaveLength(12)
     const ids = [
       ...Object.values(CAPABILITY_FUNCTIONS),
       'one::harness::adopt',
@@ -274,6 +275,7 @@ describe('chat capabilities (spec §0.2)', () => {
       failedLog: false,
       agentRegistry: false,
       regenerateTitle: false,
+      checkGoals: false,
       notices: false,
       notifications: false,
       adoptHarnesses: [],

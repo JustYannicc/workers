@@ -56,6 +56,7 @@
  * | `pullRequestWatch` | `github::pr::watch`        | no "Watch for changes" on a pull request     |
  * | `failedLog`      | `github::run::failed-log`   | "Fix" names the checks without their logs     |
  * | `regenerateTitle` | `harness::regenerate-title` | no "Regenerate title" |
+ * | `checkGoals`     | `writing::check`            | no new goal and no Resume; a goal can still be paused and cleared |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  * | `appPictures`    | `harness::app::picture`     | a call's MCP App has no picture under it (`appTools`: the tools that bring one) |
  * | `projectIcons`   | `shell::workspace::icon`    | a project shows letters, never the icon in its repository |
@@ -200,6 +201,8 @@ export interface ChatCapabilities {
   agentRegistry: boolean
   /** `harness::regenerate-title`: a harness that writes a chat's title again on request. */
   regenerateTitle: boolean
+  /** `writing::check`: somebody can say whether a chat's goal is met. */
+  checkGoals: boolean
   /** `harness::notices::list`: the harness decides who hears of a chat, and where. */
   notices: boolean
   /** `notifications::present`: agents, rules and workers can send the person something. */
@@ -296,6 +299,7 @@ export const CAPABILITY_FUNCTIONS = {
   failedLog: 'github::run::failed-log',
   agentRegistry: 'acp-client::registry::install',
   regenerateTitle: 'harness::regenerate-title',
+  checkGoals: 'writing::check',
   notices: 'harness::notices::list',
   notifications: 'notifications::present',
 } as const satisfies Record<FunctionCapability, string>
@@ -353,6 +357,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   failedLog: false,
   agentRegistry: false,
   regenerateTitle: false,
+  checkGoals: false,
   notices: false,
   notifications: false,
   adoptHarnesses: [],
@@ -541,6 +546,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     appPictures: ids.has(CAPABILITY_FUNCTIONS.appPictures),
     appTools: toolsWithAnApp(rows),
     regenerateTitle: ids.has(CAPABILITY_FUNCTIONS.regenerateTitle),
+    checkGoals: ids.has(CAPABILITY_FUNCTIONS.checkGoals),
     repositorySources: repositorySourcesIn(ids),
     notices: ids.has(CAPABILITY_FUNCTIONS.notices),
     notifications: ids.has(CAPABILITY_FUNCTIONS.notifications),
