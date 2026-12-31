@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 
 use iii_sdk::errors::Error;
 
-use crate::chat_folders::{self, REMOVE_FN, absent, archived_at, call, reason};
+use crate::chat_folders::{
+    self, LastTurn, REMOVE_FN, absent, archived_at, call, local_turn, reason,
+};
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -30,7 +32,6 @@ use crate::functions::ext_turn;
 use crate::functions::projects::session_root;
 use crate::spawn_worktree::SpawnWorktree;
 use crate::types::message::AgentMessage;
-use crate::types::turn::{TurnRecord, TurnStatus};
 
 const SWEEP_FN: &str = "shell::worktree::sweep";
 /// An IDE worker from before it has none: then they stay as they are.
@@ -136,14 +137,6 @@ impl Drop for Look {
     }
 }
 
-/// The last turn of a session, whichever harness ran it.
-#[derive(Debug, Clone, PartialEq)]
-struct LastTurn {
-    session_id: String,
-    running: bool,
-    folder: Option<String>,
-}
-
 /// Start today's clean-up in the background, when it is on; whether it is.
 pub(crate) async fn start(deps: &Deps) -> bool {
     let Some(days) = deps.cfg().await.worktrees.tidy_after_days else {
@@ -152,16 +145,6 @@ pub(crate) async fn start(deps: &Deps) -> bool {
     let deps = deps.clone();
     tokio::spawn(async move { run(&deps, days, AgentMessage::now_ms()).await.log() });
     true
-}
-
-impl From<TurnRecord> for LastTurn {
-    fn from(turn: TurnRecord) -> Self {
-        Self {
-            running: !turn.status.is_terminal() || turn.continues,
-            folder: turn.options.filesystem_root().map(str::to_string),
-            session_id: turn.session_id,
-        }
-    }
 }
 
 /// This harness's last turns, by session, as far as they are known.
@@ -234,48 +217,12 @@ impl LocalTurns {
     }
 }
 
-/// The last turn of a session in this harness. One another version wrote is
-/// read field by field. An error when that names no folder: it may run, and
-/// nobody can tell where.
-async fn local_turn(
-    deps: &Deps,
-    session_id: &str,
-    timeout_ms: u64,
-) -> Result<Option<LastTurn>, HarnessError> {
-    let read = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
-    if let Ok(turn) = read {
-        return Ok(turn.map(LastTurn::from));
-    }
-    let scope = crate::state::TURN_SCOPE;
-    let row = crate::state::state_get(&deps.iii, scope, session_id, timeout_ms).await?;
-    let folder = row.pointer("/options/metadata/fs_scope/root");
-    let Some(folder) = folder.and_then(Value::as_str) else {
-        return Err(HarnessError::State(format!(
-            "the turn of {session_id} can't be read, so where it works is not known"
-        )));
-    };
-    let status = serde_json::from_value::<TurnStatus>(row["status"].clone());
-    Ok(Some(LastTurn {
-        session_id: session_id.to_string(),
-        running: !status.is_ok_and(|status| status.is_terminal())
-            || row["continues"] == json!(true),
-        folder: Some(folder.to_string()),
-    }))
-}
-
 /// The turns other harnesses run. Read field by field: a row this harness
 /// can't parse whole still names its folder.
 async fn foreign_turns(deps: &Deps, timeout_ms: u64) -> Result<Vec<LastTurn>, HarnessError> {
     let rows: Vec<Value> =
         crate::state::list_values(&deps.iii, ext_turn::SCOPE, timeout_ms).await?;
-    Ok(rows
-        .iter()
-        .map(|row| LastTurn {
-            session_id: row["session_id"].as_str().unwrap_or_default().to_string(),
-            running: chat_folders::foreign_runs(row),
-            folder: row["cwd"].as_str().map(str::to_string),
-        })
-        .collect())
+    Ok(rows.iter().map(LastTurn::of_other_harness).collect())
 }
 
 /// The folders that queued messages for other harnesses name for their turns.

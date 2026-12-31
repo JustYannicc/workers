@@ -634,6 +634,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         folders::DELETE_DESC,
         |d, r| async move { folders::delete(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        folders::CHATS_ID,
+        folders::CHATS_DESC,
+        |d, r| async move { folders::chats(&d, r).await },
+    );
 
     // Chat projects — control-plane like the rest (D54), off the default
     // catalog. Agents may still call `list` by id (iii-permissions.yaml
@@ -1109,6 +1116,7 @@ mod tests {
             "harness::folders::list",
             "harness::folders::upsert",
             "harness::folders::delete",
+            "harness::folders::chats",
             "harness::context-items",
             "harness::chat-settings::get",
             "harness::chat-settings::set",

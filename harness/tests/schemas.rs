@@ -141,6 +141,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::folders::list",
             "harness::folders::upsert",
             "harness::folders::delete",
+            "harness::folders::chats",
             "harness::projects::list",
             "harness::projects::create",
             "harness::projects::update",

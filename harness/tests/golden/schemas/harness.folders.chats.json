@@ -1,0 +1,57 @@
+{
+  "function_id": "harness::folders::chats",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FolderChatsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "WorkingChat": {
+        "description": "A chat at work: a conversation, a sub-agent or a side chat.",
+        "properties": {
+          "folder": {
+            "description": "Where its running turn works, else the folder the chat has. As it was given: links are not followed. Null when neither names one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_session_id": {
+            "description": "The chat it works for: a sub-agent's, a side chat's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "description": "Empty when it has none yet.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "title"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "chats": {
+        "items": {
+          "$ref": "#/definitions/WorkingChat"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "chats"
+    ],
+    "title": "FolderChatsResponse",
+    "type": "object"
+  }
+}

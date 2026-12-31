@@ -1,10 +1,12 @@
 //! `harness::folders::*`: the saved-folder catalogue, under the name it took
 //! from `harness::projects` (D25). Same records and shapes as before; trusted
-//! console control-plane, absent from the agent catalogue.
+//! console control-plane, absent from the agent catalogue. And which chats are
+//! at work in which folder, for whoever is about to change the files there.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::chat_folders::{self, WorkingChat};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::folders::SavedFolder;
@@ -16,6 +18,11 @@ pub const UPSERT_ID: &str = "harness::folders::upsert";
 pub const UPSERT_DESC: &str = "Internal control-plane: remember, touch, or rename a saved folder.";
 pub const DELETE_ID: &str = "harness::folders::delete";
 pub const DELETE_DESC: &str = "Internal control-plane: forget a saved folder.";
+pub const CHATS_ID: &str = "harness::folders::chats";
+pub const CHATS_DESC: &str = "Internal control-plane: every chat that is at work now, whichever harness runs it, with \
+     the folder its running turn works in. Ask before changing the files of a checkout (a switch, a \
+     rebase, a removal). Fails when it can't tell. Links are not followed, and a folder below \
+     another one can be a git worktree of its own.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct FoldersListRequest {}
@@ -85,5 +92,22 @@ pub async fn delete(
     let file_path = deps.cfg().await.folders_file_path.clone();
     Ok(FolderDeleteResponse {
         deleted: deps.folders.delete(&file_path, &request.path).await?,
+    })
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct FolderChatsRequest {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FolderChatsResponse {
+    pub chats: Vec<WorkingChat>,
+}
+
+pub async fn chats(
+    deps: &Deps,
+    _request: FolderChatsRequest,
+) -> Result<FolderChatsResponse, HarnessError> {
+    Ok(FolderChatsResponse {
+        chats: chat_folders::working(deps).await?,
     })
 }

@@ -1434,6 +1434,18 @@ deprecation is logged once per connection), `harness::projects::upsert
 `harness::projects::delete { path }` without an `id` to
 `harness::folders::delete`.
 
+**Which chats are at work, and where:** `harness::folders::chats {}` answers
+`{ chats: [{ session_id, title, folder, parent_session_id }] }`, every chat
+with a turn under way, in this harness or in another one, sub-agents and side
+chats too. `folder` is where that turn runs, which can differ from the folder
+the chat has stored, and is the only one known for the chats of some other
+agents. It is null when neither names one. Whoever is about to change the files
+of a checkout asks it first. Two things stay with the caller, as the harness
+doesn't look at the disk: links are not followed, and a folder below the
+checkout can be a git worktree of its own. When the list or a turn can't be
+read, the call fails, so an empty list means that nobody works. An agent needs
+the person's approval for it, as for `session::list`.
+
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
 autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and

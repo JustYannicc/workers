@@ -365,6 +365,7 @@ harness::context-items  asks
 harness::context-policy  asks
 harness::delete-session-tree  each time
 harness::delete-session-tree-status  each time
+harness::folders::chats  asks
 harness::folders::delete  never
 harness::folders::list  asks
 harness::folders::upsert  never

@@ -151,6 +151,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<folders::FoldersListRequest, folders::FoldersListResponse>(folders::LIST_ID),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(folders::UPSERT_ID),
         spec::<folders::FolderDeleteRequest, folders::FolderDeleteResponse>(folders::DELETE_ID),
+        spec::<folders::FolderChatsRequest, folders::FolderChatsResponse>(folders::CHATS_ID),
         spec::<projects::ProjectsListRequest, projects::ProjectsListResponse>(projects::LIST_ID),
         spec::<projects::ProjectCreateRequest, projects::ProjectWriteResponse>(projects::CREATE_ID),
         spec::<projects::ProjectUpdateRequest, projects::ProjectWriteResponse>(projects::UPDATE_ID),

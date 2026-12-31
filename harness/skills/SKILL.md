@@ -162,7 +162,8 @@ Consumer-facing:
 Console and app control-plane (internal, list them with
 `engine::functions::list { include_internal: true }`): `harness::folders::list`
 / `upsert` / `delete` (the saved-folder catalogue, formerly
-`harness::projects::*`), `harness::projects::create` / `update` / `delete` /
+`harness::projects::*`), `harness::folders::chats` (the chats at work now, each
+with the folder its turn runs in), `harness::projects::create` / `update` / `delete` /
 `assign` (refusals are one JSON object in the error: `{code, message}` with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
 `too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`

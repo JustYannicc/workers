@@ -20,6 +20,10 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **`harness::folders::chats` says which chats are at work, and in which
+  folder** (internal): every chat with a turn under way, whichever harness runs
+  it, with the folder that turn runs in. For whoever is about to change the files
+  of a checkout. It fails when it can't tell, instead of leaving a chat out.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.

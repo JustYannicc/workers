@@ -398,15 +398,25 @@ impl SessionClient {
         &self,
         metadata: Option<Value>,
     ) -> Result<Vec<SessionSummary>, HarnessError> {
+        let filter = metadata.map(|metadata| json!({ "metadata": metadata }));
+        self.summaries_where(filter.unwrap_or_else(|| json!({})))
+            .await
+    }
+
+    /// Every session that is at work now, across all pages.
+    pub async fn working_summaries(&self) -> Result<Vec<SessionSummary>, HarnessError> {
+        self.summaries_where(json!({ "status": "working" })).await
+    }
+
+    async fn summaries_where(&self, filter: Value) -> Result<Vec<SessionSummary>, HarnessError> {
         const PAGE_LIMIT: u64 = 500;
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
         loop {
-            let mut payload = json!({ "limit": PAGE_LIMIT, "order": "created_asc" });
-            if let Some(filter) = &metadata {
-                payload["metadata"] = filter.clone();
-            }
+            let mut payload = filter.clone();
+            payload["limit"] = json!(PAGE_LIMIT);
+            payload["order"] = json!("created_asc");
             if let Some(value) = &cursor {
                 payload["cursor"] = json!(value);
             }
