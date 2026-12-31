@@ -1423,6 +1423,21 @@ def main():
     if os.path.exists(slow):
         with open(slow, encoding='utf-8') as file:
             time.sleep(float(file.read()))
+    # A test can hold the first GraphQL read after the worker took its turn to
+    # merge or edit. The files make the order the same on a busy machine.
+    hold = os.path.expanduser('~/hold-graphql')
+    release = os.path.expanduser('~/release-graphql')
+    if 'graphql' in argv and os.path.exists(hold):
+        try:
+            os.replace(hold, os.path.expanduser('~/graphql-held'))
+        except FileNotFoundError:
+            pass
+        else:
+            deadline = time.monotonic() + 20
+            while not os.path.exists(release):
+                if time.monotonic() > deadline:
+                    fail('demo-gh: nobody let the GraphQL read go on')
+                time.sleep(0.01)
     path = os.environ.get('GH_TOKEN', '')
     active = os.path.expanduser('~/active-login')
     after = os.path.expanduser('~/switch-login')

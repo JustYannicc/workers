@@ -1385,10 +1385,19 @@ fn call_of(row: &Row, state: &mut Value) -> Value {
         "github::pr::comment" => json!({ "number": 482, "body": "Mine" }),
         "github::pr::reply" => json!({ "number": 482, "comment_id": comment, "body": "Mine" }),
         "github::pr::review" => json!({ "number": 482, "event": "comment", "body": "Mine" }),
+        "github::pr::ready" => json!({ "number": 474 }),
         other => panic!("{other} is new: how is it called?"),
     };
     on_shop(more, json!({}))
 }
+
+/// Those that write nothing on `refuse`, whoever was asked.
+const REFUSED: [&str; 4] = [
+    "github::issue::create",
+    "github::pr::edit",
+    "github::issue::edit",
+    "github::pr::ready",
+];
 
 /// All that a write can change.
 fn kept(state: &Value) -> Value {
@@ -1703,6 +1712,7 @@ async fn what_a_call_says_can_make_it_ask() {
             "github::pr::review",
             json!({ "comments": [{ "path": "inventory/src/sync.ts", "line": 40, "body": name }] }),
         ),
+        ("github::pr::ready", json!({ "reviewers": ["leo"] })),
     ] {
         let row = TABLE.iter().find(|row| row.id == id).unwrap();
         let call = also(&call_of(row, &mut start.clone()), more);
@@ -1838,7 +1848,7 @@ async fn may_start_is_false_only_when_a_write_is_known_to_start_nothing() {
         said["may_start"].clone()
     };
     let listens = "on: { issues: , issue_comment: , create: , pull_request_review: , \
-                   pull_request: { types: [edited, labeled, auto_merge_disabled] }, \
+                   pull_request: { types: [edited, labeled, auto_merge_disabled, ready_for_review] }, \
                    workflow_run: { workflows: [CI] }, push: { branches: ['warehouse-*'] } }";
     let bots = json!({ "ask": [], "refuse": [], "queue": [
         { "repository": "acme/shop", "label": "bug", "comment": "Land {head}" }
@@ -1864,7 +1874,7 @@ async fn may_start_is_false_only_when_a_write_is_known_to_start_nothing() {
         let (call, is_sign) = match row.id {
             "github::pr::edit" => (also(&call, json!({ "base": "mira/477" })), true),
             "github::pr::label" | "github::pr::comment" => (call, true),
-            "github::pr::reply" | "github::pr::review" => (call, true),
+            "github::pr::reply" | "github::pr::review" | "github::pr::ready" => (call, true),
             _ => (call, always),
         };
         assert_eq!(says(&landing, row, &call).await, is_sign, "{}", row.id);
@@ -1955,11 +1965,6 @@ async fn an_issue_that_moved_is_not_written_to_where_nobody_looked() {
 /// A list comes before everything else that lets a write run: `ask` for each open
 /// one, `refuse` for both of those that open something or edit what is there.
 async fn rows_by_the_lists(part: usize) {
-    const REFUSED: [&str; 3] = [
-        "github::issue::create",
-        "github::pr::edit",
-        "github::issue::edit",
-    ];
     let lists = |ask: Value, refuse: Value| json!({ "ask": ask, "refuse": refuse });
     let none = || json!([]);
     // The lists, what the open one says, and what the other one says where a yes
@@ -2094,8 +2099,7 @@ async fn the_lists_cost_no_request_and_have_to_be_there() {
         }
         let call = call_of(row, &mut start.clone());
         day.asks(&start, is_mine, row, &call).await;
-        let is_edit = row.id.ends_with("::edit") || row.id == "github::issue::create";
-        if !is_edit {
+        if !REFUSED.contains(&row.id) {
             day.runs_it(&start, is_mine, row.any, &call).await;
             continue;
         }
@@ -2278,11 +2282,7 @@ async fn the_line_says_when_a_list_refuses_it() {
             ("github::pr::create-any", pull.clone()),
             ("github::pr::merge-any", merge.clone()),
         ];
-        for id in [
-            "github::issue::create",
-            "github::issue::edit",
-            "github::pr::edit",
-        ] {
+        for id in REFUSED {
             calls.push((the_row(id).any, call_of(the_row(id), &mut start.clone())));
         }
         for (any, call) in calls {
