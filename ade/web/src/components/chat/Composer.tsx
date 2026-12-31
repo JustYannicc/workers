@@ -112,7 +112,6 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
-import type { ComposerSending } from '@/types/injectable-ui'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
@@ -143,6 +142,7 @@ import {
   SendLockStrike,
 } from './composer/send-lock/SendLockLatch'
 import { useSendLock } from './composer/send-lock/use-send-lock'
+import { useFinishFirst } from './composer/use-finish-first'
 import { type FolderRequest, focusProjectControl } from './folder-request'
 import { usePastedKeysInDraft } from './pasted-keys/use-pasted-keys'
 import { useSecretCommand } from './pasted-keys/use-secret-command'
@@ -1315,25 +1315,6 @@ export function Composer({
   // other sends as well.
   const [waitsForModel, setWaitsForModel] = useState<PendingSubmit | null>(null)
   const giveUpOnModelRef = useRef(false)
-  // A dictation in this composer: its words belong to the message that is sent.
-  const finishFirstRef = useRef<(() => Promise<boolean>) | null>(null)
-  const finishingRef = useRef(false)
-  const sendRef = useRef<() => void>(() => {})
-  const submitRef = useRef<(way?: SendWay) => void>(() => {})
-  const openSessionRef = useRef(sessionId)
-  openSessionRef.current = sessionId
-  const sending = useMemo<ComposerSending>(
-    () => ({
-      send: () => sendRef.current(),
-      finishFirst(finish) {
-        finishFirstRef.current = finish
-        return () => {
-          if (finishFirstRef.current === finish) finishFirstRef.current = null
-        }
-      },
-    }),
-    [],
-  )
 
   // The draft as it stands. A person's own send goes through `handleSend`.
   // Before the effects that send: a send that is off must not go out in the
@@ -1475,29 +1456,8 @@ export function Composer({
   )
   const handleSubmit = useCallback(() => sendDraft(), [sendDraft])
 
-  const handleSend = useCallback((way?: SendWay) => {
-    // The words of the send before this one are still on their way.
-    if (finishingRef.current) return
-    const finish = finishFirstRef.current
-    if (!finish) {
-      submitRef.current(way)
-      return
-    }
-    finishFirstRef.current = null
-    finishingRef.current = true
-    const session = openSessionRef.current
-    void finish()
-      .catch(() => false)
-      .then((done) =>
-        // The editor takes the words in before this runs.
-        setTimeout(() => {
-          finishingRef.current = false
-          if (done && openSessionRef.current === session) submitRef.current(way)
-        }, 0),
-      )
-  }, [])
-  submitRef.current = sendDraft
-  sendRef.current = handleSend
+  // A dictation in this composer: its words belong to the message that is sent.
+  const { sending, send: handleSend } = useFinishFirst(sendDraft, sessionId)
   const actionsWithSend = composerActions ? (
     <ComposerSendingContext.Provider value={sending}>
       {composerActions}

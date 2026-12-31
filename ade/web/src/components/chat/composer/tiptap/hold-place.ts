@@ -25,6 +25,7 @@ import {
   followWords,
   insertLines,
   markPlace,
+  readCaret,
   sharedMarks,
   takesLines,
 } from './place'
@@ -136,6 +137,7 @@ function putWords(
   return {
     text: now,
     replace(next) {
+      readCaret(editor.view)
       const at = words.range()
       if (!at || now() === null) return
       const { from, to } = editor.state.selection
@@ -179,6 +181,7 @@ export function holdEditorPlace(
   opened: () => OpenedDraft,
   saved?: SavedPlace | null,
 ): EditorPlace {
+  if (saved === undefined) readCaret(editor.view)
   const { state } = editor
   const end = TextSelection.atEnd(state.doc).from
   const read =
@@ -200,6 +203,7 @@ export function holdEditorPlace(
     alive: () => !editor.isDestroyed,
     around: () => place.around(),
     insert(text: string, dictation?: Dictation) {
+      readCaret(editor.view)
       const range = place.range()
       const marks = place.marksAt(range)
       const write = () => writeWords(editor, text, range, marks)
