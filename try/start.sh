@@ -79,12 +79,17 @@ build() {
   local w p head t0=$SECONDS
   need git "https://git-scm.com"; need node "https://nodejs.org, 22 or newer"
   head=$(git rev-parse HEAD 2>/dev/null || echo none)
-  [ "$(cat "$D/built" 2>/dev/null)" != "$head $WORKERS" ] || return 0
+  if [ "$(cat "$D/built" 2>/dev/null)" = "$head $WORKERS" ]; then
+    # A new container has the volume, but not the page that was built beside it.
+    [ -f ade/web/dist/index.html ] || { mkdir -p ade/web/dist; cp -R "$D/page/." ade/web/dist/; }
+    return 0
+  fi
   need corepack "npm install -g corepack"; need rustup "https://rustup.rs"
   local pnpm="corepack pnpm@11.13.1"
   say "1 of 3: packages"; $pnpm install --frozen-lockfile --ignore-scripts
   say "2 of 3: pages"
   (cd ade/web && node scripts/generate-vendor-shims.mjs && $pnpm exec vite build)
+  rm -rf "$D/page"; cp -R ade/web/dist "$D/page"
   for w in $WORKERS; do for p in "$w/ui" "$w/native-ui" "$w/cursor"; do [ ! -f "$p/package.json" ] || $pnpm --dir "$p" build; done; done
   say "3 of 3: programs. This is the long part, and only the first time."
   export CARGO_TARGET_DIR="$D/target" CARGO_PROFILE_DEV_DEBUG=0 SKIP_UI_BUILD=1 SKIP_WEB_BUILD=1
