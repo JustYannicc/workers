@@ -542,32 +542,6 @@ const SOUND_AND_CHAT_FIELDS: SettingsSearchField[] = [
     keywords: ['pr', 'link', 'website', 'browser', 'tab'],
     anchor: A.openItems,
   },
-]
-
-/** Repositories, on a harness that keeps them. */
-const REPOSITORY_FIELDS: SettingsSearchField[] = [
-  {
-    key: 'repositories',
-    label: 'Repositories',
-    trail: [],
-    anchor: A.repositories,
-  },
-  {
-    key: 'agent-credits',
-    label: 'Remove agent credits when merging',
-    trail: ['Repositories'],
-    description: 'What agents write about themselves in merge messages.',
-    keywords: ['co-author', 'claude', 'codex', 'squash', 'commit message'],
-    anchor: A.agentCredits,
-  },
-  {
-    key: 'merge-method',
-    label: 'Default merge method',
-    trail: ['Repositories'],
-    description: 'What a pull request is merged with.',
-    keywords: ['squash', 'rebase', 'pr'],
-    anchor: A.mergeMethod,
-  },
   {
     key: 'follow-up',
     label: 'Follow-up behavior',
@@ -612,6 +586,32 @@ const REPOSITORY_FIELDS: SettingsSearchField[] = [
       'status',
     ],
     anchor: A.foldUpdates,
+  },
+]
+
+/** Repositories, on a harness that keeps them. */
+const REPOSITORY_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'repositories',
+    label: 'Repositories',
+    trail: [],
+    anchor: A.repositories,
+  },
+  {
+    key: 'agent-credits',
+    label: 'Remove agent credits when merging',
+    trail: ['Repositories'],
+    description: 'What agents write about themselves in merge messages.',
+    keywords: ['co-author', 'claude', 'codex', 'squash', 'commit message'],
+    anchor: A.agentCredits,
+  },
+  {
+    key: 'merge-method',
+    label: 'Default merge method',
+    trail: ['Repositories'],
+    description: 'What a pull request is merged with.',
+    keywords: ['squash', 'rebase', 'pr'],
+    anchor: A.mergeMethod,
   },
 ]
 
