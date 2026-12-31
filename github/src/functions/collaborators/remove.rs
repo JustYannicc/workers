@@ -662,7 +662,8 @@ mod tests {
             assert!(line.contains(&repo) && line.contains(&who), "{line}");
             assert_eq!(line.contains("fork"), !more["fork"].is_null(), "{line}");
             // With a server beside them there is no room, and so no line.
-            call["now"]["place"]["host"] = json!("github.a-company-with-a-long-name.example");
+            call["now"]["place"]["host"] =
+                json!("github.a-company-with-a-really-long-name.example");
             let (act, now) = read(&call);
             assert_eq!(Remove::line(&act, &now), None);
         }
