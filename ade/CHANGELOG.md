@@ -78,6 +78,11 @@
   header's button opens it, and carries the dot for a new reply in the side chat. The choice is the
   entry `console-chat-layout` in `configuration`, so every device follows. A worker can offer
   another one with `host.looks.offer('chat-layout', …)`: a description, which the console draws.
+- **Messages can be drawn in three ways.** Settings, Workspace, Messages, or "Messages" in the
+  command palette: your words in a bubble as before, as a letter over the full width, or close
+  together. The choice is the entry `console-chat-message` in `configuration`. A worker can offer
+  another one with `host.looks.offer('chat-message', …)`; who wrote a message is drawn by the
+  console.
 - **A panel over the chat leaves the message box free,** Stop included, and closes when a question
   or a call waits for you. That goes for a narrow chat too, and for the sheet on a phone.
 - **Which chat list is drawn is one entry in `configuration`, `console-chat-list`,** so every device

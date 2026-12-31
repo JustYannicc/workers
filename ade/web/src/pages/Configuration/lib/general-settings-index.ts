@@ -35,6 +35,7 @@ export const GENERAL_ANCHOR = {
   newChat: 'settings-general-new-chat',
   chatList: 'settings-general-chat-list',
   chatFrame: 'settings-general-chat-frame',
+  chatMessage: 'settings-general-chat-message',
   tabLimit: 'settings-general-tab-limit',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
@@ -344,6 +345,14 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     description: 'How a chat and its side panel stand, on every device.',
     keywords: ['panel', 'side', 'below', 'width', 'arrange'],
     anchor: A.chatFrame,
+  },
+  {
+    key: 'chat-message',
+    label: 'Messages',
+    trail: ['Workspace'],
+    description: 'How messages are drawn, on every device.',
+    keywords: ['bubble', 'letter', 'compact', 'look', 'conversation'],
+    anchor: A.chatMessage,
   },
   {
     key: 'tab-limit',

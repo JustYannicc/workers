@@ -1,0 +1,138 @@
+/* A message in a look (MessageFrame). The look has one box, and paints in no
+   other: who wrote it and the console's own rows stand above that box. */
+.message-frame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px 16px;
+}
+
+.message-frame[data-author="beside"] {
+  grid-template-columns: 9rem minmax(0, 1fr);
+}
+
+.message-frame-author {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 24px;
+}
+
+.message-frame-mark {
+  display: grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  color: var(--color-ink-faint);
+}
+
+.message-frame-author[data-kind="person"] .message-frame-mark {
+  border-radius: 9999px;
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
+
+.message-frame-author[data-kind="agent"] .message-frame-mark {
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--color-ink);
+}
+
+.message-frame-author[data-kind="sent"] .message-frame-mark {
+  border: 1px solid var(--color-ink-faint);
+  border-radius: 6px;
+}
+
+.message-frame-name {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  overflow-wrap: anywhere;
+  color: var(--color-ink);
+  font-weight: var(--font-weight-semibold);
+}
+
+.message-frame-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The room around the content is for focus rings; the box is clipped. */
+.message-frame-look {
+  position: relative;
+  z-index: 0;
+  min-width: 0;
+  margin: -4px;
+  padding: 4px;
+  contain: paint;
+  isolation: isolate;
+}
+
+.message-frame-rest,
+.message-frame-held {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.message-frame-rest {
+  flex-direction: column;
+}
+
+.message-frame-held:empty {
+  display: none;
+}
+
+.message-letter {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.message-close {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 2px 12px;
+}
+
+.message-close-words {
+  display: flex;
+  min-width: min(100%, 20rem);
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.message-close-words .chat-prose :is(p, ul, ol) {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.message-frame-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+
+.message-frame-why[hidden] {
+  display: none;
+}
+
+[data-message-words] {
+  min-width: 0;
+}

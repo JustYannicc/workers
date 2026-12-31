@@ -22,7 +22,7 @@ import type { ListProps } from './ChatListPart'
 import { createListItems } from './list-items'
 import { Row, RowsContext, useRows } from './Row'
 import { Section, SectionsContext } from './Section'
-import { PATIENCE_MS, useAfter } from './use-loaded-list'
+import { PATIENCE_MS, useAfter } from './use-loaded-look'
 
 /** A list a worker draws, with what it gets and the scope of its styles. */
 export function WorkerList({

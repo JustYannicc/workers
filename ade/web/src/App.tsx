@@ -84,6 +84,7 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { useMessageLookCommands } from '@/lib/message-looks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
@@ -600,6 +601,7 @@ export function App({
  down, is the registry's call — not this component's. */
   useChatListSwitch()
   useChatFrameCommands()
+  useMessageLookCommands()
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')

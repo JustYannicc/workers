@@ -28,6 +28,11 @@ import {
 } from '@/lib/composer-insert'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
+import {
+  messageLooks,
+  readMessageLook,
+  refreshMessageLooks,
+} from '@/lib/message-looks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
@@ -453,6 +458,10 @@ function makeHost(
           'chat-layout': (look) => {
             const frame = readChatFrame(look, scope, path)
             return () => chatFrames.offer(frame)
+          },
+          'chat-message': (look) => {
+            const message = readMessageLook(look, scope, path, readRevision)
+            return () => messageLooks.offer(message)
           },
         }
         // A worker made for a newer console keeps the rest of its page.
@@ -882,7 +891,10 @@ export function startUiLoader(
       const changed = modules.get(path) !== hash
       dispose(path)
       modules.set(path, hash)
-      if (changed) refreshChatLists(path.split('/')[0])
+      if (changed) {
+        refreshChatLists(path.split('/')[0])
+        refreshMessageLooks(path.split('/')[0])
+      }
       return
     }
     modules.delete(path)

@@ -370,6 +370,12 @@ const PictureButtonSlot = createContext<HTMLElement | null | undefined>(
   undefined,
 )
 
+/** Where every held picture in here puts its button, a link's too: a place
+    outside whatever draws the words. Undefined where they keep it. */
+export const HeldPicturesContext = createContext<
+  HTMLElement | null | undefined
+>(undefined)
+
 function hasPicture(node: Element | undefined): boolean {
   return !!node?.children.some(
     (child) =>
@@ -630,7 +636,9 @@ function MarkdownImage({
   const [previewFailed, setPreviewFailed] = useState(false)
   const [asked, setAsked] = useState<string>()
   const [refused, setRefused] = useState<string>()
-  const slot = useContext(PictureButtonSlot)
+  const besideLink = useContext(PictureButtonSlot)
+  const outside = useContext(HeldPicturesContext)
+  const slot = outside === undefined ? besideLink : outside
   const writing = useContext(MermaidStreamingContext)
   const name = imageFileName(src, alt)
   const host = src ? remotePictureHost(src) : null

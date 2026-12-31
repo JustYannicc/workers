@@ -20,6 +20,7 @@ import {
   registerComposer,
 } from './composer-insert'
 import type { EngineConnectionInfo, IiiClient } from './iii-client'
+import { messageLooks } from './message-looks'
 import {
   getPanelContext,
   resetPanelContextForTests,
@@ -1012,6 +1013,45 @@ describe('injectable UI script updates', () => {
     )
     harness.stop()
     expect(offered()).toEqual([])
+  })
+
+  it('takes how a message is drawn, and its new code', async () => {
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          host.looks.offer('chat-message', {
+            id: 'letters',
+            title: 'Letters',
+            author: 'beside',
+            load: async () => ({ default: () => null }),
+          })
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'mywork/letters.js', kind: 'module', hash: 'one' },
+        { path: 'mywork/page.js', kind: 'script', hash: 'one' },
+      ],
+    })
+    const offered = () =>
+      messageLooks.view().offers.find(({ path }) => path !== undefined)
+    await vi.waitFor(() =>
+      expect(offered()).toMatchObject({
+        key: 'mywork/letters',
+        author: 'beside',
+      }),
+    )
+    const before = offered()?.revision
+    harness.emit({
+      op: 'set',
+      asset: { path: 'mywork/letters.js', kind: 'module', hash: 'two' },
+    })
+    await vi.waitFor(() => expect(offered()?.revision).not.toBe(before))
+    harness.stop()
+    expect(offered()).toBeUndefined()
   })
 
   it('retains the last good form when a replacement fails', async () => {

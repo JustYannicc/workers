@@ -69,13 +69,21 @@ const isWorkers = (
   offer: OwnChatList | RegisteredChatList,
 ): offer is RegisteredChatList => 'load' in offer
 
+/** A look that is code, as a worker offers it. */
+interface CodeOffer<Module> {
+  id: string
+  title: string
+  description?: string
+  load(): Promise<Module>
+}
+
 /** What a worker offers, checked: throws at the call that got it wrong. */
-export function readChatList(
-  { id, load, title, description }: LookOffer<'chat-list'>,
+export function readCodeLook<Module>(
+  { id, load, title, description }: CodeOffer<Module>,
   scope: string,
   path: string,
   readRevision: () => string = () => '',
-): RegisteredChatList {
+) {
   const name = typeof title === 'string' ? plainWords(title, TITLE_CHARS) : ''
   if (
     !/^[a-z][a-z0-9-]*$/.test(id) ||
@@ -104,6 +112,13 @@ export function readChatList(
     readRevision,
   }
 }
+
+export const readChatList = (
+  offer: LookOffer<'chat-list'>,
+  scope: string,
+  path: string,
+  readRevision?: () => string,
+): RegisteredChatList => readCodeLook(offer, scope, path, readRevision)
 
 export const offerChatList = (list: RegisteredChatList): (() => void) =>
   chatLists.offer(list)

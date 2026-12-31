@@ -78,6 +78,7 @@ import { ChatFrameRow } from './ChatFrameRow'
 import { ChatListRow } from './ChatListRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { MessageLookRow } from './MessageLookRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -690,6 +691,7 @@ export function ConsoleSettingsTab({
           />
           <ChatListRow />
           <ChatFrameRow />
+          <MessageLookRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"

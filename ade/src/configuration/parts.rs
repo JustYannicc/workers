@@ -6,9 +6,10 @@ use super::{
 const MARK: &str = "part";
 
 /// The parts of the console that come in more than one look.
-const PARTS: [(&str, &str); 2] = [
+const PARTS: [(&str, &str); 3] = [
     ("console-chat-list", "Chat list"),
     ("console-chat-layout", "Chat layout"),
+    ("console-chat-message", "Messages"),
 ];
 
 // One entry per part, so two devices can change different ones at once. The

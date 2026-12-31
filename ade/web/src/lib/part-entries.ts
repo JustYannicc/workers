@@ -8,6 +8,7 @@ import {
 export const partEntries = {
   chatList: 'console-chat-list',
   chatLayout: 'console-chat-layout',
+  chatMessage: 'console-chat-message',
 } as const
 
 export function isPartConfiguration(entry: { id: string; metadata?: unknown }) {

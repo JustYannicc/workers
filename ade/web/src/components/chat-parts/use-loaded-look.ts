@@ -11,35 +11,41 @@ import {
   keepMarkFresh,
   markPartStarting,
   partHung,
-  type RegisteredChatList,
 } from '@/lib/chat-parts'
-import type { ChatListProps } from '@/types/injectable-ui'
 
-/** How long the place stays quiet for a chosen list before the ADE's own
+/** How long the place stays quiet for a chosen look before the ADE's own
  *  takes it. */
 export const PATIENCE_MS = 1_500
 
-export type LoadedList =
+/** A look that is code, for a place whose props are `P`. */
+export interface CodeLook<P> {
+  key: string
+  revision: string
+  load(): Promise<{ default: ComponentType<P> }>
+}
+
+export type LoadedLook<P> =
   | { is: 'waiting' }
   /** Not there after its time. */
   | { is: 'late' }
   | { is: 'failed' }
   /** This very code never came back from its first draw on an earlier visit. */
   | { is: 'hung' }
-  | { is: 'ready'; Body: ComponentType<ChatListProps>; version: number }
+  | { is: 'ready'; Body: ComponentType<P>; version: number }
 
 let versions = 0
 
 /**
- * The code of the chosen list. A hot reload keeps the last version until the
+ * The code of the chosen look. A hot reload keeps the last version until the
  * new one is there; a worker that leaves takes its code along, so that it
  * comes back with what it has by then.
  */
-export function useLoadedList(
+export function useLoadedLook<P extends object>(
+  /** Names it in the marks of its starts. */
   chosen: string,
-  part: RegisteredChatList | undefined,
-): { state: LoadedList; retry: () => void } {
-  const [state, setState] = useState<LoadedList>({ is: 'waiting' })
+  part: CodeLook<P> | undefined,
+): { state: LoadedLook<P>; retry: () => void } {
+  const [state, setState] = useState<LoadedLook<P>>({ is: 'waiting' })
   const [attempt, setAttempt] = useState(0)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the person trying it again.
@@ -55,7 +61,7 @@ export function useLoadedList(
     let live = true
     const mark = markPartStarting(chosen, part.revision)
     const settled = keepMarkFresh(mark)
-    const settle = (next: LoadedList) => {
+    const settle = (next: LoadedLook<P>) => {
       settled()
       mark.end()
       if (live) setState(next)
@@ -68,12 +74,16 @@ export function useLoadedList(
           const Body = module?.default
           settle(
             Body
-              ? { is: 'ready', Body: memo(Body), version: ++versions }
+              ? {
+                  is: 'ready',
+                  Body: memo(Body) as ComponentType<P>,
+                  version: ++versions,
+                }
               : { is: 'failed' },
           )
         },
         (error) => {
-          console.error(`[iii-ui] chat list ${part.key} didn't load`, error)
+          console.error(`[iii-ui] ${part.key} didn't load`, error)
           settle({ is: 'failed' })
         },
       )
