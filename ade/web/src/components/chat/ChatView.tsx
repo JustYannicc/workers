@@ -39,7 +39,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import {
   harnessStartingModel,
-  hasOnlyNotices,
+  nothingSaid,
   uid,
 } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
@@ -5870,7 +5870,7 @@ export function ChatView({
     (!importedAwaitingSetup &&
       (sessionHydrating ||
         conversation.started === true ||
-        !hasOnlyNotices(conversation)))
+        !nothingSaid(conversation)))
   const draftHarness = conversation.draft === true
   const harnessPicker =
     harnessUi && conversationsCtx ? (

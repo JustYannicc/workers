@@ -321,3 +321,23 @@ it('goes with the model and effort it was written with', async () => {
   expect(stream.mock.calls[0][1]).toBe(MODEL)
   expect(stream.mock.calls[0][2]).toMatchObject({ thinkingLevel: 'high' })
 })
+
+// Prevents: a chat back in a mode that asks less than the person has set by then, because
+// the message was written before.
+it('says nothing of what the agent may do: what the chat has by then counts', async () => {
+  const stream = vi.fn(async function* (
+    _text: string,
+    _model: string,
+    _options: object,
+  ) {
+    yield { kind: 'turn-status', phase: 'waiting' } as const
+  })
+  await open({ stream } as never)
+  await lose()
+  await write('And the plums')
+  await press('send message')
+  await comeBack()
+  const said = Object.keys(stream.mock.calls[0][2])
+  expect(said).toContain('messageId')
+  expect(said.filter((key) => /permission|mode$|yolo/i.test(key))).toEqual([])
+})

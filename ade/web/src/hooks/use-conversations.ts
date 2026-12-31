@@ -397,7 +397,7 @@ export function unsentDraft(
   conversations: Conversation[],
   activeId: string | null,
 ): Conversation | undefined {
-  const unsent = (c: Conversation) => c.draft === true && hasOnlyNotices(c)
+  const unsent = (c: Conversation) => c.draft === true && nothingSaid(c)
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
     conversations.find(unsent)
@@ -1571,7 +1571,7 @@ export function applyCatalogModelFallback(
       draftModel &&
       validModels.has(draftModel) &&
       c.draft &&
-      hasOnlyNotices(c) &&
+      nothingSaid(c) &&
       !c.agentProfile?.model
     ) {
       if (c.model === draftModel) return c
@@ -1584,7 +1584,7 @@ export function applyCatalogModelFallback(
         interimModel !== fallbackModel &&
         c.draft &&
         c.model === interimModel &&
-        hasOnlyNotices(c)
+        nothingSaid(c)
       ) {
         changed = true
         return { ...c, model: fallbackModel }

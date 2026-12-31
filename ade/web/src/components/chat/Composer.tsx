@@ -1576,10 +1576,14 @@ export function Composer({
     }, composerId)
   }, [externalInput, composerId, heldSendsRef, setPending])
   // Nothing that waits here goes out by itself after a break: the chat may have
-  // gone on elsewhere. It stays in the box, and the person sends it.
+  // gone on elsewhere. It stays in the box, and the person sends it. An Enter of
+  // theirs goes to what waits for the connection, where the chat can do that.
+  const entersWaitRef = useRef(waitsForConnection)
+  entersWaitRef.current = waitsForConnection
   useEffect(() => {
     if (!connectionGone) return
-    setPending(null)
+    if (!entersWaitRef.current || !pendingSubmitRef.current?.own)
+      setPending(null)
     claimDraftSend?.()
     for (const text of heldSendsRef.current.splice(0))
       addToDraft(lexicalEditorRef.current, text)

@@ -40,6 +40,7 @@ async function render(
       | 'submitBlocked'
       | 'holdSubmit'
       | 'insertsWait'
+      | 'waitsForConnection'
       | 'dropHeld'
       | 'dropHeldSubmit'
       | 'onHeldDropped'
@@ -258,6 +259,20 @@ describe('an Enter while the chat cannot send yet', () => {
     await act(async () => setConnectionGone(false))
     expect(onSubmit).not.toHaveBeenCalled()
     await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('goes to what waits for the connection, when that goes meanwhile', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { submitBlocked: true, holdSubmit: true })
+    await pressEnter()
+    // The chat says both in the same moment.
+    await act(async () => {
+      setConnectionGone(true)
+      await render(onSubmit, { waitsForConnection: true })
+    })
+    expect(onSubmit).toHaveBeenCalledOnce()
+    await act(async () => setConnectionGone(false))
     expect(onSubmit).toHaveBeenCalledOnce()
   })
 
