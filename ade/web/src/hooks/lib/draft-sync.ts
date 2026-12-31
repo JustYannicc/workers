@@ -16,6 +16,7 @@ import {
   saveDraftWithFiles,
 } from '@/lib/attachments/draft-attachments'
 import { refillComposers } from '@/lib/composer-refill'
+import type { KeptDraft } from '@/lib/draft-after-break'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import { publishLiveDraft } from '@/lib/live-drafts'
 import { getSession } from '@/lib/sessions/api'
@@ -106,6 +107,9 @@ export interface DraftBooks {
   shared: () => boolean
   /** A reconnect is already checking what another device sent. */
   held: (id: string) => boolean
+  /** It stayed after a break, and nobody wrote on: nothing of it is saved. */
+  kept: (id: string) => KeptDraft | undefined
+  letKeptGo: (id: string) => void
   conversation: (id: string) => Conversation | undefined
   patch: (id: string, patch: (c: Conversation) => Conversation) => void
   texts: Map<string, string>
@@ -194,6 +198,7 @@ export function createDraftSync(books: DraftBooks) {
   /** Written here and not known to be with the session. */
   const isUnsaved = (id: string) =>
     changed.has(id) &&
+    books.kept(id) !== 'copy' &&
     !books.conversation(id)?.draft &&
     (sent.has(id) || !sameVersion(versionOf(wordsOf(id)), knownOf(id)))
 
@@ -211,7 +216,7 @@ export function createDraftSync(books: DraftBooks) {
     if (!books.shared() || books.held(id)) return
     if (unread.has(id) || (doubt.has(id) && isUnsaved(id)))
       void readDraft(id).catch(() => {})
-    else if (isUnsaved(id)) books.save(id)
+    else if (isUnsaved(id) && !books.kept(id)) books.save(id)
   }
   const retry = (id: string) => {
     const { timer: waiting, times } = retries.get(id) ?? { times: 0 }
@@ -337,7 +342,18 @@ export function createDraftSync(books: DraftBooks) {
   }
 
   /** `there` is what the session holds now; what is unsaved here is joined. */
+  /** The session holds another draft by now. Words written here are joined with
+   *  it and saved, a copy gives way. */
+  const meetsKept = (id: string, there: Draft) => {
+    const kept = books.kept(id)
+    if (!kept || (!there.text.trim() && there.files.length === 0)) return
+    if (kept === 'own') changed.add(id)
+    else changed.delete(id)
+    books.letKeptGo(id)
+  }
+
   const takeOver = (id: string, there: Draft, first = false) => {
+    meetsKept(id, there)
     const isOther = !sameVersion(versionOf(there), versionOf(wordsOf(id)))
     const next = isUnsaved(id) ? joinDrafts(there, written(id), first) : there
     // As shown: before what is known changes, which an untouched draft shows.
@@ -358,6 +374,7 @@ export function createDraftSync(books: DraftBooks) {
     const { id } = news
     heardOf.set(news.page, news.n)
     nextTurn(id)
+    meetsKept(id, news)
     // Both sides put the same one ahead, and end up with the same words.
     const first = page < news.page
     if (news.savedAt === undefined) {
@@ -444,7 +461,8 @@ export function createDraftSync(books: DraftBooks) {
   }
 
   /** The chats with something unsaved. */
-  const unsavedChats = () => [...changed].filter(isUnsaved)
+  const unsavedChats = () =>
+    [...changed].filter((id) => isUnsaved(id) && !books.kept(id))
 
   return {
     saveDraft,

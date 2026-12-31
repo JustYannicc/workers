@@ -5,6 +5,7 @@ import {
   draftAttachmentsFromMeta,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import type { KeptDraft } from '@/lib/draft-after-break'
 import { joinFiles, joinTexts } from '@/lib/join-drafts'
 import { replaceLiveDraft } from '@/lib/live-drafts'
 import { getSession } from '@/lib/sessions/api'
@@ -37,6 +38,7 @@ export function useDraftCatchUp({
   draftTextsRef,
   draftAttachmentsRef,
   writtenHereRef,
+  keptDraftsRef,
   lastSavedDraftRef,
   isSaving,
   setConversations,
@@ -51,6 +53,8 @@ export function useDraftCatchUp({
   draftAttachmentsRef: RefObject<DraftAttachmentStore>
   /** The chats a person wrote in here. */
   writtenHereRef: RefObject<Set<string>>
+  /** Those that stayed after a break; see `KeptDraft`. */
+  keptDraftsRef: RefObject<Map<string, KeptDraft>>
   lastSavedDraftRef: RefObject<Map<string, SavedDraft>>
   /** Something in the composer hasn't reached the session yet. */
   isSaving: (id: string) => boolean
@@ -94,10 +98,16 @@ export function useDraftCatchUp({
       if (latest.current.isSaving(id)) return
       const first = filled.current.get(id)
       const saved = lastSavedDraftRef.current.get(id)
-      const before: DraftContent = {
-        text: saved?.text ?? first?.text ?? '',
-        files: saved?.attachmentIds ?? first?.files ?? [],
-      }
+      const before: DraftContent =
+        keptDraftsRef.current.get(id) === 'copy'
+          ? {
+              text: draftTextsRef.current.get(id) ?? '',
+              files: draftAttachmentIds(filesOf(chat)),
+            }
+          : {
+              text: saved?.text ?? first?.text ?? '',
+              files: saved?.attachmentIds ?? first?.files ?? [],
+            }
       const ours = new Set<string>()
       written.current.set(id, ours)
       lastKey.current.set(id, Date.now())
@@ -138,6 +148,7 @@ export function useDraftCatchUp({
       draftAttachmentsRef.current.delete(id)
       draftAttachmentsRef.current.set(id, files)
       filled.current.set(id, there)
+      keptDraftsRef.current.delete(id)
       const ids = draftAttachmentIds(files)
       const more =
         wrote || text !== there.text || ids.join() !== there.files.join()
@@ -168,6 +179,7 @@ export function useDraftCatchUp({
       conversationsRef,
       draftAttachmentsRef,
       draftTextsRef,
+      keptDraftsRef,
       lastSavedDraftRef,
       writtenHereRef,
       setConversations,

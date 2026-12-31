@@ -93,6 +93,7 @@ import {
   buildDetailsPatch,
   type ConversationDetailsDraft,
 } from '@/lib/conversation-details'
+import type { KeptDraft } from '@/lib/draft-after-break'
 import { draftReplaced } from '@/lib/draft-replaced'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
@@ -3324,7 +3325,10 @@ export function useConversations(
   /** The chats a person wrote in here. What is unsent in any other is only a
       copy of what the session held when it was read. */
   const writtenHereRef = useRef(new Set<string>())
+  /** Drafts that stayed after a break, until somebody writes on here. */
+  const keptDraftsRef = useRef(new Map<string, KeptDraft>())
   const noteWritten = useCallback((id: string) => {
+    keptDraftsRef.current.delete(id)
     const isEmpty =
       !draftTextsRef.current.get(id)?.trim() &&
       !draftAttachmentsRef.current.get(id)?.length
@@ -3336,6 +3340,8 @@ export function useConversations(
     createDraftSync({
       shared: () => serverEnabledRef.current === true,
       held: (id) => draftBreakRef.current?.holds(id) ?? false,
+      kept: (id) => keptDraftsRef.current.get(id),
+      letKeptGo: (id) => void keptDraftsRef.current.delete(id),
       conversation: (id) => conversationsRef.current.find((c) => c.id === id),
       patch: patchConversation,
       texts: draftTextsRef.current,
@@ -3368,6 +3374,7 @@ export function useConversations(
       draftUploadChainRef.current.has(id)
     )
       return true
+    if (keptDraftsRef.current.has(id)) return false
     const saved = lastSavedDraftRef.current.get(id)
     const files = draftAttachmentsRef.current.get(id)
     if (files) {
@@ -3432,6 +3439,7 @@ export function useConversations(
         // With files alone the words are the same: it is filled again all the same.
         if (!here.text.trim()) refillComposers(id)
       })
+      keptDraftsRef.current.delete(id)
       catchUpRef.current?.emptied(id)
     },
     [savesDraft, draftSync],
@@ -3458,10 +3466,13 @@ export function useConversations(
         text: meta.draft ?? '',
         files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
       }
+      const isKept = keptDraftsRef.current.has(id)
+      if (isKept && !there.text.trim() && there.files.length === 0) return
       if (writtenHereRef.current.has(id)) {
         // Still as it was saved from here.
         if (here.text === there.text && sameIds(here.files, there.files)) return
         if (!isDraftIn(here, there)) {
+          if (isKept) return
           const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
           const sent = sentMessages(tail.items)
           // Written on here meanwhile, or not sent yet: it stays.
@@ -3474,6 +3485,7 @@ export function useConversations(
       loadedDraftFilesRef.current.delete(id)
       lastSavedDraftRef.current.delete(id)
       writtenHereRef.current.delete(id)
+      keptDraftsRef.current.delete(id)
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
@@ -5948,6 +5960,7 @@ export function useConversations(
         draftUploadChainRef.current.delete(deletedId)
         draftSaveRunRef.current.delete(deletedId)
         writtenHereRef.current.delete(deletedId)
+        keptDraftsRef.current.delete(deletedId)
         loadedDraftFilesRef.current.delete(deletedId)
         if (pendingSelectIdRef.current === deletedId)
           pendingSelectIdRef.current = null
@@ -6787,6 +6800,7 @@ export function useConversations(
       const known = conversationsRef.current.find((c) => c.id === id)
       // It would replace the draft in the record, which nobody has seen yet.
       if (known?.announced) return
+      keptDraftsRef.current.delete(id)
       // Also a file of theirs that is stored only now, its words long saved.
       draftSync.draftChanged(id)
       const pending = pendingDraftRef.current
@@ -6878,7 +6892,8 @@ export function useConversations(
       // nothing to save, but the stash waits for it: a prompt that came back
       // is reported once more when all of it is in the box.
       if (!isChanged && !savesDraft(id)) {
-        if (!draftBreakRef.current?.holds(id)) settleStashed(id)
+        if (!draftBreakRef.current?.holds(id) && !keptDraftsRef.current.has(id))
+          settleStashed(id)
         return
       }
       queueDraftSave(id, { text })
@@ -7282,6 +7297,7 @@ export function useConversations(
     draftTextsRef,
     draftAttachmentsRef,
     writtenHereRef,
+    keptDraftsRef,
     lastSavedDraftRef,
     // Let the read after a break reconcile the draft before looking again.
     isSaving: (id) => draftBreakRef.current?.holds(id) || savesDraft(id),
@@ -7383,7 +7399,14 @@ export function useConversations(
       const { items, page } = await fetchHydrationPage(id, options)
       return { items, hasMore: page.hasMore }
     },
-    settle: (id, draft, confirmed, { isOwn, showsAnother }) => {
+    kept: (id) => keptDraftsRef.current.get(id),
+    settle: (id, draft, confirmed, { isOwn, isKept, showsAnother }) => {
+      if (isKept)
+        keptDraftsRef.current.set(
+          id,
+          writtenHereRef.current.has(id) ? 'own' : 'copy',
+        )
+      else keptDraftsRef.current.delete(id)
       // An old save that never ends must not hold up the next one, and what
       // waits behind it must not go out over it.
       draftSaveChainRef.current.delete(id)
