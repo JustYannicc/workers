@@ -87,6 +87,7 @@ import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
+import { useWatches } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -157,6 +158,7 @@ import {
 } from '@/lib/linked-items'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
+import { watchedPullRequests } from '@/lib/pull-request-events'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -165,6 +167,7 @@ import {
   useExtContextSections,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
+import { isWatchEvent } from '@/lib/watches'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
@@ -211,6 +214,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { WatchRow } from './WatchRow'
 import { WorktreeOf } from './WorktreeOf'
 
 /**
@@ -256,7 +260,9 @@ interface ChatContextPanelProps {
    */
   onAskAgent?: (text: string, send: boolean) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
-  onDismissPullRequest?: (key: string) => void
+  /** `unlinked`: it was linked until now, so the chat that held the link
+      doesn't list it either. */
+  onDismissPullRequest?: (key: string, unlinked: boolean) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
   onAutoFixChange?: (key: string, seen: AutoFixSeen | null) => void
   /**
@@ -742,23 +748,6 @@ export function ChatContextPanel({
     linkedPrIds.has(githubPullRequestId(pr)) ||
     !dismissed.has(pullRequestKey(pr))
   const panelRef = useRef<HTMLDivElement>(null)
-  useLiveChecks({
-    rows: pullRequests.filter(shown),
-    since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
-    read:
-      active && withGh
-        ? async (pr) => {
-            const gh = await withGh()
-            return sharedSource(ghSource(gh)).checks(pr.repo, pr.number)
-          }
-        : null,
-    onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
-    onSettled: () => setPrTick((tick) => tick + 1),
-    shown: () =>
-      panelRef.current?.querySelector<HTMLElement>(
-        '[data-reorder-item="prs"]',
-      ) ?? null,
-  })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
@@ -1036,6 +1025,35 @@ export function ChatContextPanel({
       })
     return { rows: [...liveObservers, ...others], eventsOf, ended, live }
   }, [observerEvents, liveObservers, observers, observersListed])
+  const watches = useWatches(observerListing.rows, {
+    sessionId: conversation.id,
+    live: observerListing.live,
+    active: active && connectionState === 'connected',
+    reread: `${observerEvents.filter((event) => isWatchEvent(event.observer?.function_id)).length} ${conversation.status} ${focusTick}`,
+  })
+  useLiveChecks({
+    rows: pullRequests.filter(shown),
+    // After a lost connection they are observed anew, and so read once.
+    watched:
+      connectionState === 'connected'
+        ? watchedPullRequests(watches.byRow.values())
+        : undefined,
+    since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
+    read:
+      active && withGh
+        ? async (pr, options) => {
+            const gh = await withGh()
+            const source = sharedSource(ghSource(gh), options)
+            return source.checks(pr.repo, pr.number)
+          }
+        : null,
+    onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
+    onSettled: () => setPrTick((tick) => tick + 1),
+    shown: () =>
+      panelRef.current?.querySelector<HTMLElement>(
+        '[data-reorder-item="prs"]',
+      ) ?? null,
+  })
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
   // selected wash, so the person sees which one they are looking at.
@@ -1076,17 +1094,13 @@ export function ChatContextPanel({
     setPrError(null)
     try {
       await unlinkItem(conversation.id, id)
-      if (pr) dismiss.current?.(pullRequestKey(pr))
+      if (pr) dismiss.current?.(pullRequestKey(pr), true)
     } catch (error) {
       setPrError(linkErrorText(error))
     }
   }
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
-  const observerRows = capRows(
-    observerListing.rows,
-    SECTION_CAP,
-    !!expanded.observers,
-  )
+  const observerRows = capRows(watches.rows, SECTION_CAP, !!expanded.observers)
   const linkRows = capRows(links, SECTION_CAP, !!expanded.links)
   const imageRows = capRows(images, IMAGE_CAP, !!expanded.images)
   const fileRows = capRows(files, SECTION_CAP, !!expanded.files)
@@ -1589,7 +1603,8 @@ export function ChatContextPanel({
                           ? () => void unlink(githubPullRequestId(pr), pr)
                           : undefined
                         : onDismissPullRequest
-                          ? () => onDismissPullRequest(pullRequestKey(pr))
+                          ? () =>
+                              onDismissPullRequest(pullRequestKey(pr), false)
                           : undefined
                     }
                   />
@@ -1976,7 +1991,7 @@ export function ChatContextPanel({
         <Section
           id="observers"
           label="Observers"
-          count={observerListing.rows.length}
+          count={watches.rows.length}
           brief={
             <span className="truncate font-mono text-ink-ghost">
               {[...new Set(observerListing.rows.map((t) => t.functionId))].join(
@@ -1986,6 +2001,17 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
+            const watch = watches.byRow.get(observer.id)
+            if (watch)
+              return (
+                <WatchRow
+                  key={watch.key}
+                  watch={watch}
+                  open={openObserverId === observer.id}
+                  onOpen={() => setOpenObserverId(observer.id)}
+                  onTurnOff={watches.turnOff}
+                />
+              )
             const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
@@ -2053,7 +2079,7 @@ export function ChatContextPanel({
           <ShowMore
             hidden={observerRows.hidden}
             expanded={!!expanded.observers}
-            total={observerListing.rows.length}
+            total={watches.rows.length}
             cap={SECTION_CAP}
             onToggle={() => toggle('observers')}
           />
