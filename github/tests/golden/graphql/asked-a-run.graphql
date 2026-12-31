@@ -17,5 +17,6 @@ query($owner: String!, $name: String!, $branch: String!, $tag: String!, $commit:
         object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
       }
     } }
+    pulls: object(oid: $commit) { ... on Commit { associatedPullRequests(first: 100) { totalCount nodes { state autoMergeRequest(includeStack: true) { enabledAt } } } } }
   }
 }

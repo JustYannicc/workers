@@ -48,6 +48,7 @@ pub(super) fn query() -> String {
     {}
     at: object(oid: $commit) {OF_COMMIT}
     default: object(expression: \"HEAD\") {OF_COMMIT}
+    pulls: object(oid: $commit) {{ ... on Commit {{ associatedPullRequests(first: 100) {{ totalCount nodes {{ state autoMergeRequest(includeStack: true) {{ enabledAt }} }} }} }} }}
   }}
 }}",
         refs::asks("{ ... on Commit { oid } }")
@@ -63,6 +64,9 @@ const MORE: [&str; 2] = [
 ];
 /// So much room is always kept for that: also for the start of a name.
 const OF_DEPLOYS: usize = 60;
+/// A check of it can be the last thing that auto-merge waits for: in fewer letters where
+/// there is no room, and that much is always kept.
+const MERGES: [&str; 2] = [", and auto-merge may merge then", ", may auto-merge"];
 const NO_DEFAULTS: &str = ", defaults unknown";
 /// Of a name that can be the one or the other: in one word where there is no room.
 const EITHER: [&str; 2] = ["branch or tag ", "ref "];
@@ -235,6 +239,19 @@ fn without_own<'a>(flows: &[(&'a str, Yaml)], n: usize) -> Vec<(&'a str, Yaml)> 
         }
     }
     flows
+}
+
+/// Whether auto-merge is on for a pull request that has this commit. It may be when GitHub
+/// does not say, or not of all of them.
+fn may_merge(seen: &Value) -> bool {
+    let of = &seen["r0"]["pulls"]["associatedPullRequests"];
+    let is_off = |pull: &Value| {
+        let is_done = matches!(pull["state"].as_str(), Some("CLOSED" | "MERGED"));
+        is_done || pull.get("autoMergeRequest").is_some_and(Value::is_null)
+    };
+    let all = of["nodes"].as_array();
+    let all = all.filter(|all| of["totalCount"] == all.len());
+    !all.is_some_and(|all| all.iter().all(is_off))
 }
 
 /// The input that is the whole of a text, as in `${{ inputs.stage }}`.
@@ -488,7 +505,12 @@ impl Asked for Request {
             .map(|(flows, n)| self.deploys(flows, n))
             .unwrap_or_default();
         let is_more = has_others || at.is_none_or(|(flows, n)| is_followed(seen, &flows.all[n]));
-        let deploys = deploys(&to, is_more, OF_DEPLOYS + left);
+        let mut deploys = deploys(&to, is_more, OF_DEPLOYS + left);
+        let is_merging = may_merge(seen);
+        // The words about secrets give way then: what runs by default says more.
+        if let Some(start) = deploys.strip_suffix(MORE[0]).filter(|_| is_merging) {
+            deploys = format!("{start}{}", MORE[1]);
+        }
         left = (left + OF_DEPLOYS).saturating_sub(long(&deploys));
         let given: Vec<_> = self
             .given()
@@ -514,6 +536,12 @@ impl Asked for Request {
             NO_DEFAULTS.into()
         };
         left = (left + OWN).saturating_sub(long(&own));
+        let of_merges = long(MERGES[1]) + left;
+        let merges = match is_merging {
+            false => "",
+            true => MERGES[usize::from(long(MERGES[0]) > of_merges)],
+        };
+        left = of_merges - long(merges);
         // The name gives way to all of that: the file is what runs.
         let name = at
             .map(|(flows, n)| name_of(flows.all[n].0, &flows.all[n].1))
@@ -526,7 +554,7 @@ impl Asked for Request {
             None => file.clone(),
         };
         format!(
-            "GitHub: run workflow {}{with}{own}{deploys}",
+            "GitHub: run workflow {}{with}{own}{deploys}{merges}",
             start.replacen(file, &which, 1)
         )
     }
@@ -638,6 +666,7 @@ impl Request {
             + least(many)
             + OWN
             + OF_DEPLOYS
+            + long(MERGES[1])
     }
 }
 
@@ -661,6 +690,7 @@ mod tests {
         let mut seen = known(commit(SHA, flows));
         seen["r0"]["default"] = seen["r0"]["at"].clone();
         seen["r0"]["branch"] = json!({ "target": { "oid": SHA } });
+        seen["r0"]["pulls"] = json!({ "associatedPullRequests": { "totalCount": 0, "nodes": [] } });
         seen["file"] = json!({ "path": ".github/workflows/release.yml", "state": "active" });
         seen
     }
@@ -709,7 +739,8 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
         assert_eq!(
             call(json!({})).line(&Value::Null),
             format!(
-                "GitHub: run workflow release.yml in \"acme/shop\", on branch or tag \"main\", at \"9f2c1ab000000000\", defaults unknown{MAY}"
+                "GitHub: run workflow release.yml in \"acme/shop\", on branch or tag \"main\", at \"9f2c1ab000000000\", defaults unknown{MAY}{}",
+                MERGES[0]
             )
         );
         // The workflows of that commit alone, which were looked at before.
@@ -727,6 +758,51 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
         );
         let odd = call(json!({ "workflow": "a\",on.yml" })).line(&Value::Null);
         assert!(odd.contains("workflow \"a\\\",on.yml\" in"), "{odd}");
+    }
+
+    /// GitHub merges once its last check is there, and this can be the one.
+    #[test]
+    fn what_auto_merge_waits_for_is_said() {
+        let flow = "name: Release\non: workflow_dispatch\njobs: { a: { environment: live } }";
+        let line = |pulls: Value, on: usize| {
+            let mut seen = seen(&[("release.yml", flow)]);
+            seen["r0"]["pulls"]["associatedPullRequests"] = pulls;
+            call(json!({ "ref": "b".repeat(on) })).line(&seen)
+        };
+        let auto = json!({ "enabledAt": "x" });
+        let of = |state: &str, auto: &Value| json!({ "state": state, "autoMergeRequest": auto });
+        let off = of("OPEN", &Value::Null);
+        for (pulls, wants) in [
+            (json!({ "totalCount": 1, "nodes": [off] }), false),
+            (
+                json!({ "totalCount": 2, "nodes": [off, of("OPEN", &auto)] }),
+                true,
+            ),
+            (
+                json!({ "totalCount": 1, "nodes": [of("MERGED", &auto)] }),
+                false,
+            ),
+            // GitHub does not say.
+            (json!({ "totalCount": 2, "nodes": [off] }), true),
+            (
+                json!({ "totalCount": 1, "nodes": [{ "state": "OPEN" }] }),
+                true,
+            ),
+            (Value::Null, true),
+        ] {
+            let said = line(pulls.clone(), 4);
+            let end = if wants { MERGES[0] } else { "" };
+            let end = format!(", which deploys to \"live\"{end}");
+            assert!(said.ends_with(&end), "{pulls}: {said}");
+        }
+        // In fewer words, and never left out.
+        for on in 1..120 {
+            let said = line(Value::Null, on);
+            if call(json!({ "ref": "b".repeat(on) })).fits() {
+                assert!(MERGES.iter().any(|end| said.ends_with(end)), "{said}");
+                assert!(long(&said) <= LINE, "{said}");
+            }
+        }
     }
 
     #[test]
@@ -1045,11 +1121,15 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
             }
         }
         // The name gives way first, and the file stays.
-        let long = call(json!({ "ref": "b".repeat(70), "inputs": { "input_1": "v".repeat(30) } }));
-        let line = long.line(&seen(&[("release.yml", &flow("Release of all"))]));
+        let long = call(json!({ "ref": "b".repeat(60), "inputs": { "input_1": "v".repeat(30) } }));
+        let mut seen = seen(&[("release.yml", &flow("Release of all"))]);
+        seen["r0"]["pulls"] = Value::Null;
+        let line = long.line(&seen);
         assert!(
-            line.contains("run workflow release.yml in")
-                && line.contains(", by default 24 inputs, "),
+            long.fits()
+                && line.contains("run workflow release.yml in")
+                && line.contains(", by default 24 inputs, ")
+                && line.ends_with(MERGES[1]),
             "{line}"
         );
     }

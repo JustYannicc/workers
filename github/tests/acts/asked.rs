@@ -106,6 +106,17 @@ async fn the_person_reads_what_it_does() {
         let line = day.line(&start, nothing, RUN, &call(RUN, more)).await;
         assert_eq!(line, format!("{run}{wants}"));
     }
+    // A pull request of that commit waits for its checks.
+    let auto = |s: &mut Value| {
+        s["branches"]["shop"]["main"] = json!(HEAD);
+        the(s, 482)["auto"] = json!("SQUASH");
+    };
+    let of_it = call(RUN, json!({ "head_sha": HEAD }));
+    let line = day.line(&start, auto, RUN, &of_it).await;
+    assert!(
+        line.ends_with(", which deploys to \"production\", and auto-merge may merge then"),
+        "{line}"
+    );
     let texts = r#": "Release 2.4", "The shop waits for the warehouse now.""#;
     let new = r#"GitHub: publish release "v2.4.0" in "acme/shop""#;
     let line = day
@@ -484,8 +495,8 @@ async fn what_nobody_could_look_up_is_said() {
         (
             RUN,
             json!({}),
-            r#"GitHub: run workflow release.yml in "acme/shop", on branch or tag "main", at "1111111111111111", with version="2.4.0", defaults unknown, which may publish or deploy with the repository's secrets"#,
-            &["r0.at", "r0.default", "r0.branch"],
+            r#"GitHub: run workflow release.yml in "acme/shop", on branch or tag "main", at "1111111111111111", with version="2.4.0", defaults unknown, which may publish or deploy with the repository's secrets, and auto-merge may merge then"#,
+            &["r0.at", "r0.default", "r0.branch", "r0.pulls"],
         ),
         (
             RELEASE,
@@ -597,7 +608,9 @@ async fn the_line_has_what_the_look_for_the_commit_saw() {
     assert!(
         line.contains(r#"at "9f2c1ab000000000", "#)
             && line.contains(r#"by default environment="production""#)
-            && line.contains(r#"which deploys to "production", and may publish with"#),
+            && line.contains(
+                r#"which deploys to "production", and may publish, and auto-merge may merge then"#
+            ),
         "{line}"
     );
     let odd = call(RUN, json!({ "head_sha": HEAD, "inputs": { "stage": "x" } }));
