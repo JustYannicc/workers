@@ -724,7 +724,7 @@ async fn a_turn_that_fails_after_a_stop_leaves_it_there_too() {
     assert!(held(&stack).await.is_empty(), "nobody stopped it");
 
     let asked_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at);
+    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at, None);
     crate::held_queue::hold_at_end(&stack.deps, &running).await;
 
     assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
@@ -966,7 +966,7 @@ async fn a_stop_during_a_release_leaves_them_held() {
     ] {
         let stack = restarted(after).await;
         let clock = stack.deps.cancels.clone();
-        let stop: Meanwhile = Box::new(move |_| clock.note_stop("s", clock.tick(None)));
+        let stop: Meanwhile = Box::new(move |_| clock.note_stop("s", clock.tick(None), None));
         stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
 
         if writes {
@@ -1062,7 +1062,7 @@ async fn a_stop_after_the_click_wins() {
     let picked = Default::default();
     let asked_at = stack.deps.cancels.tick(None);
     let stopped_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.note_stop("s", stopped_at);
+    stack.deps.cancels.note_stop("s", stopped_at, None);
 
     let late = crate::accounts::go_on(&stack.deps, "s", "t-s", &picked, asked_at).await;
     assert_eq!(late.unwrap(), None);

@@ -543,7 +543,8 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             session_id: id.clone(),
             ..Default::default()
         };
-        if let Err(error) = super::ext_turn::stop(deps, &stop, deps.cancels.tick(None)).await {
+        if let Err(error) = super::ext_turn::stop(deps, &stop, deps.cancels.tick(None), None).await
+        {
             tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
         }
     }
