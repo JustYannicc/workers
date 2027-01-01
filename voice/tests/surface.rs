@@ -72,10 +72,10 @@ fn an_agent_may_look_and_never_spends() {
             "!voice::choices::check",
             "!voice::voices::sample",
             "!voice::talk::*",
+            "!voice::on-settings-changed",
             "voice::choices::list",
             "voice::voices::list",
             "voice::doctor",
-            "!voice::on-settings-changed",
         ]
     );
     assert_eq!(rules(include_str!("../../iii-permissions.yaml")), own);
@@ -178,6 +178,7 @@ fn a_clean_up_answers_what_the_end_of_a_dictation_does() {
     );
     assert_eq!(answers["required"], serde_json::json!(["text"]));
     let stop = schema(&of("voice::dictation::stop").response_schema);
+    assert_eq!(stop["properties"]["dictionary_changed"]["type"], "boolean");
     for field in fields {
         let kind = |schema: &serde_json::Value| {
             let field = &schema["properties"][&field];

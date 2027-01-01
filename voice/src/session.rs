@@ -505,6 +505,7 @@ impl TakenBack {
 pub struct Session {
     pub id: String,
     dictionary: Option<Arc<DictionaryConfig>>,
+    dictionary_changed: bool,
     pub output_function_id: Output,
     /// The live model and, after `+`, the second-pass model asked for.
     pub model: String,
@@ -583,6 +584,7 @@ impl Session {
         TranscriptEvent {
             session_id: self.id.clone(),
             seq: self.next_seq(),
+            dictionary_changed: self.dictionary_changed,
             kind,
             text,
             segment: self.stream.segment(),
@@ -807,8 +809,9 @@ impl Session {
                 }
                 Pass::Absent => {}
             }
-            self.segments[index].text = dictionary.replace(&self.segments[index].text);
-            let text = self.segments[index].text.clone();
+            let text = dictionary.replace(&self.segments[index].text);
+            self.dictionary_changed |= text != self.segments[index].text;
+            self.segments[index].text.clone_from(&text);
             let segment = self.segments[index].segment;
             let kind = match lost {
                 Some(_) => TranscriptKind::Error,
@@ -850,6 +853,7 @@ const NO_QUICK_TAP_SECS: f32 = 3.0;
 /// What a dictation came to.
 pub struct Written {
     pub transcript: Transcript,
+    pub dictionary_changed: bool,
     /// Models the router reported for the second passes that wrote text.
     pub final_models: Vec<String>,
     /// Why part of the speech has no text.
@@ -1074,6 +1078,7 @@ impl Sessions {
         let session = Session {
             id,
             dictionary: cfg.dictionary.clone(),
+            dictionary_changed: false,
             output_function_id,
             model,
             final_models: Vec::new(),
@@ -1223,7 +1228,7 @@ impl Sessions {
             handle.lock().await.taken_back.say();
         }
         let transcript = self.close(&handle, discard, reason).await;
-        let (final_models, failure, stood_in, language, leave, heard) = {
+        let (final_models, failure, stood_in, language, leave, heard, dictionary_changed) = {
             let session = handle.lock().await;
             (
                 session.final_models.clone(),
@@ -1235,6 +1240,7 @@ impl Sessions {
                     by_a_step: session.by_a_step.iter().cloned().collect(),
                 },
                 !session.segments.is_empty() || session.duration_secs() >= NO_QUICK_TAP_SECS,
+                session.dictionary_changed,
             )
         };
         let no_words = heard && transcript.text.is_empty();
@@ -1262,6 +1268,7 @@ impl Sessions {
         };
         Ok(Written {
             transcript,
+            dictionary_changed,
             final_models,
             error,
             problem,
@@ -1288,6 +1295,7 @@ impl Sessions {
             session.segments.clear();
             session.partial.clear();
             session.final_models.clear();
+            session.dictionary_changed = false;
         } else {
             let mut passes: Vec<tokio::task::JoinHandle<()>> = session.passes.drain(..).collect();
             // Whisper and the services invent words over plain noise.
@@ -1790,8 +1798,12 @@ pub(crate) mod tests {
             sessions.push(&id, seq as u64, &pcm(chunk)).await.unwrap();
         }
         let Written {
-            transcript, error, ..
+            transcript,
+            error,
+            dictionary_changed,
+            ..
         } = sessions.stop(&id, false, "stopped").await.unwrap();
+        assert!(!dictionary_changed);
         assert_eq!(transcript.text, "Bom dia. Bom dia.");
         assert_eq!(error, None);
         let first = &transcript.segments[0];
@@ -2031,6 +2043,8 @@ pub(crate) mod tests {
         let event = heard.try_recv().unwrap();
         assert_eq!(event.kind, TranscriptKind::Final);
         assert_eq!(event.text, "iii");
+        assert!(event.dictionary_changed);
+        assert!(handle.lock().await.dictionary_changed);
     }
 
     /// A final is written long after its words: a tap may come in between.

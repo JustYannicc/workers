@@ -27,6 +27,22 @@ const RETURNED: &str = "harness::on-message-returned";
 /// What the engine says of a function that no worker has.
 const GONE: &str = "function_not_found";
 
+#[tokio::test]
+async fn actions_elsewhere_do_not_wait_for_a_tap_in_the_call() {
+    let (bus, url) = common::Bus::start(json!({})).await;
+    let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+    bus.answer(
+        "harness::needs-you::list",
+        json!({ "items": [
+            { "id": "elsewhere", "kind": "action" },
+            { "id": "here", "kind": "approval" }
+        ] }),
+    );
+    let taps = voice::call::driver::waiting(&iii, SIDE_CHAT).await.unwrap();
+    assert_eq!(taps.len(), 1);
+    assert_eq!(taps[0].item_id, "here");
+}
+
 #[derive(Default)]
 struct Seen {
     /// The settings of the worker.

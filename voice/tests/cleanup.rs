@@ -202,6 +202,12 @@ async fn no_other_model_gets_the_text_when_writing_cannot_name_one() {
     let (bus, state) = writing().await;
     bus.answer("writing::kinds", json!({}));
     check_model(&bus, &state, None).await;
+    // One is chosen, but not which: the automatic one was not chosen.
+    bus.answer(
+        "writing::kinds",
+        json!({ "model_chosen": true, "automatic_model": "demo::mini" }),
+    );
+    check_model(&bus, &state, None).await;
     bus.fail("writing::kinds", "bad settings");
     check_model(&bus, &state, None).await;
     let mut hasty = cfg("");

@@ -742,6 +742,10 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Probl
         Err(_) => return Err(unavailable()),
     };
     let chosen = reply["chosen_model"].as_str().unwrap_or_default().trim();
+    // One is chosen and nobody says which: no other takes its place.
+    if chosen.is_empty() && reply["model_chosen"] == true {
+        return Err(unavailable());
+    }
     let model = if writing && chosen.is_empty() {
         reply["automatic_model"].as_str().unwrap_or_default()
     } else {

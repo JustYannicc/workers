@@ -8,6 +8,8 @@ rules:
   - '!voice::choices::check'
   - '!voice::voices::sample'
   - '!voice::talk::*'
+  # Speech settings and preset reads and writes require approval.
+  - '!voice::on-settings-changed'
   # Who writes what the person says and who reads aloud, and what is missing:
   # reads, with no key. The rest is asked (no rule): choosing, removing, bringing
   # a model, the microphone, speaking, and the clean-up of a text or the summary of
@@ -15,5 +17,3 @@ rules:
   - voice::choices::list
   - voice::voices::list
   - voice::doctor
-  # Speech settings and preset reads and writes require approval.
-  - '!voice::on-settings-changed'
