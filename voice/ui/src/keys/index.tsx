@@ -22,7 +22,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
 import type { AsSaid, Said } from '../lib/as-said'
-import { type DictationController, useDictation } from '../lib/dictation'
+import { type Dictated, type DictationController, useDictation } from '../lib/dictation'
 import { createEscape, onlyHintOpen } from '../lib/escape'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
 import { readDictationKey } from '../lib/dictation-key-setting'
@@ -105,7 +105,7 @@ export function installDictationKeys(host: Host, controller: DictationController
     target = null
     return own
   }
-  const finish = (text: string, sessionId?: string) => deliver(text, takeOwn(), controller.lastSaid(), sessionId)
+  const finish = (text: string, sessionId?: string) => deliver(text, takeOwn(), controller.lastSaid(), controller.lastDictated(), sessionId)
   const insertHeard = () => {
     const { unwritten } = controller.getState()
     if (!unwritten) return
@@ -125,6 +125,7 @@ export function installDictationKeys(host: Host, controller: DictationController
     text: string,
     { target: field, place }: Destination,
     said: Said | null,
+    dictated?: Dictated,
     sessionId?: string,
   ): Promise<boolean> => {
     const tell = (copied: boolean) => {
@@ -141,7 +142,6 @@ export function installDictationKeys(host: Host, controller: DictationController
       sessionId,
       place && {
         place,
-        heard: said?.raw ?? text,
         lost: () => void copyText(text).then(tell),
         ...(said
           ? {
@@ -150,6 +150,7 @@ export function installDictationKeys(host: Host, controller: DictationController
             }
           : {}),
       },
+      dictated,
     )
     if (delivered === 'clipboard' || delivered === 'failed') tell(delivered === 'clipboard')
     return delivered === 'composer'

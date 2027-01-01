@@ -13,7 +13,7 @@ import { copyText } from '@iii-dev/console-ui/format'
 import { Mic } from '@iii-workers/icons'
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { DictationController } from './dictation'
+import type { Dictated, DictationController } from './dictation'
 import { DEFAULT_DICTATION_KEY, type DictationKeyId, dictationKeyLabel } from './dictation-key'
 import { useDictation } from './dictation'
 import { startOrExplain } from './mic-help'
@@ -255,20 +255,20 @@ export async function deliverTranscript(
   /** The place marked for it, which is in one chat's draft already. */
   draft?: {
     place: DraftPlace
-    heard: string
     lost?(): void
     /** Told once the words stand in a box, and what was around them. */
     placed?(words: PlacedWords, around: Around): void
   } | null,
+  dictated: Dictated = { heard: text },
 ): Promise<'field' | 'composer' | 'clipboard' | 'failed'> {
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
   if (draft) {
     const around = draft.place.around()
-    const { heard, lost, placed } = draft
+    const { lost, placed } = draft
     if (draft.place.insert(fit(text, around), {
-      heard,
+      heard: dictated.heard,
       ...(lost ? { lost } : {}),
       ...(placed ? { placed: (words: PlacedWords) => placed(words, around) } : {}),
     })) {

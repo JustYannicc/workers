@@ -31,6 +31,11 @@ export type MicHelpKind = 'denied' | 'insecure' | 'setup'
 
 export type DictationStatus = 'idle' | 'starting' | 'listening' | 'stopping' | 'error'
 
+/** The recognizer's words before fitting them into the draft or trimming them for undo. */
+export interface Dictated {
+  heard: string
+}
+
 export interface DictationState {
   status: DictationStatus
   partial: string
@@ -174,6 +179,7 @@ export class DictationController {
   /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
   private lastDiscard = false
   private said: Said | null = null
+  private dictated: Dictated | undefined
   /** Takes what the worker wrote of a dictation that it ended because dictation was switched off. */
   private onSwitchedOff: ((text: string) => void) | null = null
   private generation = 0
@@ -196,6 +202,7 @@ export class DictationController {
 
   /** Both texts of the last dictation, when the clean-up changed it. */
   lastSaid = (): Said | null => this.said
+  lastDictated = (): Dictated | undefined => this.dictated
 
   explain = (help: MicHelpKind): void => this.set((s) => ({ ...s, help }))
 
@@ -243,6 +250,8 @@ export class DictationController {
       return this.thrownAway()
     }
     this.lastDiscard = false
+    this.dictated = undefined
+    this.said = null
     this.set({ ...initialDictationReduceState, status: 'stopping' })
     return this.end(false, async (mode) => {
       try {
@@ -384,6 +393,7 @@ export class DictationController {
   start = (): Promise<void> => {
     if (this.starting || this.stopping || this.sessionId) return this.startPromise ?? Promise.resolve()
     this.starting = true
+    this.dictated = undefined
     this.said = null
     this.lastDiscard = false
     const generation = ++this.generation
@@ -616,6 +626,7 @@ export class DictationController {
   /** The state after the text of `sound` came, and the text. `lostForGood`: not all of the sound is in it. */
   private written(res: DictationStopResponse, sound: KeptSound, lostForGood = false): string {
     this.settled(sound)
+    this.dictated = { heard: res.raw_text ?? res.text }
     const [text, raw] = [res.text.trim(), res.raw_text?.trim() ?? '']
     this.said = text && raw && raw !== text ? { text, raw } : null
     // What was said while the words came is not said again.

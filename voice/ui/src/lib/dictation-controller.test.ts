@@ -357,6 +357,19 @@ describe('DictationController shutdown shared by Voice and chat', () => {
 })
 
 describe('what a dictation leaves behind', () => {
+  it('keeps exactly what was heard even when there is nothing to undo', async () => {
+    const rig = setup()
+    for (const raw_text of [undefined, '  Ask Mira.']) {
+      const answer = { session_id: 's1', text: 'Ask Mira. ', segments: [], duration_secs: 1, raw_text }
+      rig.stop.mockResolvedValueOnce(answer as unknown as Awaited<ReturnType<typeof rig.stop>>)
+      await rig.controller.start()
+      expect(rig.controller.lastDictated()).toBeUndefined()
+      await rig.controller.stop()
+      expect(rig.controller.lastSaid()).toBeNull()
+      expect(rig.controller.lastDictated()?.heard).toBe(raw_text ?? answer.text)
+    }
+  })
+
   it('keeps the words as they were heard only when the clean-up changed them, and until the next dictation', async () => {
     const rig = setup()
     const answer = { session_id: 's1', text: 'Ask Mira. ', segments: [], duration_secs: 1 }

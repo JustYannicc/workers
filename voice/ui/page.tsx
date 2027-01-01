@@ -51,7 +51,7 @@ export default function setup(host: Host) {
     const offs = [
       inComposer
         ? chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys, ready))
-        : chat?.registerSessionChip(createVoiceSessionChip(host, controller)),
+        : chat?.registerSessionChip(createVoiceSessionChip(host, controller, keys)),
       chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer, keys.forField)),
       chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid)),
     ]

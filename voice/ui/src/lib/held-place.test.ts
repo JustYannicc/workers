@@ -226,16 +226,22 @@ describe('the text', () => {
     const compose = vi.fn()
     const place = placeIn('Please check ', 'and go home')
     focus(new Field(false))
-    expect(await deliverTranscript({ chat: { compose } }, 'The log.', null, undefined, undefined, { place, heard: 'uh the log' })).toBe('composer')
+    expect(await deliverTranscript({ chat: { compose } }, 'The log.', null, undefined, undefined, { place }, { heard: 'uh the log' })).toBe('composer')
     expect(place.insert).toHaveBeenCalledWith('the log ', { heard: 'uh the log' })
     expect(compose).not.toHaveBeenCalled()
+  })
+
+  it('includes what was heard even when nothing changed', async () => {
+    const place = placeIn('', '')
+    await deliverTranscript({}, 'Same words.', null, undefined, undefined, { place })
+    expect(place.insert).toHaveBeenCalledWith(expect.any(String), { heard: 'Same words.' })
   })
 
   it('goes to no other chat when its own is gone', async () => {
     const compose = vi.fn()
     const place = placeIn('', '')
     place.insert.mockReturnValue(false)
-    expect(await deliverTranscript({ chat: { compose } }, 'The log.', null, undefined, undefined, { place, heard: 'the log' })).toBe('clipboard')
+    expect(await deliverTranscript({ chat: { compose } }, 'The log.', null, undefined, undefined, { place }, { heard: 'the log' })).toBe('clipboard')
     expect(copied).toHaveBeenCalledWith('The log.')
     expect(compose).not.toHaveBeenCalled()
   })
@@ -274,7 +280,7 @@ describe('as I said it, in a box that follows the words', () => {
     })
     const placed = vi.fn()
     const onTyped = vi.fn()
-    await deliverTranscript({}, 'The log.', null, onTyped, undefined, { place, heard: 'uh the log', placed })
+    await deliverTranscript({}, 'The log.', null, onTyped, undefined, { place, placed }, { heard: 'uh the log' })
     expect(placed).toHaveBeenCalledWith(words, place.around())
     // Nobody searches the page for them.
     expect(onTyped).not.toHaveBeenCalled()
