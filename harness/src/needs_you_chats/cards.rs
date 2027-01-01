@@ -167,7 +167,9 @@ impl Cards {
                 row.card_kind = Some(other.into());
                 row.question = Some("Needs you".into());
                 row.at.question_id.clone_from(&item.reference.question_id);
-                row.at.function_call_id.clone_from(&item.reference.function_call_id);
+                row.at
+                    .function_call_id
+                    .clone_from(&item.reference.function_call_id);
             }
         }
         Some(row)
