@@ -51,7 +51,7 @@ export async function fixturePage(
   }
   files.set(
     '/',
-    `<!doctype html><html data-theme="${theme}"><head>${head}</head><body class="bg-bg text-ink font-sans"><div id="root"></div></body></html>`,
+    `<!doctype html><html data-theme="${theme}"><head><meta name="viewport" content="width=device-width, initial-scale=1">${head}</head><body class="bg-bg text-ink font-sans"><div id="root"></div></body></html>`,
   )
   return (route) => {
     const { pathname } = new URL(route.request().url())

@@ -2,7 +2,7 @@ import { CheckIcon, ChevronRightIcon } from '@iii-workers/icons'
 import * as MenuPrimitive from '@ui-sdk/react/menu'
 import * as React from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { popupContainer, useExtensionScope } from '@/lib/ui-scope'
+import { popupContainer, useExtensionScope, useInPopup } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 /** An element's ref, or a function, or `false` to leave the focus where it is. */
@@ -117,8 +117,10 @@ function DropdownMenuContent({
   /** UI SDK finds the side with room by itself and has no say in it. */
   collisionAvoidance?: unknown
 }) {
-  // A worker's menu stays under its `[data-iii-ui]` CSS scope.
-  const container = popupContainer(useExtensionScope())
+  // A worker's menu stays under its `[data-iii-ui]` CSS scope. In a dialog it is
+  // drawn where it stands: a dialog hides everything beside itself.
+  const outside = popupContainer(useExtensionScope())
+  const container = useInPopup() ? undefined : outside
   const back = React.useContext(FocusBack)
   React.useLayoutEffect(() => {
     back.finalFocus = finalFocus

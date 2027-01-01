@@ -20,6 +20,11 @@ export function useExtensionScope(): string | undefined {
   return useContext(ExtensionScopeContext)
 }
 
+const InPopup = createContext(false)
+
+/** Whether this is drawn inside a dialog, popover or sheet of ours. */
+export const useInPopup = () => useContext(InPopup)
+
 /**
  * Portalled shared UI remains under the worker's CSS scope. `display:
  * contents` keeps the wrapper out of positioning and layout while preserving
@@ -27,11 +32,16 @@ export function useExtensionScope(): string | undefined {
  */
 export function PortalScope({ children }: { children: ReactNode }) {
   const scope = useExtensionScope()
-  if (!scope) return children
   return (
-    <div data-iii-ui={scope} style={{ display: 'contents' }}>
-      {children}
-    </div>
+    <InPopup.Provider value={true}>
+      {scope ? (
+        <div data-iii-ui={scope} style={{ display: 'contents' }}>
+          {children}
+        </div>
+      ) : (
+        children
+      )}
+    </InPopup.Provider>
   )
 }
 
