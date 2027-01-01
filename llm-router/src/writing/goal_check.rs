@@ -19,11 +19,12 @@ const CUT_GOAL: &str = "The goal is too long to be read whole, so a part of it w
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GoalCheckRequest {
-    /// What has to be reached, as the person wrote it. A long one is
-    /// shortened, never refused.
+    /// What has to be reached, as the person wrote it. One over 8,000
+    /// characters is shortened, never refused, and never called met: the model
+    /// hasn't seen all of it.
     #[schemars(length(min = 1))]
     pub goal: String,
-    /// What the agent wrote in its last turn. Of more than 8,000 characters
+    /// What the agent wrote in its last turn. Of more than 24,000 characters
     /// only the end is read, and the model is told so: a caller that cuts it
     /// itself has to leave more than that, or it looks whole.
     #[schemars(length(min = 1))]
@@ -32,6 +33,11 @@ pub struct GoalCheckRequest {
     /// `["project:prj_1", "repo:owner/name"]`. The person can have chosen a
     /// model for each.
     pub scope: Option<Vec<String>>,
+    /// Ask only models of a provider that runs on this machine, for the text of
+    /// a chat that doesn't leave it. Without one the call fails with
+    /// `router/no_model`.
+    #[serde(default)]
+    pub local_only: bool,
     /// The engine adds it to a call, so it is no unknown field.
     #[schemars(skip)]
     pub _caller_worker_id: Option<String>,
@@ -60,8 +66,8 @@ pub fn parse(payload: Value) -> Result<GoalCheckRequest, WritingError> {
     // Not serde's message: it quotes the value, which can be the text.
     let request: GoalCheckRequest = serde_json::from_value(payload).map_err(|_| {
         WritingError::InvalidRequest(
-            "expected { goal, text, scope? } and nothing else: strings, with scope a list of \
-             strings"
+            "expected { goal, text, scope?, local_only? } and nothing else: strings, with scope \
+             a list of strings and local_only true or false"
                 .into(),
         )
     })?;
@@ -86,6 +92,8 @@ pub async fn run(
     let ask = Ask {
         system_prompt: check_prompt(),
         message: check_message(&request.goal, &request.text),
+        next_after_unusable: true,
+        local_only: request.local_only,
     };
     let written = ask::write(router, &rules, small_models, &ask, read_verdict, now_ms).await?;
     let mut verdict = written.answer;

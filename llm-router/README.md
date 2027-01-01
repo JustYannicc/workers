@@ -383,16 +383,24 @@ iii call router::goal-check goal="All tests of the parser pass" text="I fixed th
 `asks` is `true` when the agent waits for an answer or a decision of the person.
 Don't start another turn then: it would answer in their place.
 
-`reason` is one line of at most 200 characters, never empty. Of a text over 8,000
+`reason` is one line of at most 200 characters, never empty. Of a text over 24,000
 characters only the end is read; a goal over 8,000 characters keeps its start and
 its end, and is never called met. If you cut the text yourself, leave more than
-8,000 characters: the model is told that something is missing only when the
+24,000 characters: the model is told that something is missing only when the
 router cut it.
+
+For a chat whose model runs on this machine pass `local_only: true`. Then only
+models of such a provider are asked, and the call fails with `router/no_model`
+when there is none.
+
+Why not `judge`, which answers yes or no questions too? Its answers are a number
+or one of your options. This one also says what is still missing, and the agent
+goes on with that sentence.
 
 The model judges the text alone. It runs nothing and opens no file, so an agent
 that makes up an output can still pass. Only `met: true` means met: an error or
 `null` never does. An answer with anything around the verdict is not read, but
-asked for again.
+asked for again, and after two of them the next model is asked.
 
 Your style, instructions, templates and the settings of kinds don't apply to a
 check. `small_models` and `writing.model` and `writing.thinking` do, and the

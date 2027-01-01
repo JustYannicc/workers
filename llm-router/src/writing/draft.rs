@@ -148,6 +148,8 @@ pub async fn write(
         }
         .system(),
         message: draft_message(&request.text, previous, max_input_chars),
+        next_after_unusable: false,
+        local_only: false,
     };
     let read = |answer: &str| read_draft(answer, rules.max_chars);
     let written = ask::write(router, &rules, small_models, &ask, read, now_ms).await?;

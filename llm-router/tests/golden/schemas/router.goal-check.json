@@ -6,9 +6,14 @@
     "additionalProperties": false,
     "properties": {
       "goal": {
-        "description": "What has to be reached, as the person wrote it. A long one is shortened, never refused.",
+        "description": "What has to be reached, as the person wrote it. One over 8,000 characters is shortened, never refused, and never called met: the model hasn't seen all of it.",
         "minLength": 1,
         "type": "string"
+      },
+      "local_only": {
+        "default": false,
+        "description": "Ask only models of a provider that runs on this machine, for the text of a chat that doesn't leave it. Without one the call fails with `router/no_model`.",
+        "type": "boolean"
       },
       "scope": {
         "description": "Where the chat belongs, from general to specific, such as `[\"project:prj_1\", \"repo:owner/name\"]`. The person can have chosen a model for each.",
@@ -21,7 +26,7 @@
         ]
       },
       "text": {
-        "description": "What the agent wrote in its last turn. Of more than 8,000 characters only the end is read, and the model is told so: a caller that cuts it itself has to leave more than that, or it looks whole.",
+        "description": "What the agent wrote in its last turn. Of more than 24,000 characters only the end is read, and the model is told so: a caller that cuts it itself has to leave more than that, or it looks whole.",
         "minLength": 1,
         "type": "string"
       }

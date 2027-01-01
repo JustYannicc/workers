@@ -19,6 +19,8 @@ pub struct Fake {
     pub down: Vec<&'static str>,
     /// The engine's functions.
     pub functions: Value,
+    /// Its providers that run on this machine.
+    pub local: Vec<&'static str>,
 }
 
 impl Fake {
@@ -30,6 +32,7 @@ impl Fake {
             ends: true,
             down: Vec::new(),
             functions: json!([]),
+            local: Vec::new(),
         }
     }
 
@@ -67,7 +70,8 @@ impl Router for Fake {
         ];
         Ok(json!({
             "providers": providers.map(|(id, model)| json!({ "id": id, "available": true,
-                "configured": true, "default_model": model })),
+                "configured": true, "default_model": model,
+                "locality": if self.local.contains(&id) { "local" } else { "remote" } })),
             "models": [
                 { "provider": "codex", "id": "codex/gpt-6-luna" },
                 { "provider": "claude", "id": "claude-haiku-5-5" },

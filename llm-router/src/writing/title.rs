@@ -94,6 +94,8 @@ pub async fn write(
             Some(_) => title_prompt::conversation_message(&request.text),
             None => title_prompt::title_message(&request.text),
         },
+        next_after_unusable: false,
+        local_only: false,
     };
     let read = |answer: &str| title_prompt::read_title(answer, max_chars);
     let written = ask::write(router, &rules, small_models, &ask, read, now_ms).await?;

@@ -29,6 +29,12 @@ const MAX_OUTPUT_TOKENS: u64 = 8_192;
 pub struct Ask {
     pub system_prompt: String,
     pub message: String,
+    /// What to do when a model answers twice without anything usable. A text is
+    /// given up: the next model would be paid for the same words. Where the
+    /// caller stops without an answer, the next one is asked.
+    pub next_after_unusable: bool,
+    /// Only models of a provider that runs on this machine.
+    pub local_only: bool,
 }
 
 #[derive(Debug)]
@@ -63,7 +69,14 @@ pub async fn write<T>(
             Vec::new()
         })
     };
-    let (providers, models) = (or_none(providers), or_none(models));
+    let (mut providers, mut models) = (or_none(providers), or_none(models));
+    if ask.local_only {
+        // The router refuses the others anyway; here they would only use up
+        // the number of models that are asked.
+        providers.retain(|provider| provider["locality"] == "local");
+        models.retain(|model| providers.iter().any(|p| p["id"] == model["provider"]));
+    }
+    let mut unusable = None;
     let mut usage = Usage::default();
     for candidate in candidates(rules.model.as_deref(), small_models, &providers, &models)
         .into_iter()
@@ -79,7 +92,11 @@ pub async fn write<T>(
                 });
             }
             Err(Failed::Answer(why)) => {
-                return Err(WritingError::BadAnswer(format!("{candidate}: {why}")));
+                let why = WritingError::BadAnswer(format!("{candidate}: {why}"));
+                if !ask.next_after_unusable {
+                    return Err(why);
+                }
+                unusable.get_or_insert(why);
             }
             Err(Failed::Call(why)) => {
                 tracing::warn!(model = %candidate, %why, "this model can't write now");
@@ -90,6 +107,9 @@ pub async fn write<T>(
                 break;
             }
         }
+    }
+    if let Some(unusable) = unusable {
+        return Err(unusable);
     }
     Err(WritingError::NoModel(if failures.is_empty() {
         "no model is set up: sign in to a provider, or choose a model in the router's settings (writing.model or small_models)"
@@ -202,6 +222,9 @@ fn completion(ask: &Ask, thinking: Thinking, candidate: &Candidate, now_ms: i64)
     });
     if let Some(level) = thinking.level() {
         payload["thinking_level"] = json!(level);
+    }
+    if ask.local_only {
+        payload["local_only"] = json!(true);
     }
     payload
 }

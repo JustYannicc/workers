@@ -5,9 +5,11 @@ use crate::writing::prompt::{cut, without_middle, without_start};
 
 /// The longest reason, in characters.
 const MAX_REASON_CHARS: usize = 200;
-/// As much as a title reads: a small model judges a longer text no better.
+/// As much as a title reads.
 const MAX_GOAL_CHARS: usize = 8_000;
-const MAX_TEXT_CHARS: usize = 8_000;
+/// A whole report with its output: what shows the goal is met can stand at its
+/// start.
+const MAX_TEXT_CHARS: usize = 24_000;
 
 /// What the model decided.
 #[derive(Debug, PartialEq, Eq, Deserialize)]

@@ -87,7 +87,7 @@ fn a_long_reason_is_cut_between_words() {
 /// Prevents a verdict on how a turn began: what came of it is at its end.
 #[test]
 fn a_long_text_keeps_its_end_and_a_long_goal_both_ends() {
-    let long = format!("START{}END", "é".repeat(20_000));
+    let long = format!("START{}END", "é".repeat(30_000));
     let message = check_message("Goal", &long);
     assert!(message.contains(EARLIER_CUT) && message.ends_with("END\n>>>"));
     assert!(!message.contains("START"));

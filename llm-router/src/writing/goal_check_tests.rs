@@ -46,10 +46,51 @@ async fn prose_is_asked_again_and_then_a_bad_answer() {
     assert_eq!(checked.met, Some(true));
     assert_eq!(router.asked(), ["codex/gpt-6-luna"; 2]);
 
-    let router = Fake::new([says(&prose), says("Yes, it is met.")]);
+    let no = || says("Yes, it is met.");
+    let router = Fake::new([says(&prose), no(), no(), no()]);
     let error = check(&router, json!({})).await.unwrap_err();
     assert_eq!(error.code(), "router/bad_answer");
     assert!(!format!("{error:?}").contains("Looks good"), "{error:?}");
+}
+
+/// Prevents a goal that pauses because one model can't keep to the form.
+#[tokio::test]
+async fn the_next_model_is_asked_after_two_unusable_answers() {
+    let no = || says("Yes, it is met.");
+    let router = Fake::new([no(), no(), says(MET)]);
+    let checked = check(&router, json!({})).await.unwrap();
+    assert_eq!(checked.model, "claude::claude-haiku-5-5");
+    let asked = ["codex/gpt-6-luna", "codex/gpt-6-luna", "claude-haiku-5-5"];
+    assert_eq!(router.asked(), asked);
+
+    // It answered, so "no model" would be wrong when the other is down.
+    let router = Fake::new([no(), no(), limit()]);
+    let error = check(&router, json!({})).await.unwrap_err();
+    assert_eq!(error.code(), "router/bad_answer");
+}
+
+/// Prevents the words of a local chat from being sent to somebody else's model.
+#[tokio::test]
+async fn a_local_check_asks_only_models_of_this_machine() {
+    let call = json!({ "goal": "x", "text": CLAIM, "local_only": true });
+    let request = parse(call).unwrap();
+    let config = WritingConfig::default();
+    let mut router = Fake::new([says(MET)]);
+    router.local = vec!["claude"];
+    let checked = run(&router, &config, &built_in(), &request, 7).await;
+    assert_eq!(checked.unwrap().model, "claude::claude-haiku-5-5");
+    assert_eq!(router.asked.lock().unwrap()[0]["local_only"], true);
+
+    let router = Fake::new([]);
+    let error = run(&router, &config, &built_in(), &request, 7).await;
+    assert_eq!(error.unwrap_err().code(), "router/no_model");
+
+    // A chosen one is asked also when the lists lack it: the router refuses it.
+    let config = WritingConfig::from_json(&json!({ "model": "codex::x" })).unwrap();
+    let router = Fake::new([limit()]);
+    let error = run(&router, &config, &built_in(), &request, 7).await;
+    assert_eq!(error.unwrap_err().code(), "router/no_model");
+    assert_eq!(router.asked.lock().unwrap()[0]["local_only"], true);
 }
 
 #[tokio::test]
@@ -131,6 +172,7 @@ fn a_wrong_call_is_named_as_one() {
         json!({ "goal": "x", "text": "" }),
         json!({ "goal": "x", "text": ["secret text"] }),
         json!({ "goal": "x", "text": "x", "scope": "secret text" }),
+        json!({ "goal": "x", "text": "x", "local_only": "secret text" }),
         json!({ "goal": "x", "text": "x", "instructions": "secret text" }),
     ] {
         let error = parse(payload.clone()).unwrap_err();
