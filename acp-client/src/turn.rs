@@ -1768,8 +1768,15 @@ impl Turn {
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
             let quiet = sleep_until(last_inbound + turn_idle);
+            let receive = preparing.is_none();
+            let show = self.question.is_none() && !self.waiting.is_empty();
+            #[cfg(feature = "test-fixtures")]
+            let (receive, show) = match self.manager.options.inbound_first {
+                Some(first) if receive && show && !live.inbound.is_empty() => (first, !first),
+                _ => (receive, show),
+            };
             tokio::select! {
-                Some(message) = live.inbound.recv(), if preparing.is_none() => {
+                Some(message) = live.inbound.recv(), if receive => {
                     last_inbound = Instant::now();
                     let end = match message {
                         Inbound::Fence(id) => {
@@ -1901,7 +1908,7 @@ impl Turn {
                     }
                 },
                 // One per pass, so a stop can come in between.
-                () = std::future::ready(()), if self.question.is_none() && !self.waiting.is_empty() => {
+                () = std::future::ready(()), if show => {
                     self.show_waiting(live).await;
                 }
                 () = kill, if kill_at.is_some() => break Ended::Killed,

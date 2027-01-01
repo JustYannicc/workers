@@ -20,7 +20,6 @@ use support::{
 const OPEN: &str = "harness::ask::open";
 const WITHDRAW: &str = "harness::ask::withdraw";
 const ANSWER: &str = "acp-fake::harness::answer";
-const STATE_SET: &str = "acp-client::state::compare-and-set";
 
 fn permission(options: Value) -> Value {
     json!({"toolCall": {"toolCallId": "t1", "title": "Run ls"}, "options": options})
@@ -643,29 +642,64 @@ async fn a_request_while_a_card_is_open_gets_its_own_card_next() {
 /// card was answered.
 #[tokio::test]
 async fn a_new_request_waits_behind_those_that_wait() {
-    // Which of the two the turn sees first then is left to chance.
-    for _ in 0..4 {
-        let mut last = permission(allow_reject());
+    for inbound_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let send = dir.path().join("send");
+        let mut script = asks_both(json!({"wait_before_updates": send}));
+        let step = &mut script["prompts"][0];
+        let mut last = step["raw"][1].clone();
         last["id"] = json!("last");
-        let text = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "on"}});
-        let step = json!({"updates": [text], "delay_ms": 600, "permission": last});
-        let s = boot(asks_both(step), json!({}), fast_run()).await;
+        last["params"]["toolCall"]["title"] = json!("Last");
+        // The turn cancels this form behind the open card, after queuing perm-2.
+        step["raw"]
+            .as_array_mut()
+            .unwrap()
+            .push(raw_question("queued", Some("fake-1")));
+        // The RPC reader itself rejects unknown methods, even while the turn
+        // is saving. Its reply proves it already enqueued the preceding frame.
+        let marker = json!({"jsonrpc": "2.0", "id": "read", "method": "test/marker"});
+        step["updates"] = json!([last, marker]);
+
+        let mut options = support::options(fast_run(), None);
+        options.inbound_first = Some(inbound_first);
+        let s = support::boot_with_options(script, json!({}), json!({}), options).await;
         ask_open_echo(&s.host);
         s.turn("s1", "t1", json!({})).await.unwrap();
         let first = opened(&s, 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        // Storing that the first is over takes until the last one is there.
-        let slow = Duration::from_secs(1);
-        s.host.delay_state(STATE_SET, SESSION_SCOPE, slow, 1);
-        let req = json!({"question_id": first});
-        assert_eq!(answer(&s, req).await, json!({"delivered": true}));
-        for (n, id) in [(2, "perm-2"), (3, "last")] {
+        assert_eq!(answer_to(&s, "queued").await, cancel());
+        let held = s.host.hold_question_clear();
+        let send_last = async {
+            let release = tokio::time::timeout(Duration::from_secs(5), held)
+                .await
+                .expect("the turn saves the first answer")
+                .unwrap();
+            assert_eq!(row_question_id(&s), first);
+            std::fs::write(send, "").unwrap();
+            eventually("the reader queued last", || async {
+                s.log()
+                    .iter()
+                    .any(|f| f["id"] == "read" && f["error"]["code"] == -32601)
+            })
+            .await;
+            release.send(()).unwrap();
+        };
+        let (delivered, ()) = tokio::join!(answer(&s, json!({"question_id": first})), send_last);
+        assert_eq!(delivered, json!({"delivered": true}));
+        assert_eq!(answer_to(&s, "perm-1").await, selected("allow"));
+        for (n, id, title) in [(2, "perm-2", "Run ls"), (3, "last", "Last")] {
             let req = json!({"question_id": opened(&s, n).await});
+            let card = &calls_to(&s, OPEN)[n - 1];
+            assert_eq!(card["request"]["questions"][0]["question"], title);
+            if n == 2 {
+                // Each dispatch counts, including the form and rechecking perm-2.
+                let expected = if inbound_first { "q_t1_5" } else { "q_t1_4" };
+                assert_eq!(card["question_id"], expected);
+            }
             assert_eq!(answer(&s, req).await, json!({"delivered": true}));
             assert_eq!(answer_to(&s, id).await, selected("allow"));
         }
         cancel_turn(&s).await;
-        s.completed("s1", "t1").await;
+        assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     }
 }
 

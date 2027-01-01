@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use acp_client::host::{FunctionDef, Handler, Host, Registration};
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 pub mod replays;
 
@@ -49,6 +50,7 @@ struct State {
     claiming: bool,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
+    session_write: Option<oneshot::Sender<oneshot::Sender<()>>>,
     /// The durable writes still stored on disk before one is not.
     flushes_left: Option<u32>,
     /// What that write answers; none: the state worker's flush error.
@@ -264,6 +266,13 @@ impl FakeHost {
         self.state().flush_answer = Some("invocation timed out");
     }
 
+    /// The next write clearing a question waits for the test to release it.
+    pub fn hold_question_clear(&self) -> oneshot::Receiver<oneshot::Sender<()>> {
+        let (send, held) = oneshot::channel();
+        self.state().session_write = Some(send);
+        held
+    }
+
     /// Every injected failure and delay ends.
     pub fn clear_faults(&self) {
         self.state().faults.clear();
@@ -330,6 +339,17 @@ impl Host for FakeHost {
             // As the state worker: owned already, also while the first claim
             // is still being stored.
             return Ok(json!({"claimed": false}));
+        }
+        if function_id == "state::set"
+            && payload["scope"] == acp_client::runtime::SESSION_SCOPE
+            && payload["value"]["question_id"].is_null()
+        {
+            let gate = self.state().session_write.take();
+            if let Some(held) = gate {
+                let (release, wait) = oneshot::channel();
+                let _ = held.send(release);
+                let _ = wait.await;
+            }
         }
         let fault = {
             let mut s = self.state();

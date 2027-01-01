@@ -97,6 +97,9 @@ pub struct ManagerOptions {
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]
     pub detect_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Break a tie between a ready inbound frame and a waiting card in tests.
+    #[cfg(feature = "test-fixtures")]
+    pub inbound_first: Option<bool>,
 }
 
 /// A found file as a detection saw it: canonical path, length and modified time.

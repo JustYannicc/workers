@@ -28,7 +28,8 @@
 //!   and the last entry repeats. The count starts at 0 in every process,
 //!   because the script is read at each start: a test that stops and starts
 //!   the agent scripts the next process with `Scripted::rewrite`. Each entry:
-//!   `raw` frames sent as they are, first; `delay_ms` before each of its
+//!   `raw` frames sent as they are, first; `wait_before_updates` (a path)
+//!   holds the step here until that file exists; `delay_ms` before each of its
 //!   `updates`; then `permission`
 //!   (`{toolCall, options}`), sent as request `perm-<n>` and waited for, or a
 //!   list of them, sent one after another with `delay_ms` before each but the
@@ -608,6 +609,11 @@ impl Agent {
             let text = echo(&params["prompt"]);
             let update = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
             self.updates(session, &json!([update]), Duration::ZERO);
+        }
+        if let Some(path) = step["wait_before_updates"].as_str() {
+            while !Path::new(path).exists() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         self.updates(session, &step["updates"], delay);
         if let Some(Ok((steer_id, steer_params))) = steered.map(|joined| joined.recv()) {
