@@ -5,34 +5,25 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ModelProgressEvent } from './types'
-
-const PROGRESS_FN = 'iii::voice-ui::model-progress'
+import { onModelProgress } from './voice-events'
 
 export type ProgressById = Readonly<Record<string, ModelProgressEvent>>
 
 export function useModelProgress(host: Host, onDone?: (event: ModelProgressEvent) => void): ProgressById {
   const [progress, setProgress] = useState<ProgressById>({})
-  const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
 
   useEffect(() => {
-    const localFn = `${PROGRESS_FN}::${instance}`
-    const offHandler = host.iii.on<ModelProgressEvent>(localFn, (event) => {
-      setProgress((prev) => ({ ...prev, [event.id]: event }))
-      if (event.done) onDone?.(event)
-    })
-    let offObserver: (() => void) | null = null
     try {
-      offObserver = host.iii.observe('voice::on-model-progress', `${localFn}::${host.iii.browserId}`)
+      return onModelProgress(host.iii, (event) => {
+        setProgress((prev) => ({ ...prev, [event.id]: event }))
+        if (event.done) onDone?.(event)
+      })
     } catch {
-      offObserver = null
+      // The download can still finish without progress events.
     }
-    return () => {
-      offObserver?.()
-      offHandler()
-    }
-  }, [host, instance, onDone])
+  }, [host.iii, onDone])
 
   return progress
 }

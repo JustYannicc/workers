@@ -9,7 +9,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 
 ## When to Use
 
-- A user attached or named a WAV recording and wants its text: `voice::transcribe`.
+- A user attached or named a recording and wants its text: `voice::transcribe`.
 - A surface streams microphone audio and wants live text: `voice::dictation::*`.
 - An app has a dictated text from somewhere else and wants it tidied: `voice::cleanup`.
 - A reply should be spoken: `voice::speak`.
@@ -18,10 +18,10 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 
 ## Boundaries
 
-- Audio in is 16 kHz mono 16-bit PCM for dictation; WAV files of any rate for `voice::transcribe`. No other container is decoded.
+- Audio in is 16 kHz mono 16-bit PCM for dictation; for `voice::transcribe` WAV, M4A, MP3, FLAC, or Opus in OGG or WebM, as they are. `unreadable_sound` means another kind: convert it first.
 - Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first, and for listening `cleanup.says` too. `download: true` in `voice::choices::set` is that yes.
 - Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's setup.
-- In a step of `fp::pipe` or `fp::batch`, choosing, checking, samples, downloads and calls are refused, and `voice::speak`, `voice::transcribe` and `voice::dictation::start` are when a service or another address reads or listens. Call them by themselves.
+- `fp::pipe` and `fp::batch` steps refuse settings and preset reads and writes, choices, checks, samples, downloads and calls. Run these separately. Also run `voice::speak`, `voice::transcribe` and `voice::dictation::start` separately if a service or another address reads or listens.
 - `agreed` in `voice::dictation::start` and `stop`, `voice::cleanup`, `voice::transcribe`, `voice::speak` and `voice::call::start` is for apps that asked their person: the ids they said yes to (`provider` in `voice::choices::list`). Never fill it in yourself: `not_agreed` is a question for the person. `agreed_for` in `voice::call::start` is the same with a list for each side, `listening` and `reading`.
 - The text of a dictation that a step opened or ends, or sends to `voice::cleanup`, is tidied by a model on the engine's own machine only; else it stays as it was said, and `cleanup_problem` has the code `stays_on_engine`.
 - A refusal is a JSON object with `code`, `message` and `ways_out`. Tell the person the `message`; do not switch to another service or model by yourself.
@@ -35,24 +35,27 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::speak` accepts `text_format: markdown` (default) to read prose without Markdown markers, hidden link URLs or block code; `plain` preserves literal text. Chat selections use plain because they are already rendered. The character cap applies after conversion. No messages are modified and no remote links are fetched.
 - Every `voice::speak` backend returns `audio_base64` and `mime` to the caller. `host` generates WAV using say/espeak in file-output mode, never server playback. The requesting browser plays/stops its own audio; other clients are unaffected.
 - Dictation sessions idle past `session_idle_secs` are closed by the worker.
+- Leave the choice of `dictionary.worker` to the person in Voice settings. Warn them that it can change dictated text in any app, including terminals, and what a voice call sends to the agent.
 
 ## Functions
 
-- `voice::transcribe` — a WAV file (path or base64) to text with timestamped segments.
+- `voice::transcribe` — a recording (path or base64) to text with timestamped segments.
 - `voice::dictation::start` — open a session; transcript events go to `output_function_id`. `language` is a BCP-47 tag; `live_words` says whether `partial` events come.
 - `voice::dictation::push` — feed one base64 PCM chunk. `seq` starts at 1 and counts one by one: a chunk after a skipped number waits 250 ms for it. Send one push at a time and nothing is lost: a chunk that arrives behind its place is refused, its sound is lost and the session goes on. When no answer came, send the same chunk again; refused then, it had arrived.
-- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone. `cleanup_problem` says what a person can do when it was not tidied.
+- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone; with `stt.listen_for_names` on, the clean-up's model also sees the person's project names and dictionary words. `cleanup_problem` says what a person can do when it was not tidied.
 - `voice::dictation::list` — open sessions.
+- `voice::dictation::prepare` — load the local model before a dictation that a person is about to start; nothing is recorded or downloaded.
 - `voice::cleanup` — the clean-up of a dictation, for a `text` you have. It goes to a chat model that may be paid.
-- `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence (five while something waits for a tap), 15 seconds without audio, or an hour. `start` answers the `call_token` the others ask for. `stop` has the last words written; with `discard: true` they are dropped, and their sound goes to nobody.
-- `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice. Name the `language` of the text (`pt`) in every call: without it no country of `accents` is used. On the `router` backend it passes `language` and `speed` to the provider.
+- `voice::call::start` / `push` / `cut` / `stop` — speak to a harness side chat and hear replies as they are written. Pass the `call_token` from `start` to the others. Calls end after two silent minutes (five pending a tap), 15 seconds without audio, or an hour. `stop` transcribes the last words. Use `discard: true` to drop them without sending their audio.
+- `voice::speak` returns audio and, when known, `duration_secs`. Pass the text's `language` (`pt`) in every call: it picks the preset, or without one the country of `accents`. Optionally pass `preset`, or `voice` to bypass presets. Router voices and presets accept `speed` and `words: true` for timings where available. A preset can send text to a provider even with a local default. Use `local_only` to prevent this.
+- Agent access to speech settings and presets requires approval by default. Keep credentials in the provider.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speech::summarize` — a whole message as a person would tell it, by the chat model the person chose (`tts.summary`, off by default). `text` in the answer is always what to read; with `summarized: false`, `why` says what happened. `agreed` is needed for a model outside the engine, and is the person's yes: without it the answer is `not_agreed` and nothing is sent. It sends the message to that model's provider: do not call it by yourself.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::choices::list` — who may listen and who may read aloud, what each option still needs, and which is chosen.
 - `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). `live_words_from: service:<provider>` shows words by the service itself, which charges for the sound it hears: tell the person its `charges` first. With `for: reading` it also takes `accents` (`["pt-BR"]`, the country to read each language with) and `summary` (`on`, `model` as `provider::model`, `instructions`), with or without `option`. With `download: true` give `size` too: the refusal without a download says it.
 - `voice::choices::check` — what the key of a service may do. `spend: true` uses a little of the person's account, so it is for them to press: send the person to Voice's setup. Called by an agent it is refused, or waits for their yes.
-- `voice::choices::cancel` / `voice::choices::remove` — stop a download; tell what goes and what stays when a service is taken out, and let go of it with `apply: true`.
+- `voice::choices::cancel` / `voice::choices::remove` — stop a download or preview removal. `apply: true` clears defaults. Check language overrides and presets first.
 - `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account: leave it to them, as with `check`.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
 - `voice::models::download` — install a local model, checksum-verified. Always give `id` and `size`, the `download_size` of `voice::models::list` ("78 MB"): it is what the person reads when asked to allow the call. Without them it is refused.
@@ -68,3 +71,4 @@ Each takes no args; select events with filters on the event's fields.
 - `voice::on-call` — every step of a call, without its sound (filter `input.session_id`, the side chat, or `input.call_id`).
 - `voice::on-choice` — a choice made, its download, or the options changed (filter `input.for`, `input.state`).
 - `voice::on-model-progress` — download progress, one event per megabyte and a final `done` (filter `input.id`).
+- `voice::on-settings-changed` — refresh the settings on notification and after reconnecting.

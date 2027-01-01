@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { type JsonObject, patchConfig, readConfig, setPath } from './config'
+import { type JsonObject, dictionarySetting, partsWith, patchConfig, readConfig, setPath } from './config'
 
 describe('voice configuration identity', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -57,6 +57,15 @@ describe('voice configuration identity', () => {
   })
 })
 
+describe('partsWith', () => {
+  it('keeps only what is off, so an older worker still reads what nobody changed', () => {
+    const off = partsWith({ max_sessions: 4 }, 'dictation', false)
+    expect(off).toEqual({ max_sessions: 4, parts: { dictation: false } })
+    expect(partsWith(partsWith(off, 'voice_chat', false), 'dictation', true)).toEqual({ max_sessions: 4, parts: { voice_chat: false } })
+    expect(partsWith(off, 'dictation', true)).toEqual({ max_sessions: 4 })
+  })
+})
+
 describe('booleanAt', () => {
   it('reads a boolean and falls back for anything else', async () => {
     const { booleanAt } = await import('./config')
@@ -64,4 +73,12 @@ describe('booleanAt', () => {
     expect(booleanAt({ tts: { chat_controls: 'yes' } }, ['tts', 'chat_controls'], false)).toBe(false)
     expect(booleanAt(undefined, ['stt', 'cleanup', 'enabled'], true)).toBe(true)
   })
+})
+
+it('only saves a plain dictionary worker name and removes the setting when cleared', () => {
+  expect(dictionarySetting('  MyWords ')).toEqual({ worker: 'MyWords' })
+  expect(dictionarySetting('   ')).toBeUndefined()
+  for (const name of ['two words', 'words::list', 'iii-cli:123', 'bad\u0000name']) {
+    expect(dictionarySetting(name)).toBeNull()
+  }
 })

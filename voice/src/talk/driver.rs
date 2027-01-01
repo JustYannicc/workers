@@ -33,6 +33,7 @@ use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::problem::{Problem, Service};
 use crate::router::code_in;
+use crate::sent_from::{self, SentFrom};
 use crate::session::now_ms;
 
 /// The observers of a talk call it. Only their activations count.
@@ -291,6 +292,8 @@ pub struct Start {
     pub continues: Option<String>,
     /// The talk is in this conversation, and not in a side chat of another.
     pub own: Option<Conversation>,
+    /// What the person speaks on.
+    pub from: Option<SentFrom>,
 }
 
 /// The talks of this worker: the open ones, and those that ended lately.
@@ -398,13 +401,17 @@ impl Talks {
         Ok(talk)
     }
 
-    /// End every talk: the worker is stopping.
-    pub async fn stop_all(&self) {
-        let mut ends = JoinSet::new();
-        for talk in self.open_talks() {
-            ends.spawn(async move { talk.end(TalkOver::Shutdown).await });
+    /// End every talk: the worker is stopping, or voice chat was switched off.
+    /// Those that are open now, not when the answer gets its turn.
+    pub fn stop_all(&self, reason: TalkOver) -> impl Future<Output = ()> + Send + use<> {
+        let open = self.open_talks();
+        async move {
+            let mut ends = JoinSet::new();
+            for talk in open {
+                ends.spawn(async move { talk.end(reason).await });
+            }
+            while ends.join_next().await.is_some() {}
         }
-        while ends.join_next().await.is_some() {}
     }
 
     /// One delivery of an observer of a talk.
@@ -870,6 +877,7 @@ impl Chat {
             if let Some(provider) = &self.start.consult {
                 options["consult"] = json!({ "agreed": provider });
             }
+            sent_from::put(self.start.from.as_ref(), &mut options);
             return json!({ "session_id": self.start.session_id, "options": options });
         };
         let mut message = json!(own.send);
@@ -877,6 +885,7 @@ impl Chat {
             message["options"] = json!({});
         }
         message["options"]["voice"] = json!({ "returnable": true });
+        sent_from::put(self.start.from.as_ref(), &mut message["options"]);
         if self.exists.load(Ordering::Relaxed) {
             message["options"]["require_existing_session"] = json!(true);
         }

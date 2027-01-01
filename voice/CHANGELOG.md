@@ -4,6 +4,34 @@
 
 ### Added
 
+- **Voice can use the words of a dictionary.** Name a trusted worker that serves
+  `dictionary::list` under **Dictionary** in the settings, or set
+  `dictionary: { worker: words }`. Its words go to the transcription service as
+  hints, replace what was misheard and say how a word is pronounced. Off by
+  default: the worker can change dictated text in any app and what a call sends to
+  the agent. **Before going back to an older version, clear the field and save,
+  and take `dictionary` out of any seed file.** Older versions do not start while
+  the key is in the saved settings, also when the dictionary worker is gone, and
+  ignore the whole of a seed file that has it.
+- **Voice can listen for your names.** With **Listen for my names** on
+  (`stt.listen_for_names`), the names of your projects, the words of the dictionary
+  and the phrases of your skills go with the sound to a service that listens for
+  words (ElevenLabs, Sarvam). With the text of a dictation the names and words go to
+  the model of the clean-up, which may put one where a word was misheard. Off by
+  default: they leave the machine, and ElevenLabs charges 20 % more for a recording
+  with them. Turn it off in the form before going back to an older version, which
+  refuses the key.
+- **Speech presets, and one record for who reads and transcribes each language.**
+  A preset is a named voice with the ones to try after it. `voice::speak` reads
+  with the preset of the text's language, or the one named in `preset`; an
+  explicit `voice` bypasses presets. A preset can send text to a provider even
+  when a local voice reads by default: `local_only: true` refuses that. The
+  record has a configuration entry of its own. `voice::settings::get` / `set` and
+  `voice::presets::list` / `get` / `set` / `remove` read and change it, and
+  `voice::on-settings-changed` says when it did.
+- **The voice page has a Voices section** for that record: presets with a Preview,
+  the preset of each language, and the default speed. A Preview sends its sample
+  to the preset's providers, which may charge for it.
 - **`voice::cleanup`: the clean-up of a dictation, for a text an app already
   has.** It takes `text`, and `hints`, `agreed` and `cleanup` as
   `voice::dictation::stop` does, and answers `text`, `raw_text`, `cleanup_model`,
@@ -12,6 +40,66 @@
   be used: it is the one that was sent when nothing good comes of the clean-up.
   A text of over 5952 characters or 3000 words is not sent, and `cleanup_error`
   says so.
+- **Speak and send in one press.** While you dictate into a chat, Send stands
+  beside Finish: it stops, writes the words into the draft and sends it. Enter
+  and the console's own Send take the words along too, in the chat they are for. When they can't be
+  written, nothing is sent. It needs the ADE of the same release.
+- **A dictation that failed is kept.** Its sound stays on the page until the
+  text is there: `Try again` writes it once more, and `Insert what was heard`
+  takes what there is. Sound that got lost on its way to the worker is noticed,
+  and the whole dictation is then written again by itself. Of one over half an hour,
+  which can't be sent again, it says that words may be missing. Each dictation that
+  failed stays until you decide about it, and its words go where that one was meant to.
+- **A microphone that hears nothing says so** while you speak: unplugged, muted,
+  or stopped by the browser for a call.
+- **A mic in every box where sentences are written.** A comment, a commit
+  message, a card's description: it stands in the corner of the box with the
+  cursor, on the console's pages and the workers' own, and what you say goes in
+  at the cursor; an open chat doesn't show that recording as its own. Boxes that
+  turn the spelling check off, as those for code and keys do, get none, and
+  neither does one inside `data-dictation="off"`.
+- **The agent can know what somebody speaks on.** `voice::call::start` and
+  `voice::talk::start` take `from` (`{ device: { name, form }, system, app }`) and send
+  it with each message of the person, so that "open it here" means their device. It
+  needs a harness that takes `options.from`.
+- **The clean-up follows the model chosen for texts.** While `stt.cleanup.model` is
+  empty, a dictation is tidied by the model chosen for all texts in llm-router's
+  `writing` settings. Without a choice there nothing changes, and the clean-up stays
+  on Voice's own model. Only when the router names a choice but can't give it — or an
+  invalid `writing` block answers `router/no_model` — does the text stay as it was
+  heard and go to no other model. A router too old to carry that choice (its
+  `router::kinds` answers without it), or without `router::kinds` at all, leaves the
+  clean-up on Voice's own model.
+- **One switch each for dictation, reading aloud and voice chat.** On Voice → Setup,
+  and as `parts` in the configuration. What is off is gone from every screen: no mic,
+  no key, no button under a reply. Its functions refuse to start, what runs of it
+  ends with what was said so far, and no model is loaded for it. `voice::doctor` says
+  what is on, and `voice::speak` takes `voice_chat` for an answer in a voice chat. Choosing **Off** under Who listens or
+  Who reads aloud takes the mic or the buttons away too.
+- **Set how you like to be read to.** On Voice → Read aloud, per person and kept in
+  the browser: speed, volume, your own voice, language, reading new answers by
+  themselves, and whether code, tables and web addresses are read.
+  `voice::speech::prepare` takes `code`, `tables` and `links` for it.
+- **A player for what is read aloud.** Pause, back to the word that is heard, how
+  loud, how fast (0.75 to 2 times) and stop, above the message box of the chat
+  that is read, and at the bottom of the screen while that chat is out of sight.
+  Speed and volume change what is heard at once, on every voice, without making
+  the sound again, and are kept in your browser. Dictating pauses the reading.
+- **Pause and stop on the lock screen.** While a chat is read aloud, a phone's lock screen and a
+  computer's media panel can pause it, go on and stop it. They say "Reading aloud", never what is read.
+  The browser decides when it shows them: Chrome leaves out a clip of under about five seconds, so a
+  short reply has none.
+- **The word you hear lights up.** While a reply, a selection or a voice chat is
+  read in the chat, its words light up one after another and the chat goes
+  along; a click on a word reads on from there. A long reply is read in clips of
+  whole sentences, so it starts sooner and `tts.max_speak_chars` no longer ends
+  it.
+- **Read aloud under every reply, and from any place in it.** A button beside Copy
+  reads that reply, or from the text on that you marked in it. It needs an ADE that
+  has a place for it, and shows while reading aloud is on and there is a voice.
+- **`voice::speak` says when each word is said.** With `words: true` the answer
+  has `words`, `{text, start, end}` in seconds, from the voices of the router
+  that know it. Reading in the chat asks for it.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what
@@ -21,6 +109,15 @@
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.
+- **The first words of a dictation don't wait for the model.** The console has it
+  loaded when you point at the microphone, or when the caret is in the message box
+  of a browser you dictated in during the last day. `voice::dictation::prepare` does it for other
+  apps. A model still leaves memory after `unload_after_minutes` without use.
+- **`voice::transcribe` reads a phone's recordings.** M4A (AAC-LC or Apple
+  Lossless), MP3, FLAC, and Opus in OGG, WebM or MP4, as they are, compressed ones
+  up to 3 hours. Any other kind is refused with `unreadable_sound`. The Voice page
+  sends a file of up to 10 MiB unchanged, so 20 minutes of a phone's M4A fit
+  instead of five; what the worker can't read, the browser turns into WAV.
 - **A talk in a conversation itself, not only in a side chat.** `voice::talk::options`
   and `start` take `conversation`: what to send with each request, what the voice knows
   as it begins and the names for the question. A request goes once the person has
@@ -68,6 +165,13 @@
   did not say which side a yes is for, so a service with a yes to read the
   answers got what the person said once it was chosen to listen, also in the
   middle of a call. With `agreed_for` it does not. `agreed` alone works as before.
+- **Dictation goes in where the caret is**, or over what is selected, and no
+  longer at the end of the draft. Spaces, the first letter and the last full stop
+  are fitted to the sentence around it. The words stay with the chat they were
+  meant for, also when another one is open by the time they come. `As I said it`
+  swaps them in the box that took them, and an undo takes the swap back. It
+  needs a console with `host.chat.holdPlace`; on an older one the text goes to
+  the end as before.
 - **`voice::call::start` says what to do when nobody would read aloud.** The
   refusal `voice_unavailable` has a `problem` beside its `message`, as the events
   of a call and of a dictation have: `key_missing`, `worker_missing`,
@@ -115,6 +219,9 @@
 
 ### Changed
 
+- **The error of a speech service names only codes and fields that Voice knows**,
+  in the log too and also without a dictionary. Any other could repeat the text or
+  the words of the dictionary.
 - **Links and paths are read by their names.** `https://github.com/acme/shop/pull/7`
   is "github.com" and `src/sync/retry.ts` is "retry.ts", wherever Markdown is made
   ready to be read. `text_format: "plain"` reads what it gets, as before.
@@ -154,9 +261,24 @@
 - **Models are not downloaded or removed by a step** of `fp::pipe` or
   `fp::batch`: call `voice::models::download` and `voice::models::remove` by
   themselves.
+- **A missing or invalid `--config` file stops the start** while the speech
+  record does not exist yet. It was a warning, and the file was ignored. Fix the
+  file or remove the option before the first upgrade.
+- **Voice chat pins the router provider** shown when you turn it on.
+  For an empty or bare model ID, Voice asks `router::speech::target` who would read.
+  It checks the catalog itself only on older routers without that function.
+  An empty model keeps the provider's default. A bare ID needs a single
+  provider. If Voice cannot identify one, the button says why it is disabled.
+  Choose `provider::model` or read manually. Automatic presets need a worker
+  voice and qualified models for every reachable attempt, including fallbacks.
 
 ### Fixed
 
+- **A German dictation is cleaned up.** The comparison with what was said knew
+  Portuguese, English and Spanish words, so most good German replies were refused
+  ("ähm schick das an Anna nein an Paul" stayed as it was), and some bad ones got
+  through: "fünfzig" for "fünfzehn", "einen" for "keinen". It now knows German
+  fillers, corrections, denials, numbers, times and days.
 - **A card in a talk that Claude Code has is said to wait, and what comes after the tap
   is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
   answer" over a card that still waited, and nothing of the turn after it. The same when
@@ -164,17 +286,36 @@
 - **The question before a talk in a conversation itself says what is sent of what is
   typed there**: the answer, and not the message. It is spoken only where the
   message joined what was asked aloud.
+- **Escape while dictating ends the recording and nothing else.** It stopped the
+  running agent, and the microphone stayed open. An open dialog or menu still
+  takes the key first.
+- **A running recording is always in sight,** with its own Finish and Discard,
+  also when another page or a dialog covers its chat.
+- **Finish and Discard of a recording no longer lose a tap.** They cancelled the press,
+  and WebKit then sends no click.
+- **A capital letter no longer ends a dictation.** After the Dictate shortcut had
+  started one, the next Shift, Ctrl, Alt or Cmd that was let go finished it, also a
+  later one that was started with the mouse.
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.
 - **A model that will not answer leaves the dictation as it was said.** The router
   tells a refusal as an end like any other, and its apology, or a piece cut by a
   filter, could be taken for the clean-up.
+- **Dictating leaves the computer's microphone volume as it is.** Chrome turned the
+  system's own input volume down for a loud voice, and it stayed down in every other
+  app. Voice lifts a quiet voice by itself, only in the sound that it listens to.
 - **A question that nobody waits for is taken back.** Past the time of the clean-up
   llm-router went on with it, and its provider charged for an answer that nobody
   read.
 - `voice::choices::set` refuses `${` in `model` and `voice`: it stood for a variable
   of the engine.
+- **What went wrong names only a service that there is.** llm-router hands on what
+  a provider says as it is. One that wrote the router's own refusal around other
+  words, such as what the person had said, got them into the `problem` and the log
+  as the name of the service. Now that name has to be a provider that llm-router,
+  the engine, its project or Voice knows. Otherwise the one in the settings is
+  named, or none.
 - **A call that takes the place of another doesn't have its last sentence written
   by a service that the new one has no yes to.** With `agreed` in the new `start`,
   that sentence is dropped.
@@ -190,10 +331,15 @@
   start and again at its end. Such a caller is a client without an SDK. Now it
   starts within a quarter of a second, and only a text that would go to a service
   waits at the end.
+- **The end of a dictation is kept when the page is busy as it stops.** The last
+  sound already waited in the browser, and was dropped after 300 ms.
 - **The settings can be saved after the engine alone starts again.** The engine
   keeps the settings and not their schema, so it refused every change until
   Voice was started again too. Voice brings the schema as soon as it is back,
   and reads the settings again.
+- **Two quick changes to the settings end with the newer one.** The answer to the
+  first read could come last, and Voice then worked with the older settings until
+  the next change.
 - **A cleaned dictation keeps its numbers.** "Um vírgula cinco por cento" could
   come back as "15%", and half an hour, May, two weeks, the day after tomorrow or
   next month as another time or date. What can't be told goes as it was said.

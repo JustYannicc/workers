@@ -54,8 +54,8 @@ pub const CANCEL_DESC: &str =
     "Stop the download of a choice on its way. The choice before it goes on.";
 
 pub const REMOVE_ID: &str = "voice::choices::remove";
-pub const REMOVE_DESC: &str = "What goes and what stays when a service is taken out. With apply, Voice stops using it: the sides that \
-     did go off. The key and the worker are for the caller to take out.";
+pub const REMOVE_DESC: &str = "What goes and what stays when a service is taken out. With apply, default choices that use it \
+     go off. Language overrides and presets stay and may still use it. The caller handles the key and worker.";
 
 const CHANGED_ID: &str = "voice::on-options-change";
 
@@ -281,7 +281,8 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         faster
     };
     let speech = async |modality| in_time(async { router::models(iii, modality).await.ok() }).await;
-    let (listed, functions, listens, reads, workers, store, host_voices, faster, in_memory) = tokio::join!(
+    let pinned = in_time(async { crate::cleanup::chosen(iii, cfg).await.ok() });
+    let (listed, functions, listens, reads, workers, store, host_voices, faster, in_memory, pinned) = tokio::join!(
         in_time(router::providers(iii)),
         in_time(router::speech_functions(iii)),
         speech("stt"),
@@ -291,9 +292,13 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         state.desk.host_voices(),
         faster,
         in_time(state.engine.in_memory()),
+        pinned,
     );
-    let pinned = &cfg.stt.cleanup.model;
-    let tidies = Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned);
+    let tidies = async {
+        // One is chosen and can't be told: nobody tidies then, so nobody is named.
+        let pinned = &pinned.as_ref()?.model;
+        Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned).await
+    };
     let summarizes = summarizes(state, cfg, listed.as_deref());
     let accents = in_time(accents(
         iii,
@@ -327,6 +332,7 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         reads: reads.unwrap_or_default(),
         chats: None,
         tidies,
+        tidier_unsaid: pinned.is_none(),
         summarizes,
         accents,
         host: tts::host_command().is_some(),
@@ -576,9 +582,8 @@ async fn write(
         *locked(&state.desk.yes) = yes.as_str().map(str::to_string);
     }
     configuration::store(&state.iii, stored).await?;
-    let cfg = configuration::fetch_config(&state.iii).await?;
-    configuration::apply_config(&state.cfg, cfg).await;
-    Ok(state.cfg.read().await.clone())
+    let read = configuration::reload(&state.iii, &state.cfg).await;
+    read.map_err(|error| format!("saved, but the settings could not be read again: {error}"))
 }
 
 /// The settings were read: when the worker `begins`, or another screen changed
@@ -1319,7 +1324,7 @@ async fn check_address(state: &AppState, req: &CheckRequest) -> Result<CheckResp
 pub struct RemoveRequest {
     /// A service of voice::choices::list, or `address`.
     pub option: String,
-    /// Make Voice let go of it. Without it, this only tells.
+    /// Clear default choices that use the service. Without it, only preview the change.
     #[serde(default)]
     pub apply: bool,
 }
