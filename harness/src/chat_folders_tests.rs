@@ -129,7 +129,8 @@ async fn a_turn_nobody_can_read_costs_only_its_own_folder() {
     other_turn(&stack, "goes-on", "running", "/w/elsewhere");
 
     let expected = vec![
-        at("stored", "/w/shop"),
+        // Not "/w/shop": it can have moved on from there.
+        ("stored".into(), None),
         ("none".into(), None),
         at("fine", "/w/fine"),
         at("goes-on", "/w/elsewhere"),

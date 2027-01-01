@@ -1,7 +1,7 @@
 //! The daily clean-up, on the mock engine of `ext_turn_tests.rs`.
 use super::*;
 use crate::chat_folders::EXEC_FN;
-use crate::functions::ext_turn::tests::Stack;
+use crate::functions::ext_turn::{self, tests::Stack};
 
 const NOW: i64 = 1_000 * HOUR_MS;
 const LONG_AGO: i64 = NOW - 100 * HOUR_MS;

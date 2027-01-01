@@ -219,7 +219,8 @@ pub struct WorkingChat {
 
 /// Every chat that is at work now, whichever harness runs it. A turn that can't
 /// be read costs its chat the folder at most, not everybody the answer. An error
-/// when the chats or the turns can't be reached, never a shorter list.
+/// when the chats or the turns can't be reached. One of this harness that could
+/// not write that it works is missing, as nobody reads every stored turn here.
 pub(crate) async fn working(deps: &Deps) -> Result<Vec<WorkingChat>, HarnessError> {
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let client = deps.session().await;
@@ -261,15 +262,16 @@ async fn working_chat(
     timeout_ms: u64,
 ) -> Result<WorkingChat, HarnessError> {
     let turn = match foreign {
-        Some(turn) => Some(turn),
-        None => stored_turn(deps, &session.session_id, timeout_ms)
-            .await?
-            .map(Stored::turn)
-            .filter(|turn| turn.running),
+        Some(turn) => Some(Stored::Read(turn)),
+        None => stored_turn(deps, &session.session_id, timeout_ms).await?,
     };
-    let folder = turn
-        .and_then(|turn| turn.folder)
-        .or_else(|| session_root(&session).map(str::to_string));
+    let stored_folder = || session_root(&session).map(str::to_string);
+    let folder = match turn {
+        // Not where the chat is stored: it can have moved on from there.
+        Some(Stored::Unread(turn)) if turn.running => turn.folder,
+        Some(Stored::Read(turn)) if turn.running => turn.folder.or_else(stored_folder),
+        _ => stored_folder(),
+    };
     let parent = session
         .meta_str("parent_session_id")
         .or_else(|| session.meta_str("side_chat_of"));

@@ -1448,7 +1448,8 @@ What it doesn't say:
 
 - Links are not followed, and a folder below the checkout can be a git worktree
   of its own: the harness doesn't look at the disk.
-- A message whose turn waits in the queue is listed once the turn begins.
+- A message whose turn waits in the queue is listed once the turn begins. A chat
+  of this harness that could not store that it works is missing until it can.
 - A command an agent left running (`shell::exec_bg`, a terminal) goes on in its
   folder after the turn ends or the chat moves to another one.
   `shell::background::list` names those of `shell::exec_bg`.

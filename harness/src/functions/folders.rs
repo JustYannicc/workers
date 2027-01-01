@@ -21,7 +21,7 @@ pub const DELETE_DESC: &str = "Internal control-plane: forget a saved folder.";
 pub const CHATS_ID: &str = "harness::folders::chats";
 pub const CHATS_DESC: &str = "Internal control-plane: every chat that is at work now, whichever harness runs it, with \
      the folder its running turn works in. Ask before changing the files of a checkout (a switch, a \
-     rebase, a removal). Fails when it can't tell. Links are not followed, and a folder below \
+     rebase, a removal). A null folder can be any. Links are not followed, and a folder below \
      another one can be a git worktree of its own.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
