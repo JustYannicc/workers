@@ -3647,6 +3647,7 @@ the same form, without another `also`. Neither titles nor messages decide any of
 - `chat` for a turn that is `running`, one `continuing` with a queued message, or a
   `subagent` whose report the chat waits for.
 - `waiting` for a `timer`, `observer` or `command` after which the chat goes on by itself.
+  A turn that `failed` is then in `also`, as `waiting` too.
 - `idle` when nothing is open. A stop by itself and work nobody waits for leave nothing
   open. If any part is unread, `unknown` takes the place of `idle`. Known reasons still
   show alongside the list's `unknown`. Neither `idle` nor `unknown` has a `why`.

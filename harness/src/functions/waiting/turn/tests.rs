@@ -51,7 +51,15 @@ fn whose_turn_it_is() {
         (
             vec![timer.clone()],
             Some(failed),
-            json!({"whose":"waiting","why":"timer","since_ms":2,"until_ms":20,"also":[]}),
+            json!({"whose":"waiting","why":"timer","since_ms":2,"until_ms":20,
+                "also":[{"whose":"waiting","why":"failed","since_ms":12}]}),
+        ),
+        // Prevents: an older failure standing before the wait that brings the chat back.
+        (
+            vec![entry(Kind::Observer, State::Waiting, Some(30), None)],
+            Some(failed),
+            json!({"whose":"waiting","why":"observer","since_ms":30,"until_event":true,
+                "also":[{"whose":"waiting","why":"failed","since_ms":12}]}),
         ),
         // Prevents: a failed turn that already took the next message asking for a retry.
         (

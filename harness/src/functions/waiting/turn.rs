@@ -103,16 +103,18 @@ pub(super) fn next(items: &[Entry], turn: Option<LastTurn>, unknown: &[Part]) ->
         } else if turn.continues {
             // A queued message already has the next turn, even after a failure or a stop.
             reasons.push(Reason::new(Whose::Chat, Why::Continuing, None));
-        } else if turn.status == TurnStatus::Failed
-            && !items.iter().any(|item| item.state == State::Waiting)
-        {
-            if turn.holds_queue {
-                reasons.push(Reason::new(Whose::Person, Why::HeldMessages, turn.ended_at));
+        } else if turn.status == TurnStatus::Failed {
+            let goes_on = items.iter().any(|item| item.state == State::Waiting);
+            let whose = if goes_on { Whose::Waiting } else { Whose::Person };
+            if turn.holds_queue && !goes_on {
+                reasons.push(Reason::new(whose, Why::HeldMessages, turn.ended_at));
             }
-            reasons.push(Reason::new(Whose::Person, Why::Failed, turn.ended_at));
+            reasons.push(Reason::new(whose, Why::Failed, turn.ended_at));
         }
     }
-    reasons.sort_by_key(|r| (r.whose, r.since_ms.is_none(), r.since_ms));
+    // What brings a failed chat back stands before its failure.
+    let after = |r: &Reason| r.whose == Whose::Waiting && r.why == Some(Why::Failed);
+    reasons.sort_by_key(|r| (r.whose, after(r), r.since_ms.is_none(), r.since_ms));
     let mut reasons = reasons.into_iter();
     let first = reasons.next().unwrap_or(Reason {
         whose: if unknown.is_empty() {
