@@ -1419,6 +1419,9 @@ the same events without it.
 
 ## Talks: a side chat in real time
 
+Live talks are off by default. Set `talk.enabled` to `true` to allow them.
+The service charges by the minute, including silence.
+
 The side chat of a Claude Code conversation is a session of iii that
 [consults it](../harness/README.md#side-chats). A talk speaks in it through a
 model that hears and speaks at the same time, OpenAI's GPT-Live, over
@@ -1625,6 +1628,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
 | `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. Voice chat pins the reported provider for an empty or bare default. A call's `language` and `speed` go to the router with the text. |
+| `talk.enabled` | `false` | Allow real-time talks. Turning this off ends open talks and leaves calls and spoken replies alone. |
 | `talk.provider`, `talk.model`, `talk.voice` | `openai`, empty, empty | Who [talks](#talks-a-side-chat-in-real-time). Empty: the provider's own model, and a voice of the person's language. |
 | `talk.pause_after_secs`, `talk.limit_minutes` | `60`, `30` | When a talk ends by itself: seconds with nobody speaking and nothing looked up (10 to 600), and minutes in all (1 to 55). |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |

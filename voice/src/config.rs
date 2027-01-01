@@ -135,6 +135,9 @@ impl PartsConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TalkConfig {
+    /// Allow real-time talks billed by the minute.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
     /// Who talks: a provider of `router::talk::options`. Nobody takes its
     /// place when it cannot.
     pub provider: String,
@@ -152,6 +155,7 @@ pub struct TalkConfig {
 impl Default for TalkConfig {
     fn default() -> Self {
         Self {
+            enabled: false,
             provider: crate::talk::trouble::PROVIDER.into(),
             model: String::new(),
             voice: String::new(),
@@ -1313,6 +1317,7 @@ mod tests {
     #[test]
     fn an_older_worker_reads_settings_whose_talks_nobody_changed() {
         let config = WorkerConfig::default();
+        assert!(!config.talk.enabled);
         assert_eq!(config.to_json().get("talk"), None);
         assert_eq!(
             (config.talk.pause_after_secs, config.talk.limit_minutes),
@@ -1323,6 +1328,9 @@ mod tests {
         let config = WorkerConfig::from_json(&changed).unwrap();
         assert_eq!(config.talk.provider, "openai");
         assert_eq!(config.to_json()["talk"]["limit_minutes"], 10);
+        assert_eq!(config.to_json()["talk"].get("enabled"), None);
+        let on = WorkerConfig::from_json(&json!({ "talk": { "enabled": true } })).unwrap();
+        assert_eq!(on.to_json()["talk"]["enabled"], true);
         for bad in [
             json!({ "limit_minutes": 0 }),
             json!({ "limit_minutes": 600 }),

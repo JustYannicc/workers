@@ -46,6 +46,7 @@ struct Seen {
     refuses: Option<&'static str>,
     /// Voice chat is switched off.
     is_off: bool,
+    talks_off: bool,
     /// By name and direction.
     channels: HashMap<String, Socket>,
 }
@@ -325,7 +326,9 @@ impl Seen {
                 json!({ "turn_id": format!("t_{made}"), "queued": made > 1, "merged": made == 2 })
             }
             "harness::send" => json!({ "turn_id": format!("t_{made}") }),
-            _ if self.is_off => json!({ "value": { "parts": { "voice_chat": false } } }),
+            "configuration::get" => json!({ "value": {
+                "talk": { "enabled": !self.talks_off }, "parts": { "voice_chat": !self.is_off }
+            } }),
             _ => json!({ "value": {} }),
         }
     }
@@ -397,6 +400,7 @@ async fn voice() -> (Engine, Worker, tempfile::TempDir) {
     let engine = Engine::start().await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
         .env("III_URL", &engine.url)
+        .env("III_ENGINE_WS_URL", &engine.url)
         .env_remove("III_CONFIG_NAME")
         .env("OTEL_ENABLED", "false")
         .env("NO_PROXY", "127.0.0.1")
@@ -676,6 +680,21 @@ async fn switches_voice_chat_off(engine: &Engine) {
         &json!({ "id": "voice", "event_type": "configuration:updated" }),
     );
     engine.call("voice::on-config-change", changed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_off_only_live_talks_closes_the_paid_link() {
+    let (engine, _worker, _dir) = voice().await;
+    let (_, talker) = engine.start_a_talk().await;
+    engine.seen.lock().unwrap().talks_off = true;
+    let changed = common::observed(
+        "configuration::on-updated",
+        &json!({ "id": "voice", "event_type": "configuration:updated" }),
+    );
+    engine.call("voice::on-config-change", changed).await;
+    talker.closes(&engine).await;
+    let refused = engine.refused("voice::talk::start", start()).await;
+    assert_eq!(refused["code"], "talk_switched_off");
 }
 
 /// It is paid by the minute: the provider's link closes, and nothing waits for

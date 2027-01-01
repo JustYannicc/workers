@@ -1479,6 +1479,29 @@ async fn a_step_spends_nothing_at_a_service() {
 }
 
 #[tokio::test]
+async fn live_talks_are_off_before_any_service_is_asked() {
+    let world = World::new(json!({})).await;
+    let state = Arc::new(world.state.clone());
+    assert!(state.cfg.read().await.parts.voice_chat);
+    let request = json!({ "session_id": "s_1", "output_function_id": "app::heard" });
+    let start = talk::start(&state, serde_json::from_value(request).unwrap()).await;
+    let problem = Problem::of(&start.unwrap_err()).unwrap();
+    assert_eq!(problem.code, "talk_switched_off");
+    let request = serde_json::from_value(json!({ "session_id": "s_1" })).unwrap();
+    let options = talk::options(&state, request).await.unwrap();
+    assert!(!options.ready);
+    assert_eq!(options.problem, Some(problem));
+    assert!(options.question.is_none() && options.voices.is_empty());
+    for id in [
+        "router::talk::options",
+        "router::talk",
+        "harness::side-chat::consult",
+    ] {
+        assert!(world.bus.asked(id).is_empty(), "{id}");
+    }
+}
+
+#[tokio::test]
 async fn what_is_switched_off_does_not_start_and_nothing_else_stops() {
     let sent = |value: Value| serde_json::to_string(&value).unwrap();
     let spoken = sent(json!({ "session_id": "s_1", "output_function_id": "app::heard" }));
@@ -1504,7 +1527,8 @@ async fn what_is_switched_off_does_not_start_and_nothing_else_stops() {
         ),
     ] {
         let world = World::new(json!({
-            "stt": { "backend": "off" }, "tts": { "backend": "off" }, "parts": { off: false }
+            "stt": { "backend": "off" }, "tts": { "backend": "off" },
+            "parts": { off: false }, "talk": { "enabled": true }
         }))
         .await;
         let state = &Arc::new(world.state.clone());

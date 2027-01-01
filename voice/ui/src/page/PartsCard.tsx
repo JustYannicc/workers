@@ -12,7 +12,7 @@ type Parts = NonNullable<DoctorResponse['parts']>
 export const PARTS: ReadonlyArray<{ id: keyof Parts; label: string; hint: string }> = [
   { id: 'dictation', label: 'Dictation', hint: 'The microphone wherever you write, and its keys.' },
   { id: 'read_aloud', label: 'Read aloud', hint: 'The button under each reply, which begins at the text you marked in it.' },
-  { id: 'voice_chat', label: 'Voice chat', hint: 'Talking with an agent, and hearing its answers while they are written.' },
+  { id: 'voice_chat', label: 'Voice chat', hint: 'Calls and hearing answers as they are written.' },
 ]
 
 /** A worker that says something else after this has it so: somebody else turned it back. */

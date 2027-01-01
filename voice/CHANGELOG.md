@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Live talks are off by default.** Set `talk.enabled` to `true` to allow
+  them. Calls and reading answers as they arrive keep their own switch.
+
 - **Voice can use the words of a dictionary.** Name a trusted worker that serves
   `dictionary::list` under **Dictionary** in the settings, or set
   `dictionary: { worker: words }`. Its words go to the transcription service as

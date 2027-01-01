@@ -86,19 +86,21 @@ impl AppState {
     where
         W: Future<Output = ()>,
     {
-        let ends = {
+        let (calls, talks) = {
             // Whoever switches it on waits for this look: what begins then is
             // none of these.
             let cfg = self.cfg.read().await;
-            (!cfg.parts.voice_chat).then(|| {
-                (
-                    self.calls.stop_all(EndReason::Stopped),
-                    self.talks.stop_all(TalkOver::Stopped),
-                )
-            })
+            let calls = (!cfg.parts.voice_chat).then(|| self.calls.stop_all(EndReason::Stopped));
+            let talks = (!cfg.parts.voice_chat || !cfg.talk.enabled)
+                .then(|| self.talks.stop_all(TalkOver::Stopped));
+            (calls, talks)
         };
-        if let Some((calls, talks)) = ends {
-            tokio::join!(calls, talks);
+        match (calls, talks) {
+            (Some(calls), Some(talks)) => {
+                tokio::join!(calls, talks);
+            }
+            (_, Some(talks)) => talks.await,
+            _ => {}
         }
         self.end_dictations(last_words).await;
         if !self.cfg.read().await.parts.listens() {

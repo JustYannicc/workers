@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::AppState;
 use crate::call::driver::{READ_TIMEOUT_MS, ask};
-use crate::config::TalkConfig;
+use crate::config::{TalkConfig, WorkerConfig};
 use crate::language_choice;
 use crate::problem::{Part, Problem, Service, WayOut};
 use crate::screens;
@@ -131,7 +131,7 @@ pub struct AgreedTo {
 pub struct OptionsResponse {
     /// `voice::talk::start` can go on, once the person said yes.
     pub ready: bool,
-    /// Why not: `talk_no_provider`, `talk_no_key`, `talk_key_refused`,
+    /// Why not: `talk_switched_off`, `talk_no_provider`, `talk_no_key`, `talk_key_refused`,
     /// `talk_no_model`, `talk_unknown` or `side_chat_no_model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
@@ -489,9 +489,37 @@ impl Look {
     }
 }
 
+fn switched_off(cfg: &WorkerConfig) -> Option<Problem> {
+    if !cfg.parts.voice_chat {
+        return Some(Problem::switched_off(Part::VoiceChat));
+    }
+    (!cfg.talk.enabled).then(|| {
+        Problem::new(
+            "talk_switched_off",
+            "Live talks are switched off on this server.",
+            &[],
+        )
+    })
+}
+
 pub async fn options(state: &AppState, req: OptionsRequest) -> Result<OptionsResponse, String> {
     let cfg = state.cfg.read().await.clone();
-    let on = cfg.parts.voice_chat;
+    if let Some(problem) = switched_off(&cfg) {
+        return Ok(OptionsResponse {
+            ready: false,
+            problem: Some(problem),
+            service: Service::of(cfg.talk.provider.trim()),
+            model: String::new(),
+            model_name: None,
+            usd_per_minute: None,
+            voice: String::new(),
+            voices: Vec::new(),
+            pause_after_secs: cfg.talk.pause_after_secs,
+            limit_minutes: cfg.talk.limit_minutes,
+            consult: None,
+            question: None,
+        });
+    }
     let cfg = cfg.talk.clone();
     let language = language_choice::tag(req.language.as_deref())?;
     if let Some(own) = &req.conversation {
@@ -504,11 +532,7 @@ pub async fn options(state: &AppState, req: OptionsRequest) -> Result<OptionsRes
         side_chat.filter(|_| req.conversation.is_none()),
     )
     .await?;
-    let problem = if on {
-        look.problem()
-    } else {
-        Some(Problem::switched_off(Part::VoiceChat))
-    };
+    let problem = look.problem();
     let (service, model, price) = (&look.service, look.model(), look.price());
     let question = match (&req.conversation, &look.consult) {
         (Some(own), _) => Some(question_of_own(service, model, price, own)),
@@ -612,15 +636,15 @@ fn not_agreed(what: &str, service: &Service, question: Question) -> String {
 }
 
 pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResponse, String> {
+    let cfg = state.cfg.read().await.clone();
+    if let Some(problem) = switched_off(&cfg) {
+        return Err(problem.into());
+    }
     validate_output_function_id(&req.output_function_id)?;
     let language = language_choice::tag(req.language.as_deref())?;
     let sample_rate = req.sample_rate.unwrap_or(16_000);
     if ![16_000, 24_000].contains(&sample_rate) {
         return Err(format!("sample_rate {sample_rate} is not 16000 or 24000"));
-    }
-    let cfg = state.cfg.read().await.clone();
-    if !cfg.parts.voice_chat {
-        return Err(Problem::switched_off(Part::VoiceChat).into());
     }
     let cfg = cfg.talk.clone();
     let own = req.conversation;
@@ -705,13 +729,13 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
         from: req.from,
     };
     // Looking all of it up took a while, and from here on it is paid for.
-    if let Some(refusal) = state.off_by_now(Part::VoiceChat).await {
-        return Err(refusal);
+    if let Some(refusal) = switched_off(state.cfg.read().await.as_ref()) {
+        return Err(refusal.into());
     }
     let talk = state.talks.start(state, start).await?;
-    if let Some(refusal) = state.off_by_now(Part::VoiceChat).await {
+    if let Some(refusal) = switched_off(state.cfg.read().await.as_ref()) {
         talk.end(TalkOver::Stopped).await;
-        return Err(refusal);
+        return Err(refusal.into());
     }
     Ok(StartResponse {
         talk_id: talk.id.clone(),
