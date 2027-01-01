@@ -12,6 +12,7 @@ use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
+use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
 };
@@ -52,8 +53,9 @@ pub fn declaration() -> ProviderDeclaration {
             "gpt-6-luna".into(),
             "gpt-5.6-luna".into(),
         ]),
-        // None: a chat that names no level runs at the model's own default.
-        default_thinking_level: None,
+        // A new chat that names no level stays at the lowest one. Not `Minimal`:
+        // on a model that can switch thinking off that is `low`.
+        default_thinking_level: Some(ThinkingLevel::Off),
         context_overflow_hint: None,
         credential_optional: None,
         locality: None,
@@ -312,12 +314,28 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::declaration;
+    use crate::curated::enrich;
+    use crate::reasoning::{reasoning_effort_for, requested};
+    use llm_router::types::model::ThinkingLevel;
 
-    /// The harness puts a declared level on a new chat that names none, so none
-    /// is declared: "Default" is the model's own.
+    /// The harness puts a declared level on a new chat that names none. Each
+    /// model gets the least it takes, also where it cannot switch thinking off.
     #[test]
-    fn a_new_chat_is_given_no_level() {
-        assert_eq!(declaration().default_thinking_level, None);
+    fn a_new_chat_without_a_level_gets_the_lowest() {
+        let level = declaration().default_thinking_level;
+        assert_eq!(level, Some(ThinkingLevel::Off));
+        for (model, effort) in [
+            ("gpt-6-luna", "none"),
+            ("gpt-6-sol", "none"),
+            ("gpt-6.1-terra", "none"),
+            ("gpt-6.3-astra", "low"),
+            ("gpt-6.2-sol", "low"),
+            ("gpt-5", "minimal"),
+        ] {
+            let asked = requested(level, None).unwrap();
+            let choice = reasoning_effort_for(asked, &enrich(model)).unwrap();
+            assert_eq!(choice.effort.as_deref(), Some(effort), "{model}");
+        }
     }
 
     #[test]
