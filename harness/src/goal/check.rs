@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::record::{Checked, Goal, tail};
+use crate::clients::router::ModelLookup;
 use crate::deps::Deps;
 use crate::types::event::Usage;
 use crate::types::turn::TurnRecord;
@@ -10,9 +11,9 @@ use crate::types::turn::TurnRecord;
 const CHECK_ID: &str = "router::goal-check";
 /// The router answers within 100 seconds.
 const CHECK_TIMEOUT_MS: u64 = 120_000;
-/// The end of a reply that is sent. A check reads the last 8,000 characters and
-/// tells the model when there was more, so it has to get more.
-const SENT_CHARS: usize = 9_000;
+/// The end of a reply that is sent. A check reads the last 24,000 characters
+/// and tells the model when there was more, so it has to get more.
+const SENT_CHARS: usize = 25_000;
 
 /// The end of the turn's own reply. Its result holds text blocks only, so a
 /// model's thoughts are never in it.
@@ -41,17 +42,39 @@ pub(super) async fn scope(deps: &Deps, session_id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Ask the router's small model whether `text` shows that the goal is met. `Err`: nobody
-/// could check, and why. What it cost counts as the chat's.
+/// Whether the chat's model runs on this machine: then its replies stay here,
+/// and only such a model checks them.
+async fn stays_here(deps: &Deps, record: &TurnRecord) -> Result<bool, String> {
+    let router = deps.router().await;
+    let provider = match &record.options.provider {
+        Some(provider) => provider.clone(),
+        // The one the router takes for this model.
+        None => match router.model_lookup(None, &record.options.model).await {
+            ModelLookup::Found(model) => model.provider,
+            _ => return Ok(false),
+        },
+    };
+    router.is_local(&provider).await.map_err(|error| {
+        tracing::warn!(%error, "no goal check: can't tell whether the chat's model is local");
+        "it needs a running llm-router".into()
+    })
+}
+
+/// Ask the router's small model whether `text`, the end of `record`'s reply, shows that
+/// the goal is met. `Err`: nobody could check, and why. What it cost counts as the chat's.
 pub(super) async fn check(
     deps: &Deps,
     goal: &Goal,
+    record: &TurnRecord,
     text: &str,
     scope: &[String],
 ) -> Result<Checked, String> {
     let mut payload = json!({ "goal": goal.objective, "text": text });
     if !scope.is_empty() {
         payload["scope"] = json!(scope);
+    }
+    if stays_here(deps, record).await? {
+        payload["local_only"] = json!(true);
     }
     let call = iii_sdk::protocol::CallRequest {
         function_id: CHECK_ID.into(),

@@ -161,7 +161,7 @@ async fn go_on_after(deps: &Deps, goal: &Goal, record: &TurnRecord) -> Result<()
     let text = reply(record);
     let scope = scope(deps, session_id).await;
     loop {
-        let checked = check(deps, &goal, &text, &scope).await;
+        let checked = check(deps, &goal, record, &text, &scope).await;
         let asks = checked.as_ref().is_ok_and(|checked| checked.asks);
         if asks && last_written_at(deps, session_id).await > Some(ended_at) {
             // Answered while it was checked: the end of that turn counts.

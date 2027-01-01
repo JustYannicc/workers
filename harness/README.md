@@ -3572,8 +3572,9 @@ under the goal's `message_id`. Taking it back (`harness::unqueue`) or editing it
 there (`harness::edit_queued`) ends the goal.
 
 After a turn that completed, and that no waiting message and no observer
-continues, `router::goal-check` reads the end of the agent's last reply, at most 8,000
-characters. When it says the goal is met, the chat
+continues, `router::goal-check` reads the end of the agent's last reply, at most 24,000
+characters. In a chat whose model runs on this machine only such a model reads it; when
+there is none, or nobody can say where the chat's model runs, the goal pauses. When it says the goal is met, the chat
 says so with the model's reason. When it is not, or the model can't tell, the
 next turn starts with a user message whose origin is
 `{ goal: { id, turn, max_turns } }`: what the check found missing, and to go on.

@@ -1124,15 +1124,49 @@ async fn a_check_gets_only_the_end_of_the_reply() {
     stack.data.lock().unwrap().metadata = json!({ "project_id": "prj_1" });
     types(&stack, "/goal All tests pass").await.unwrap();
     will_say(&stack, &[(json!(true), "It says so")]);
-    let long = format!("START{}END", "é".repeat(20_000));
+    let long = format!("START{}END", "é".repeat(30_000));
     let first = completes(&stack, &long).await;
     turn_ended(&stack.deps, &first, true).await;
     let check = &stack.calls("router::goal-check")[0];
     let text = check["text"].as_str().unwrap();
     // More than it reads, or the text would look whole to the model.
-    assert_eq!(text.chars().count(), 9_000);
+    assert_eq!(text.chars().count(), 25_000);
     assert!(text.ends_with("END"));
     assert_eq!(check["scope"], json!(["project:prj_1"]));
+    // An older router refuses a field it doesn't know.
+    assert!(check.get("local_only").is_none());
+}
+
+/// Prevents the replies of a chat on a local model from going to somebody else's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_on_a_local_model_is_checked_by_a_local_one() {
+    for (locality, local_only) in [("local", json!(true)), ("unknown", Value::Null)] {
+        let stack = chat().await;
+        stack.data.lock().unwrap().providers =
+            json!([{ "id": "other", "locality": "local" }, { "id": "own", "locality": locality }]);
+        let mut last = turn(&stack).await;
+        last.options.provider = Some("own".into());
+        put(&stack.deps, &last).await;
+        types(&stack, "/goal All tests pass").await.unwrap();
+        will_say(&stack, &[(json!(true), "It says so")]);
+        let first = completes(&stack, "Done").await;
+        turn_ended(&stack.deps, &first, true).await;
+        assert_eq!(
+            stack.calls("router::goal-check")[0]["local_only"],
+            local_only
+        );
+    }
+
+    // Nobody says where it runs: nothing is sent.
+    let stack = chat().await;
+    let mut last = turn(&stack).await;
+    last.options.provider = Some("own".into());
+    put(&stack.deps, &last).await;
+    types(&stack, "/goal All tests pass").await.unwrap();
+    let first = completes(&stack, "Done").await;
+    turn_ended(&stack.deps, &first, true).await;
+    assert!(stack.calls("router::goal-check").is_empty());
+    assert_eq!(stored(&stack).await.why, Some(GoalWhy::CheckFailed));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
