@@ -482,8 +482,14 @@
   IDE, and Revert commit and Unstash to a new branch at none. Another chat at
   work in the same checkout had its files changed under it. All of these now
   leave the checkout alone while a chat works in it whose folder is recorded,
-  also in a subfolder or behind a link, and name that chat. The chats of
-  other agents, such as Claude Code and Codex, don't record theirs yet.
+  also in a subfolder or behind a link, and name that chat.
+- **A chat keeps its checkout where its running turn works.** Before a switch, a
+  merge, a rebase or a removal the IDE looked for the folder each chat has
+  recorded. Some record none, above all those of Claude Code, Codex and other
+  harnesses, and one that moved on can still name the folder before. It asks the
+  harness now where each turn works (`harness::folders::chats`), and goes by the
+  recorded folder where the harness can't tell or is older. A sub-agent that
+  Claude Code starts in another folder isn't seen there yet.
 - **A fresh project no longer fails on its first restart.** On the first boot
   the worker looked for a stored value before offering its default, found the
   default the stack injects for the entry, and offered nothing, so the engine

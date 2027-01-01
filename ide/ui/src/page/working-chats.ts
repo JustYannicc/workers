@@ -16,6 +16,11 @@ interface WorkingChat {
   folder: string
 }
 
+/** What `harness::folders::chats` answers. */
+interface FolderChats {
+  chats: { session_id: string; title: string; folder: string | null; parent_session_id: string | null }[]
+}
+
 interface ChatPage {
   sessions: {
     session_id: string
@@ -49,9 +54,30 @@ async function realFolder(host: Host, { title, folder }: WorkingChat): Promise<s
   }
 }
 
-/** Every chat that is working and has a folder. None where no chats are kept;
-    any other failure throws, since half a list would name nobody. */
+const named = (title?: string) => title?.trim() || 'a chat without a title'
+
+/** Every chat that is working and has a folder. The harness knows where each
+    one's running turn works, where the chat itself may name an older folder or
+    none. Where it can't tell, the chat's own counts. Any failure throws, since
+    half a list would name nobody. */
 async function workingChats(host: Host): Promise<WorkingChat[]> {
+  let answer: FolderChats
+  try {
+    answer = await host.iii.call<FolderChats>('harness::folders::chats', {}, { timeoutMs: TIMEOUT_MS })
+  } catch (error: unknown) {
+    if (isMissing(error)) return storedChats(host)
+    throw error
+  }
+  const stored = answer.chats.every((chat) => chat.folder) ? [] : await storedChats(host)
+  return answer.chats.flatMap(({ session_id: id, title, parent_session_id, ...chat }) => {
+    const folder = chat.folder ?? stored.find((other) => other.id === id)?.folder
+    return folder ? [{ id, parent: parent_session_id ?? undefined, title: named(title), folder }] : []
+  })
+}
+
+/** The same with an older harness, or none: by the folder each chat has. None
+    where no chats are kept. */
+async function storedChats(host: Host): Promise<WorkingChat[]> {
   const chats: WorkingChat[] = []
   const seen = new Set<string>()
   let cursor: string | undefined
@@ -71,7 +97,7 @@ async function workingChats(host: Host): Promise<WorkingChat[]> {
       const folder = metadata?.fs_scope?.root
       if (!folder) continue
       const parent = metadata?.parent_session_id ?? metadata?.side_chat_of
-      chats.push({ id, parent, title: title?.trim() || 'a chat without a title', folder })
+      chats.push({ id, parent, title: named(title), folder })
     }
     cursor = page.next_cursor
     // One that comes back would ask for ever.

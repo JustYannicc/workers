@@ -28,6 +28,9 @@ let dir: string
 let repo: string
 /** Chats at work, by title: the folder each is in. */
 let working: Record<string, string>
+/** What the harness says instead, by title: where each running turn works. Null:
+    it is too old to be asked. */
+let turns: Record<string, string | null> | Error | null
 /** What `session::list` does instead of answering. */
 let broken: Error | null
 /** So many questions for the chats are answered, the later ones aren't. */
@@ -42,6 +45,18 @@ const host = {
   iii: {
     call: async (fn: string, payload: { status?: string; cursor?: string; limit?: number; path?: string }) => {
       if (fn === 'shell::workspace::validate' && payload.path === unanswered) throw new Error('timed out')
+      if (fn === 'harness::folders::chats') {
+        if (turns === null) throw Object.assign(new Error(`Function not found: ${fn}`), { code: 'function_not_found' })
+        if (turns instanceof Error) throw turns
+        return {
+          chats: Object.entries(turns).map(([title, folder]) => ({
+            session_id: title,
+            title,
+            folder,
+            parent_session_id: title.startsWith('Helper') ? 'One' : null,
+          })),
+        }
+      }
       if (fn !== 'session::list') return gitHost.iii.call(fn, payload)
       if (broken !== null) throw broken
       lists += 1
@@ -101,6 +116,7 @@ beforeEach(() => {
   sh(repo, 'branch', 'side')
   mkdirSync(join(repo, 'api'))
   working = {}
+  turns = null
   broken = null
   breakAfter = Number.POSITIVE_INFINITY
   unanswered = null
@@ -200,6 +216,25 @@ describe('a chat that is not beside the page', () => {
     setAfterGit(null)
     working = {}
     expect(await ask((ops) => ops.updateBranch('main'))).toContain('updated main to origin/main')
+  })
+
+  it('is where its running turn works, when the harness says so', async () => {
+    // The chat itself still names the folder it was in before.
+    working = { 'Fix the login': dir }
+    turns = { 'Fix the login': repo, 'Helper of One': repo }
+    expect(await ask((ops) => ops.checkout('side'))).toBe(
+      'checkout failed: “Fix the login” and “Helper of One” (of another chat) are working in shop: try again when that is done, or stop it',
+    )
+    turns = new Error('timed out')
+    expect(await ask((ops) => ops.checkout('side'))).toBe('checkout failed: timed out')
+    expect([branch(), lists]).toEqual(['main', 0])
+
+    // Where it can't say, the folder the chat names counts.
+    working = { 'Fix the login': repo, 'Nobody knows': repo }
+    turns = { 'Fix the login': dir, 'Nobody knows': null }
+    expect(await ask((ops) => ops.checkout('side'))).toContain('“Nobody knows” is working in shop')
+    working = { 'Fix the login': repo }
+    expect(await ask((ops) => ops.checkout('side'))).toBe('checked out side')
   })
 
   it('is no reason in another folder, nor in a worktree below this one', async () => {
