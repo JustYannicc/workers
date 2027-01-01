@@ -355,15 +355,10 @@ pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
 
 /// A partial scan can still recover the readable cards.
 pub(crate) async fn scan(deps: &Deps) -> Result<(Vec<Entry>, bool), HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
     let mut complete = true;
-    let entries = rows
+    let entries = stored_rows(deps)
+        .await?
         .into_iter()
-        // Before durable asks, this scope held arrays of the last 32 chat
-        // settlements, keyed by session. Those rows still serve old cards.
-        // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
-        .filter(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none())
         .filter_map(|row| match serde_json::from_value(row) {
             Ok(entry) => Some(entry),
             Err(_) => {
@@ -374,6 +369,16 @@ pub(crate) async fn scan(deps: &Deps) -> Result<(Vec<Entry>, bool), HarnessError
         })
         .collect();
     Ok((entries, complete))
+}
+
+async fn stored_rows(deps: &Deps) -> Result<Vec<Value>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
+    // Before durable asks, this scope held arrays of the last 32 chat
+    // settlements, keyed by session. Those rows still serve old cards.
+    // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
+    rows.retain(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none());
+    Ok(rows)
 }
 
 async fn cas(deps: &Deps, before: Option<&Entry>, after: &Entry) -> Result<bool, HarnessError> {
@@ -2028,6 +2033,19 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
                 && (entry.is_open() || entry.state == AskState::Answering)
         })
         .count())
+}
+
+/// Whether the session has a stored card that cannot be read and is not known
+/// to be settled. [`open_count`] leaves it out, so its 0 is not certain then.
+pub(crate) async fn may_hide_open(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    Ok(stored_rows(deps).await?.into_iter().any(|row| {
+        row["session_id"] == session_id
+            && !matches!(
+                row["state"].as_str(),
+                Some("answered" | "dismissed" | "withdrawn")
+            )
+            && serde_json::from_value::<Entry>(row).is_err()
+    }))
 }
 
 /// Whether a card the worker of `namespace` opened in the session waits for

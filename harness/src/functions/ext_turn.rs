@@ -2207,7 +2207,15 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
-    if terminal && open_asks == 0 && done.status != TurnStatus::Cancelled {
+    if terminal
+        && open_asks == 0
+        && done.status != TurnStatus::Cancelled
+        // A card nobody can read may be an open question.
+        && matches!(
+            crate::ask_store::may_hide_open(deps, session_id).await,
+            Ok(false)
+        )
+    {
         let mut confirmed = done.clone();
         confirmed.chat_outcome = Some(true);
         // A failed confirmation cannot cancel the completion or the next

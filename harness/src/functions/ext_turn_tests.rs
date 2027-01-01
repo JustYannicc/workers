@@ -5261,14 +5261,30 @@ fn completed_end() -> TurnEnd {
     }
 }
 
+fn unreadable_question(stack: &Stack, session: &str, state: &str) {
+    stack.data.lock().unwrap().state.insert(
+        (crate::ask_store::SCOPE.into(), format!("{session}/{state}")),
+        json!({
+            "session_id": session, "question_id": "bad", "turn_id": "first",
+            "state": state, "asked_at": 1, "questions": "unreadable",
+        }),
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn needs_you_chats_keeps_the_finalizers_decision_after_restart() {
-    for case in ["ask", "queued", "retry", "finished"] {
+    for case in ["ask", "queued", "retry", "unreadable", "finished"] {
         let stack = Stack::new().await.with_fake_worker().await;
         foreign_session(&stack);
         let turn = start(&stack, "first").await;
         let mut end = completed_end();
         match case {
+            "unreadable" => unreadable_question(&stack, "s1", "open"),
+            // Neither another chat's card nor a settled one holds it back.
+            "finished" => {
+                unreadable_question(&stack, "other", "open");
+                unreadable_question(&stack, "s1", "answered");
+            }
             "ask" => {
                 ask_open(&stack.deps, ask_open_req(&turn, json!({})))
                     .await
