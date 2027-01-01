@@ -35,6 +35,7 @@ use crate::ask_store::{AskState, Entry, RelayState};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::events::{NeedsYouEvent, NeedsYouOp};
+use crate::functions::waiting::Need;
 use crate::locks::SessionLocks;
 use crate::types::message::AgentMessage;
 
@@ -161,6 +162,9 @@ pub struct Item {
     pub title: Option<String>,
     pub summary: String,
     pub risk: Risk,
+    /// Of an `action`: what kind of thing the person has to do, when the agent said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need: Option<Need>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<Subagent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,6 +205,7 @@ pub(crate) struct Draft {
     pub session_title: Option<String>,
     pub summary: String,
     pub risk: Risk,
+    pub need: Option<Need>,
     pub subagent: Option<Subagent>,
     pub quick: Option<Quick>,
 }
@@ -351,6 +356,7 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         session_title: None,
         summary,
         risk,
+        need: None,
         subagent: None,
         quick: None,
     };
@@ -486,6 +492,7 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
             .map(str::to_owned),
         summary,
         risk: if ordinary { Risk::Normal } else { Risk::High },
+        need: None,
         subagent: None,
         quick,
     })
@@ -524,6 +531,7 @@ pub(crate) fn finish(draft: Draft, tree: &Tree) -> Item {
         session_id: draft.session_id,
         summary: draft.summary,
         risk: draft.risk,
+        need: draft.need,
         subagent,
         quick: draft.quick,
     }
@@ -1061,6 +1069,7 @@ pub(crate) async fn set_person(
                 session_title: None,
                 summary: mark.what.clone(),
                 risk: Risk::Normal,
+                need: mark.need,
                 subagent: None,
                 quick: None,
             };

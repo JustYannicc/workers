@@ -50,7 +50,8 @@
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
 - **An agent can say what only the person can do.** `harness::waiting::needs-person
-  { what, ids? }` marks what its conversation waits for: "Wake the Mac". The conversation
+  { what, need?, ids? }` marks what its conversation waits for: "Wake the Mac", and of what
+  kind it is (a sign-in, a device, something to check). The conversation
   is then in `harness::needs-you::list` with the new kind `action`, and leaves it by itself
   once the wait is over or the person writes. There is nothing to press or to type into.
 - **Who acts next in a chat.** `harness::waiting::list` now answers `turn` with who acts

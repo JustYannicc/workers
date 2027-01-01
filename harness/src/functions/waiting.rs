@@ -39,8 +39,8 @@ pub(crate) use person::{
     look_at_all as look_at_needs_person,
 };
 pub use person::{
-    NEEDS_PERSON_DESC, NEEDS_PERSON_ID, NeedsPersonRequest, NeedsPersonResponse, needs_person,
-    start as start_needs_person,
+    NEEDS_PERSON_DESC, NEEDS_PERSON_ID, Need, NeedsPersonRequest, NeedsPersonResponse,
+    needs_person, start as start_needs_person,
 };
 pub use turn::{Reason, Turn, Whose, Why};
 
@@ -135,6 +135,9 @@ pub struct Entry {
     /// The `action` in this list hangs on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_person: bool,
+    /// Of an `action`: what kind of thing the person has to do, when the agent said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need: Option<Need>,
     /// Why the last stop of it failed, where its worker says so afterwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_error: Option<String>,
@@ -186,6 +189,7 @@ impl Entry {
             can_stop: end.is_some(),
             ask_first: false,
             needs_person: false,
+            need: None,
             stop_error: None,
             end,
             held_message: false,
@@ -509,6 +513,7 @@ fn for_person(session_id: &str, card: &needs_you::Item) -> Option<Entry> {
     is_here.then(|| Entry {
         held_message: card.kind == ItemKind::Message,
         title: Some(card.summary.clone()),
+        need: card.need,
         since_ms: Some(card.since_ms),
         session_id: Some(card.session_id.clone()),
         ..Entry::new(card.id.clone(), kind, State::NeedsYou, None)

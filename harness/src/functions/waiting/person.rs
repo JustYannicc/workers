@@ -29,6 +29,7 @@ pub const NEEDS_PERSON_DESC: &str = "Say that what this conversation waits for c
      one sentence: not every screen shows `what`. It needs something you already wait for (an \
      observer, a timer, a background command), named in `ids` or, without `ids`, all of it, and \
      goes away with that, and when the person writes. `waiting: false` takes it back. \
+     `need` says what kind of thing it is; take the first that fits. \
      Not for a yes to a call (make the call), a question (harness::ask) or a secret. Outside a \
      turn, pass `session_id`.";
 
@@ -43,6 +44,27 @@ const UNREAD_AT_MOST: Duration = Duration::from_secs(10 * 60);
 /// How long until the stored marks are read again when they could not be.
 const RESTORE_AGAIN: Duration = Duration::from_secs(60);
 
+/// What kind of thing the person has to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Need {
+    /// Sign in somewhere, or approve a sign-in.
+    SignIn,
+    /// Pay for something, or buy it.
+    Payment,
+    /// Do something at a device: wake it, unlock it, plug it in.
+    Device,
+    /// Choose between ways to go on.
+    Decision,
+    /// Find out or hand over something that only they have or know.
+    Information,
+    /// Look at a result and say whether it is right.
+    Check,
+    /// Anything else. An unknown word counts as this.
+    #[serde(other)]
+    Other,
+}
+
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct NeedsPersonRequest {
@@ -53,6 +75,9 @@ pub struct NeedsPersonRequest {
     #[serde(default)]
     #[schemars(length(max = 80))]
     pub what: Option<String>,
+    /// What kind of thing that is.
+    #[serde(default)]
+    pub need: Option<Need>,
     /// What waits for it: the id of an observer, a job, or a background command. Omitted:
     /// everything this conversation waits for now.
     #[serde(default)]
@@ -78,6 +103,8 @@ pub struct NeedsPersonResponse {
 pub(crate) struct Mark {
     pub session_id: String,
     pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need: Option<Need>,
     /// The entries of the waiting list it hangs on.
     pub entries: Vec<String>,
     /// Those of them that go on after they woke the agent.
@@ -159,6 +186,7 @@ pub async fn needs_person(
         said_at_ms: now,
         session_id: session_id.clone(),
         what,
+        need: req.need,
         entries,
         standing,
     };
@@ -552,6 +580,22 @@ mod tests {
         assert_eq!(code(&"x".repeat(81)).as_deref(), Some("invalid_what"));
     }
 
+    // Prevents: a call refused for a word of an agent's own, or a mark of before unread.
+    #[test]
+    fn a_need_nobody_knows_is_another_one() {
+        let need = |need: &str| {
+            let request = json!({ "what": "Wake the Mac", "need": need });
+            serde_json::from_value::<NeedsPersonRequest>(request)
+                .unwrap()
+                .need
+        };
+        assert_eq!(need("sign_in"), Some(Need::SignIn));
+        assert_eq!(need("coffee"), Some(Need::Other));
+        let before = json!({ "session_id": "s", "what": "Wake the Mac", "entries": [],
+            "since_ms": 1 });
+        assert_eq!(serde_json::from_value::<Mark>(before).unwrap().need, None);
+    }
+
     // Prevents: a chat that says it needs somebody although nothing would ever go on, a sign-in
     // that is refused because it listens on a port, and a sub-agent taken for what the person
     // has to end.
@@ -634,6 +678,7 @@ mod tests {
         let mark = |entries: &[&str], standing: &[&str]| Mark {
             session_id: "s".into(),
             what: "Wake the Mac".into(),
+            need: None,
             entries: entries.iter().map(|id| id.to_string()).collect(),
             standing: standing.iter().map(|id| id.to_string()).collect(),
             since_ms: 1,

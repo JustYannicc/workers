@@ -3523,6 +3523,7 @@ mod child_reports {
             let mark = Mark {
                 session_id: "s".into(),
                 what: "Wake the Mac".into(),
+                need: None,
                 entries: vec!["command:build".into()],
                 standing: Vec::new(),
                 since_ms: 1,

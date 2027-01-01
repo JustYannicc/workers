@@ -40,6 +40,17 @@
           "kind": {
             "$ref": "#/definitions/ItemKind"
           },
+          "need": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Need"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Of an `action`: what kind of thing the person has to do, when the agent said it."
+          },
           "parent_session_id": {
             "type": [
               "string",
@@ -162,6 +173,60 @@
           }
         },
         "type": "object"
+      },
+      "Need": {
+        "description": "What kind of thing the person has to do.",
+        "oneOf": [
+          {
+            "description": "Sign in somewhere, or approve a sign-in.",
+            "enum": [
+              "sign_in"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Pay for something, or buy it.",
+            "enum": [
+              "payment"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Do something at a device: wake it, unlock it, plug it in.",
+            "enum": [
+              "device"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Choose between ways to go on.",
+            "enum": [
+              "decision"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Find out or hand over something that only they have or know.",
+            "enum": [
+              "information"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Look at a result and say whether it is right.",
+            "enum": [
+              "check"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Anything else. An unknown word counts as this.",
+            "enum": [
+              "other"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Quick": {
         "properties": {

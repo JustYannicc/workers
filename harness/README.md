@@ -3629,7 +3629,7 @@ list for every client. It answers `{ waiting, turn, now_ms, turn_started_ms?, it
 An item is a sub-agent, a command, an observer, a timer or a card that needs a person.
 The conversation at the top includes its sub-agents' cards too. Each item has
 `{ id, kind, state, title?, since_ms?, until_ms?, session_id?, server_id?, can_stop,
-ask_first?, needs_person?, stop_error? }`. Its `state` is `waiting` (the agent goes on by
+ask_first?, needs_person?, need?, stop_error? }`. Its `state` is `waiting` (the agent goes on by
 itself after it), `running` (nobody waits for it, such as a dev server), `needs_you`, or
 `stuck` (a minute past its deadline and still there). The top-level `waiting` says whether
 any item is `waiting`. `unknown` names what could not be read. It can name `turn`,
@@ -3688,13 +3688,15 @@ the agent, which would start it: with nothing left to wait for, the chat ends as
 stopped. A turn that runs is told. `turn_started_ms` is when the running turn began;
 what is younger is that turn's own work.
 
-**What only the person can do.** `harness::waiting::needs-person { what, ids?, waiting? }` is the
-agent's: what it waits for goes on once the person does something, and `what` says what, as they
-read it in their chat list ("Unlock the Mac"). It hangs on entries of the list that notify the
-agent (an observer, a timer, a monitor, a command that is waited for): those named in `ids` by the id of
-the observer, job or command, or without `ids` all that is waited for. The answer is `{ waiting,
-matched, unmatched }`; when nothing matches it is refused as `nothing_waits`, or as `unread` when
-the list could not be read. There is one per conversation, and a new one replaces it.
+**What only the person can do.** `harness::waiting::needs-person { what, need?, ids?, waiting?
+}` is the agent's: what it waits for goes on once the person does something, and `what` says
+what, as they read it in their chat list ("Unlock the Mac"). It hangs on entries of the list
+that notify the agent (an observer, a timer, a monitor, a command that is waited for): those
+named in `ids` by the id of the observer, job or command, or without `ids` all that is waited
+for. The answer is `{ waiting, matched, unmatched }`; `need` is one of `sign_in`, `payment`,
+`device`, `decision`, `information`, `check` and `other`, and stands in both lists. When nothing
+matches it is refused as `nothing_waits`, or as `unread` when the list could not be read. There
+is one per conversation, and a new one replaces it.
 
 [`tests/needs_person_prompt/run.sh`](tests/needs_person_prompt/run.sh) checks with a real
 model whether an agent says it from the note alone that Claude Code and ACP agents get: for
