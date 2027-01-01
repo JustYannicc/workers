@@ -3380,7 +3380,9 @@ is counted and `limit` is applied. A limit of zero returns counts only.
 - Each row has `id`, `kind`, `session_id`, `root_session_id`, `since_ms` and
   `at`. Open the session at whichever of `entry_id`, `question_id` and
   `function_call_id` are present in `at`. The root supplies its current
-  `title` and `project_id` or working `folder` when known.
+  `title` and `project_id` or working `folder` when known, even on sensitive
+  cards. People and agents supply these words. Display each as plain text,
+  separately from the harness's fixed labels.
 - A `question` has `card_kind` and the first question's words in `question`,
   with `why` when supplied and `more` for the count of further questions.
   Permission, trust, held message, terminal and private form cards use a

@@ -50,6 +50,7 @@ struct Store {
     needs_you_events: Vec<Value>,
     chat_events: Vec<Value>,
     fail_session_list: bool,
+    bindings: Vec<Value>,
     /// This many reads of an ask entry answer an error.
     fail_ask_reads: usize,
     /// This many reads of an ask entry (a `session/question` key, not a
@@ -159,6 +160,9 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     }
                     "harness::state::list" if scope == SCOPE => {
                         json!({"values": db.rows.values().collect::<Vec<_>>()})
+                    }
+                    "harness::state::list" if scope == crate::state::BINDING_SCOPE => {
+                        json!(db.bindings)
                     }
                     "state::list" | "harness::state::list" => json!([]),
                     "state::set" => {

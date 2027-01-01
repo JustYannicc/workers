@@ -195,3 +195,93 @@ async fn latest_turn_wins_across_harnesses_even_when_it_stops() {
     assert_eq!(read(&deps, req).await["total"], 0);
     server.abort();
 }
+
+#[tokio::test]
+async fn expiry_hides_the_default_during_a_failed_delivery_only_in_chats() {
+    let (deps, db, server) = fixture().await;
+    root(&db);
+    deps.events.emit_ready().await;
+    let ask = request(json!({
+        "expires_in_min":1, "about":{"class":"routine"}, "on_expiry":{"answer":"Isolate"}
+    }));
+    accept(&deps, "s", "t", "q", &ask).await.unwrap();
+    deps.ask_timers.cancel("ask-expiry:s/q");
+    let due = get(&deps, "s", "q").await.unwrap().expires_at.unwrap();
+    let original = deps.needs_you.list(&Default::default());
+    let original_events = db.lock().unwrap().needs_you_events.clone();
+    let req = json!({"kinds":["question"]});
+    assert_eq!(read(&deps, req.clone()).await["total"], 1);
+    db.lock().unwrap().fail_send = true;
+    assert!(expire(&deps, "s", "q", due).await.is_err());
+    assert_eq!(get(&deps, "s", "q").await.unwrap().state, AskState::Answering);
+    let hidden = read(&deps, req).await;
+    assert_eq!(hidden["total"], 0);
+    assert_eq!(deps.needs_you.list(&Default::default()), original);
+    let stored = db.lock().unwrap();
+    assert_eq!(stored.needs_you_events, original_events);
+    assert_eq!(stored.chat_events.last().unwrap()["revision"], hidden["revision"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn bad_rows_make_only_their_sources_unknown() {
+    let (deps, db, server) = fixture().await;
+    root(&db);
+    {
+        let mut data = db.lock().unwrap();
+        data.rows.insert("s/bad".into(), json!({"state":"bad"}));
+        data.bindings.push(json!({"owner":123}));
+        data.pending = json!({"pending":[]});
+    }
+    index::rebuild_asks(&deps).await.unwrap();
+    approvals::reconcile(&deps).await;
+    conversations::all(&deps.iii, Kind::Iii, std::iter::empty());
+    conversations::all(&deps.iii, Kind::Foreign, std::iter::empty());
+    assert_eq!(
+        read(&deps, json!({})).await["unknown"],
+        json!(["question", "failed_chat", "finished_chat", "failed_run"])
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_hostile_title_stays_in_the_title_field() {
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (deps, db, server) = fixture().await;
+    let title = "<script>hostile-title</script>";
+    root(&db);
+    db.lock().unwrap().sessions.get_mut("s").unwrap()["title"] = json!(title);
+    let logs = Logs::default();
+    let sink = logs.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || sink.clone()).finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+    deps.events.emit_ready().await;
+    approvals::on_event(
+        &deps,
+        approvals::CREATED_FN,
+        &json!({"session_id":"s","function_call_id":"c","pending_at":1}),
+    )
+    .await;
+    let reply = read(&deps, json!({"kinds":["approval"]})).await;
+    let row = &reply["items"][0];
+    assert_eq!(row["title"], title);
+    assert_eq!(row["project_id"], "prj_1");
+    assert_eq!(row["label"], "Approval requested");
+    assert!(eventually(|| !db.lock().unwrap().chat_events.is_empty()).await);
+    for event in &db.lock().unwrap().chat_events {
+        assert_eq!(event.as_object().unwrap().len(), 2);
+        assert!(!event.to_string().contains("hostile-title"));
+    }
+    assert!(!String::from_utf8_lossy(&logs.0.lock().unwrap()).contains("hostile-title"));
+    server.abort();
+}

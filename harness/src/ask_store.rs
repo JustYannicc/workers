@@ -348,7 +348,7 @@ pub(crate) async fn for_index(
             .await?;
     let form = value.get("form").is_some_and(|v| !v.is_null());
     let entry = serde_json::from_value(value)
-        .map_err(|e| HarnessError::State(format!("ask entry: {e}")))?;
+        .map_err(|_| HarnessError::State("unreadable ask entry".into()))?;
     Ok((entry, form))
 }
 
@@ -363,9 +363,15 @@ pub(crate) async fn find(
 
 // ponytail: scan the private scope; index by session if retained history makes status reads expensive.
 pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
+    Ok(scan(deps).await?.0)
+}
+
+/// A partial scan can still recover the readable cards.
+pub(crate) async fn scan(deps: &Deps) -> Result<(Vec<Entry>, bool), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
-    Ok(rows
+    let mut complete = true;
+    let entries = rows
         .into_iter()
         // Before durable asks, this scope held arrays of the last 32 chat
         // settlements, keyed by session. Those rows still serve old cards.
@@ -373,12 +379,14 @@ pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
         .filter(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none())
         .filter_map(|row| match serde_json::from_value(row) {
             Ok(entry) => Some(entry),
-            Err(error) => {
-                tracing::warn!(%error, "skipping unreadable ask entry");
+            Err(_) => {
+                complete = false;
+                tracing::warn!("skipping unreadable ask entry");
                 None
             }
         })
-        .collect())
+        .collect();
+    Ok((entries, complete))
 }
 
 async fn cas(deps: &Deps, before: Option<&Entry>, after: &Entry) -> Result<bool, HarnessError> {
@@ -2146,6 +2154,9 @@ async fn expire(deps: &Deps, session: &str, question: &str, due: i64) -> Result<
     }
     let next = expiry_reservation(&entry)?;
     if cas(deps, Some(&entry), &next).await? {
+        if next.outcome == Some(Outcome::ExpiredDefault) {
+            crate::needs_you::note_ask(deps, session, question).await;
+        }
         deliver_once(deps, next).await?;
     }
     Ok(())

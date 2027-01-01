@@ -725,8 +725,8 @@ async fn read_listed_turn(
     timeout_ms: u64,
 ) -> Result<Result<Option<TurnRecord>, Value>, HarnessError> {
     let mut value = state_get(iii, TURN_SCOPE, key, timeout_ms).await?;
-    Ok(parse_stored_turn(&mut value).map_err(|e| {
-        tracing::warn!(session_id = %key, error = %e, "skipping unparseable turn record");
+    Ok(parse_stored_turn(&mut value).map_err(|_| {
+        tracing::warn!(session_id = %key, "skipping unparseable turn record");
         value
     }))
 }

@@ -603,8 +603,8 @@ fn read_row(session_id: &str, row: &Value) -> (Option<ExtTurnRecord>, conversati
             let turn = conversations::Turn::from(&record);
             (Some(record), turn)
         }
-        Err(error) => {
-            tracing::warn!(session_id, %error, "skipping an unparseable {SCOPE} row");
+        Err(_) => {
+            tracing::warn!(session_id, "skipping an unparseable {SCOPE} row");
             let kind = conversations::Kind::Foreign;
             let turn = conversations::Turn::unparsed(kind, session_id, row);
             (None, turn)

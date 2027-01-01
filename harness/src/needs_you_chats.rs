@@ -231,7 +231,13 @@ pub async fn chats(deps: &Deps, req: ChatsRequest) -> Result<ChatsResponse, Harn
     };
     let mut view = deps.needs_you.chat_cards(sessions.as_ref());
     if outcomes && let Some(sessions) = sessions {
-        let bindings = deps.bindings().await.list().await;
+        // A malformed binding might be the one keeping a turn parked.
+        let bindings = crate::state::list_values::<crate::bindings::Binding>(
+            &deps.iii,
+            crate::state::BINDING_SCOPE,
+            deps.cfg().await.session_timeout_ms,
+        )
+        .await;
         if let Ok(bindings) = bindings {
             let (turns, complete) = conversations::chat_turns(&deps.iii);
             view.turns_known = complete;

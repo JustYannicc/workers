@@ -1303,7 +1303,7 @@ async fn project_ask(
 /// listed under its own session and noted again later, as after a write.
 /// The number of cards that wait on the person.
 pub async fn rebuild_asks(deps: &Deps) -> Result<usize, HarnessError> {
-    let entries = crate::ask_store::all(deps).await?;
+    let (entries, complete) = crate::ask_store::scan(deps).await?;
     let waiting: Vec<(String, String)> = entries
         .iter()
         .filter(|entry| ask_draft(entry, None).is_some())
@@ -1343,7 +1343,7 @@ pub async fn rebuild_asks(deps: &Deps) -> Result<usize, HarnessError> {
         items = waiting.len(),
         "needs-you: ask items rebuilt from the store"
     );
-    deps.needs_you.index().cards.rebuilt = true;
+    deps.needs_you.index().cards.rebuilt = complete;
     Ok(waiting.len())
 }
 
