@@ -1010,7 +1010,7 @@ pub(crate) async fn ask_root(deps: &Deps, session_id: &str, question_id: &str) -
 
 /// Call `harness::on-needs-you` for each event of a change, then keep the
 /// revision's high-water mark if it moved.
-async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
+async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>, reserved: bool) {
     if events.is_empty() {
         return;
     }
@@ -1022,7 +1022,11 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         }
         deps.events.emit_needs_you(event).await;
     }
-    deps.events.chats_changed().await;
+    if reserved || events.iter().any(|event| event.op == NeedsYouOp::Clear) {
+        deps.events.chats_changed_now().await;
+    } else {
+        deps.events.chats_changed().await;
+    }
     persist_revision(deps).await;
 }
 
@@ -1234,7 +1238,7 @@ async fn note_ask_now(
         Err(error) => {
             let changed = deps.needs_you.index().cards.note(&id, None, false, true);
             if changed {
-                deps.events.chats_changed().await;
+                deps.events.chats_changed_now().await;
             }
             tracing::warn!(session_id, question_id, %error, "needs-you: could not read an ask entry; noting it again later");
             true
@@ -1288,10 +1292,17 @@ async fn project_ask(
         (apply_locked(&mut index, id, item), changed)
     };
     // A reservation can leave the original index byte-for-byte unchanged.
+    let reserved = entry.as_ref().is_some_and(|e| {
+        e.state == AskState::Answering && e.outcome.is_some()
+    });
     if changed && events.is_empty() {
-        deps.events.chats_changed().await;
+        if reserved {
+            deps.events.chats_changed_now().await;
+        } else {
+            deps.events.chats_changed().await;
+        }
     }
-    announce(deps, events).await;
+    announce(deps, events, reserved).await;
     Ok(unresolved)
 }
 

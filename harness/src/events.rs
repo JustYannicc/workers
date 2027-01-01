@@ -304,7 +304,7 @@ pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveReje
 pub struct TurnEvents {
     iii: Arc<IIIClient>,
     ready: Arc<AtomicBool>,
-    chats: Arc<crate::needs_you_chats::Clock>,
+    pub(crate) chats: Arc<crate::needs_you_chats::Clock>,
 }
 
 impl TurnEvents {
@@ -709,18 +709,21 @@ impl TurnEvents {
         .await;
     }
 
-    pub(crate) fn chats_stamp(&self) -> crate::needs_you_chats::ChatsChanged {
-        self.chats.stamp()
+    pub(crate) async fn chats_changed(&self) {
+        if self.ready.load(Ordering::SeqCst) {
+            self.chats.signal(self, false).await;
+        }
     }
 
-    pub(crate) async fn chats_changed(&self) {
-        // Saved asks are projected one at a time before ready. Readers
-        // fetch once on ready, and once per subsequent revision.
+    pub(crate) async fn chats_changed_now(&self) {
         if self.ready.load(Ordering::SeqCst) {
-            let event = self.chats.advance();
-            self.emit(crate::needs_you_chats::CHANGED, serde_json::json!(event))
-                .await;
+            self.chats.signal(self, true).await;
         }
+    }
+
+    pub(crate) async fn emit_chats(&self, event: crate::needs_you_chats::ChatsChanged) {
+        self.emit(crate::needs_you_chats::CHANGED, serde_json::json!(event))
+            .await;
     }
 
     pub async fn emit_needs_you(&self, event: &NeedsYouEvent) {

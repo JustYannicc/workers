@@ -1,3 +1,5 @@
+mod changes;
+
 use super::*;
 use crate::accounts_facade::conversations::{self, Kind, Turn};
 use crate::needs_you::{self as index, approvals};
@@ -128,11 +130,11 @@ async fn gate_and_session_outages_are_scoped_to_requested_kinds() {
 }
 
 #[tokio::test]
-async fn two_hundred_chats_cost_one_page_and_one_binding_list() {
+async fn concurrent_readers_share_one_binding_list_and_one_call_per_page() {
     let (deps, db, server) = fixture().await;
     let now = AgentMessage::now_ms();
     let mut records = Vec::new();
-    for i in 0..501 {
+    for i in 0..2_000 {
         let mut record = crate::types::turn::tests::record();
         record.session_id = format!("chat_{i}");
         record.status = TurnStatus::Completed;
@@ -141,7 +143,7 @@ async fn two_hundred_chats_cost_one_page_and_one_binding_list() {
     }
     conversations::all(&deps.iii, Kind::Iii, records.iter().map(Turn::from));
     conversations::all(&deps.iii, Kind::Foreign, std::iter::empty());
-    for n in [200_usize, 501] {
+    for n in [200_usize, 501, 2_000] {
         {
             let mut db = db.lock().unwrap();
             for r in &records[..n] {
@@ -151,7 +153,12 @@ async fn two_hundred_chats_cost_one_page_and_one_binding_list() {
             }
             db.calls.clear();
         }
-        let reply = read(&deps, json!({"kinds":["finished_chat"]})).await;
+        let (reply, limited) = tokio::join!(
+            read(&deps, json!({"kinds":["finished_chat"]})),
+            read(&deps, json!({"kinds":["finished_chat"], "limit":1})),
+        );
+        assert_eq!(limited["items"].as_array().unwrap().len(), 1);
+        assert_eq!(limited["total"], n);
         assert_eq!(reply["total"], n);
         assert_eq!(reply["unknown"], json!([]));
         let mut expected = vec!["session::list"; n.div_ceil(500)];

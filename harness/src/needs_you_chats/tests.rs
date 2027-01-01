@@ -251,8 +251,8 @@ fn a_classified_failure_can_outlive_its_turn_but_never_overrides_a_live_one() {
 #[test]
 fn a_new_boot_has_an_independent_revision() {
     let clock = Clock::default();
-    let first = clock.advance();
-    assert_eq!(first.revision, 1);
+    let first = clock.stamp();
+    assert_eq!(first.revision, 0);
     assert_eq!(first.epoch, clock.stamp().epoch);
     let restarted = Clock::default().stamp();
     assert_ne!(first.epoch, restarted.epoch);

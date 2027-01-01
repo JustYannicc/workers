@@ -3400,7 +3400,10 @@ is counted and `limit` is applied. A limit of zero returns counts only.
   `failed_run` whenever requested, as this view has no run source yet.
 
 Observe the private `harness::needs-you::on-chats-changed { epoch, revision }`
-before reading. Read again on changes, ready and reconnect. Compare revisions
+before reading. Answers, reservations and removals signal immediately.
+Other changes within 250 ms share one event with the latest revision.
+Concurrent reads of a revision share the work in flight.
+Read again on changes, ready and reconnect. Compare revisions
 only within one boot epoch and discard replies older than a change already
 seen. Boot reuses the ask rebuild, gate reconciliation and turn scans.
 A refresh pages through session summaries and reads bindings in bulk for

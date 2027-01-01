@@ -3,11 +3,11 @@
 //! Nothing here owns an answer, a turn or a read mark.
 
 mod cards;
+mod refresh;
 mod turns;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use iii_sdk::{RegisterFunction, Source, errors::Error};
 use schemars::JsonSchema;
@@ -22,6 +22,7 @@ use crate::functions::projects;
 use crate::types::message::AgentMessage;
 
 pub(crate) use cards::Cards;
+pub(crate) use refresh::Clock;
 pub(crate) use turns::End;
 
 pub const ID: &str = "harness::needs-you::chats";
@@ -64,7 +65,7 @@ struct At {
     function_call_id: Option<String>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 struct ChatItem {
     id: String,
     kind: Kind,
@@ -131,41 +132,12 @@ pub struct ChatsResponse {
 #[serde(deny_unknown_fields)]
 pub struct ChatsChanged {
     epoch: String,
-    revision: u64,
-}
-
-pub(crate) struct Clock {
-    epoch: String,
-    revision: AtomicU64,
-}
-
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            epoch: uuid::Uuid::new_v4().to_string(),
-            revision: AtomicU64::new(0),
-        }
-    }
-}
-
-impl Clock {
-    pub(crate) fn stamp(&self) -> ChatsChanged {
-        ChatsChanged {
-            epoch: self.epoch.clone(),
-            revision: self.revision.load(Ordering::SeqCst),
-        }
-    }
-
-    pub(crate) fn advance(&self) -> ChatsChanged {
-        ChatsChanged {
-            epoch: self.epoch.clone(),
-            revision: self.revision.fetch_add(1, Ordering::SeqCst) + 1,
-        }
-    }
+    pub(crate) revision: u64,
 }
 
 pub(crate) type Sessions = HashMap<String, SessionSummary>;
 
+#[derive(Clone)]
 pub(crate) struct View {
     items: Vec<ChatItem>,
     waiting: HashSet<String>,
@@ -212,45 +184,7 @@ impl View {
 }
 
 pub async fn chats(deps: &Deps, req: ChatsRequest) -> Result<ChatsResponse, HarnessError> {
-    // Stamp before any awaits. A concurrent change must supersede this reply.
-    let stamp = deps.events.chats_stamp();
-    let outcomes = req.wants(Kind::FailedChat) || req.wants(Kind::FinishedChat);
-    let sessions = if outcomes || req.wants(Kind::Question) || req.wants(Kind::Approval) {
-        deps.session()
-            .await
-            .list_summaries(None)
-            .await
-            .ok()
-            .map(|rows| {
-                rows.into_iter()
-                    .map(|s| (s.session_id.clone(), s))
-                    .collect::<Sessions>()
-            })
-    } else {
-        None
-    };
-    let mut view = deps.needs_you.chat_cards(sessions.as_ref());
-    if outcomes && let Some(sessions) = sessions {
-        // A malformed binding might be the one keeping a turn parked.
-        let bindings = crate::state::list_values::<crate::bindings::Binding>(
-            &deps.iii,
-            crate::state::BINDING_SCOPE,
-            deps.cfg().await.session_timeout_ms,
-        )
-        .await;
-        if let Ok(bindings) = bindings {
-            let (turns, complete) = conversations::chat_turns(&deps.iii);
-            view.turns_known = complete;
-            let now = AgentMessage::now_ms();
-            if let Some(due) = view.outcomes(&sessions, turns, &bindings, now) {
-                let events = deps.events.clone();
-                deps.ask_timers.arm("needs-you-chats:expiry", due, async move {
-                    events.chats_changed().await;
-                });
-            }
-        }
-    }
-    Ok(view.answer(req, stamp))
+    Ok(refresh::read(deps, req).await)
 }
 
 /// Only an invalidation. No session content crosses this observer.
@@ -273,7 +207,6 @@ pub fn register(deps: &Arc<Deps>) {
     for source in [
         "session::on-meta-updated",
         "session::on-status-changed",
-        "session::on-deleted",
     ] {
         let iii = deps.iii.clone();
         let _observer = crate::observers::keep(move || {

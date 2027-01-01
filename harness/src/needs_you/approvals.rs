@@ -43,7 +43,7 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
             let change = deps
                 .needs_you
                 .approval_created(item, AgentMessage::now_ms());
-            super::announce(deps, change).await;
+            super::announce(deps, change, false).await;
         }
         RESOLVED_FN => {
             let (Some(session_id), Some(function_call_id)) = (
@@ -59,7 +59,7 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
             let change = deps
                 .needs_you
                 .approval_resolved(&id, resolved_at.unwrap_or(now), now);
-            super::announce(deps, change).await;
+            super::announce(deps, change, false).await;
         }
         _ => {}
     }
@@ -206,7 +206,7 @@ pub async fn reconcile(deps: &Deps) {
         // The batch below already signals the change.
         deps.needs_you.index().cards.gate_ready = ready;
     }
-    super::announce(deps, events).await;
+    super::announce(deps, events, false).await;
     tracing::debug!(count, "needs-you: approval items reconciled with the gate");
 }
 

@@ -39,6 +39,7 @@ pub async fn handle(
     deps: &Deps,
     event: SessionDeletedEvent,
 ) -> Result<SessionDeletedAck, HarnessError> {
+    deps.events.chats_changed_now().await;
     // One durable sweep: every binding this session owned, unregistered
     // engine-side and deleted from the store. Before the store existed this
     // needed two passes — an in-memory one for bindings this process knew
