@@ -532,9 +532,8 @@ still open. It is one of the functions that a person decides one call at a time:
   names the highest role alone, without what gives it. Where there is no room for
   everything they lose, it says the role and what weighs most of it. "Stays the same" is
   said only when the same role stays. GitHub doesn't say who else reads an internal repository,
-  so there it says that all access may go. It says whether their fork goes. When nobody but the
-  signed-in account could write there afterwards it says that too. A call without room
-  for that is refused (`too_long`).
+  so there it says that all access may go. It says whether their fork goes. A call
+  without room for that is refused (`too_long`).
 - **Refused whatever a person says:** the signed-in account itself
   (`own_account`), the owner (`is_the_owner`), access that comes from elsewhere
   alone (`not_from_here`), and what GitHub doesn't say in full (`cannot_tell`): what
