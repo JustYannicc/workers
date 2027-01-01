@@ -32,12 +32,13 @@ function start(
   command: string,
   args: string[],
 ) {
-  return stack.invoke('shell::exec_bg', {
-    job_id: jobId,
-    session_id: stack.ready.session.id,
-    command,
-    args,
-  })
+  const session = stack.ready.session.id
+  // The shell shows a command in its chat only when the harness says whose it is.
+  return stack.invoke(
+    'shell::exec_bg',
+    { job_id: jobId, session_id: session, command, args },
+    { __harness_session: session },
+  )
 }
 
 test.describe('what a chat waits for, with the real shell', () => {
@@ -70,7 +71,7 @@ test.describe('what a chat waits for, with the real shell', () => {
     const { job } = (await stack.invoke('shell::status', {
       job_id: 'stopped',
     })) as { job: Record<string, unknown> }
-    expect(job).toMatchObject({ status: 'killed', stopped_by: 'person' })
+    expect(job).toMatchObject({ status: 'killed', stopped_by: 'user' })
 
     // One becomes a server: from then on only its own Stop in Details ends it.
     const listen = await waitFor(stack, 'web', true)

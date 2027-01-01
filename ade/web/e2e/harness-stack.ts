@@ -68,8 +68,13 @@ export interface HarnessStack {
   consoleUrl: string
   /** Send the scenario's message with `harness::send`. */
   send(): Promise<unknown>
-  /** Call any engine function, the way an agent or another worker would. */
-  invoke(functionId: string, payload: Record<string, unknown>): Promise<unknown>
+  /** Call any engine function, the way an agent or another worker would. `metadata`
+   *  goes beside the payload, as the harness sends whose call it is. */
+  invoke(
+    functionId: string,
+    payload: Record<string, unknown>,
+    metadata?: Record<string, unknown>,
+  ): Promise<unknown>
   waitForTurnCompleted(): Promise<TurnCompletedEvent>
   finish(): Promise<PlaygroundResult>
 }
@@ -289,8 +294,12 @@ export const test = base.extend<FixtureValues>({
             function_id: 'harness::send',
             payload: manifest.send,
           }),
-        invoke: (functionId, payload) =>
-          connectedSdk.call({ function_id: functionId, payload }),
+        invoke: (functionId, payload, metadata) =>
+          connectedSdk.call({
+            function_id: functionId,
+            payload,
+            ...(metadata ? { metadata } : {}),
+          }),
         waitForTurnCompleted: () => armCompletion(connectedSdk, manifest),
         finish,
       }
