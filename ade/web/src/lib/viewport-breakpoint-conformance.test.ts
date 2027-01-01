@@ -139,6 +139,10 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 11,
     reason: 'phone chrome: the effort goes under the models on a phone',
   },
+  'components/chat/model-picker/worker-look/WorkerPicker.tsx': {
+    max: 4,
+    reason: 'phone chrome: a worker’s look fills the sheet on a phone',
+  },
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
   'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },

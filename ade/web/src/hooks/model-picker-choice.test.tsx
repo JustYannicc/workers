@@ -158,8 +158,19 @@ it.each(['my-looks/t3', 'ade:unknown'])(
     pickerLooks.receive('ade:t3')
     remote.value = value
     const close = await open()
-    expect(shown()).toBe('classic')
+    expect(pickerLooks.view().wanted).toBe('ade:classic')
     expect(remote.value).toBe(value)
     await close()
   },
 )
+
+it('says in Settings that a worker’s look isn’t running', async () => {
+  remote.value = 'my-looks/t3'
+  const close = await open()
+  // A list in place of the three buttons: workers bring any number.
+  expect(shown()).toBeUndefined()
+  expect(
+    document.querySelector('[aria-label="Model picker"]')?.textContent,
+  ).toContain('my-looks/t3, not running')
+  await close()
+})
