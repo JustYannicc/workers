@@ -200,6 +200,9 @@ const byText = (text: string) =>
     (el) => el.childElementCount === 0 && el.textContent?.trim() === text,
   ) as HTMLElement | undefined
 
+// jsdom has none.
+Element.prototype.scrollIntoView = () => {}
+
 beforeEach(() => {
   window.localStorage.clear()
   resetFoldedGroups()

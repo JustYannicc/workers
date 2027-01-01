@@ -281,3 +281,69 @@ test('what opens outside the page stays under the page’s own styles', async ({
     ).toBeVisible()
   }
 })
+
+test('a menu in a dialog: keys, pointer, its submenu, and the dialog stays', async ({
+  page,
+}) => {
+  await open(page, 'menuInDialog')
+  await press(page, 'Tab', 'Enter')
+  const dialog = page.getByRole('dialog', { name: 'Edit chat' })
+  const more = page.getByRole('button', { name: 'More' })
+  await expect(dialog).toBeVisible()
+  await more.focus()
+  await press(page, 'Enter')
+  await expect(page.getByRole('menuitem', { name: 'Copy' })).toBeFocused()
+  await press(page, 'ArrowDown', 'ArrowRight')
+  await expect(page.getByRole('menuitem', { name: 'Work' })).toBeFocused()
+  await press(page, 'ArrowLeft')
+  await expect(page.getByRole('menuitem', { name: 'Move to' })).toBeFocused()
+  await press(page, 'Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await expect(more).toBeFocused()
+
+  await more.click()
+  await page.getByRole('menuitem', { name: 'Move to' }).hover()
+  await page.getByRole('menuitem', { name: 'Home' }).click()
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+
+  // A click on the dialog's own field only closes the menu.
+  await more.click()
+  const title = await page.getByLabel('Title').boundingBox()
+  if (!title) throw new Error('no title')
+  await page.mouse.click(title.x + title.width / 2, title.y + title.height / 2)
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await expect(more).toBeFocused()
+  expect(await said(page)).toBe('dialog true, home')
+})
+
+test.describe('on a phone', () => {
+  test.use({
+    viewport: { width: 390, height: 780 },
+    hasTouch: true,
+    isMobile: true,
+  })
+
+  test('a menu and its submenu by touch, inside the screen', async ({
+    page,
+  }) => {
+    await open(page, 'menuInDialog')
+    await page.getByRole('button', { name: 'Edit' }).tap()
+    await page.getByRole('button', { name: 'More' }).tap()
+    await page.getByRole('menuitem', { name: 'Move to' }).tap()
+    const work = page.getByRole('menuitem', { name: 'Work' })
+    await expect(work).toBeVisible()
+    for (const menu of await page.getByRole('menu').all()) {
+      const box = await menu.boundingBox()
+      if (!box) throw new Error('no menu')
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(390)
+    }
+    await work.tap()
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: 'Edit chat' })).toBeVisible()
+    expect(await said(page)).toBe('dialog true, work')
+  })
+})

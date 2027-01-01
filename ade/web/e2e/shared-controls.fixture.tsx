@@ -22,6 +22,9 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../src/components/ui/DropdownMenu'
 import { SegmentedControl } from '../src/components/ui/ModeToggle'
@@ -128,6 +131,29 @@ const CONTROLS: Record<string, ReactNode> = {
         <DropdownMenuItem onSelect={say('delete')}>Delete</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  ),
+  menuInDialog: (
+    <Dialog onOpenChange={say('dialog')}>
+      <DialogTrigger>Edit</DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Edit chat</DialogTitle>
+        <DialogDescription>Its place.</DialogDescription>
+        <input aria-label="Title" />
+        <DropdownMenu>
+          <DropdownMenuTrigger>More</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onClick={say('copy')}>Copy</DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Move to</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem onClick={say('work')}>Work</DropdownMenuItem>
+                <DropdownMenuItem onClick={say('home')}>Home</DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </DialogContent>
+    </Dialog>
   ),
   dialog: <Rename />,
   tabs: (

@@ -14,6 +14,9 @@ import { type PaneActions, PaneActionsProvider } from '@/lib/pane-actions'
 let container: HTMLDivElement
 let root: Root
 
+// jsdom has none.
+Element.prototype.scrollIntoView = () => {}
+
 beforeEach(() => {
   container = document.createElement('div')
   document.body.append(container)

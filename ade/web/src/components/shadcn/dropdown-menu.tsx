@@ -24,18 +24,80 @@ type StringClass<Props> = Omit<Props, 'className'> & { className?: string }
 /** Whether choosing the row closes the menu. */
 type CloseOnClick = { closeOnClick?: boolean }
 
-function DropdownMenu({ ...props }: MenuPrimitive.MenuProps) {
-  return <MenuPrimitive.Menu {...props} />
+type Close = Parameters<NonNullable<MenuPrimitive.MenuProps['onOpenChange']>>[1]
+
+/** Where the focus goes back to; the trigger and the content fill it in. */
+const FocusBack = React.createContext<{
+  trigger: HTMLElement | null
+  finalFocus: FinalFocus | undefined
+}>({ trigger: null, finalFocus: undefined })
+
+/**
+ * An open menu takes the press beside it, so the button or field under that
+ * press never gets the focus. UI SDK leaves the focus to it all the same, and
+ * then nothing has it.
+ */
+function keepFocus(
+  { trigger, finalFocus }: React.ContextType<typeof FocusBack>,
+  { event, reason }: Close,
+) {
+  if (reason !== 'outside-press' || finalFocus === false) return
+  const look = () =>
+    setTimeout(() => {
+      const active = document.activeElement
+      const lost =
+        !active ||
+        active === document.body ||
+        active.closest('[data-slot="menu-content"][data-closed]')
+      if (!lost) return
+      const given =
+        typeof finalFocus === 'object' && 'current' in finalFocus
+          ? finalFocus.current
+          : null
+      ;(given ?? trigger)?.focus({ preventScroll: true })
+    })
+  // The browser moves the focus between the press and its end.
+  if (event?.type !== 'pointerdown') look()
+  else window.addEventListener('pointerup', look, { once: true, capture: true })
+}
+
+function DropdownMenu({ onOpenChange, ...props }: MenuPrimitive.MenuProps) {
+  const [back] = React.useState<React.ContextType<typeof FocusBack>>(() => ({
+    trigger: null,
+    finalFocus: undefined,
+  }))
+  return (
+    <FocusBack.Provider value={back}>
+      <MenuPrimitive.Menu
+        onOpenChange={(open, details) => {
+          onOpenChange?.(open, details)
+          if (!open && !details.canceled && props.modal !== false)
+            keepFocus(back, details)
+        }}
+        {...props}
+      />
+    </FocusBack.Provider>
+  )
 }
 
 function DropdownMenuTrigger({
   nativeButton: _nativeButton,
+  ref,
   ...props
 }: React.ComponentProps<typeof MenuPrimitive.MenuTrigger> & {
   /** Not needed: the trigger is whatever `render` draws. */
   nativeButton?: boolean
 }) {
-  return <MenuPrimitive.MenuTrigger {...props} />
+  const back = React.useContext(FocusBack)
+  const keep = React.useCallback(
+    (element: HTMLButtonElement | null) => {
+      back.trigger = element
+      if (typeof ref === 'function') return ref(element)
+      if (ref) ref.current = element
+    },
+    [back, ref],
+  )
+  return <MenuPrimitive.MenuTrigger ref={keep} {...props} />
 }
 
 function DropdownMenuContent({
@@ -57,6 +119,10 @@ function DropdownMenuContent({
 }) {
   // A worker's menu stays under its `[data-iii-ui]` CSS scope.
   const container = popupContainer(useExtensionScope())
+  const back = React.useContext(FocusBack)
+  React.useLayoutEffect(() => {
+    back.finalFocus = finalFocus
+  }, [back, finalFocus])
   return (
     <MenuPrimitive.MenuContent
       align={align}
@@ -132,7 +198,16 @@ function DropdownMenuItem({
 }
 
 function DropdownMenuSub({ ...props }: MenuPrimitive.MenuSubProps) {
-  return <MenuPrimitive.MenuSub {...props} />
+  // A submenu's content has a place of its own, or it would overwrite the menu's.
+  const [own] = React.useState<React.ContextType<typeof FocusBack>>(() => ({
+    trigger: null,
+    finalFocus: undefined,
+  }))
+  return (
+    <FocusBack.Provider value={own}>
+      <MenuPrimitive.MenuSub {...props} />
+    </FocusBack.Provider>
+  )
 }
 
 function DropdownMenuSubTrigger({

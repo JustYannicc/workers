@@ -88,6 +88,9 @@ function handle(
   }
 }
 
+// jsdom has none.
+Element.prototype.scrollIntoView = () => {}
+
 describe('agentOptionsLabel', () => {
   it("names the mode, and the collaboration mode when it is not 'default'", () => {
     expect(agentOptionsLabel(codex)).toBe('Auto review')
