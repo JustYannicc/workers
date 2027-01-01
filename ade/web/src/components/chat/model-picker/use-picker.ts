@@ -585,8 +585,6 @@ export function usePicker(
             disabledInstanceIds: isLocked
               ? new Set(lockedInstanceIds.keys())
               : NONE,
-            reasonOf: (entry: ProviderInstanceEntry) =>
-              lockedInstanceIds.get(entry.instanceId) ?? null,
             getDisabledInstanceTooltip: (entry: ProviderInstanceEntry) =>
               `${entry.displayName}: ${lockedInstanceIds.get(entry.instanceId) ?? ''}`,
           }

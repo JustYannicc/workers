@@ -30,6 +30,7 @@ import type { DockedModelPickerProps } from '../DockedModelPicker'
 import { CLASSIC } from '../looks/classic'
 import { ManageModelsOf } from '../ManageModelsOf'
 import { ModelPickerProviderNotices } from '../ModelPickerProviderNotices'
+import { PickerNote } from '../PickerNote'
 import { getDisplayModelName } from '../providerIconUtils'
 import { type TraitsSelectionInput, traitsSelection } from '../traits'
 import { type Picker, usePicker } from '../use-picker'
@@ -50,6 +51,8 @@ interface Inside {
   picker: Picker
   logos: ReadonlyMap<string, LogoOf>
   hands: Hands
+  /** Why the levels can't be changed, when a word in the prompt sets them. */
+  note: string | null
   onSearchKey: (key: string) => boolean
 }
 const InsideContext = createContext<Inside | null>(null)
@@ -134,8 +137,9 @@ const Logo: ModelPickerLookProps['Logo'] = ({ id, className }) => {
 
 /** The console's words on why something can't be done, with its buttons. */
 const Notices = () => {
-  const picker = useContext(InsideContext)?.picker
-  if (!picker) return null
+  const inside = useContext(InsideContext)
+  if (!inside) return null
+  const { picker, note } = inside
   const { setupEntries, onOpenProviderSetup } = picker.notices
   return (
     <ConsoleScope>
@@ -147,6 +151,7 @@ const Notices = () => {
           emptyLabel=""
         />
       ) : null}
+      {note ? <PickerNote locked={note}>{null}</PickerNote> : null}
       {picker.foot}
     </ConsoleScope>
   )
@@ -195,7 +200,7 @@ export function WorkerPicker({
   const openedBy = useRef<Element | null>(null)
   const narrow = useMediaQuery('(max-width: 767px)')
   const isCoarse = useMediaQuery('(pointer: coarse)')
-  const { harnesses, rows, options, acts, logos, others } = toLook(
+  const { harnesses, rows, options, acts, logos, others, note } = toLook(
     picker,
     traits,
     {
@@ -240,6 +245,7 @@ export function WorkerPicker({
     picker,
     logos,
     hands,
+    note,
     onSearchKey: (key) => {
       if (key !== 'ArrowDown' && (key !== 'Enter' || !picker.isSearching))
         return false

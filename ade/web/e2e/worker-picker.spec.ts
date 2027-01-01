@@ -248,7 +248,7 @@ test('what is locked stays as it is', async ({ page }) => {
   await openPicker(page, 'locked')
   const other = model(page, 'Borealis Model 2')
   await expect(other).toHaveAttribute('aria-disabled', 'true')
-  await expect(other).toHaveAccessibleName(/This chat keeps its model/)
+  await expect(other).toHaveAccessibleName(/Nothing can be changed now/)
   await other.click({ force: true })
   await expect(other).toBeFocused()
   await page.keyboard.press('Enter')
@@ -337,9 +337,13 @@ test('a look hears the state of a harness, not the sentence of its worker', asyn
   ])
   expect(handed[0]).toBe('Sign in')
   expect(handed[1]).not.toContain('jo@example.com')
-  // The person is told all of it: by the piece, and in the console's notice.
+  // Nor do the pieces in it: a look could read it there.
   const away = page.locator('[data-piece="harness"]', { hasText: 'Away' })
-  await expect(away).toHaveAccessibleName(/jo@example\.com/)
+  await expect(away).toHaveAccessibleName('Away. Sign in')
+  const drawn = () =>
+    page.locator('[data-shelves]').evaluate((look) => look.outerHTML)
+  expect(await drawn()).not.toContain('jo@example.com')
+  // The person is told all of it, in the console's notice.
   await away.click()
   await expect(page.getByText('Sign in as jo@example.com')).toBeVisible()
 })
@@ -355,6 +359,9 @@ test('a look hears that a chat is locked, not why', async ({ page }) => {
   )
   expect(handed).toContain('Nothing can be changed now')
   expect(handed).not.toContain('This chat keeps its model')
+  await expect(
+    page.locator('[data-piece][title*="keeps its model"]'),
+  ).toHaveCount(0)
   await expect(page.getByRole('note')).toContainText(
     'This chat keeps its model',
   )

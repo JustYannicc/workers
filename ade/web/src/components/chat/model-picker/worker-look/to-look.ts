@@ -15,7 +15,6 @@ import {
 import { selectableProviderOptionChoices } from '../lib/model-options'
 import { isReasoningControl } from '../lib/model-traits'
 import type { ProviderOptionDescriptor } from '../lib/types'
-import { describeUnavailableInstance } from '../looks/describe-unavailable'
 import type { LevelRowProps } from '../looks/look'
 import { getDisplayModelName } from '../providerIconUtils'
 import { type TraitsSelection, ULTRATHINK_IN_BODY_NOTE } from '../traits'
@@ -62,6 +61,8 @@ export interface ForLook {
   logos: Map<string, LogoOf>
   /** Options of the model the look doesn't get. */
   others: ColumnControl[]
+  /** For `Notices` alone: a word in the prompt sets the level. */
+  note: string | null
 }
 
 /** With one value only there is nothing to choose. */
@@ -72,9 +73,9 @@ const hasChoice = (descriptor: ProviderOptionDescriptor) =>
 export const LOCKED = 'Nothing can be changed now'
 
 /**
- * Why a harness can't be used, for the look: in the console's words alone. The
- * sentence of its worker can name an account or an address; it stands in
- * `Notices` and is read out on the piece.
+ * Why a harness can't be used, for the look and for the pieces in it: in the
+ * console's words alone. The sentence of its worker can name an account or an
+ * address; it stands in `Notices`.
  */
 const stateInWords = ({ harness }: ProviderInstanceEntry): string =>
   harnessStateLabel(harness, DEFAULT_HARNESS_ID)
@@ -112,18 +113,15 @@ export function toLook(
     const { instanceId: id, displayName: name } = entry
     const isReady = isProviderInstancePickerReady(entry)
     const isLocked = rail?.disabledInstanceIds.has(id) === true
-    const reason = isLocked
-      ? (rail?.reasonOf(entry) ?? LOCKED)
-      : isReady
-        ? null
-        : (entry.snapshot.message ?? 'Not ready')
+    const reason = isLocked ? LOCKED : isReady ? null : stateInWords(entry)
     const canOpen =
       !isLocked &&
       (isReady || rail?.selectableUnavailableInstanceIds.has(id) === true)
     const open = rail?.selectedInstanceId === id
     logos.set(id, { harness: entry.harness })
     acts.set(pieceName('harness', id), {
-      label: isReady || isLocked ? name : describeUnavailableInstance(entry),
+      // One that can be opened for its sign-in says so, too.
+      label: canOpen && reason ? `${name}. ${reason}` : name,
       group: 'harness',
       pressed: open,
       why: canOpen ? null : reason,
@@ -135,7 +133,7 @@ export function toLook(
       open,
       chosen: rail?.chosenInstanceId === id,
       ready: isReady,
-      reason: isLocked ? LOCKED : isReady ? null : stateInWords(entry),
+      reason,
     }
   })
 
@@ -169,8 +167,11 @@ export function toLook(
     const { model } = row
     const name = getDisplayModelName(model)
     const provider = model.provider ?? null
+    // Of one model alone it is its provider's state, in our words.
     const reason =
-      row.disabledReason ?? (model.isUnavailable ? 'Unavailable' : null)
+      row.disabledReason && picker.reasonForAll
+        ? LOCKED
+        : (row.disabledReason ?? (model.isUnavailable ? 'Unavailable' : null))
     logos.set(id, { model })
     acts.set(pieceName('model', id), {
       label: [name, provider, model.entry.displayName]
@@ -202,14 +203,14 @@ export function toLook(
         starred: model.isFixed ? null : row.isFavorite,
         startsAt: row.startsAt,
         isNew: model.badge === 'new',
-        // Of one model alone it is its provider's state, in our words.
-        reason: reason && picker.reasonForAll ? LOCKED : reason,
+        reason,
       },
     ]
   })
 
   const options: ModelPickerOption[] = []
   const others: ColumnControl[] = []
+  let note: string | null = null
   const controls: ColumnControl[] = traits.modelIsUnavailable
     ? []
     : traits.descriptors.map((descriptor) =>
@@ -227,11 +228,8 @@ export function toLook(
     const byWord =
       descriptor.id === traits.primarySelectDescriptor?.id &&
       traits.ultrathinkInBodyText
-    const reason = locked
-      ? (picker.reasonForAll ?? LOCKED)
-      : byWord
-        ? ULTRATHINK_IN_BODY_NOTE
-        : null
+    if (byWord) note = ULTRATHINK_IN_BODY_NOTE
+    const reason = locked || byWord ? LOCKED : null
     const values = levelsOf(control, traits, byWord)
     for (const value of values)
       acts.set(pieceName('option', descriptor.id, value.id), {
@@ -245,8 +243,7 @@ export function toLook(
       id: descriptor.id,
       kind,
       label: descriptor.label,
-      // Not which word in the prompt sets it.
-      reason: reason && LOCKED,
+      reason,
       values: values.map(({ id, label, description, note, ...value }) => ({
         id,
         label,
@@ -256,7 +253,7 @@ export function toLook(
       })),
     })
   }
-  return { harnesses, rows, options, acts, logos, others }
+  return { harnesses, rows, options, acts, logos, others, note }
 }
 
 const spoken = (option: string, { label, note }: LevelRowProps) =>
