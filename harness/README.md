@@ -3625,15 +3625,36 @@ observer" mark); new transcript records use the
 custom type `observer_fired`.
 
 `harness::waiting::list { session_id }` (internal) is what a chat waits for, in one
-list for every client: `{ waiting, now_ms, turn_started_ms?, items, unknown? }`. An item is a sub-agent,
-a command, an observer, a timer or a card that needs a person, a sub-agent's card also
-in the conversation at the top: `{ id, kind, state, title?, since_ms?, until_ms?,
-session_id?, server_id?, can_stop, ask_first?, stop_error? }`. `state` is `waiting` (the agent goes on by itself
-after it; `waiting` at the top says whether there is one), `running` (nobody waits for
-it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
-there). `unknown` names what could not be read, so that a client never takes a failed
-read for "nothing": `subagents`, `commands`, `observers`, or `servers`: which commands are
-servers, and the servers whose command has ended.
+list for every client. It answers `{ waiting, turn, now_ms, turn_started_ms?, items, unknown? }`.
+An item is a sub-agent, a command, an observer, a timer or a card that needs a person.
+The conversation at the top includes its sub-agents' cards too. Each item has
+`{ id, kind, state, title?, since_ms?, until_ms?, session_id?, server_id?, can_stop,
+ask_first?, needs_person?, stop_error? }`. Its `state` is `waiting` (the agent goes on by
+itself after it), `running` (nobody waits for it, such as a dev server), `needs_you`, or
+`stuck` (a minute past its deadline and still there). The top-level `waiting` says whether
+any item is `waiting`. `unknown` names what could not be read. It can name `turn`,
+`subagents`, `commands`, `observers` or `servers`
+(which commands are servers, and the servers whose command has ended).
+
+**Who acts next.** Each read works out `turn` from the entries and the last turn. It answers
+`{ whose, why?, since_ms?, until_ms?, until_event?, also }`. The person's reasons come first,
+then the chat's, then waits, oldest known first within each group. `also` lists the rest in
+the same form, without another `also`. Neither titles nor messages decide any of this.
+
+- `person` for a `card` (a sub-agent's too), an `action`, a `stuck_observer`, `held_messages`
+  (a message card or a message held for retry), or a `failed` turn without a way to go on
+  by itself.
+- `chat` for a turn that is `running`, one `continuing` with a queued message, or a
+  `subagent` whose report the chat waits for.
+- `waiting` for a `timer`, `observer` or `command` after which the chat goes on by itself.
+- `idle` when nothing is open. A stop by itself and work nobody waits for leave nothing
+  open. If any part is unread, `unknown` takes the place of `idle`. Known reasons still
+  show alongside the list's `unknown`. Neither `idle` nor `unknown` has a `why`.
+
+`since_ms` is when that reason began, absent when unknown. A failure dates from the end of
+the turn. A stuck observer dates from the first millisecond more than a minute past its
+deadline. `until_ms` gives the time or deadline. A wait with no time says `until_event: true`
+and cannot be late. Crossing a deadline alone does not ring `harness::on-waiting-changed`.
 
 The commands come from the workers that run them: `shell::background::list` for iii's
 own agent (`running`, or `waiting` once an observer is on the job's end, which it then

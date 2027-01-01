@@ -23,10 +23,12 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::needs_you::{self, ItemKind};
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
 
 mod commands;
 mod heard;
 mod person;
+mod turn;
 
 pub(crate) use commands::job_id;
 use commands::{Running, ask};
@@ -40,11 +42,13 @@ pub use person::{
     NEEDS_PERSON_DESC, NEEDS_PERSON_ID, NeedsPersonRequest, NeedsPersonResponse, needs_person,
     start as start_needs_person,
 };
+pub use turn::{Reason, Turn, Whose, Why};
 
 pub const LIST_ID: &str = "harness::waiting::list";
 pub const LIST_DESC: &str = "Internal: what a chat waits for, as one list: sub-agents, commands, \
      observers, timers, and cards that need a person, its sub-agents' too. `waiting` is true while the agent \
      goes on by itself after one of them; `unknown` names what could not be read. \
+     `turn` says who has to act next and why. \
      harness::on-waiting-changed says when to read it again, also when it rings during a read.";
 
 pub const STOP_ID: &str = "harness::waiting::stop";
@@ -136,6 +140,10 @@ pub struct Entry {
     #[serde(skip)]
     #[schemars(skip)]
     end: Option<End>,
+    /// A person card for a message from another chat.
+    #[serde(skip)]
+    #[schemars(skip)]
+    held_message: bool,
     /// The observer it stands for, which is no entry of its own.
     #[serde(skip)]
     #[schemars(skip)]
@@ -179,6 +187,7 @@ impl Entry {
             needs_person: false,
             stop_error: None,
             end,
+            held_message: false,
             observer: None,
             job_id: None,
         }
@@ -194,6 +203,7 @@ pub enum Part {
     /// nobody can tell from a server is `running`.
     Servers,
     Observers,
+    Turn,
 }
 
 impl Part {
@@ -205,6 +215,7 @@ impl Part {
             Part::Commands => of("command:"),
             Part::Servers => of("server:"),
             Part::Observers => of("observer:"),
+            Part::Turn => false,
         }
     }
 }
@@ -213,6 +224,8 @@ impl Part {
 pub struct ListResponse {
     /// The agent goes on by itself after an entry that is `waiting`.
     pub waiting: bool,
+    /// Who has to act next, with the other reasons in `also`.
+    pub turn: Turn,
     /// The harness's clock, for how long something has lasted.
     pub now_ms: i64,
     /// When the turn that runs now began. What came after it is the turn's own work.
@@ -226,15 +239,40 @@ pub struct ListResponse {
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, HarnessError> {
-    read_list(deps, &req.session_id, true).await
+    let session_id = req.session_id.as_str();
+    let (listed, last) = tokio::join!(
+        read_list(deps, session_id, true),
+        last_turn(deps, session_id)
+    );
+    let Listed {
+        now_ms,
+        items,
+        mut unknown,
+    } = listed;
+    let last = last.unwrap_or_else(|error| {
+        tracing::warn!(session_id, %error, "could not read the last turn");
+        unknown.push(Part::Turn);
+        None
+    });
+    Ok(ListResponse {
+        waiting: items.iter().any(|item| item.state == State::Waiting),
+        now_ms,
+        turn_started_ms: last.filter(|turn| turn.runs()).map(|turn| turn.began_at),
+        turn: turn::next(&items, last, &unknown),
+        items,
+        unknown,
+    })
+}
+
+/// A mark needs only the entries. It checks the last turn itself.
+struct Listed {
+    now_ms: i64,
+    items: Vec<Entry>,
+    unknown: Vec<Part>,
 }
 
 /// `shown`: a client shows it, so its servers are looked for from now on.
-async fn read_list(
-    deps: &Deps,
-    session_id: &str,
-    shown: bool,
-) -> Result<ListResponse, HarnessError> {
+async fn read_list(deps: &Deps, session_id: &str, shown: bool) -> Listed {
     let now = AgentMessage::now_ms();
     let session = deps.session().await;
     let store = deps.bindings().await;
@@ -259,8 +297,7 @@ async fn read_list(
         Vec::new()
     });
     let mut items = subagents(session_id, &bindings, &children);
-    let started = join_all(items.iter().map(|item| started_at(deps, item)));
-    let (started, turn_started_ms) = tokio::join!(started, running_since(deps, session_id));
+    let started = join_all(items.iter().map(|item| started_at(deps, item))).await;
     for (item, started) in items.iter_mut().zip(started) {
         item.since_ms = started.or(item.since_ms);
     }
@@ -291,13 +328,11 @@ async fn read_list(
     }
     items.extend(cards.iter().filter_map(|card| for_person(session_id, card)));
     items.sort_by_key(|item| (item.state != State::NeedsYou, item.since_ms));
-    Ok(ListResponse {
-        waiting: items.iter().any(|item| item.state == State::Waiting),
+    Listed {
         now_ms: now,
-        turn_started_ms,
         items,
         unknown,
-    })
+    }
 }
 
 /// The children that work, or wait themselves. Their own children are theirs to name:
@@ -363,26 +398,25 @@ async fn started_at(deps: &Deps, item: &Entry) -> Option<i64> {
     foreign.ok().flatten().map(|turn| turn.started_at)
 }
 
-/// When the turn that runs in the session began; `None` while none does, or when that
-/// can't be read.
-async fn running_since(deps: &Deps, session_id: &str) -> Option<i64> {
-    let running = running(deps, session_id).await;
-    running.unwrap_or_else(|error| {
-        tracing::warn!(session_id, %error, "could not read whether a turn runs");
-        None
-    })
-}
-
 /// When the turn that runs in the session began; `None` while none does.
 pub(super) async fn running(deps: &Deps, session_id: &str) -> Result<Option<i64>, HarnessError> {
     let turn = last_turn(deps, session_id).await?;
-    Ok(turn.filter(|turn| turn.runs).map(|turn| turn.began_at))
+    Ok(turn.filter(|turn| turn.runs()).map(|turn| turn.began_at))
 }
 
 #[derive(Debug, Clone, Copy)]
 struct LastTurn {
     began_at: i64,
-    runs: bool,
+    status: TurnStatus,
+    ended_at: Option<i64>,
+    continues: bool,
+    holds_queue: bool,
+}
+
+impl LastTurn {
+    fn runs(self) -> bool {
+        !self.status.is_terminal()
+    }
 }
 
 /// The session's last turn, in whichever harness: one that moved has a record of both.
@@ -394,14 +428,20 @@ async fn last_turn(deps: &Deps, session_id: &str) -> Result<Option<LastTurn>, Ha
     )?;
     let own = own.map(|turn| LastTurn {
         began_at: turn.created_at,
-        runs: !turn.status.is_terminal(),
+        status: turn.status,
+        ended_at: Some(turn.updated_at),
+        continues: turn.continues,
+        holds_queue: false,
     });
     let foreign = foreign.map(|turn| LastTurn {
         began_at: turn.started_at,
-        runs: !turn.status.is_terminal(),
+        status: turn.status,
+        ended_at: turn.ended_at,
+        continues: false,
+        holds_queue: super::ext_turn::holds_queue(&turn),
     });
     let turns = own.into_iter().chain(foreign);
-    Ok(turns.max_by_key(|turn| (turn.runs, turn.began_at)))
+    Ok(turns.max_by_key(|turn| (turn.runs(), turn.began_at)))
 }
 
 /// Whether `b` still has to tell the agent something. A child's report is not among
@@ -417,6 +457,11 @@ fn observer_entry_id(b: &Binding) -> String {
     format!("observer:{}", b.id)
 }
 
+/// The first millisecond more than a minute past the deadline.
+fn stuck_at(until_ms: i64) -> Option<i64> {
+    until_ms.checked_add(OVERDUE_MS + 1)
+}
+
 /// What the agent observes to be told: a one-shot is waited for, any other tells it
 /// again and again.
 fn observers(session_id: &str, bindings: &[Binding], now: i64) -> Vec<Entry> {
@@ -425,7 +470,7 @@ fn observers(session_id: &str, bindings: &[Binding], now: i64) -> Vec<Entry> {
         let is_timer = source.is_some_and(|s| s.function_id == crate::timer::ON_TIMER_FN);
         let at = source.and_then(|s| s.args.as_ref()?["at"].as_i64());
         let until_ms = at.filter(|_| is_timer).or(b.lifecycle.expires_at);
-        let state = if until_ms.is_some_and(|until| until + OVERDUE_MS < now) {
+        let state = if until_ms.and_then(stuck_at).is_some_and(|at| at <= now) {
             State::Stuck
         } else if b.lifecycle.once {
             State::Waiting
@@ -461,6 +506,7 @@ fn for_person(session_id: &str, card: &needs_you::Item) -> Option<Entry> {
         _ => Kind::Person,
     };
     is_here.then(|| Entry {
+        held_message: card.kind == ItemKind::Message,
         title: Some(card.summary.clone()),
         since_ms: Some(card.since_ms),
         session_id: Some(card.session_id.clone()),

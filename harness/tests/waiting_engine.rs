@@ -398,8 +398,9 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     let deps = harness(&engine).await;
     let client = Client::new(&engine).await;
 
-    let unknown = client.list("s").await["unknown"].clone();
-    assert_eq!(unknown, json!(["commands", "servers"]));
+    let list = client.list("s").await;
+    assert_eq!(list["unknown"], json!(["commands", "servers"]));
+    assert_eq!(list["turn"]["whose"], "unknown");
     // Not "it is gone": nobody could say.
     for id in ["command:build@1", "server:42-1:5173"] {
         let refused = client.stop("s", id, false).await.unwrap_err();
@@ -767,6 +768,15 @@ async fn a_chat_says_what_only_the_person_can_do_while_it_waits_for_that() {
         ]
     );
     let list = client.list("s").await;
+    // Prevents: a mark hiding its timer or lending it the person's words.
+    assert_eq!(
+        list["turn"],
+        json!({
+            "whose": "person", "why": "action", "since_ms": list["items"][0]["since_ms"],
+            "also": [{"whose": "waiting", "why": "timer", "since_ms": 1,
+                "until_ms": 9_000_000_000_000_i64}]
+        })
+    );
     let of_person = list["items"].as_array().unwrap().iter();
     let of_person: Vec<&Value> = of_person.filter(|i| i["needs_person"] == true).collect();
     assert_eq!(

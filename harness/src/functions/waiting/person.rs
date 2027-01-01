@@ -121,7 +121,7 @@ pub async fn needs_person(
     // From here on: what the person writes while the list is read takes the mark away.
     let id = needs_you::person_item_id(&session_id);
     let _guard = deps.needs_you.guard(&id).await;
-    let listed = Box::pin(read_list(deps, &session_id, false)).await?;
+    let listed = Box::pin(read_list(deps, &session_id, false)).await;
     let Hung {
         entries,
         standing,
@@ -373,12 +373,10 @@ async fn look(deps: &Deps, mark: &Mark) -> Look {
         return Look::Unread;
     };
     // A turn that runs can say it again.
-    if turn.is_some_and(|turn| turn.runs) {
+    if turn.is_some_and(|turn| turn.runs()) {
         return Look::Stands;
     }
-    let Ok(listed) = Box::pin(read_list(deps, &mark.session_id, false)).await else {
-        return Look::Unread;
-    };
+    let listed = Box::pin(read_list(deps, &mark.session_id, false)).await;
     let woke_since = turn.is_some_and(|turn| turn.began_at > mark.said_at_ms);
     judge(mark, &listed.items, &listed.unknown, woke_since)
 }

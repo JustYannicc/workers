@@ -53,6 +53,9 @@
   { what, ids? }` marks what its conversation waits for: "Wake the Mac". The conversation
   is then in `harness::needs-you::list` with the new kind `action`, and leaves it by itself
   once the wait is over or the person writes. There is nothing to press or to type into.
+- **Who acts next in a chat.** `harness::waiting::list` now answers `turn` with who acts
+  next, why, since when and what ends a wait. The person's reasons come first and
+  `also` keeps the others. An unread part can no longer look like an idle chat.
 - **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
   internal, names a chat's sub-agents, commands, observers, timers and the cards
   that need a person, and says whether the agent goes on by itself afterwards
