@@ -49,12 +49,34 @@ impl fmt::Display for KeyError {
     }
 }
 
+/// Why nobody could be asked about a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAsked {
+    /// Started over a network, or with nobody at a screen.
+    NoDesktop,
+    /// macOS showed no window. Its own number for why.
+    NoWindow(i32),
+}
+
+impl fmt::Display for NotAsked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoDesktop => f.write_str(
+                "macOS asks in a window before each copy, and there is no desktop here to show it on.",
+            ),
+            Self::NoWindow(status) => {
+                write!(f, "macOS couldn't show the window that asks before each copy (error {status}).")
+            }
+        }
+    }
+}
+
 /// Where a browser's passphrase comes from. The system may ask the person, so
 /// a call can take as long as they need.
 pub trait KeyStore {
     /// A separate macOS question for this copy alone. Only an explicit yes
     /// lets the program go on, even when the keychain remembers a choice.
-    fn confirm_copy(&self, _browser: &str, _address: &crate::Address) -> Result<bool, i32> {
+    fn confirm_copy(&self, _browser: &str, _address: &crate::Address) -> Result<bool, NotAsked> {
         Ok(false)
     }
 
@@ -66,7 +88,7 @@ pub struct SystemKeys;
 
 impl KeyStore for SystemKeys {
     #[cfg(target_os = "macos")]
-    fn confirm_copy(&self, browser: &str, address: &crate::Address) -> Result<bool, i32> {
+    fn confirm_copy(&self, browser: &str, address: &crate::Address) -> Result<bool, NotAsked> {
         macos::confirm_copy(browser, address)
     }
 

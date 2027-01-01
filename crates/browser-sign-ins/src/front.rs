@@ -10,7 +10,8 @@ use std::path::Path;
 
 use crate::sources::{self, Profile, Source};
 use crate::{
-    Destination, Engine, Host, KeyError, KeyRequest, KeyStore, Os, ReadError, Secret, Site, unix_now,
+    Destination, Engine, Host, KeyError, KeyRequest, KeyStore, Os, ReadError, Secret, Site,
+    unix_now,
 };
 
 mod receiver;
@@ -108,10 +109,8 @@ pub async fn run<D: Destination>(
                 }
                 return stopped(terminal);
             }
-            Err(status) => {
-                terminal.say(&format!(
-                    "macOS couldn't confirm this copy (error {status}). Nothing was copied."
-                ))?;
+            Err(why) => {
+                terminal.say(&format!("{why} Nothing was copied."))?;
                 return Ok(Ended::Failed);
             }
         }

@@ -11,13 +11,38 @@ use core_foundation_sys::user_notification::{
 use security_framework::passwords::{PasswordOptions, generic_password};
 use zeroize::Zeroize;
 
-use super::KeyError;
+use super::{KeyError, NotAsked};
 use crate::{Address, Secret};
 
 /// `errSecItemNotFound`.
 const NOT_FOUND: i32 = -25300;
 
-pub(super) fn confirm_copy(browser: &str, address: &Address) -> Result<bool, i32> {
+/// After this long without an answer the window closes, and nothing is copied.
+const ANSWER_WITHIN_SECONDS: f64 = 120.0;
+/// `callerSecuritySession` and `sessionHasGraphicAccess` of `AuthSession.h`.
+const OWN_SESSION: u32 = u32::MAX;
+const HAS_A_DESKTOP: u32 = 0x10;
+
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    fn SessionGetInfo(session: u32, id: *mut u32, attributes: *mut u32) -> i32;
+}
+
+/// A window of a program started over SSH would come up on the screen of
+/// whoever sits there, who knows nothing of it.
+fn at_a_desktop() -> bool {
+    let (mut id, mut attributes) = (0, 0);
+    // SAFETY: Both are written during the call only.
+    let status = unsafe { SessionGetInfo(OWN_SESSION, &mut id, &mut attributes) };
+    status == 0 && attributes & HAS_A_DESKTOP != 0
+}
+
+/// Asks in a window, each time: no option, variable or setting leaves it out.
+/// Return means Stop, and so does no answer.
+pub(super) fn confirm_copy(browser: &str, address: &Address) -> Result<bool, NotAsked> {
+    if !at_a_desktop() {
+        return Err(NotAsked::NoDesktop);
+    }
     let title = CFString::new(&format!("Copy sign-ins from {browser}?"));
     let message = CFString::new(&format!(
         "copy-sign-ins will send your sign-ins for the sites you picked to {}.\n\n\
@@ -31,7 +56,7 @@ pub(super) fn confirm_copy(browser: &str, address: &Address) -> Result<bool, i32
     // The optional URLs and third button can be null.
     let status = unsafe {
         CFUserNotificationDisplayAlert(
-            0.0,
+            ANSWER_WITHIN_SECONDS,
             kCFUserNotificationCautionAlertLevel,
             ptr::null(),
             ptr::null(),
@@ -45,9 +70,10 @@ pub(super) fn confirm_copy(browser: &str, address: &Address) -> Result<bool, i32
         )
     };
     if status != 0 {
-        return Err(status);
+        return Err(NotAsked::NoWindow(status));
     }
-    Ok(response == kCFUserNotificationAlternateResponse)
+    // The two lowest bits are the button. A window that closed by itself has both.
+    Ok(response & 0x3 == kCFUserNotificationAlternateResponse)
 }
 
 /// Asks the keychain from this process, so its question names this program. It

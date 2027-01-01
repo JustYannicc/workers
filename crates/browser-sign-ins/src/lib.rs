@@ -88,7 +88,7 @@ pub use {
     destination::{Destination, PutError},
     dumps::no_crash_dumps,
     host::{Host, Os},
-    keys::{KeyError, KeyRequest, KeyStore, SystemKeys},
+    keys::{KeyError, KeyRequest, KeyStore, NotAsked, SystemKeys},
     read::{ReadError, read, sites},
     sources::{BROWSERS, Blocked, Browser, Engine, Profile, Source, sources},
     used::{remember, was_used},

@@ -33,7 +33,10 @@ program.
 7. For Chrome and its relatives on a Mac, shows the address in a macOS dialog
    each time. If you ever chose Always Allow, choose Stop and follow the steps
    to take it back in Keychain Access. The program can't tell which choice you
-   made. Only Copy Once goes on. If the keychain asks, choose Allow.
+   made. Only Copy Once goes on; Stop, and no answer within two minutes, copies
+   nothing. No option or setting leaves the window out. Started over SSH, or
+   without a desktop, the program copies nothing from these browsers. If the
+   keychain asks, choose Allow.
 8. Reads the cookies of the picked sites, encrypts them to the key in the code
    and hands the package over. Whoever only reads along can't open it. Whoever can
    change that iii's page or its engine can, so it all depends on the address.
@@ -50,7 +53,11 @@ ask for permission to use a key.
 runs only with a terminal on both ends, so a script or an agent can't start
 it through a pipe. A program that brings a terminal of its own can still pose as
 a person: this keeps accidents out, not an attacker who already runs programs
-as that person.
+as that person. On a Mac it still has to get past the window before each copy from
+Chrome and its relatives, unless it has the right to control the screen: then it
+can press the button there, as it can in the keychain's question. The window is
+this program's. Another program that was given Always Allow under its own name
+reads that key without it.
 
 ## How it reaches iii
 

@@ -8,8 +8,8 @@ use std::time::Instant;
 use common::{ChromiumCookie, Computer, Keys, bound, chromium_database, lock};
 use iii_browser_sign_ins::front::{Ended, Terminal, run};
 use iii_browser_sign_ins::{
-    Address, Destination, KeyError, Offer, Opened, Os, Purpose, PutError, Receiver as Kind,
-    Refusal, Service, Sites, was_used,
+    Address, Destination, KeyError, NotAsked, Offer, Opened, Os, Purpose, PutError,
+    Receiver as Kind, Refusal, Service, Sites, was_used,
 };
 
 const III: &str = "https://workshop.example.net";
@@ -323,9 +323,14 @@ fn stopping_at_the_mac_dialog_or_an_error_there_reads_no_values_and_sends_nothin
     for (confirm, ended, message) in [
         (Ok(false), Ended::Stopped, "Find \"Chrome Safe Storage\""),
         (
-            Err(-42),
+            Err(NotAsked::NoWindow(-42)),
             Ended::Failed,
-            "macOS couldn't confirm this copy (error -42).",
+            "before each copy (error -42).",
+        ),
+        (
+            Err(NotAsked::NoDesktop),
+            Ended::Failed,
+            "there is no desktop here to show it on.",
         ),
     ] {
         let computer = mac();
@@ -334,7 +339,8 @@ fn stopping_at_the_mac_dialog_or_an_error_there_reads_no_values_and_sends_nothin
         let to = Receiver::new(None);
         let mut person = Person::sending(&to, &["1", "", "example"]);
         // Once the counts are shown, a second read of the database would fail.
-        let file = computer.path("Library/Application Support/Google/Chrome/Default/Network/Cookies");
+        let file =
+            computer.path("Library/Application Support/Google/Chrome/Default/Network/Cookies");
         person.before = Some((1, Box::new(move || std::fs::remove_file(&file).unwrap())));
         assert_eq!(copy(&mut person, &computer, &keys, &to), ended);
         assert_eq!(keys.confirmations.get(), 1);
