@@ -200,8 +200,9 @@ pub(super) fn before_the_key(request: &KeyRequest) -> String {
         Os::MacOs => {
             let item = request.keychain.map_or("its key", |(service, _)| service);
             format!(
-                "macOS now asks whether this program may use \"{item}\" from your keychain, and\n\
-                 for your password. Choose Allow, not Always Allow: it is needed once."
+                "macOS may ask whether this program may use \"{item}\" from your keychain, and\n\
+                 for your password. Choose Allow, not Always Allow.\n\
+                 With Always Allow, any program could use this tool later to read your sign-ins without asking you."
             )
         }
         Os::Linux | Os::Windows => {
@@ -211,6 +212,14 @@ pub(super) fn before_the_key(request: &KeyRequest) -> String {
     format!(
         "\n{browser} locks its cookies with a key, so they can't be read without it. {how}\n\
          The key isn't kept or sent. If you say no, nothing is copied.\n"
+    )
+}
+
+pub(super) fn undo_always_allow(item: &str) -> String {
+    format!(
+        "If you chose Always Allow, open Keychain Access. Find \"{item}\" and open it.\n\
+         Under Access Control, remove copy-sign-ins from the list and click Save Changes.\n\
+         To start another copy, run copy-sign-ins again."
     )
 }
 

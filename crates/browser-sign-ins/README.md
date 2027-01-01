@@ -30,7 +30,9 @@ program.
 6. Says which sites go to which address, what is kept there, and that agents
    that may use that profile are signed in there too. The yes is whose computer
    it is, with or without the ending, or its whole name. A part isn't enough.
-7. Says why the keychain or the keyring is about to ask, if it is needed.
+7. Says why the keychain or the keyring may ask. For Chrome and its relatives
+   on a Mac, choose Allow for this copy. After the copy, the program says how
+   to take back Always Allow in Keychain Access.
 8. Reads the cookies of the picked sites, encrypts them to the key in the code
    and hands the package over. Whoever only reads along can't open it. Whoever can
    change that iii's page or its engine can, so it all depends on the address.
@@ -39,6 +41,9 @@ program.
    package is out by then. Only a yes puts the address among the known ones. When
    that side refuses the package, or the connection breaks off, the program shows
    the words too, and says to sign out of those sites: it may have been read.
+
+On Linux with an open keyring, and for Firefox and Safari, the system doesn't
+ask for permission to use a key.
 
 `--version` and `--notices` only print something, and look at nothing. Otherwise it
 runs only with a terminal on both ends, so a script or an agent can't start

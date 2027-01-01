@@ -296,8 +296,25 @@ fn the_question_of_the_keychain_comes_after_its_reason_and_the_yes() {
     copy(&mut person, &computer, &keys, &to);
     assert_eq!(keys.asked.get(), 1);
     let yes = person.screen.find("(q stops): example").unwrap();
-    let reason = person.screen.find("Chrome Safe Storage").unwrap();
-    assert!(yes < reason);
+    let mut rest = &person.screen[yes..];
+    for part in [
+        "Chrome Safe Storage",
+        "Choose Allow, not Always Allow.",
+        "With Always Allow, any program could use this tool later to read your sign-ins without asking you.",
+        "b.example: 1 cookie sent",
+        "Then choose \"Load\" there.",
+        "If you chose Always Allow, open Keychain Access.",
+        "Find \"Chrome Safe Storage\"",
+        "Access Control",
+        "remove copy-sign-ins from the list",
+        "Save Changes",
+        "run copy-sign-ins again",
+    ] {
+        rest = rest
+            .split_once(part)
+            .unwrap_or_else(|| panic!("{part:?} missing in {rest}"))
+            .1;
+    }
 }
 
 #[test]
@@ -329,6 +346,7 @@ fn a_refused_key_copies_nothing_and_says_so() {
     assert!(to.got.borrow().is_empty());
     let said = "The key of its cookies wasn't released. Nothing was copied.";
     assert!(person.screen.contains(said));
+    assert!(!person.screen.contains("open Keychain Access"));
 }
 
 #[test]

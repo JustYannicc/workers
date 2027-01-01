@@ -9,7 +9,9 @@ use std::io;
 use std::path::Path;
 
 use crate::sources::{self, Profile, Source};
-use crate::{Destination, Host, KeyError, KeyRequest, KeyStore, ReadError, Secret, Site, unix_now};
+use crate::{
+    Destination, Host, KeyError, KeyRequest, KeyStore, Os, ReadError, Secret, Site, unix_now,
+};
 
 mod receiver;
 mod sending;
@@ -107,7 +109,14 @@ pub async fn run<D: Destination>(
         Attempt::Stopped => return stopped(terminal),
         Attempt::Failed(error) => return failed(terminal, &error),
     };
-    sending::send(terminal, host, &address, &code, destination, read).await
+    let ended = sending::send(terminal, host, &address, &code, destination, read).await?;
+    if ended == Ended::Sent
+        && host.os == Os::MacOs
+        && let Some((item, _)) = source.browser.keychain
+    {
+        let _ = terminal.say(&words::undo_always_allow(item));
+    }
+    Ok(ended)
 }
 
 fn stopped(terminal: &mut dyn Terminal) -> io::Result<Ended> {
