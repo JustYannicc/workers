@@ -90,14 +90,23 @@ async fn private_form_words_stay_out_of_the_chat_view_even_after_rebuild() {
     let card = serde_json::from_value(json!({"form": {
         "v":1, "form_id":"q", "state":"waiting", "title":"marker title",
         "name":"marker name", "for":"marker reader", "fields":[{"label":"marker label"}]
-    }})).unwrap();
+    }}))
+    .unwrap();
     let ask = request(json!({
         "about":{"class":"security","why":"marker reason"},
         "questions":[{"header":"Private","question":"marker fallback","options":[]}]
     }));
-    accept_card(&deps, "s", "t", "q", &ask, &card, Some(crate::private_form::DELIVER_TO.into()))
-        .await
-        .unwrap();
+    accept_card(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &ask,
+        &card,
+        Some(crate::private_form::DELIVER_TO.into()),
+    )
+    .await
+    .unwrap();
     let original = needs_you(&deps).remove(0);
     assert_eq!(original.kind, index::ItemKind::Form);
     assert_eq!(original.summary, "marker title");
@@ -109,7 +118,10 @@ async fn private_form_words_stay_out_of_the_chat_view_even_after_rebuild() {
     assert_eq!(row["at"], json!({"question_id":"q"}));
     assert!(row.get("why").is_none());
     assert!(!response.to_string().contains("marker"));
-    let deps = Deps { needs_you: index::NeedsYou::default(), ..deps };
+    let deps = Deps {
+        needs_you: index::NeedsYou::default(),
+        ..deps
+    };
     index::rebuild_asks(&deps).await.unwrap();
     assert_eq!(read(&deps, req).await["items"], response["items"]);
     server.abort();

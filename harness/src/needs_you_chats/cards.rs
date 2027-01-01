@@ -84,12 +84,7 @@ pub(crate) struct Cards {
 }
 
 impl Cards {
-    pub(crate) fn note(
-        &mut self,
-        id: &str,
-        entry: Option<&Entry>,
-        unresolved: bool,
-    ) -> bool {
+    pub(crate) fn note(&mut self, id: &str, entry: Option<&Entry>, unresolved: bool) -> bool {
         let next = entry.and_then(Question::read);
         let changed = self.questions.get(id) != next.as_ref();
         if changed {
@@ -142,7 +137,8 @@ impl Cards {
                 }
                 kind => {
                     let wire = json!(kind);
-                    let Some(row) = self.question_row(root, item, wire.as_str().unwrap_or("unknown")) else {
+                    let name = wire.as_str().unwrap_or("unknown");
+                    let Some(row) = self.question_row(root, item, name) else {
                         continue;
                     };
                     row
@@ -185,12 +181,22 @@ mod tests {
 
     #[test]
     fn an_unfamiliar_kind_keeps_only_its_name_and_navigation() {
-        let root = SessionSummary { session_id: "root".into(), ..Default::default() };
+        let root = SessionSummary {
+            session_id: "root".into(),
+            ..Default::default()
+        };
         let draft = approval_draft(&json!({
             "session_id":"child", "function_call_id":"call", "pending_at":12,
             "function_id":"marker function", "session_title":"marker title", "ordinary":true
-        })).unwrap();
-        let item = finish(draft, &Tree { root_session_id:"root".into(), ..Default::default() });
+        }))
+        .unwrap();
+        let item = finish(
+            draft,
+            &Tree {
+                root_session_id: "root".into(),
+                ..Default::default()
+            },
+        );
         let cards = Cards::default();
         let row = cards.question_row(&root, &item, "action").unwrap();
         assert_eq!(row.kind, Kind::Question);
@@ -202,7 +208,14 @@ mod tests {
         assert_eq!(row.root_session_id, "root");
         assert_eq!(row.since_ms, 12);
         assert!(!json!(row).to_string().contains("marker"));
-        for kind in ["question", "permission", "trust", "message", "terminal", "form"] {
+        for kind in [
+            "question",
+            "permission",
+            "trust",
+            "message",
+            "terminal",
+            "form",
+        ] {
             assert!(cards.question_row(&root, &item, kind).is_none());
         }
     }
