@@ -2,8 +2,12 @@ import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { usePart } from '@/hooks/use-part-choices'
 import { useAppearance } from '@/lib/appearance-prefs'
+import { listedParts } from '@/lib/parts/listed'
 import type { PartKind, PartOffer } from '@/lib/parts/part-kind'
 import { cn } from '@/lib/utils'
+
+// viewport: phone chrome — the note is fixed to the window, so the window's width
+// says whether the menu bar has the one about an agent's look.
 
 /** It may come up under the pointer: a press this early meant something else. */
 const TOO_EARLY_MS = 500
@@ -25,6 +29,7 @@ export function PartQuestion({ kinds }: { kinds: readonly PartKind[] }) {
     <Asks
       key={`${first.entry} ${question.key} ${question.revision}`}
       question={question}
+      part={listedParts.find(({ id }) => id === first.entry)?.name}
       onAnswer={first.answer}
     />
   )
@@ -32,9 +37,12 @@ export function PartQuestion({ kinds }: { kinds: readonly PartKind[] }) {
 
 function Asks({
   question,
+  part,
   onAnswer,
 }: {
   question: PartOffer
+  /** What it is a look of: the note stands away from that part. */
+  part?: string
   onAnswer: (yes: boolean) => void
 }) {
   const [since] = useState(() => performance.now())
@@ -52,8 +60,8 @@ function Asks({
       )}
     >
       <span className="wrap-anywhere">
-        Another device or program chose {question.title} ({question.path}). Use
-        it here too?
+        Another device or program chose {question.title}
+        {part ? ` for ${part}` : null} ({question.path}). Use it here too?
       </span>
       <span className="flex gap-1">
         <Button variant="secondary" size="sm" onClick={() => answer(true)}>

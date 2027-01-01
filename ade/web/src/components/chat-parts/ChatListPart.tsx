@@ -21,6 +21,8 @@ import {
 } from '@/lib/chat-parts'
 import { ListTop } from './ListTop'
 import { NeedsYouLine } from './NeedsYouLine'
+// The list that stands in for any other is there wherever this place is.
+import './own-list'
 import { useLoadedLook } from './use-loaded-look'
 import { useWaitingForPerson } from './use-waiting-for-person'
 import { WorkerList } from './WorkerList'

@@ -126,6 +126,20 @@ it('can take the one that only stands in from the palette', () => {
   expect(own().enabled?.()).toBe(false)
 })
 
+it('says what the look is for', () => {
+  const kind = createPartKind<PartOffer>({
+    entry: 'console-chat-message',
+    standard: 'ade:own',
+  })
+  kind.offer({ key: 'ade:own', title: 'Own' })
+  kind.offer({ key: 'w/it', title: 'As cards', path: 'w/page.js' })
+  kind.receive('w/it')
+  act(() => root.render(<PartQuestion kinds={[kind]} />))
+  expect(host.textContent).toContain(
+    'chose As cards for Messages (w/page.js). Use it here too?',
+  )
+})
+
 it('asks one question at a time, and names where the look comes from', () => {
   const kinds = ['one', 'two'].map((entry) => {
     const kind = createPartKind<PartOffer>({

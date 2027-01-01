@@ -147,6 +147,11 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/chat/engine/ObserveView.tsx': { max: 10, reason: TOUCH },
   'components/chat/harness/SpawnView.tsx': { max: 7, reason: TOUCH },
   'components/chat/sandbox/ErrorCard.tsx': { max: 18, reason: TOUCH },
+  'components/parts/PartQuestion.tsx': {
+    max: 1,
+    reason:
+      "fixed to the window: it makes room for the note about an agent's look where the menu bar has none",
+  },
   'components/permissions/FullModeConfirmDialog.tsx': {
     max: 8,
     reason: 'phone chrome: stacked 48px buttons in the phone dialog',
