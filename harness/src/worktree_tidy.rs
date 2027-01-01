@@ -23,12 +23,11 @@ use serde_json::{Value, json};
 use iii_sdk::errors::Error;
 
 use crate::chat_folders::{
-    self, LastTurn, REMOVE_FN, absent, archived_at, call, local_turn, reason,
+    self, LastTurn, REMOVE_FN, absent, archived_at, call, foreign_turns, local_turn, reason,
 };
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::ext_turn;
 use crate::functions::projects::session_root;
 use crate::spawn_worktree::SpawnWorktree;
 use crate::types::message::AgentMessage;
@@ -215,14 +214,6 @@ impl LocalTurns {
         }
         Ok(())
     }
-}
-
-/// The turns other harnesses run. Read field by field: a row this harness
-/// can't parse whole still names its folder.
-async fn foreign_turns(deps: &Deps, timeout_ms: u64) -> Result<Vec<LastTurn>, HarnessError> {
-    let rows: Vec<Value> =
-        crate::state::list_values(&deps.iii, ext_turn::SCOPE, timeout_ms).await?;
-    Ok(rows.iter().map(LastTurn::of_other_harness).collect())
 }
 
 /// The folders that queued messages for other harnesses name for their turns.

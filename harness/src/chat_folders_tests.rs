@@ -108,11 +108,45 @@ async fn what_cannot_be_read_is_an_error_not_a_shorter_list() {
     answer(&stack, "session::list", json!({ "sessions": "not a list" }));
     let error = working(&stack.deps).await.unwrap_err().to_string();
     assert!(error.contains("malformed page"), "{error}");
+}
 
-    let rows = [session("chat", "Chat", stored_in("/w/shop"))];
+#[tokio::test]
+async fn a_turn_nobody_can_read_costs_only_its_own_folder() {
+    let stack = Stack::new().await;
+    let rows = [
+        session("stored", "Has a folder", stored_in("/w/shop")),
+        session("none", "Has none", json!({})),
+        session("fine", "Is fine", json!({})),
+        // An old one of this harness can't be read; another harness runs it now.
+        session("goes-on", "Goes on elsewhere", json!({})),
+    ];
     answer(&stack, "session::list", json!({ "sessions": rows }));
-    let broken = json!({ "session_id": "chat", "status": "running" });
-    store(&stack, crate::state::TURN_SCOPE, "chat", broken);
-    let error = working(&stack.deps).await.unwrap_err().to_string();
-    assert!(error.contains("the turn of chat can't be read"), "{error}");
+    for id in ["stored", "none", "goes-on"] {
+        let broken = json!({ "session_id": id, "status": "running" });
+        store(&stack, crate::state::TURN_SCOPE, id, broken);
+    }
+    own_turn(&stack, "fine", TurnStatus::Running, "/w/fine");
+    other_turn(&stack, "goes-on", "running", "/w/elsewhere");
+
+    let expected = vec![
+        at("stored", "/w/shop"),
+        ("none".into(), None),
+        at("fine", "/w/fine"),
+        at("goes-on", "/w/elsewhere"),
+    ];
+    assert_eq!(folders(&stack).await, expected);
+    // The clean-up still has to know where it works.
+    let error = local_turn(&stack.deps, "none", 1000).await.unwrap_err();
+    assert!(error.to_string().contains("the turn of none can't be read"));
+}
+
+#[tokio::test]
+async fn a_chat_that_does_not_say_it_works_is_listed_when_its_turn_runs() {
+    let stack = Stack::new().await;
+    answer(&stack, "session::list", json!({ "sessions": [] }));
+    let meta = json!({ "session_id": "silent", "title": "Silent", "metadata": {} });
+    answer(&stack, "session::get", json!({ "meta": meta }));
+    other_turn(&stack, "silent", "running", "/w/silent");
+    other_turn(&stack, "over", "completed", "/w/over");
+    assert_eq!(folders(&stack).await, [at("silent", "/w/silent")]);
 }

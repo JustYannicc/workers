@@ -21,9 +21,10 @@
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
 - **`harness::folders::chats` says which chats are at work, and in which
-  folder** (internal): every chat with a turn under way, whichever harness runs
-  it, with the folder that turn runs in. For whoever is about to change the files
-  of a checkout. It fails when it can't tell, instead of leaving a chat out.
+  folder** (internal): those of every harness, with the folder the running turn
+  works in. For whoever is about to change the files of a checkout. It fails when
+  the chats can't be reached; one whose turn can't be read is listed without a
+  folder. The README names what it can't see.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.

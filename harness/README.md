@@ -1435,16 +1435,25 @@ deprecation is logged once per connection), `harness::projects::upsert
 `harness::folders::delete`.
 
 **Which chats are at work, and where:** `harness::folders::chats {}` answers
-`{ chats: [{ session_id, title, folder, parent_session_id }] }`, every chat
-with a turn under way, in this harness or in another one, sub-agents and side
-chats too. `folder` is where that turn runs, which can differ from the folder
-the chat has stored, and is the only one known for the chats of some other
-agents. It is null when neither names one. Whoever is about to change the files
-of a checkout asks it first. Two things stay with the caller, as the harness
-doesn't look at the disk: links are not followed, and a folder below the
-checkout can be a git worktree of its own. When the list or a turn can't be
-read, the call fails, so an empty list means that nobody works. An agent needs
-the person's approval for it, as for `session::list`.
+`{ chats: [{ session_id, title, folder, parent_session_id }] }`, the chats that
+work now, in this harness or in another one, sub-agents and side chats too.
+`folder` is where the running turn works. That can differ from the folder the
+chat has stored, and for the chats of some other agents it is the only one
+known. It is null when neither names one, or when the turn can't be read: such
+a chat may work anywhere. Whoever is about to change the files of a checkout
+asks it first. When the chats or the turns can't be reached, the call fails.
+An agent needs the person's approval for it, as for `session::list`.
+
+What it doesn't say:
+
+- Links are not followed, and a folder below the checkout can be a git worktree
+  of its own: the harness doesn't look at the disk.
+- A message whose turn waits in the queue is listed once the turn begins.
+- A command an agent left running (`shell::exec_bg`, a terminal) goes on in its
+  folder after the turn ends or the chat moves to another one.
+  `shell::background::list` names those of `shell::exec_bg`.
+- A chat that is only being compacted is listed too, and one of another agent
+  whose worker crashed can stay listed until it is used again.
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,

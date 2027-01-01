@@ -1085,6 +1085,7 @@ async fn only_a_person_changes_projects_and_permission_settings() {
         ),
         (SHELL, json!({ "command": "iii compose status | cat" })),
         ("harness::folders::list", json!({})),
+        ("harness::folders::chats", json!({})),
         // The folder is on these: on the call, and from it on each step.
         ("coder::create-file", json!({ "files": [] })),
         (

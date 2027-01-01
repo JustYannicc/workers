@@ -281,7 +281,8 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
              lets an agent send it, in any conversation. Ask the person to send it."
         ));
     }
-    let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
+    let changes =
+        |family| function_of(family, function_id).is_some_and(|f| !["list", "chats"].contains(&f));
     let what = if changes("harness::projects::") || changes("harness::folders::") {
         "the chat projects".to_string()
     } else if is("harness::chat-settings::", &["set"]) {

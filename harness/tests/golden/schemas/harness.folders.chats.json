@@ -12,7 +12,7 @@
         "description": "A chat at work: a conversation, a sub-agent or a side chat.",
         "properties": {
           "folder": {
-            "description": "Where its running turn works, else the folder the chat has. As it was given: links are not followed. Null when neither names one.",
+            "description": "Where its running turn works, else the folder the chat has. As it was given: links are not followed. Null when neither names one, or the turn can't be read: it may work anywhere.",
             "type": [
               "string",
               "null"

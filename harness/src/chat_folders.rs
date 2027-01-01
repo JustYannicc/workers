@@ -3,6 +3,8 @@
 //! which chats are at work now.
 //! The disk is the IDE worker's, so the calls to that worker are here too.
 
+use std::collections::{HashMap, HashSet};
+
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use schemars::JsonSchema;
@@ -146,25 +148,59 @@ pub(crate) async fn local_turn(
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<Option<LastTurn>, HarnessError> {
+    match stored_turn(deps, session_id, timeout_ms).await? {
+        Some(Stored::Unread(turn)) if turn.folder.is_none() => Err(HarnessError::State(format!(
+            "the turn of {session_id} can't be read, so where it works is not known"
+        ))),
+        stored => Ok(stored.map(Stored::turn)),
+    }
+}
+
+/// A turn of this harness, as far as it could be read.
+enum Stored {
+    Read(LastTurn),
+    /// Another version wrote it. One with no status it knows may run.
+    Unread(LastTurn),
+}
+
+impl Stored {
+    fn turn(self) -> LastTurn {
+        match self {
+            Self::Read(turn) | Self::Unread(turn) => turn,
+        }
+    }
+}
+
+async fn stored_turn(
+    deps: &Deps,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<Stored>, HarnessError> {
     let read = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
     if let Ok(turn) = read {
-        return Ok(turn.map(LastTurn::from));
+        return Ok(turn.map(|turn| Stored::Read(turn.into())));
     }
     let scope = crate::state::TURN_SCOPE;
     let row = crate::state::state_get(&deps.iii, scope, session_id, timeout_ms).await?;
     let folder = row.pointer("/options/metadata/fs_scope/root");
-    let Some(folder) = folder.and_then(Value::as_str) else {
-        return Err(HarnessError::State(format!(
-            "the turn of {session_id} can't be read, so where it works is not known"
-        )));
-    };
     let status = serde_json::from_value::<TurnStatus>(row["status"].clone());
-    Ok(Some(LastTurn {
+    Ok(Some(Stored::Unread(LastTurn {
         session_id: session_id.to_string(),
         running: !status.is_ok_and(|status| status.is_terminal())
             || row["continues"] == json!(true),
-        folder: Some(folder.to_string()),
-    }))
+        folder: folder.and_then(Value::as_str).map(str::to_string),
+    })))
+}
+
+/// The turns other harnesses run. Read field by field: a row this harness
+/// can't parse whole still names its folder.
+pub(crate) async fn foreign_turns(
+    deps: &Deps,
+    timeout_ms: u64,
+) -> Result<Vec<LastTurn>, HarnessError> {
+    let rows: Vec<Value> =
+        crate::state::list_values(&deps.iii, ext_turn::SCOPE, timeout_ms).await?;
+    Ok(rows.iter().map(LastTurn::of_other_harness).collect())
 }
 
 /// A chat at work: a conversation, a sub-agent or a side chat.
@@ -174,20 +210,42 @@ pub struct WorkingChat {
     /// Empty when it has none yet.
     pub title: String,
     /// Where its running turn works, else the folder the chat has. As it was
-    /// given: links are not followed. Null when neither names one.
+    /// given: links are not followed. Null when neither names one, or the turn
+    /// can't be read: it may work anywhere.
     pub folder: Option<String>,
     /// The chat it works for: a sub-agent's, a side chat's.
     pub parent_session_id: Option<String>,
 }
 
-/// Every chat that is at work now, whichever harness runs it. An error when the
-/// list or one of its turns can't be read, never a shorter list.
+/// Every chat that is at work now, whichever harness runs it. A turn that can't
+/// be read costs its chat the folder at most, not everybody the answer. An error
+/// when the chats or the turns can't be reached, never a shorter list.
 pub(crate) async fn working(deps: &Deps) -> Result<Vec<WorkingChat>, HarnessError> {
-    let sessions = deps.session().await.working_summaries().await?;
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let client = deps.session().await;
+    let mut sessions = client.working_summaries().await?;
+    let turns = foreign_turns(deps, timeout_ms).await?;
+    let mut turns: HashMap<String, LastTurn> = turns
+        .into_iter()
+        .filter(|turn| turn.running)
+        .map(|turn| (turn.session_id.clone(), turn))
+        .collect();
+    // One runs, and its chat doesn't say so: that was not written.
+    let listed: HashSet<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+    let silent = turns.keys().filter(|id| !listed.contains(id.as_str()));
+    let mut silent: Vec<String> = silent.cloned().collect();
+    silent.sort();
+    for id in &silent {
+        // None: the chat is deleted.
+        sessions.extend(client.summary(id).await?);
+    }
     // Boxed, as the reads of `functions/session_tree.rs` are.
     let reads: Vec<BoxFuture<'_, Result<WorkingChat, HarnessError>>> = sessions
         .into_iter()
-        .map(|session| working_chat(deps, session).boxed())
+        .map(|session| {
+            let turn = turns.remove(&session.session_id);
+            working_chat(deps, session, turn, timeout_ms).boxed()
+        })
         .collect();
     stream::iter(reads)
         .buffered(TURNS_AT_ONCE)
@@ -195,9 +253,21 @@ pub(crate) async fn working(deps: &Deps) -> Result<Vec<WorkingChat>, HarnessErro
         .await
 }
 
-async fn working_chat(deps: &Deps, session: SessionSummary) -> Result<WorkingChat, HarnessError> {
-    let folder = running_turn(deps, &session.session_id)
-        .await?
+/// `foreign` is the turn another harness runs in it.
+async fn working_chat(
+    deps: &Deps,
+    session: SessionSummary,
+    foreign: Option<LastTurn>,
+    timeout_ms: u64,
+) -> Result<WorkingChat, HarnessError> {
+    let turn = match foreign {
+        Some(turn) => Some(turn),
+        None => stored_turn(deps, &session.session_id, timeout_ms)
+            .await?
+            .map(Stored::turn)
+            .filter(|turn| turn.running),
+    };
+    let folder = turn
         .and_then(|turn| turn.folder)
         .or_else(|| session_root(&session).map(str::to_string));
     let parent = session
@@ -209,19 +279,6 @@ async fn working_chat(deps: &Deps, session: SessionSummary) -> Result<WorkingCha
         session_id: session.session_id,
         title: session.title,
     })
-}
-
-/// The turn that runs in a session, in this harness or in another one. `None`
-/// while the message is there and its turn is not stored yet.
-async fn running_turn(deps: &Deps, session_id: &str) -> Result<Option<LastTurn>, HarnessError> {
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let own = local_turn(deps, session_id, timeout_ms).await?;
-    if let Some(turn) = own.filter(|turn| turn.running) {
-        return Ok(Some(turn));
-    }
-    let row = crate::state::state_get(&deps.iii, ext_turn::SCOPE, session_id, timeout_ms).await?;
-    let other = (!row.is_null()).then(|| LastTurn::of_other_harness(&row));
-    Ok(other.filter(|turn| turn.running))
 }
 
 #[cfg(test)]
