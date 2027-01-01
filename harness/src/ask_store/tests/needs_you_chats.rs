@@ -24,7 +24,9 @@ async fn reservation_rollback_and_duplicate_answer_across_clients() {
     root(&db);
     deps.events.emit_ready().await;
     let req = json!({"kinds":["question"]});
-    accept(&deps, "s", "t", "q", &request(json!({}))).await.unwrap();
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
     let first = read(&deps, req.clone()).await;
     assert_eq!(first["total"], 1);
     let before = get(&deps, "s", "q").await.unwrap();
@@ -37,8 +39,11 @@ async fn reservation_rollback_and_duplicate_answer_across_clients() {
     let gone = read(&deps, req.clone()).await;
     assert_eq!(gone["total"], 0);
     assert!(gone["revision"].as_u64() > first["revision"].as_u64());
-    assert!(eventually(|| db.lock().unwrap().chat_events.last()
-        == Some(&json!({"epoch":gone["epoch"], "revision":gone["revision"]}))).await);
+    assert!(
+        eventually(|| db.lock().unwrap().chat_events.last()
+            == Some(&json!({"epoch":gone["epoch"], "revision":gone["revision"]})))
+        .await
+    );
 
     assert!(cas(&deps, Some(&reserved), &before).await.unwrap());
     index::note_ask(&deps, "s", "q").await;
@@ -58,11 +63,16 @@ async fn boot_rebuilds_many_cards_without_per_card_events() {
     let (deps, db, server) = fixture().await;
     root(&db);
     for q in ["first", "second", "third"] {
-        accept(&deps, "s", "t", q, &request(json!({}))).await.unwrap();
+        accept(&deps, "s", "t", q, &request(json!({})))
+            .await
+            .unwrap();
     }
     let req = json!({"kinds":["question"]});
     let before = read(&deps, req.clone()).await;
-    let deps = Deps { needs_you: index::NeedsYou::default(), ..deps };
+    let deps = Deps {
+        needs_you: index::NeedsYou::default(),
+        ..deps
+    };
     assert_eq!(index::rebuild_asks_at_boot(&deps).await.unwrap(), 3);
     deps.events.emit_ready().await;
     let after = read(&deps, req).await;
@@ -77,7 +87,9 @@ async fn boot_rebuilds_many_cards_without_per_card_events() {
 async fn private_form_discriminator_survives_an_older_card_reader() {
     let (deps, db, server) = fixture().await;
     root(&db);
-    accept(&deps, "s", "t", "q", &request(json!({}))).await.unwrap();
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
     db.lock().unwrap().rows.get_mut("s/q").unwrap()["form"] = json!({"title":"unsafe"});
     index::note_ask(&deps, "s", "q").await;
     let response = read(&deps, json!({"kinds":["question"]})).await;
@@ -117,14 +129,17 @@ async fn gate_and_session_outages_are_scoped_to_requested_kinds() {
     assert_eq!(answer["unknown"], json!([]));
     db.lock().unwrap().pending = Value::Null;
     approvals::reconcile(&deps).await;
-    assert_eq!(read(&deps, req.clone()).await["unknown"], json!(["approval"]));
+    assert_eq!(
+        read(&deps, req.clone()).await["unknown"],
+        json!(["approval"])
+    );
     db.lock().unwrap().pending = json!("absent");
     approvals::reconcile(&deps).await;
     assert!(needs_you(&deps).is_empty());
     assert_eq!(read(&deps, req).await["unknown"], json!(["approval"]));
     db.lock().unwrap().fail_session_list = true;
     let failed = read(&deps, json!({"kinds":["question","finished_chat"]})).await;
-    assert_eq!(failed["unknown"], json!(["question","finished_chat"]));
+    assert_eq!(failed["unknown"], json!(["question", "finished_chat"]));
     assert_eq!(failed["total"], 0);
     server.abort();
 }
@@ -147,9 +162,12 @@ async fn concurrent_readers_share_one_binding_list_and_one_call_per_page() {
         {
             let mut db = db.lock().unwrap();
             for r in &records[..n] {
-                db.sessions.insert(r.session_id.clone(), json!({
-                    "session_id":r.session_id, "status":"done", "updated_at":now
-                }));
+                db.sessions.insert(
+                    r.session_id.clone(),
+                    json!({
+                        "session_id":r.session_id, "status":"done", "updated_at":now
+                    }),
+                );
             }
             db.calls.clear();
         }
@@ -189,7 +207,11 @@ async fn latest_turn_wins_across_harnesses_even_when_it_stops() {
         json!({"session_id":"switch", "status":"done", "title":"Renamed"}),
     );
     conversations::all(&deps.iii, Kind::Iii, std::iter::once(Turn::from(&first)));
-    conversations::all(&deps.iii, Kind::Foreign, std::iter::once(Turn::from(&latest)));
+    conversations::all(
+        &deps.iii,
+        Kind::Foreign,
+        std::iter::once(Turn::from(&latest)),
+    );
     let req = json!({"kinds":["finished_chat","failed_chat"]});
     let found = read(&deps, req.clone()).await;
     assert_eq!(found["total"], 1);
@@ -220,13 +242,19 @@ async fn expiry_hides_the_default_during_a_failed_delivery_only_in_chats() {
     assert_eq!(read(&deps, req.clone()).await["total"], 1);
     db.lock().unwrap().fail_send = true;
     assert!(expire(&deps, "s", "q", due).await.is_err());
-    assert_eq!(get(&deps, "s", "q").await.unwrap().state, AskState::Answering);
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().state,
+        AskState::Answering
+    );
     let hidden = read(&deps, req).await;
     assert_eq!(hidden["total"], 0);
     assert_eq!(deps.needs_you.list(&Default::default()), original);
     let stored = db.lock().unwrap();
     assert_eq!(stored.needs_you_events, original_events);
-    assert_eq!(stored.chat_events.last().unwrap()["revision"], hidden["revision"]);
+    assert_eq!(
+        stored.chat_events.last().unwrap()["revision"],
+        hidden["revision"]
+    );
     server.abort();
 }
 
@@ -270,7 +298,9 @@ async fn a_hostile_title_stays_in_the_title_field() {
     db.lock().unwrap().sessions.get_mut("s").unwrap()["title"] = json!(title);
     let logs = Logs::default();
     let sink = logs.clone();
-    let subscriber = tracing_subscriber::fmt().with_writer(move || sink.clone()).finish();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || sink.clone())
+        .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
     deps.events.emit_ready().await;
     approvals::on_event(

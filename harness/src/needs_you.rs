@@ -1292,9 +1292,9 @@ async fn project_ask(
         (apply_locked(&mut index, id, item), changed)
     };
     // A reservation can leave the original index byte-for-byte unchanged.
-    let reserved = entry.as_ref().is_some_and(|e| {
-        e.state == AskState::Answering && e.outcome.is_some()
-    });
+    let reserved = entry
+        .as_ref()
+        .is_some_and(|e| e.state == AskState::Answering && e.outcome.is_some());
     if changed && events.is_empty() {
         if reserved {
             deps.events.chats_changed_now().await;

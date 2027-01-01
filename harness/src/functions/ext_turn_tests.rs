@@ -5276,7 +5276,11 @@ async fn needs_you_chats_keeps_the_finalizers_decision_after_restart() {
                 let mut next = live.clone();
                 next.retry = true;
                 next.undelivered_entry_id = Some("message".into());
-                assert!(swap_record(&stack.deps, Some(&live), Some(&next)).await.unwrap());
+                assert!(
+                    swap_record(&stack.deps, Some(&live), Some(&next))
+                        .await
+                        .unwrap()
+                );
                 end = TurnEnd::refused(
                     "Unavailable".into(),
                     TurnFailure {
@@ -5290,7 +5294,10 @@ async fn needs_you_chats_keeps_the_finalizers_decision_after_restart() {
             _ => {}
         }
         let _guard = stack.deps.locks.guard("s1").await;
-        let (_, queued) = settle(&stack.deps, "s1", &turn, end).await.unwrap().unwrap();
+        let (_, queued) = settle(&stack.deps, "s1", &turn, end)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(!queued.is_empty(), case == "queued");
         // Read the durable row again, without consulting the original cards or queue.
         let restored = list_records(&stack.deps).await.unwrap().pop().unwrap();
@@ -5313,7 +5320,12 @@ async fn needs_you_chats_deletion_wins_while_a_foreign_turn_ends() {
     deps.events.emit_ready().await;
     let lock = deps.locks.guard("s1").await;
     stack.data.lock().unwrap().gone = true;
-    let deletion = handle(deps, SessionDeletedEvent { session_id: "s1".into() });
+    let deletion = handle(
+        deps,
+        SessionDeletedEvent {
+            session_id: "s1".into(),
+        },
+    );
     tokio::pin!(deletion);
     assert!(futures_util::poll!(&mut deletion).is_pending());
     assert_eq!(deps.events.chats.stamp().revision, 1);

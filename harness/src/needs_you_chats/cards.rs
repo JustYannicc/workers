@@ -142,7 +142,8 @@ impl Cards {
                     let Some(q) = self.questions.get(&item.id) else {
                         continue;
                     };
-                    let mut row = ChatItem::new(root, item.id.clone(), Kind::Question, item.since_ms);
+                    let mut row =
+                        ChatItem::new(root, item.id.clone(), Kind::Question, item.since_ms);
                     row.at = q.at.clone();
                     row.card_kind = Some(q.kind.into());
                     row.question = Some(q.text.clone());

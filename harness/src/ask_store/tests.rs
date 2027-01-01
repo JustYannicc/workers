@@ -336,8 +336,10 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     }
                     "session::list" => {
                         rejected = db.fail_session_list;
-                        let start = data["cursor"].as_str()
-                            .and_then(|s| s.parse().ok()).unwrap_or(0);
+                        let start = data["cursor"]
+                            .as_str()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
                         let limit = data["limit"].as_u64().unwrap() as usize;
                         let rows: Vec<_> = db.sessions.values().skip(start).take(limit).collect();
                         let next = start + rows.len();

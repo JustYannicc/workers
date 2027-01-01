@@ -7028,12 +7028,8 @@ async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_o
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn needs_you_chats_signals_when_failed_reseed_releases_the_record() {
-    let (revision, _, turn) = run_on_fake_engine(
-        json!({}),
-        json!([]),
-        None,
-        json!({}),
-        |deps| async move {
+    let (revision, _, turn) =
+        run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
             let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
                 .await
                 .unwrap()
@@ -7043,9 +7039,8 @@ async fn needs_you_chats_signals_when_failed_reseed_releases_the_record() {
             deps.events.emit_ready().await;
             settle_unreseeded(&deps, &mut record, 2_000).await.unwrap();
             deps.events.chats.stamp().revision
-        },
-    )
-    .await;
+        })
+        .await;
     assert!(turn.get("owes_completion").is_none());
     // Completion alone signals while the record is still hidden.
     assert_eq!(revision, 2);

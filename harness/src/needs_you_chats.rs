@@ -51,7 +51,9 @@ pub struct ChatsRequest {
 
 impl ChatsRequest {
     fn wants(&self, kind: Kind) -> bool {
-        self.kinds.as_ref().is_none_or(|kinds| kinds.contains(&kind))
+        self.kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&kind))
     }
 }
 
@@ -166,8 +168,11 @@ impl View {
                     .is_none_or(|id| id == &item.root_session_id)
         });
         self.items.sort_unstable_by(|a, b| {
-            (a.kind == Kind::FinishedChat, a.since_ms, &a.id)
-                .cmp(&(b.kind == Kind::FinishedChat, b.since_ms, &b.id))
+            (a.kind == Kind::FinishedChat, a.since_ms, &a.id).cmp(&(
+                b.kind == Kind::FinishedChat,
+                b.since_ms,
+                &b.id,
+            ))
         });
         let total = self.items.len();
         if let Some(limit) = req.limit {
@@ -204,10 +209,7 @@ pub fn register(deps: &Arc<Deps>) {
         .description("Internal: tell chat readers when a session changes.")
         .metadata(json!({"internal": true})),
     );
-    for source in [
-        "session::on-meta-updated",
-        "session::on-status-changed",
-    ] {
+    for source in ["session::on-meta-updated", "session::on-status-changed"] {
         let iii = deps.iii.clone();
         let _observer = crate::observers::keep(move || {
             iii.observe(Source::function(source).capture([]), ON_SESSION)

@@ -8,7 +8,8 @@ fn session(id: &str, status: &str, metadata: Value) -> SessionSummary {
     serde_json::from_value(json!({
         "session_id":id, "title":"Current", "status":status, "metadata":metadata,
         "updated_at":9000
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 fn view() -> View {
@@ -32,14 +33,21 @@ fn ordered(req: Value) -> Value {
         ChatItem::new(&first, "z".into(), Kind::Approval, 5),
         ChatItem::new(&second, "b".into(), Kind::Question, 2),
     ];
-    json!(list.answer(serde_json::from_value(req).unwrap(), Clock::default().stamp()))
+    json!(list.answer(
+        serde_json::from_value(req).unwrap(),
+        Clock::default().stamp()
+    ))
 }
 
 #[test]
 fn one_order_then_count_and_limit_only_the_matches() {
     let all = ordered(json!({}));
-    let ids: Vec<_> = all["items"].as_array().unwrap().iter()
-        .map(|v| v["id"].as_str().unwrap()).collect();
+    let ids: Vec<_> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["b", "c", "z", "ä", "a"]);
     assert_eq!(all["total"], 5);
     assert_eq!(all["unknown"], json!(["failed_run"]));
@@ -69,19 +77,35 @@ fn question(extra: Value) -> Value {
             {"header":"next","question":"secret second","options":[]}
         ]
     });
-    value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     let entry: Entry = serde_json::from_value(value).unwrap();
     let item = needs_you::finish(
         needs_you::ask_draft(&entry, None).unwrap(),
-        &Tree { root_session_id: "root".into(), ..Default::default() },
+        &Tree {
+            root_session_id: "root".into(),
+            ..Default::default()
+        },
     );
     let mut cards = Cards::default();
     cards.note(&item.id, Some(&entry), false, false);
     let sessions = HashMap::from([
-        ("child".into(), session("child", "working", json!({"parent_session_id":"root"}))),
-        ("root".into(), session("root", "done", json!({
-            "project_id":"prj_a", "fs_scope":{"root":"/other"}
-        }))),
+        (
+            "child".into(),
+            session("child", "working", json!({"parent_session_id":"root"})),
+        ),
+        (
+            "root".into(),
+            session(
+                "root",
+                "done",
+                json!({
+                    "project_id":"prj_a", "fs_scope":{"root":"/other"}
+                }),
+            ),
+        ),
     ]);
     let view = cards.view(Some(&sessions), std::iter::once(&item));
     json!(view.items)
@@ -99,11 +123,14 @@ fn first_question_in_its_own_words_with_location_but_no_choices() {
     assert_eq!(row["root_session_id"], "root");
     assert_eq!(row["project_id"], "prj_a");
     assert!(row.get("folder").is_none());
-    assert_eq!(row["at"], json!({
-        "question_id":"call","function_call_id":"call","entry_id":"e_turn_call"
-    }));
+    assert_eq!(
+        row["at"],
+        json!({
+            "question_id":"call","function_call_id":"call","entry_id":"e_turn_call"
+        })
+    );
     assert!(!items.to_string().contains("secret"));
-    for field in ["options","answers","quick","summary","header"] {
+    for field in ["options", "answers", "quick", "summary", "header"] {
         assert!(row.get(field).is_none());
     }
 }
@@ -153,7 +180,10 @@ fn record(status: TurnStatus) -> TurnRecord {
 }
 
 fn outcomes(rows: Vec<SessionSummary>, r: &TurnRecord, bindings: &[Binding], now: i64) -> Value {
-    let sessions = rows.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+    let sessions = rows
+        .into_iter()
+        .map(|s| (s.session_id.clone(), s))
+        .collect();
     let turns = HashMap::from([("root".into(), End::native(r))]);
     let mut list = view();
     let due = list.outcomes(&sessions, turns, bindings, now);
@@ -172,7 +202,10 @@ fn expiry_uses_the_status_clock_or_turn_end_and_never_a_rename() {
     assert_eq!(row["at"], json!({}));
     assert_eq!(row["folder"], "/work");
     assert_eq!(row["since_ms"], 10);
-    assert_eq!(outcomes(vec![done.clone()], &r, &[], 10 + week)["items"], json!([]));
+    assert_eq!(
+        outcomes(vec![done.clone()], &r, &[], 10 + week)["items"],
+        json!([])
+    );
     done.status_since = Some(15);
     assert_eq!(outcomes(vec![done], &r, &[], 10 + week)["due"], 15 + week);
     let error = session("root", "error", json!({}));
@@ -185,7 +218,11 @@ fn expiry_uses_the_status_clock_or_turn_end_and_never_a_rename() {
 #[test]
 fn stopped_asking_reseeding_and_live_turns_never_finish_the_chat() {
     let done = session("root", "done", json!({}));
-    for status in [TurnStatus::Cancelled, TurnStatus::Running, TurnStatus::AwaitingFunctions] {
+    for status in [
+        TurnStatus::Cancelled,
+        TurnStatus::Running,
+        TurnStatus::AwaitingFunctions,
+    ] {
         assert!(End::native(&record(status)).is_none());
     }
     let mut r = record(TurnStatus::Completed);
@@ -198,19 +235,28 @@ fn stopped_asking_reseeding_and_live_turns_never_finish_the_chat() {
     let observer: Binding = serde_json::from_value(json!({
         "id":"wait","owner":{"session_id":"root"}, "created_at":1,
         "target":{"function_id":"harness::send"}, "lifecycle":{"once":true}
-    })).unwrap();
-    assert_eq!(outcomes(vec![done.clone()], &r, &[observer], 11)["items"], json!([]));
+    }))
+    .unwrap();
+    assert_eq!(
+        outcomes(vec![done.clone()], &r, &[observer], 11)["items"],
+        json!([])
+    );
     let child = session("child", "working", json!({"parent_session_id":"root"}));
     assert_eq!(outcomes(vec![done, child], &r, &[], 11)["items"], json!([]));
 }
 
 #[test]
 fn archive_settle_delete_new_work_and_child_sessions_remove_both_outcomes() {
-    for (status, turn) in [("done", TurnStatus::Completed), ("error", TurnStatus::Failed)] {
+    for (status, turn) in [
+        ("done", TurnStatus::Completed),
+        ("error", TurnStatus::Failed),
+    ] {
         let r = record(turn);
         for metadata in [
-            json!({"archived_at":12}), json!({"settled":{"at":13}}),
-            json!({"side_chat_of":"one"}), json!({"parent_session_id":"one"}),
+            json!({"archived_at":12}),
+            json!({"settled":{"at":13}}),
+            json!({"side_chat_of":"one"}),
+            json!({"parent_session_id":"one"}),
             json!({"spawned_by":"agent"}),
         ] {
             let s = session("root", status, metadata);

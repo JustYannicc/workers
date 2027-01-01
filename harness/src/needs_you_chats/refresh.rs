@@ -47,7 +47,10 @@ impl Clock {
     }
 
     fn stamp_at(&self, revision: u64) -> ChatsChanged {
-        ChatsChanged { epoch: self.epoch.clone(), revision }
+        ChatsChanged {
+            epoch: self.epoch.clone(),
+            revision,
+        }
     }
 
     #[cfg(test)]
@@ -106,9 +109,11 @@ impl Clock {
 
     fn expiry(&self, deps: &Deps, revision: u64, due: Option<i64>) {
         let mut state = self.state();
-        if revision != state.revision || state.expiry.is_some_and(|(rev, old)| {
-            rev == revision && old.is_some_and(|old| due.is_none_or(|new| old <= new))
-        }) {
+        if revision != state.revision
+            || state.expiry.is_some_and(|(rev, old)| {
+                rev == revision && old.is_some_and(|old| due.is_none_or(|new| old <= new))
+            })
+        {
             return;
         }
         // The check and replacement must be under the same lock.
@@ -126,19 +131,28 @@ impl Clock {
 
 async fn sessions(deps: &Deps) -> Option<Sessions> {
     let rows = deps.session().await.list_summaries(None).await.ok()?;
-    Some(rows.into_iter().map(|s| (s.session_id.clone(), s)).collect())
+    Some(
+        rows.into_iter()
+            .map(|s| (s.session_id.clone(), s))
+            .collect(),
+    )
 }
 
 async fn outcomes(deps: &Deps, sessions: Option<&Sessions>, revision: u64) -> View {
     let mut view = deps.needs_you.chat_cards(sessions);
-    let Some(sessions) = sessions else { return view };
+    let Some(sessions) = sessions else {
+        return view;
+    };
     // A malformed binding might be the one keeping a turn parked.
     let Ok(bindings) = crate::state::list_values::<crate::bindings::Binding>(
         &deps.iii,
         crate::state::BINDING_SCOPE,
         deps.cfg().await.session_timeout_ms,
     )
-    .await else { return view };
+    .await
+    else {
+        return view;
+    };
     let (turns, complete) = conversations::chat_turns(&deps.iii);
     view.turns_known = complete;
     let due = view.outcomes(sessions, turns, &bindings, AgentMessage::now_ms());
@@ -155,7 +169,10 @@ pub(super) async fn read(deps: &Deps, req: ChatsRequest) -> ChatsResponse {
         None
     };
     let view = if turns {
-        pass.outcomes.get_or_init(|| outcomes(deps, sessions, stamp.revision)).await.clone()
+        pass.outcomes
+            .get_or_init(|| outcomes(deps, sessions, stamp.revision))
+            .await
+            .clone()
     } else {
         deps.needs_you.chat_cards(sessions)
     };
