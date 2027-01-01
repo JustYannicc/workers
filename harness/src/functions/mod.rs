@@ -408,6 +408,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        crate::needs_you_chats::ID,
+        crate::needs_you_chats::DESCRIPTION,
+        |d, r| async move { crate::needs_you_chats::chats(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         crate::background::LIST_ID,
         crate::background::LIST_DESC,
         |d, r| async move { crate::background::list(&d, r).await },
@@ -1207,6 +1214,8 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            crate::needs_you_chats::ID,
+            crate::needs_you_chats::CHANGED,
             "iii::background::list",
             "iii::background::read",
             "iii::background::stop",

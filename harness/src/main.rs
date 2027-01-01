@@ -222,6 +222,7 @@ async fn main() -> Result<()> {
     harness::needs_you::rebuild_asks_at_boot(&deps)
         .await
         .context("rebuilding the Needs-you index's cards")?;
+    harness::needs_you_chats::register(&deps);
     deps.events.emit_ready().await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"

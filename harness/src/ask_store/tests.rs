@@ -1,3 +1,5 @@
+mod needs_you_chats;
+
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, HashMap};
@@ -46,6 +48,8 @@ struct Store {
     pending_calls: usize,
     relay_events: Vec<Value>,
     needs_you_events: Vec<Value>,
+    chat_events: Vec<Value>,
+    fail_session_list: bool,
     /// This many reads of an ask entry answer an error.
     fail_ask_reads: usize,
     /// This many reads of an ask entry (a `session/question` key, not a
@@ -90,6 +94,7 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     crate::events::ON_ASK_SETTLED_FN,
                     crate::events::ON_ASK_RELAY_FN,
                     crate::events::ON_NEEDS_YOU_FN,
+                    crate::needs_you_chats::CHANGED,
                 ]
                 .contains(&msg["id"].as_str().unwrap_or_default())
             {
@@ -323,6 +328,19 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     }
                     crate::events::ON_ASK_RELAY_FN => {
                         db.relay_events.push(data.clone());
+                        data.clone()
+                    }
+                    "session::list" => {
+                        rejected = db.fail_session_list;
+                        let start = data["cursor"].as_str()
+                            .and_then(|s| s.parse().ok()).unwrap_or(0);
+                        let limit = data["limit"].as_u64().unwrap() as usize;
+                        let rows: Vec<_> = db.sessions.values().skip(start).take(limit).collect();
+                        let next = start + rows.len();
+                        json!({"sessions": rows, "next_cursor": (next < db.sessions.len()).then(|| next.to_string())})
+                    }
+                    crate::needs_you_chats::CHANGED => {
+                        db.chat_events.push(data.clone());
                         data.clone()
                     }
                     crate::events::ON_NEEDS_YOU_FN => {

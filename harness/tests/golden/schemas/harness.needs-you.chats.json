@@ -1,0 +1,201 @@
+{
+  "function_id": "harness::needs-you::chats",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Kind": {
+        "enum": [
+          "question",
+          "approval",
+          "failed_chat",
+          "finished_chat",
+          "failed_run"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "kinds": {
+        "items": {
+          "$ref": "#/definitions/Kind"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "limit": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "root_session_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ChatsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "At": {
+        "properties": {
+          "entry_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "function_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ChatItem": {
+        "properties": {
+          "at": {
+            "$ref": "#/definitions/At"
+          },
+          "card_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "more": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root_session_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "since_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "id",
+          "kind",
+          "root_session_id",
+          "session_id",
+          "since_ms"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "enum": [
+          "question",
+          "approval",
+          "failed_chat",
+          "finished_chat",
+          "failed_run"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "epoch": {
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/definitions/ChatItem"
+        },
+        "type": "array"
+      },
+      "revision": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "total": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "unknown": {
+        "items": {
+          "$ref": "#/definitions/Kind"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "epoch",
+      "items",
+      "revision",
+      "total",
+      "unknown"
+    ],
+    "title": "ChatsResponse",
+    "type": "object"
+  }
+}

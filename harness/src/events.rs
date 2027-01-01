@@ -304,6 +304,7 @@ pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveReje
 pub struct TurnEvents {
     iii: Arc<IIIClient>,
     ready: Arc<AtomicBool>,
+    chats: Arc<crate::needs_you_chats::Clock>,
 }
 
 impl TurnEvents {
@@ -391,6 +392,16 @@ impl TurnEvents {
              For UIs and infrastructure only (filter on input.root_session_id or input.session_id): \
              agents cannot observe it.",
             schema_value::<AskRelayEvent>(),
+        );
+        let changed = crate::needs_you_chats::CHANGED;
+        iii.on_observer_added_for(changed, refuse_spawn_target);
+        iii.register_function(
+            changed,
+            event_registration(
+                "Read harness::needs-you::chats again. The revision belongs to this epoch.",
+                schema_value::<crate::needs_you_chats::ChatsChanged>(),
+            )
+            .metadata(serde_json::json!({ "internal": true })),
         );
         iii.on_observer_added_for(ON_NEEDS_YOU_FN, refuse_spawn_target);
         register_event(
@@ -480,6 +491,7 @@ impl TurnEvents {
         Self {
             iii: iii.clone(),
             ready,
+            chats: Arc::default(),
         }
     }
 
@@ -524,6 +536,7 @@ impl TurnEvents {
     /// consumers refetch `harness::observers::list`. No per-event logging:
     /// a single fire rings twice (claim + retirement).
     pub async fn emit_observers_changed(&self, session_id: &str) {
+        self.chats_changed().await;
         if !self.iii.is_observed(ON_OBSERVERS_CHANGED_FN) {
             return;
         }
@@ -566,6 +579,7 @@ impl TurnEvents {
         account: Option<&crate::accounts::TurnAccount>,
     ) {
         tracing::info!(session_id, turn_id, "turn started");
+        self.chats_changed().await;
         if !self.iii.is_observed(ON_TURN_STARTED_FN) {
             return;
         }
@@ -611,6 +625,7 @@ impl TurnEvents {
             terminal,
             "turn completed"
         );
+        self.chats_changed().await;
         if !self.iii.is_observed(ON_TURN_COMPLETED_FN) {
             return;
         }
@@ -692,6 +707,20 @@ impl TurnEvents {
             serde_json::to_value(event).expect("relay event serializes"),
         )
         .await;
+    }
+
+    pub(crate) fn chats_stamp(&self) -> crate::needs_you_chats::ChatsChanged {
+        self.chats.stamp()
+    }
+
+    pub(crate) async fn chats_changed(&self) {
+        // Saved asks are projected one at a time before ready. Readers
+        // fetch once on ready, and once per subsequent revision.
+        if self.ready.load(Ordering::SeqCst) {
+            let event = self.chats.advance();
+            self.emit(crate::needs_you_chats::CHANGED, serde_json::json!(event))
+                .await;
+        }
     }
 
     pub async fn emit_needs_you(&self, event: &NeedsYouEvent) {

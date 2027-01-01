@@ -330,14 +330,26 @@ fn invalid(message: impl Into<String>) -> HarnessError {
 }
 
 async fn get(deps: &Deps, session: &str, question: &str) -> Result<Entry, HarnessError> {
+    find(deps, session, question)
+        .await?
+        .ok_or_else(|| invalid("ask entry not found"))
+}
+
+/// Keep the private form discriminator even when reading a card written
+/// by a newer harness whose form fields this version would discard.
+pub(crate) async fn for_index(
+    deps: &Deps,
+    session: &str,
+    question: &str,
+) -> Result<(Option<Entry>, bool), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let value =
         crate::state::state_get(&deps.iii, SCOPE, &format!("{session}/{question}"), timeout)
             .await?;
-    if value.is_null() {
-        return Err(invalid("ask entry not found"));
-    }
-    serde_json::from_value(value).map_err(|e| HarnessError::State(format!("ask entry: {e}")))
+    let form = value.get("form").is_some_and(|v| !v.is_null());
+    let entry = serde_json::from_value(value)
+        .map_err(|e| HarnessError::State(format!("ask entry: {e}")))?;
+    Ok((entry, form))
 }
 
 /// The entry, or `None` when there is none (purged, or never asked).
@@ -346,11 +358,7 @@ pub(crate) async fn find(
     session: &str,
     question: &str,
 ) -> Result<Option<Entry>, HarnessError> {
-    match get(deps, session, question).await {
-        Ok(entry) => Ok(Some(entry)),
-        Err(HarnessError::InvalidRequest(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
+    Ok(for_index(deps, session, question).await?.0)
 }
 
 // ponytail: scan the private scope; index by session if retained history makes status reads expensive.

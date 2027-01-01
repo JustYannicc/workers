@@ -581,7 +581,9 @@ pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessErro
         records.extend(record);
         turns.push(turn);
     }
-    conversations::all(&deps.iii, conversations::Kind::Foreign, turns.into_iter());
+    if conversations::all(&deps.iii, conversations::Kind::Foreign, turns.into_iter()) {
+        deps.events.chats_changed().await;
+    }
     Ok(records)
 }
 

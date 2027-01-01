@@ -1,0 +1,197 @@
+use super::*;
+use crate::accounts_facade::conversations::{self, Kind, Turn};
+use crate::needs_you::{self as index, approvals};
+use crate::needs_you_chats::chats;
+use crate::types::turn::TurnStatus;
+
+async fn read(deps: &Deps, request: Value) -> Value {
+    let req = serde_json::from_value(request).unwrap();
+    json!(chats(deps, req).await.unwrap())
+}
+
+fn root(db: &Arc<Mutex<Store>>) {
+    db.lock().unwrap().sessions.insert(
+        "s".into(),
+        json!({"session_id":"s", "title":"Build", "metadata":{"project_id":"prj_1"}}),
+    );
+}
+
+#[tokio::test]
+async fn reservation_rollback_and_duplicate_answer_across_clients() {
+    let (deps, db, server) = fixture().await;
+    root(&db);
+    deps.events.emit_ready().await;
+    let req = json!({"kinds":["question"]});
+    accept(&deps, "s", "t", "q", &request(json!({}))).await.unwrap();
+    let first = read(&deps, req.clone()).await;
+    assert_eq!(first["total"], 1);
+    let before = get(&deps, "s", "q").await.unwrap();
+    let mut phone = response("s", "q");
+    phone.by.channel = Channel::Notification;
+    let reserved = reserve(&before, phone.clone()).unwrap();
+    assert!(cas(&deps, Some(&before), &reserved).await.unwrap());
+    index::note_ask(&deps, "s", "q").await;
+    assert_eq!(needs_you(&deps).len(), 1);
+    let gone = read(&deps, req.clone()).await;
+    assert_eq!(gone["total"], 0);
+    assert!(gone["revision"].as_u64() > first["revision"].as_u64());
+    assert!(eventually(|| db.lock().unwrap().chat_events.last()
+        == Some(&json!({"epoch":gone["epoch"], "revision":gone["revision"]}))).await);
+
+    assert!(cas(&deps, Some(&reserved), &before).await.unwrap());
+    index::note_ask(&deps, "s", "q").await;
+    let back = read(&deps, req.clone()).await;
+    assert_eq!(back["items"], first["items"]);
+    assert!(back["revision"].as_u64() > gone["revision"].as_u64());
+    answer(&deps, phone).await.unwrap();
+    let closed = read(&deps, req.clone()).await;
+    assert_eq!(closed["total"], 0);
+    assert!(answer(&deps, response("s", "q")).await.is_err());
+    assert_eq!(read(&deps, req).await, closed);
+    server.abort();
+}
+
+#[tokio::test]
+async fn boot_rebuilds_many_cards_without_per_card_events() {
+    let (deps, db, server) = fixture().await;
+    root(&db);
+    for q in ["first", "second", "third"] {
+        accept(&deps, "s", "t", q, &request(json!({}))).await.unwrap();
+    }
+    let req = json!({"kinds":["question"]});
+    let before = read(&deps, req.clone()).await;
+    let deps = Deps { needs_you: index::NeedsYou::default(), ..deps };
+    assert_eq!(index::rebuild_asks_at_boot(&deps).await.unwrap(), 3);
+    deps.events.emit_ready().await;
+    let after = read(&deps, req).await;
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["unknown"], json!([]));
+    assert_eq!(after["revision"], 0);
+    assert!(db.lock().unwrap().chat_events.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn private_form_discriminator_survives_an_older_card_reader() {
+    let (deps, db, server) = fixture().await;
+    root(&db);
+    accept(&deps, "s", "t", "q", &request(json!({}))).await.unwrap();
+    db.lock().unwrap().rows.get_mut("s/q").unwrap()["form"] = json!({"title":"unsafe"});
+    index::note_ask(&deps, "s", "q").await;
+    let response = read(&deps, json!({"kinds":["question"]})).await;
+    assert_eq!(response["items"][0]["card_kind"], "form");
+    assert_eq!(response["items"][0]["question"], "Private form");
+    assert!(!response.to_string().contains("unsafe"));
+    assert!(!response.to_string().contains("How?"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn failed_relay_remains_only_in_the_original_index() {
+    let (deps, db, server) = fixture().await;
+    root(&db);
+    db.lock().unwrap().relay_on_answer = Some(json!({"state":"failed", "at_ms":10}));
+    answered_worker_card(&deps, &db, "q").await;
+    assert_eq!(needs_you(&deps)[0].kind, index::ItemKind::RelayFailed);
+    assert_eq!(read(&deps, json!({"kinds":["question"]})).await["total"], 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn gate_and_session_outages_are_scoped_to_requested_kinds() {
+    let (deps, db, server) = fixture().await;
+    root(&db);
+    db.lock().unwrap().pending = json!({"pending":[{"session_id":"s","function_call_id":"c",
+        "pending_at":3, "function_id":"unsafe", "ordinary":true, "session_title":"unsafe"}]});
+    approvals::reconcile(&deps).await;
+    let req = json!({"kinds":["approval"]});
+    let answer = read(&deps, req.clone()).await;
+    let row = &answer["items"][0];
+    assert_eq!(row["kind"], "approval");
+    assert_eq!(row["at"], json!({"function_call_id":"c"}));
+    assert_eq!(row["label"], "Approval requested");
+    assert!(!answer.to_string().contains("unsafe"));
+    assert!(row.get("quick").is_none());
+    assert_eq!(answer["unknown"], json!([]));
+    db.lock().unwrap().pending = Value::Null;
+    approvals::reconcile(&deps).await;
+    assert_eq!(read(&deps, req.clone()).await["unknown"], json!(["approval"]));
+    db.lock().unwrap().pending = json!("absent");
+    approvals::reconcile(&deps).await;
+    assert!(needs_you(&deps).is_empty());
+    assert_eq!(read(&deps, req).await["unknown"], json!(["approval"]));
+    db.lock().unwrap().fail_session_list = true;
+    let failed = read(&deps, json!({"kinds":["question","finished_chat"]})).await;
+    assert_eq!(failed["unknown"], json!(["question","finished_chat"]));
+    assert_eq!(failed["total"], 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn two_hundred_chats_cost_one_page_and_one_binding_list() {
+    let (deps, db, server) = fixture().await;
+    let now = AgentMessage::now_ms();
+    let mut records = Vec::new();
+    for i in 0..501 {
+        let mut record = crate::types::turn::tests::record();
+        record.session_id = format!("chat_{i}");
+        record.status = TurnStatus::Completed;
+        record.updated_at = now;
+        records.push(record);
+    }
+    conversations::all(&deps.iii, Kind::Iii, records.iter().map(Turn::from));
+    conversations::all(&deps.iii, Kind::Foreign, std::iter::empty());
+    for n in [200_usize, 501] {
+        {
+            let mut db = db.lock().unwrap();
+            for r in &records[..n] {
+                db.sessions.insert(r.session_id.clone(), json!({
+                    "session_id":r.session_id, "status":"done", "updated_at":now
+                }));
+            }
+            db.calls.clear();
+        }
+        let reply = read(&deps, json!({"kinds":["finished_chat"]})).await;
+        assert_eq!(reply["total"], n);
+        assert_eq!(reply["unknown"], json!([]));
+        let mut expected = vec!["session::list"; n.div_ceil(500)];
+        expected.push("harness::state::list");
+        assert_eq!(db.lock().unwrap().calls, expected);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn latest_turn_wins_across_harnesses_even_when_it_stops() {
+    use crate::functions::ext_turn::ExtTurnRecord;
+
+    let (deps, db, server) = fixture().await;
+    let now = AgentMessage::now_ms();
+    let mut first = crate::types::turn::tests::record();
+    first.session_id = "switch".into();
+    first.status = TurnStatus::Completed;
+    first.updated_at = now - 100;
+    let mut latest: ExtTurnRecord = serde_json::from_value(json!({
+        "session_id":"switch", "turn_id":"new", "status":"completed",
+        "started_at":now - 50, "ended_at":now, "harness":"other",
+        "namespace":"other", "name":"Other", "worker":"other"
+    }))
+    .unwrap();
+    db.lock().unwrap().sessions.insert(
+        "switch".into(),
+        json!({"session_id":"switch", "status":"done", "title":"Renamed"}),
+    );
+    conversations::all(&deps.iii, Kind::Iii, std::iter::once(Turn::from(&first)));
+    conversations::all(&deps.iii, Kind::Foreign, std::iter::once(Turn::from(&latest)));
+    let req = json!({"kinds":["finished_chat","failed_chat"]});
+    let found = read(&deps, req.clone()).await;
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["items"][0]["id"], "ny_t_6_switch.new");
+    assert_eq!(found["items"][0]["title"], "Renamed");
+    assert_eq!(found["items"][0]["since_ms"], now);
+    assert_eq!(found["items"][0]["at"], json!({}));
+    latest.status = TurnStatus::Cancelled;
+    conversations::note(&deps.iii, &latest);
+    assert_eq!(read(&deps, req).await["total"], 0);
+    server.abort();
+}

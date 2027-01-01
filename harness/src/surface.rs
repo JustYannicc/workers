@@ -97,6 +97,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,
         ),
+        spec::<crate::needs_you_chats::ChatsRequest, crate::needs_you_chats::ChatsResponse>(
+            crate::needs_you_chats::ID,
+        ),
         spec::<crate::background::ListRequest, crate::background::ListAnswer>(
             crate::background::LIST_ID,
         ),

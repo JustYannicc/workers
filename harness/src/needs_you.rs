@@ -605,6 +605,7 @@ pub struct NeedsYou {
 struct Index {
     revision: u64,
     items: BTreeMap<String, Item>,
+    cards: crate::needs_you_chats::Cards,
     /// Counts live approval events.
     generation: u64,
     /// Approval items a live event set or cleared, by its generation: a
@@ -647,6 +648,7 @@ impl NeedsYou {
             index: Arc::new(Mutex::new(Index {
                 revision,
                 items: BTreeMap::new(),
+                cards: Default::default(),
                 generation: 0,
                 touched: HashMap::new(),
                 resolved: HashMap::new(),
@@ -776,8 +778,17 @@ impl NeedsYou {
 
     /// Set `id` to `item` (`None` clears it). The events to announce
     /// ([`apply_locked`]), none when nothing changed.
+    #[cfg(test)]
     pub(crate) fn apply(&self, id: &str, item: Option<Item>) -> Vec<NeedsYouEvent> {
         apply_locked(&mut self.index(), id, item)
+    }
+
+    pub(crate) fn chat_cards(
+        &self,
+        sessions: Option<&crate::needs_you_chats::Sessions>,
+    ) -> crate::needs_you_chats::View {
+        let index = self.index();
+        index.cards.view(sessions, index.items.values())
     }
 
     /// The live approval generation a reconcile starts from.
@@ -1011,6 +1022,7 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         }
         deps.events.emit_needs_you(event).await;
     }
+    deps.events.chats_changed().await;
     persist_revision(deps).await;
 }
 
@@ -1220,6 +1232,10 @@ async fn note_ask_now(
         Ok(unresolved) => unresolved,
         Err(error) if unread == Unread::Fail => return Err(error),
         Err(error) => {
+            let changed = deps.needs_you.index().cards.note(&id, None, false, true);
+            if changed {
+                deps.events.chats_changed().await;
+            }
             tracing::warn!(session_id, question_id, %error, "needs-you: could not read an ask entry; noting it again later");
             true
         }
@@ -1243,7 +1259,7 @@ async fn project_ask(
     question_id: &str,
     id: &str,
 ) -> Result<bool, HarnessError> {
-    let entry = crate::ask_store::find(deps, session_id, question_id).await?;
+    let (entry, form) = crate::ask_store::for_index(deps, session_id, question_id).await?;
     let relay_failed = entry.as_ref().is_some_and(|entry| {
         entry
             .relay
@@ -1266,7 +1282,15 @@ async fn project_ask(
         }
         None => None,
     };
-    let events = deps.needs_you.apply(id, item);
+    let (events, changed) = {
+        let mut index = deps.needs_you.index();
+        let changed = index.cards.note(id, entry.as_ref(), form, unresolved);
+        (apply_locked(&mut index, id, item), changed)
+    };
+    // A reservation can leave the original index byte-for-byte unchanged.
+    if changed && events.is_empty() {
+        deps.events.chats_changed().await;
+    }
     announce(deps, events).await;
     Ok(unresolved)
 }
@@ -1319,6 +1343,7 @@ pub async fn rebuild_asks(deps: &Deps) -> Result<usize, HarnessError> {
         items = waiting.len(),
         "needs-you: ask items rebuilt from the store"
     );
+    deps.needs_you.index().cards.rebuilt = true;
     Ok(waiting.len())
 }
 

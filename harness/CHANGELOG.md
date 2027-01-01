@@ -12,6 +12,10 @@
   without asking, the person is asked the first time, on the card held messages have.
   A hand-off now calls such a message a teammate's, not a notification.
 
+- The internal `harness::needs-you::chats` lists questions, approvals and
+  failed or finished chats in one order across screens. Observe
+  `harness::needs-you::on-chats-changed` to refresh it.
+
 - **A call made for a conversation while no turn makes it** (internal):
   `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
   written by agents. The call is held to what the conversation itself may do: its policy

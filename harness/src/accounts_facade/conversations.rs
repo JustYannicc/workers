@@ -6,7 +6,7 @@
 //! being deleted under a turn: [`reserve`] and the turns that start see each
 //! other, whichever comes first ([`Given::removal`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use super::OWNER_MS;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::ExtTurnRecord;
+use crate::needs_you_chats::End;
 use crate::types::turn::{TurnOptions, TurnRecord};
 
 /// Whose turn a record is: a conversation that changed harness may have
@@ -33,6 +34,7 @@ type Key = (Kind, String);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Turn {
     key: Key,
+    end: Option<End>,
     /// The account it ran on: Claude Code's, or `family`'s.
     account: Option<String>,
     /// The account's family when it isn't Claude Code's (harness-hub W8):
@@ -57,6 +59,7 @@ impl Turn {
         let family = record.pointer("/account/family").and_then(Value::as_str);
         Self {
             key: (kind, session_id.to_string()),
+            end: None,
             account: account.map(str::to_string),
             family: family.map(str::to_string),
             ran_on: None,
@@ -71,6 +74,7 @@ impl From<&TurnRecord> for Turn {
     fn from(record: &TurnRecord) -> Self {
         Self {
             key: (Kind::Iii, record.session_id.clone()),
+            end: End::native(record),
             account: record.account.as_ref().map(|account| account.id.clone()),
             family: record
                 .account
@@ -89,6 +93,7 @@ impl From<&ExtTurnRecord> for Turn {
         let last = [record.last_report_at, record.ended_at];
         Self {
             key: (Kind::Foreign, record.session_id.clone()),
+            end: End::foreign(record),
             account: record.account.as_ref().map(|account| account.id.clone()),
             family: record
                 .account
@@ -316,8 +321,38 @@ pub(crate) fn doubt(iii: &IIIClient, kind: Kind, session_id: &str) {
 }
 
 /// Every stored record of a kind was read: `turns`, parsed or not.
-pub(crate) fn all(iii: &IIIClient, kind: Kind, turns: impl Iterator<Item = Turn>) {
-    with(iii.address(), |book| book.fill(kind, turns));
+pub(crate) fn all(iii: &IIIClient, kind: Kind, turns: impl Iterator<Item = Turn>) -> bool {
+    with(iii.address(), |book| {
+        let first = !book.read.contains(&kind);
+        book.fill(kind, turns);
+        first
+    })
+}
+
+/// Reuse the boot scans and the writes that supersede them. A live or
+/// stopped turn must also supersede a previous harness's completed turn.
+pub(crate) fn chat_turns(iii: &IIIClient) -> (HashMap<String, Option<End>>, bool) {
+    with(iii.address(), |book| {
+        let mut latest: BTreeMap<&str, &Turn> = BTreeMap::new();
+        let mut complete = book.read.contains(&Kind::Iii)
+            && book.read.contains(&Kind::Foreign)
+            && book.doubted.is_empty();
+        for turn in book.turns.values() {
+            complete &= turn.running.is_some();
+            let known = latest.entry(&turn.key.1).or_insert(turn);
+            if turn.at_ms > known.at_ms {
+                *known = turn;
+            }
+        }
+        let mut rows = latest
+            .into_iter()
+            .map(|(id, turn)| (id.to_owned(), turn.end.clone()))
+            .collect::<HashMap<_, _>>();
+        for (_, id) in book.doubted.keys() {
+            rows.insert(id.clone(), None);
+        }
+        (rows, complete)
+    })
 }
 
 /// The conversations by account. A record in doubt that can't be read now

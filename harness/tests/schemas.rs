@@ -75,6 +75,10 @@ fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
             harness::surface::schema_value::<harness::events::NeedsYouEvent>(),
         ),
         (
+            harness::needs_you_chats::CHANGED,
+            harness::surface::schema_value::<harness::needs_you_chats::ChatsChanged>(),
+        ),
+        (
             harness::accounts_facade::ON_CHANGED_ID,
             harness::surface::schema_value::<harness::accounts_facade::wire::ChangedEvent>(),
         ),
@@ -112,6 +116,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::list",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::needs-you::chats",
             "iii::background::list",
             "iii::background::read",
             "iii::background::stop",

@@ -3252,6 +3252,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask-settled` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry after it closes, with `root_session_id` when the session tree resolves. |
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
+| `harness::needs-you::on-chats-changed` | none | none | `{ epoch, revision }`. Read [Needs-you chats](#needs-you-chats) again. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, entry_id?, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `entry_id` is the message it answers, on another harness's turn; `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account?, stopped_by? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
@@ -3364,6 +3365,44 @@ a reconcile keeps a mark covering its whole batch, counted from there,
 before the batch is visible, or leaves the batch to the next round;
 a write that changes nothing fires nothing. Events may arrive out of revision order:
 consumers re-read `harness::needs-you::list`.
+
+### Needs-you chats
+
+Each screen used to sort and clear chat rows for itself. The internal
+`harness::needs-you::chats { kinds?, root_session_id?, limit? }` gives them
+one order. It returns `{ epoch, revision, total, unknown, items }`. Omit
+`kinds` for all, or pass `[]` for none. Both filters apply before `total`
+is counted and `limit` is applied. A limit of zero returns counts only.
+
+- Questions, approvals and failed chats come first, then finished chats.
+  Each group sorts by ascending `since_ms`, then by the bytes of `id`.
+  Reading a row leaves it in place.
+- Each row has `id`, `kind`, `session_id`, `root_session_id`, `since_ms` and
+  `at`. Open the session at whichever of `entry_id`, `question_id` and
+  `function_call_id` are present in `at`. The root supplies its current
+  `title` and `project_id` or working `folder` when known.
+- A `question` has `card_kind` and the first question's words in `question`,
+  with `why` when supplied and `more` for the count of further questions.
+  Permission, trust, held message, terminal and private form cards use a
+  fixed phrase instead. An `approval` has a fixed `label`. Treat all display
+  text as data. Keep it out of prompts and logs. Open the card to answer.
+  A reservation removes it, reopening restores it, and failed relays stay
+  in the original index.
+- Only the latest turn of a root chat can give a `failed_chat` or
+  `finished_chat`. New work, archiving, settling and deletion clear it.
+  Stops, turns ending in a question and conversations still working or
+  waiting on an observer give no outcome. Finished chats expire after
+  seven days. Failed chats have no age limit.
+- `unknown` lists requested kinds whose sources are unavailable or still
+  rebuilding. Results for those kinds can be incomplete. It includes
+  `failed_run` whenever requested, as this view has no run source yet.
+
+Observe the private `harness::needs-you::on-chats-changed { epoch, revision }`
+before reading. Read again on changes, ready and reconnect. Compare revisions
+only within one boot epoch and discard replies older than a change already
+seen. Boot reuses the ask rebuild, gate reconciliation and turn scans.
+A refresh pages through session summaries and reads bindings in bulk for
+outcomes. It reads no transcripts. Agents cannot call or observe the view.
 
 ### Hook points
 

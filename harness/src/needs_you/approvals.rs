@@ -70,6 +70,8 @@ pub(crate) struct Pending {
     pub records: Vec<Value>,
     /// Every page was read: an item missing from `records` is resolved.
     pub complete: bool,
+    /// An absent gate still clears its old items, but did not answer.
+    available: bool,
 }
 
 /// Whether a call failed because the function is not registered.
@@ -88,6 +90,7 @@ fn not_registered(error: &Error) -> bool {
 async fn pending(deps: &Deps) -> Option<Pending> {
     let absent = Pending {
         records: Vec::new(),
+        available: false,
         complete: true,
     };
     if deps.function_known_absent(LIST_PENDING_FN).await {
@@ -134,6 +137,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
         if cursor.is_none() {
             return Some(Pending {
                 records,
+                available: true,
                 complete: true,
             });
         }
@@ -144,8 +148,16 @@ async fn pending(deps: &Deps) -> Option<Pending> {
     );
     Some(Pending {
         records,
+        available: true,
         complete: false,
     })
+}
+
+async fn gate_ready(deps: &Deps, ready: bool) {
+    let previous = std::mem::replace(&mut deps.needs_you.index().cards.gate_ready, ready);
+    if previous != ready {
+        deps.events.chats_changed().await;
+    }
 }
 
 /// Make the approval items what the gate holds now, leaving those a live
@@ -153,6 +165,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
 pub async fn reconcile(deps: &Deps) {
     let started = deps.needs_you.generation();
     let Some(pending) = pending(deps).await else {
+        gate_ready(deps, false).await;
         return;
     };
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
@@ -173,6 +186,7 @@ pub async fn reconcile(deps: &Deps) {
             0
         };
     if !super::keep_revisions(deps, changes as u64).await {
+        gate_ready(deps, false).await;
         tracing::warn!(
             changes,
             "needs-you: the revision mark a reconcile needs could not be kept; the batch waits for the next round"
@@ -185,6 +199,13 @@ pub async fn reconcile(deps: &Deps) {
         pending.complete,
         AgentMessage::now_ms(),
     );
+    let ready = pending.available && pending.complete;
+    if events.is_empty() {
+        gate_ready(deps, ready).await;
+    } else {
+        // The batch below already signals the change.
+        deps.needs_you.index().cards.gate_ready = ready;
+    }
     super::announce(deps, events).await;
     tracing::debug!(count, "needs-you: approval items reconciled with the gate");
 }

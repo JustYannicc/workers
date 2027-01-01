@@ -142,7 +142,9 @@ pub async fn read_all_turns(deps: &Deps) -> Result<crate::state::TurnListing, Ha
         .collect();
     let parsed = listing.records.iter().map(conversations::Turn::from);
     let turns = parsed.chain(listing.unparsed.iter().cloned());
-    conversations::all(&deps.iii, conversations::Kind::Iii, turns);
+    if conversations::all(&deps.iii, conversations::Kind::Iii, turns) {
+        deps.events.chats_changed().await;
+    }
     Ok(listing)
 }
 

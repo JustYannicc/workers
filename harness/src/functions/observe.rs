@@ -663,6 +663,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
+        || function_id == crate::needs_you_chats::ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // What the workers know of any conversation it is asked about, for the
         // person's Context.
@@ -3584,6 +3585,7 @@ pub(crate) mod tests {
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,
         crate::needs_you::LIST_ID,
+        crate::needs_you_chats::ID,
         crate::needs_you::approvals::ON_APPROVAL_ID,
         "acp-client::agents::probe",
         "acp-client::sessions::preview",
@@ -3630,6 +3632,8 @@ pub(crate) mod tests {
         for id in [
             crate::timer::ON_TIMER_FN,
             "harness::on-turn-completed",
+            crate::needs_you_chats::CHANGED,
+            crate::needs_you_chats::ON_SESSION,
             "harness::on-session-deleted",
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
