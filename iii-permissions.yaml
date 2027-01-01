@@ -44,6 +44,7 @@ rules:
   - '!voice::choices::check'
   - '!voice::voices::sample'
   - '!voice::talk::*'
+  - '!voice::on-settings-changed'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
