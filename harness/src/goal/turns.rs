@@ -338,6 +338,7 @@ async fn start_locked(
         budget_ledger: None,
         voice: None,
         spoken: false,
+        sender: None,
     };
     let (started, _) = boxed(|| send::deliver(deps, cfg, session_id, options, delivery)).await?;
     // A stop ends the goal first and looks for a running turn then; here the
@@ -384,7 +385,7 @@ async fn abort(
         return Ok(());
     }
     let asked_at = deps.cancels.tick(turn.written_at);
-    deps.cancels.stop(turn_id, asked_at);
+    deps.cancels.stop(turn_id, asked_at, None);
     turn.abort = true;
     turn.stopped_at = turn.stopped_at.max(Some(asked_at));
     turn.updated_at = AgentMessage::now_ms();
