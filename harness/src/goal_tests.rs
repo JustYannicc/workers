@@ -255,7 +255,7 @@ async fn send_typed(
     let req = request(typed.clone());
     let command = parse(typed["message"].as_str().unwrap()).unwrap();
     let chat = stack.deps.session().await.stored("s1").await?;
-    handle(&stack.deps, req, command, chat, asked_at).await
+    handle(&stack.deps, req, command, chat, None, asked_at).await
 }
 
 fn verdict(met: Value, reason: &str) -> Value {
@@ -358,7 +358,7 @@ async fn what_comes_with_the_words_is_no_part_of_the_goal() {
     let command = send::goal_command(&req.message).unwrap();
     let chat = stack.deps.session().await.stored("s1").await.unwrap();
     let asked_at = Some(stack.deps.cancels.tick(None));
-    let answer = handle(&stack.deps, req, command, chat, asked_at).await;
+    let answer = handle(&stack.deps, req, command, chat, None, asked_at).await;
     assert_eq!(answer.unwrap().goal.unwrap().objective, "Fix a.rs");
 
     let entries = stack.appended("s1");
@@ -396,22 +396,29 @@ async fn a_repeated_send_sets_the_goal_once() {
     assert_eq!(said(&stack).len(), 1);
 }
 
-/// A new chat: the first step can't run before the agent's note is in.
+/// A new chat: the first step can't run before the agent's note is in. And it
+/// says who opened it, where the send knew: what is private there counts here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_can_start_with_a_goal() {
-    let stack = Stack::new().await;
-    let asked_at = stack.deps.cancels.tick(None);
-    let req = request(json!({ "message": "/goal All tests pass", "model": "m",
-        "idempotency_key": "k" }));
-    let command = parse("/goal All tests pass").unwrap();
-    let answer = handle(&stack.deps, req, command, None, Some(asked_at)).await;
-    let answer = answer.unwrap();
-    let goal = read(&stack.deps, &answer.session_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((goal.id, goal.turn), (answer.goal.unwrap().id, 1));
-    assert_eq!(stack.appended(&answer.session_id).len(), 3);
+    for asked_by in [None, Some(crate::private_form::NOBODY)] {
+        let stack = Stack::new().await;
+        let asked_at = Some(stack.deps.cancels.tick(None));
+        let req = request(json!({ "message": "/goal All tests pass", "model": "m",
+            "idempotency_key": "k" }));
+        let command = parse("/goal All tests pass").unwrap();
+        let answer = handle(&stack.deps, req, command, None, asked_by, asked_at).await;
+        let answer = answer.unwrap();
+        let goal = read(&stack.deps, &answer.session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((goal.id, goal.turn), (answer.goal.unwrap().id, 1));
+        assert_eq!(stack.appended(&answer.session_id).len(), 3);
+        let lists = ("harness_private_lists".into(), answer.session_id);
+        let opened_by = stack.data.lock().unwrap().state.get(&lists).cloned();
+        let opened_by = opened_by.map(|lists| lists["opened_by"].clone());
+        assert_eq!(opened_by, asked_by.map(|by| json!([by])));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

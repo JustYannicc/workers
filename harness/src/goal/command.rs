@@ -17,17 +17,19 @@ use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 /// Carry out a `/goal` in a chat of iii's own loop. `stored`: the chat, none
-/// when this message starts it. `asked_at`: when a person typed it in a client
-/// of theirs, none for everybody else. Boxed here and not by the send, whose
-/// stack it would be built on first.
-pub(crate) fn handle(
-    deps: &Deps,
+/// when this message starts it. `asked_by`: as the send has it, for the turn the
+/// goal starts. `asked_at`: when a person typed it in a client of theirs, none
+/// for everybody else. Boxed here and not by the send, whose stack it would be
+/// built on first.
+pub(crate) fn handle<'a>(
+    deps: &'a Deps,
     req: SendRequest,
     command: Command,
     stored: Option<StoredSession>,
+    asked_by: Option<&'a str>,
     asked_at: Option<i64>,
-) -> BoxFuture<'_, Result<SendResponse, HarnessError>> {
-    Box::pin(carry_out(deps, req, command, stored, asked_at))
+) -> BoxFuture<'a, Result<SendResponse, HarnessError>> {
+    Box::pin(carry_out(deps, req, command, stored, asked_by, asked_at))
 }
 
 async fn carry_out(
@@ -35,6 +37,7 @@ async fn carry_out(
     req: SendRequest,
     command: Command,
     stored: Option<StoredSession>,
+    asked_by: Option<&str>,
     asked_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
     let session_id = req.session_id.clone();
@@ -44,7 +47,7 @@ async fn carry_out(
     };
     refuse_chat(session_id.as_deref(), stored.as_ref(), &req)?;
     if let Command::Set(objective) = command {
-        return boxed(|| set(deps, req, objective, stored.is_some(), asked_at)).await;
+        return boxed(|| set(deps, req, objective, stored.is_some(), asked_by, asked_at)).await;
     }
     let (Some(session_id), Some(_)) = (session_id, stored) else {
         return Err(no_goal(req.session_id.as_deref()));
@@ -168,6 +171,7 @@ async fn set(
     mut req: SendRequest,
     objective: String,
     exists: bool,
+    asked_by: Option<&str>,
     asked_at: i64,
 ) -> Result<SendResponse, HarnessError> {
     if let Some(first) = repeated(deps, &req).await? {
@@ -231,7 +235,7 @@ async fn set(
             req,
             idle.is_some(),
             channel,
-            None,
+            asked_by,
             Some(asked_at),
             None,
         )

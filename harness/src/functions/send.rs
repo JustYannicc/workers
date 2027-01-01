@@ -824,7 +824,7 @@ async fn handle_with_delivery_lock(
     }
     // An answer to a card is never a command, whatever it starts with.
     if !allow_reserved_idempotency_key && let Some(command) = goal_of(&req) {
-        return crate::goal::handle(deps, req, command, stored, written_at).await;
+        return crate::goal::handle(deps, req, command, stored, asked_by, written_at).await;
     }
     let out = boxed(|| {
         start_with_delivery_lock(
