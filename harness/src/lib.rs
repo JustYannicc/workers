@@ -65,6 +65,7 @@ pub mod needs_you_chats;
 pub mod observed;
 pub mod observers;
 pub mod policy;
+pub mod private_form;
 pub mod projects;
 pub mod prompt;
 pub mod queue;
