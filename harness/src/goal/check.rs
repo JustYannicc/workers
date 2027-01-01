@@ -3,7 +3,6 @@
 use serde_json::{Value, json};
 
 use super::record::{Checked, Goal, tail};
-use crate::clients::router::ModelLookup;
 use crate::deps::Deps;
 use crate::types::event::Usage;
 use crate::types::turn::TurnRecord;
@@ -43,21 +42,36 @@ pub(super) async fn scope(deps: &Deps, session_id: &str) -> Vec<String> {
 }
 
 /// Whether the chat's model runs on this machine: then its replies stay here,
-/// and only such a model checks them.
+/// and only such a model checks them. `Err`: nobody can say, so nothing is sent.
 async fn stays_here(deps: &Deps, record: &TurnRecord) -> Result<bool, String> {
-    let router = deps.router().await;
-    let provider = match &record.options.provider {
-        Some(provider) => provider.clone(),
-        // The one the router takes for this model.
-        None => match router.model_lookup(None, &record.options.model).await {
-            ModelLookup::Found(model) => model.provider,
-            _ => return Ok(false),
-        },
+    let local = async {
+        let provider = match &record.options.provider {
+            Some(provider) => provider.clone(),
+            None => answered_by(deps, record).await?,
+        };
+        deps.router().await.is_local(&provider).await
     };
-    router.is_local(&provider).await.map_err(|error| {
-        tracing::warn!(%error, "no goal check: can't tell whether the chat's model is local");
-        "it needs a running llm-router".into()
+    local.await.map_err(|error| {
+        let session_id = record.session_id.as_str();
+        tracing::warn!(session_id, %error, "no goal check: where the chat's model runs is unknown");
+        "it can't be told whether the chat's model runs on this machine".into()
     })
+}
+
+/// The provider that wrote the turn's last answer. The router chose one when
+/// the chat names only a model, and the answer says which.
+async fn answered_by(deps: &Deps, record: &TurnRecord) -> Result<String, String> {
+    let entry_id = crate::ids::assistant_entry_id(&record.turn_id, record.step);
+    let session = deps.session().await;
+    let entry = session.entry(&record.session_id, &entry_id).await;
+    let entry = entry.map_err(|error| error.to_string())?;
+    let provider = entry
+        .as_ref()
+        .and_then(|entry| entry["message"]["provider"].as_str());
+    provider
+        .filter(|provider| !provider.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("{entry_id} names no provider"))
 }
 
 /// Ask the router's small model whether `text`, the end of `record`'s reply, shows that

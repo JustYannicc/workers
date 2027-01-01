@@ -1139,14 +1139,16 @@ impl RouterClient {
         rows.any(|row| row["available"] != false && provider.is_none_or(|id| row["id"] == id))
     }
 
-    /// Whether `provider` says that it runs on this machine. An error when nobody can
-    /// say: what is to stay here isn't sent then.
+    /// Whether `provider` says that it runs on this machine. An error when it can't be
+    /// asked, as before it has registered: what is to stay here isn't sent then.
     pub async fn is_local(&self, provider: &str) -> Result<bool, String> {
         let listed = self
             .catalog_request("router::provider::list", json!({}))
             .await?;
         let mut rows = listed["providers"].as_array().into_iter().flatten();
-        Ok(rows.any(|row| row["id"] == provider && row["locality"] == "local"))
+        let row = rows.find(|row| row["id"] == provider);
+        let row = row.ok_or_else(|| format!("the router has no provider {provider}"))?;
+        Ok(row["locality"] == "local")
     }
 
     /// Whether the provider's last look for its models worked, which takes a sign-in

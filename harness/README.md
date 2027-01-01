@@ -3575,8 +3575,10 @@ there (`harness::edit_queued`) ends the goal.
 
 After a turn that completed, and that no waiting message and no observer
 continues, `router::goal-check` reads the end of the agent's last reply, at most 24,000
-characters. In a chat whose model runs on this machine only such a model reads it; when
-there is none, or nobody can say where the chat's model runs, the goal pauses. When it says the goal is met, the chat
+characters. In a chat whose model runs on this machine only such a model reads it. A provider
+that doesn't say where it runs counts as remote, as in the router. When there is no local
+model to read it, or it can't be told which provider answered or whether it is local,
+nothing is sent and the goal pauses. When it says the goal is met, the chat
 says so with the model's reason. When it is not, or the model can't tell, the
 next turn starts with a user message whose origin is
 `{ goal: { id, turn, max_turns } }`: what the check found missing, and to go on.
