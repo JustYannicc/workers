@@ -105,7 +105,11 @@ pub(super) fn next(items: &[Entry], turn: Option<LastTurn>, unknown: &[Part]) ->
             reasons.push(Reason::new(Whose::Chat, Why::Continuing, None));
         } else if turn.status == TurnStatus::Failed {
             let goes_on = items.iter().any(|item| item.state == State::Waiting);
-            let whose = if goes_on { Whose::Waiting } else { Whose::Person };
+            let whose = if goes_on {
+                Whose::Waiting
+            } else {
+                Whose::Person
+            };
             if turn.holds_queue && !goes_on {
                 reasons.push(Reason::new(whose, Why::HeldMessages, turn.ended_at));
             }
