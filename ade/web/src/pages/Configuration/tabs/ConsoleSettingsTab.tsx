@@ -78,6 +78,7 @@ import { ChatFrameRow } from './ChatFrameRow'
 import { ChatListRow } from './ChatListRow'
 import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
+import { EmptyChatRow } from './EmptyChatRow'
 import { HarnessesSection } from './HarnessesSection'
 import { MessageLookRow } from './MessageLookRow'
 import { ModelPickerRow } from './ModelPickerRow'
@@ -703,6 +704,7 @@ export function ConsoleSettingsTab({
           <ChatListRow />
           <ChatFrameRow />
           <MessageLookRow />
+          <EmptyChatRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"

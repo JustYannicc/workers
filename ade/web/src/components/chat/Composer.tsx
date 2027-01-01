@@ -101,7 +101,7 @@ import {
   type ComposerSubmitPayload,
   MODELS_LOAD_WITHIN_MS,
 } from './composer/host'
-import { StarterPrompts } from './StarterPrompts'
+import { Starters } from './empty-chat/Starters'
 import './conversation-design.css'
 import {
   Tooltip,
@@ -1944,7 +1944,7 @@ export function Composer({
  because the welcome stack is centred: unmounting them on the first
  keystroke would shrink the stack and drop the composer mid-type. */}
       {showSuggestions && !inputDisabled && !isStreaming ? (
-        <StarterPrompts
+        <Starters
           dormant={hasText || attachments.length > 0}
           onPick={(prompt) => {
             if (textRef.current.trim()) return

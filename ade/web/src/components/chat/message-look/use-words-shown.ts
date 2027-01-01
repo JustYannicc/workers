@@ -7,18 +7,19 @@ const LEAST_PX = 8
 
 /** Whether the words in this box can be seen at all. That something lies over
  *  them isn't found here. */
-export function wordsShown(box: HTMLElement): boolean {
+export function wordsShown(
+  box: HTMLElement,
+  /** Which words have to be seen. */
+  which = '[data-message-words]',
+): boolean {
   const frame = box.getBoundingClientRect()
-  const words = box.querySelector<HTMLElement>('[data-message-words]')
+  const words = box.querySelector<HTMLElement>(which)
   // The whole chat is out of sight, or the words stand below the look.
   if (frame.width === 0 || !words?.textContent?.trim()) return true
-  if (
-    words.checkVisibility?.({
-      opacityProperty: true,
-      visibilityProperty: true,
-    }) === false
-  )
-    return false
+  const all = { opacityProperty: true, visibilityProperty: true }
+  if (words.checkVisibility?.(all) === false)
+    // Hidden with all around it, that isn't the look's doing.
+    return box.checkVisibility?.(all) === false
   let { top, right, bottom, left } = words.getBoundingClientRect()
   for (
     let around = words.parentElement;
@@ -43,6 +44,7 @@ export function useWordsShown(
   /** The worker's code that draws in it: new code is looked at again. */
   code: unknown,
   onHidden: () => void,
+  which?: string,
 ): void {
   const tell = useRef(onHidden)
   useEffect(() => {
@@ -55,7 +57,7 @@ export function useWordsShown(
     const look = () => {
       clearTimeout(timer)
       timer = setTimeout(() => {
-        if (!wordsShown(element)) tell.current()
+        if (!wordsShown(element, which)) tell.current()
       }, SETTLED_MS)
     }
     look()
@@ -66,5 +68,5 @@ export function useWordsShown(
       clearTimeout(timer)
       observer?.disconnect()
     }
-  }, [box, code])
+  }, [box, code, which])
 }

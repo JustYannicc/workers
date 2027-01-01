@@ -44,6 +44,7 @@ export const GENERAL_ANCHOR = {
   chatList: 'settings-general-chat-list',
   chatFrame: 'settings-general-chat-frame',
   chatMessage: 'settings-general-chat-message',
+  emptyChat: 'settings-general-empty-chat',
   tabLimit: 'settings-general-tab-limit',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
@@ -429,6 +430,14 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     description: 'How messages are drawn, on every device.',
     keywords: ['bubble', 'letter', 'compact', 'look', 'conversation'],
     anchor: A.chatMessage,
+  },
+  {
+    key: 'empty-chat',
+    label: 'Empty chat',
+    trail: ['Workspace'],
+    description: 'What a new chat shows, on every device.',
+    keywords: ['new', 'welcome', 'question', 'suggestions', 'starters'],
+    anchor: A.emptyChat,
   },
   {
     key: 'tab-limit',

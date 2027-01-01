@@ -911,6 +911,44 @@ export interface LookParts {
   'model-picker': {
     load(): Promise<{ default: React.ComponentType<ModelPickerLookProps> }>
   }
+  /**
+   * What an empty chat shows above and below the message box. The look is
+   * drawn once in each place and arranges the console's ready pieces. The
+   * message box is no part of it, and a question it leaves out is put there
+   * by the console.
+   */
+  'empty-chat': {
+    load(): Promise<{ default: React.ComponentType<EmptyChatProps> }>
+  }
+}
+
+/** One thing to start from in an empty chat. */
+export interface EmptyChatRow {
+  id: string
+  /** It waits for the person, they left it, or the console suggests it. So
+   *  far the console only suggests. */
+  group: 'waiting' | 'left-off' | 'suggested'
+  /** To arrange by; never what somebody wrote and didn't send. */
+  title: string
+}
+
+export interface EmptyChatProps {
+  /** Where it is drawn: above the message box or below it. */
+  place: 'above' | 'below'
+  /** A phone, or a narrow pane. */
+  narrow: boolean
+  /** What can be started from here, in the console's order. None above. With
+   *  a mouse, a pane of 480 px or less has nothing below. */
+  rows: readonly EmptyChatRow[]
+  /** The console's question. Draws nothing below. */
+  Question: React.ComponentType
+  /** All rows as the console draws them. Draws nothing above. */
+  Rows: React.ComponentType
+  /**
+   * One of them. A click or a key of the person's puts its words in the
+   * message box; nothing is sent.
+   */
+  Row: React.ComponentType<LookPieceProps & { id: string }>
 }
 
 /** A harness in the model picker. */

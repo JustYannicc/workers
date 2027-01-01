@@ -19,6 +19,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from './composer-insert'
+import { emptyChats } from './empty-chat'
 import type { EngineConnectionInfo, IiiClient } from './iii-client'
 import { messageLooks } from './message-looks'
 import {
@@ -1106,6 +1107,39 @@ describe('injectable UI script updates', () => {
     harness.emit({
       op: 'set',
       asset: { path: 'mywork/letters.js', kind: 'module', hash: 'two' },
+    })
+    await vi.waitFor(() => expect(offered()?.revision).not.toBe(before))
+    harness.stop()
+    expect(offered()).toBeUndefined()
+  })
+
+  it('takes what an empty chat shows, and lets it go with its worker', async () => {
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          host.looks.offer('empty-chat', {
+            id: 'calm',
+            title: 'Calm',
+            load: async () => ({ default: () => null }),
+          })
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'mywork/calm.js', kind: 'module', hash: 'one' },
+        { path: 'mywork/page.js', kind: 'script', hash: 'one' },
+      ],
+    })
+    const offered = () =>
+      emptyChats.view().offers.find(({ path }) => path !== undefined)
+    await vi.waitFor(() => expect(offered()?.key).toBe('mywork/calm'))
+    const before = offered()?.revision
+    harness.emit({
+      op: 'set',
+      asset: { path: 'mywork/calm.js', kind: 'module', hash: 'two' },
     })
     await vi.waitFor(() => expect(offered()?.revision).not.toBe(before))
     harness.stop()

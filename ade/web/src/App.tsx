@@ -19,6 +19,7 @@ import {
   registerDecisionChatWorkspace,
   useDecisionChatBinding,
 } from '@/components/chat/decision/host'
+import { EmptyChatLookLoader } from '@/components/chat/empty-chat/look-state'
 import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
@@ -88,6 +89,7 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { useEmptyChatCommands } from '@/lib/empty-chat'
 import { useMessageLookCommands } from '@/lib/message-looks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
@@ -608,6 +610,7 @@ export function App({
   useStyleSwitch()
   useChatFrameCommands()
   useMessageLookCommands()
+  useEmptyChatCommands()
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')
@@ -683,6 +686,7 @@ export function App({
         />
         <AgentLookNotice hasBar />
         <PartQuestion kinds={partKinds} />
+        <EmptyChatLookLoader />
         <InstalledThemes />
         <ExtOverlays />
         <EngineDisconnectOverlay />

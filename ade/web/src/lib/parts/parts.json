@@ -26,6 +26,11 @@
       "place": "components/chat/message-look/MessageFrame.tsx"
     },
     {
+      "id": "console-empty-chat",
+      "name": "Empty chat",
+      "place": "components/chat/empty-chat/EmptyChatPart.tsx"
+    },
+    {
       "id": "console-colors-light",
       "name": "Light theme",
       "place": "hooks/use-theme.ts"

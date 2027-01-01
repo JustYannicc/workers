@@ -122,6 +122,9 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **What an empty chat shows can be another one.** Settings, Workspace, Empty chat, or the command
+  palette: the ADE's own, "Only the question", or one that a worker offers with
+  `host.looks.offer('empty-chat', …)`. The message box stays where it is.
 - **Menu opacity in Settings, Appearance.** Menus and popovers can let the page shine through, from solid,
   which stays the default, down to 40 %. The settings say from where on quiet text can be hard to read.
   Dialogs, approvals, the composer and a menu that takes a key stay solid; so do all with more contrast, or when the device asks

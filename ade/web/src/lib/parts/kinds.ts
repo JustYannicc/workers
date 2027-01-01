@@ -1,5 +1,6 @@
 // Each of these makes a part of the console and offers the console's own looks
 // of it, before any worker's script runs.
+import '@/components/chat/empty-chat/own-looks'
 import '@/components/chat/message-look/own-looks'
 import '@/components/chat-parts/own-list'
 import '@/lib/chat-frame'

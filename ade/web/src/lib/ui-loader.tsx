@@ -26,6 +26,7 @@ import {
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
+import { emptyChats, readEmptyChat, refreshEmptyChats } from '@/lib/empty-chat'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import {
@@ -470,6 +471,10 @@ function makeHost(
             const frame = readChatFrame(look, scope, path)
             return () => chatFrames.offer(frame)
           },
+          'empty-chat': (look) => {
+            const empty = readEmptyChat(look, scope, path, readRevision)
+            return () => emptyChats.offer(empty)
+          },
           'chat-message': (look) => {
             const message = readMessageLook(look, scope, path, readRevision)
             return () => messageLooks.offer(message)
@@ -802,6 +807,7 @@ export function startUiLoader(
     refreshChatLists(scope)
     refreshMessageLooks(scope)
     refreshPickerLooks(scope)
+    refreshEmptyChats(scope)
   }
 
   /** Whether it was a module, which the looks of its worker may be made of. */

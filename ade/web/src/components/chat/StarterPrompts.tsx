@@ -39,7 +39,7 @@ export const STARTER_PROMPTS = [
 /** Hiding the prompts is remembered: they are a first-run aid. */
 export const STARTERS_HIDDEN_KEY = 'iii.composer.starters.hidden'
 
-function readHidden(): boolean {
+export function startersHidden(): boolean {
   try {
     return window.localStorage.getItem(STARTERS_HIDDEN_KEY) === '1'
   } catch {
@@ -60,12 +60,15 @@ function readHidden(): boolean {
 export function StarterPrompts({
   dormant,
   onPick,
+  onHide,
 }: {
   /** A draft exists: the prompts fade out but keep their place. */
   dormant: boolean
   onPick: (prompt: string) => void
+  /** They were put away, for good. */
+  onHide?: () => void
 }) {
-  const [hidden, setHidden] = useState(readHidden)
+  const [hidden, setHidden] = useState(startersHidden)
   const row = useRef<HTMLDivElement>(null)
   const [edges, setEdges] = useState({ start: true, end: false })
 
@@ -154,6 +157,7 @@ export function StarterPrompts({
           variant="quiet"
           onClick={() => {
             setHidden(true)
+            onHide?.()
             try {
               window.localStorage.setItem(STARTERS_HIDDEN_KEY, '1')
             } catch {

@@ -4,6 +4,7 @@ import { Wordmark } from '@/components/ui/Wordmark'
 import type { HarnessAction } from '@/hooks/use-harness-status'
 import { cn } from '@/lib/utils'
 import type { WorktreePickerOptions } from './DirectoryPicker'
+import { EmptyChatPart } from './empty-chat/EmptyChatPart'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -161,7 +162,7 @@ export function EmptyState({
         )}
       >
         {variant === 'ready' ? (
-          <ReadyBody />
+          <EmptyChatPart place="above" own={<ReadyBody />} />
         ) : (
           <div className="font-sans text-base font-medium text-ink-faint sm:text-sm">
             {eyebrow}
@@ -197,7 +198,7 @@ export function EmptyState({
 
 function ReadyBody() {
   return (
-    <>
+    <div className="flex max-w-full flex-col items-center gap-5">
       <Wordmark appearance="inset" className="size-10 fill-ink-faint/60" />
       <div className="flex max-w-full flex-col items-center gap-3">
         <h1 className={HEADING_CLASS}>What would you like to build?</h1>
@@ -206,7 +207,7 @@ function ReadyBody() {
           Explore your project, fix an issue, or start something new.
         </p>
       </div>
-    </>
+    </div>
   )
 }
 
