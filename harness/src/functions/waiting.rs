@@ -48,8 +48,9 @@ pub const LIST_ID: &str = "harness::waiting::list";
 pub const LIST_DESC: &str = "Internal: what a chat waits for, as one list: sub-agents, commands, \
      observers, timers, and cards that need a person, its sub-agents' too. `waiting` is true while the agent \
      goes on by itself after one of them; `unknown` names what could not be read. \
-     `turn` says who has to act next and why. \
-     harness::on-waiting-changed says when to read it again, also when it rings during a read.";
+     `turn` says who has to act next, why and since when; show nothing for `unknown`. \
+     harness::on-waiting-changed says when to read it again, also when it rings during a read. \
+     It does not ring when a deadline passes: read again a minute after the earliest `until_ms`.";
 
 pub const STOP_ID: &str = "harness::waiting::stop";
 pub const STOP_DESC: &str = "Internal: a person stops one entry of harness::waiting::list, by its id. \

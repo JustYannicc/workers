@@ -3654,7 +3654,9 @@ the same form, without another `also`. Neither titles nor messages decide any of
 `since_ms` is when that reason began, absent when unknown. A failure dates from the end of
 the turn. A stuck observer dates from the first millisecond more than a minute past its
 deadline. `until_ms` gives the time or deadline. A wait with no time says `until_event: true`
-and cannot be late. Crossing a deadline alone does not ring `harness::on-waiting-changed`.
+and cannot be late. Crossing a deadline alone does not ring `harness::on-waiting-changed`:
+read the list again a minute after the earliest `until_ms`. A client shows nothing for
+`unknown`, rather than a name that may be wrong.
 
 The commands come from the workers that run them: `shell::background::list` for iii's
 own agent (`running`, or `waiting` once an observer is on the job's end, which it then
