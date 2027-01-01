@@ -5240,24 +5240,28 @@ mod steer;
 #[path = "ext_turn_sender_tests.rs"]
 mod sender;
 
+fn completed_end() -> TurnEnd {
+    TurnEnd {
+        status: TurnStatus::Completed,
+        reason: None,
+        result_error: None,
+        error_notice: None,
+        context: None,
+        harness_ended: false,
+        failure: None,
+        phase: None,
+        detail: None,
+        undelivered: false,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn needs_you_chats_keeps_the_finalizers_decision_after_restart() {
     for case in ["ask", "queued", "retry", "finished"] {
         let stack = Stack::new().await.with_fake_worker().await;
         foreign_session(&stack);
         let turn = start(&stack, "first").await;
-        let mut end = TurnEnd {
-            status: TurnStatus::Completed,
-            reason: None,
-            result_error: None,
-            error_notice: None,
-            context: None,
-            harness_ended: false,
-            failure: None,
-            phase: None,
-            detail: None,
-            undelivered: false,
-        };
+        let mut end = completed_end();
         match case {
             "ask" => {
                 ask_open(&stack.deps, ask_open_req(&turn, json!({})))
@@ -5297,4 +5301,28 @@ async fn needs_you_chats_keeps_the_finalizers_decision_after_restart() {
             "{case}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn needs_you_chats_deletion_wins_while_a_foreign_turn_ends() {
+    use crate::functions::on_session_deleted::{SessionDeletedEvent, handle};
+
+    let stack = Stack::new().await;
+    put(&stack, &running("t1")).await;
+    let deps = &stack.deps;
+    deps.events.emit_ready().await;
+    let lock = deps.locks.guard("s1").await;
+    stack.data.lock().unwrap().gone = true;
+    let deletion = handle(deps, SessionDeletedEvent { session_id: "s1".into() });
+    tokio::pin!(deletion);
+    assert!(futures_util::poll!(&mut deletion).is_pending());
+    assert_eq!(deps.events.chats.stamp().revision, 1);
+    let end = completed_end();
+    settle(deps, "s1", "t1", end).await.unwrap().unwrap();
+    let read = || crate::needs_you_chats::chats(deps, Default::default());
+    assert_eq!(json!(read().await.unwrap())["total"], 0);
+    drop(lock);
+    deletion.await.unwrap();
+    assert!(get_record(deps, "s1").await.unwrap().is_none());
+    assert_eq!(json!(read().await.unwrap())["total"], 0);
 }
