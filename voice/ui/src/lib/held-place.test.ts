@@ -194,17 +194,21 @@ describe('a dictation that could not be written', () => {
 })
 
 describe('the chat of a place', () => {
-  it('is the one it was marked in, and any where the console does not say', () => {
-    const controller = dictating()
-    const place = { ...placeIn('', ''), sessionId: 'one' }
-    const held = followDictation(controller, { holdPlace: () => place })
-    controller.to('starting')
-    expect([held.isIn('one'), held.isIn('two'), held.isIn(null)]).toEqual([true, false, false])
+  it.each([{ chatId: 'one' }, { sessionId: 'one' }, { chatId: 'one', sessionId: 'old' }])(
+    'follows only the marked chat %o',
+    (identity) => {
+      const controller = dictating()
+      const held = followDictation(controller, { holdPlace: () => ({ ...placeIn('', ''), ...identity }) })
+      controller.to('starting')
+      expect([held.isIn('one'), held.isIn('two'), held.isIn(null)]).toEqual([true, false, false])
+    },
+  )
 
-    const older = dictating()
-    const silent = followDictation(older, { holdPlace: () => placeIn('', '') })
-    older.to('starting')
-    expect(silent.isIn('two')).toBe(true)
+  it('does not claim any chat when the console names none', () => {
+    const controller = dictating()
+    const held = followDictation(controller, { holdPlace: () => placeIn('', '') })
+    controller.to('starting')
+    expect([held.isIn('two'), held.isIn(null), held.isIn(undefined)]).toEqual([false, false, false])
   })
 
   it('is nobody\'s when the words are for a field', () => {

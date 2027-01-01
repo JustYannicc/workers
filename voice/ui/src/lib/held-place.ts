@@ -21,6 +21,7 @@ export interface PlacedWords {
 
 export interface DraftPlace {
   /** The chat it is in; absent on a console that doesn't say. */
+  readonly chatId?: string
   readonly sessionId?: string
   around(): Around
   /** False when the chat is gone: nothing was written. */
@@ -92,8 +93,11 @@ export function followDictation(controller: Dictating, chat: PlaceCapableChat | 
 
   return {
     isHeld: () => place !== null,
-    /** Whether the words go into the draft of that chat; also true where nobody knows. */
-    isIn: (sessionId: string | null | undefined) => !place?.sessionId || place.sessionId === sessionId,
+    /** Only a known destination may finish a dictation on Send. */
+    isIn: (sessionId: string | null | undefined) => {
+      const id = place?.chatId || place?.sessionId
+      return !!id && id === sessionId
+    },
     /** The place, for the one who puts the text there. */
     take(): DraftPlace | null {
       const taken = place
