@@ -294,6 +294,7 @@ fn the_question_of_the_keychain_comes_after_its_reason_and_the_yes() {
     let to = Receiver::new(None);
     let mut person = Person::sending(&to, &["2", "", "example", "yes"]);
     copy(&mut person, &computer, &keys, &to);
+    assert_eq!(keys.confirmations.get(), 1);
     assert_eq!(keys.asked.get(), 1);
     let yes = person.screen.find("(q stops): example").unwrap();
     let mut rest = &person.screen[yes..];
@@ -318,6 +319,82 @@ fn the_question_of_the_keychain_comes_after_its_reason_and_the_yes() {
 }
 
 #[test]
+fn stopping_at_the_mac_dialog_or_an_error_there_reads_no_values_and_sends_nothing() {
+    for (confirm, ended, message) in [
+        (Ok(false), Ended::Stopped, "Find \"Chrome Safe Storage\""),
+        (
+            Err(-42),
+            Ended::Failed,
+            "macOS couldn't confirm this copy (error -42).",
+        ),
+    ] {
+        let computer = mac();
+        let mut keys = Keys::with(Ok("made-up-key"));
+        keys.confirm = confirm;
+        let to = Receiver::new(None);
+        let mut person = Person::sending(&to, &["1", "", "example"]);
+        // Once the counts are shown, a second read of the database would fail.
+        let file = computer.path("Library/Application Support/Google/Chrome/Default/Network/Cookies");
+        person.before = Some((1, Box::new(move || std::fs::remove_file(&file).unwrap())));
+        assert_eq!(copy(&mut person, &computer, &keys, &to), ended);
+        assert_eq!(keys.confirmations.get(), 1);
+        assert_eq!(keys.asked.get(), 0);
+        assert!(to.got.borrow().is_empty());
+        let (_, after) = person.screen.split_once("(q stops): example").unwrap();
+        assert!(after.contains(message), "{after}");
+        assert!(after.contains("Nothing was copied."));
+        assert!(!after.contains("Choose Allow"));
+        assert_eq!(after.contains("Save Changes"), confirm == Ok(false));
+    }
+}
+
+#[test]
+fn a_yes_in_the_mac_dialog_counts_for_one_copy_only() {
+    let computer = mac();
+    let mut keys = Keys::with(Ok("made-up-key"));
+    let first = Receiver::new(None);
+    let mut person = Person::sending(&first, &["1", "", "example", "yes"]);
+    assert_eq!(copy(&mut person, &computer, &keys, &first), Ended::Sent);
+
+    keys.confirm = Ok(false);
+    let second = Receiver::new(None);
+    let mut person = Person::sending(&second, &["1", "", "example", "yes"]);
+    assert_eq!(copy(&mut person, &computer, &keys, &second), Ended::Stopped);
+    assert_eq!(keys.confirmations.get(), 2);
+    assert_eq!(keys.asked.get(), 1);
+    assert!(second.got.borrow().is_empty());
+}
+
+#[test]
+fn a_missing_key_stops_after_confirmation() {
+    let computer = mac();
+    let keys = Keys::with(Err(KeyError::Missing));
+    let to = Receiver::new(None);
+    let mut person = Person::sending(&to, &["1", "", "example"]);
+    assert_eq!(copy(&mut person, &computer, &keys, &to), Ended::Failed);
+    assert_eq!(keys.confirmations.get(), 1);
+    assert_eq!(keys.asked.get(), 1);
+    assert!(person.screen.contains("There is no key for its cookies."));
+    assert!(!person.screen.contains("Save Changes"));
+    assert!(to.got.borrow().is_empty());
+}
+
+#[test]
+fn linux_asks_no_mac_question() {
+    let computer = Computer::new(Os::Linux);
+    let file = computer.path(".config/google-chrome/Default/Network/Cookies");
+    let mut cookie = ChromiumCookie::new("a.example", "made-up-name", vec![]);
+    cookie.plain = "made-up-value";
+    chromium_database(&file, 24, &[cookie]);
+    let keys = Keys::none();
+    let to = Receiver::new(None);
+    let mut person = Person::sending(&to, &["1", "", "example", "yes"]);
+    assert_eq!(copy(&mut person, &computer, &keys, &to), Ended::Sent);
+    assert_eq!(keys.confirmations.get(), 0);
+    assert!(!person.screen.contains("Always Allow"));
+}
+
+#[test]
 fn only_the_name_of_the_computer_is_a_yes() {
     let computer = mac();
     let keys = Keys::with(Ok("made-up-key"));
@@ -331,6 +408,7 @@ fn only_the_name_of_the_computer_is_a_yes() {
     let ended = copy(&mut person, &computer, &keys, &to);
     assert_eq!(ended, Ended::Stopped);
     assert_eq!(person.screen.matches("That isn't it.").count(), 7);
+    assert_eq!(keys.confirmations.get(), 0);
     assert_eq!(keys.asked.get(), 0);
     assert!(to.got.borrow().is_empty());
     assert!(person.screen.contains("Nothing was copied"));

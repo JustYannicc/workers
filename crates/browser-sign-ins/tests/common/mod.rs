@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use aes::Aes128;
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockEncryptMut, KeyIvInit};
-use iii_browser_sign_ins::{Host, KeyError, KeyRequest, KeyStore, Os, Secret};
+use iii_browser_sign_ins::{Address, Host, KeyError, KeyRequest, KeyStore, Os, Secret};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
@@ -66,6 +66,8 @@ impl Computer {
 pub struct Keys {
     answer: Result<&'static str, KeyError>,
     pub asked: Cell<usize>,
+    pub confirm: Result<bool, i32>,
+    pub confirmations: Cell<usize>,
 }
 
 impl Keys {
@@ -73,6 +75,8 @@ impl Keys {
         Self {
             answer,
             asked: Cell::new(0),
+            confirm: Ok(true),
+            confirmations: Cell::new(0),
         }
     }
 
@@ -83,6 +87,11 @@ impl Keys {
 }
 
 impl KeyStore for Keys {
+    fn confirm_copy(&self, _: &str, _: &Address) -> Result<bool, i32> {
+        self.confirmations.set(self.confirmations.get() + 1);
+        self.confirm
+    }
+
     fn passphrase(&self, _: &KeyRequest) -> Result<Secret, KeyError> {
         self.asked.set(self.asked.get() + 1);
         self.answer.map(|text| Secret::new(text.to_string()))

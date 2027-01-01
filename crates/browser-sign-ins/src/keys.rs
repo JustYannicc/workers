@@ -52,6 +52,12 @@ impl fmt::Display for KeyError {
 /// Where a browser's passphrase comes from. The system may ask the person, so
 /// a call can take as long as they need.
 pub trait KeyStore {
+    /// A separate macOS question for this copy alone. Only an explicit yes
+    /// lets the program go on, even when the keychain remembers a choice.
+    fn confirm_copy(&self, _browser: &str, _address: &crate::Address) -> Result<bool, i32> {
+        Ok(false)
+    }
+
     fn passphrase(&self, request: &KeyRequest) -> Result<Secret, KeyError>;
 }
 
@@ -59,6 +65,11 @@ pub trait KeyStore {
 pub struct SystemKeys;
 
 impl KeyStore for SystemKeys {
+    #[cfg(target_os = "macos")]
+    fn confirm_copy(&self, browser: &str, address: &crate::Address) -> Result<bool, i32> {
+        macos::confirm_copy(browser, address)
+    }
+
     fn passphrase(&self, request: &KeyRequest) -> Result<Secret, KeyError> {
         #[cfg(target_os = "macos")]
         if let Some((service, account)) = request.keychain {

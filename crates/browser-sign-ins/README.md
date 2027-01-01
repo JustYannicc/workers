@@ -30,9 +30,10 @@ program.
 6. Says which sites go to which address, what is kept there, and that agents
    that may use that profile are signed in there too. The yes is whose computer
    it is, with or without the ending, or its whole name. A part isn't enough.
-7. Says why the keychain or the keyring may ask. For Chrome and its relatives
-   on a Mac, choose Allow for this copy. After the copy, the program says how
-   to take back Always Allow in Keychain Access.
+7. For Chrome and its relatives on a Mac, shows the address in a macOS dialog
+   each time. If you ever chose Always Allow, choose Stop and follow the steps
+   to take it back in Keychain Access. The program can't tell which choice you
+   made. Only Copy Once goes on. If the keychain asks, choose Allow.
 8. Reads the cookies of the picked sites, encrypts them to the key in the code
    and hands the package over. Whoever only reads along can't open it. Whoever can
    change that iii's page or its engine can, so it all depends on the address.

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::sources::{self, Profile, Source};
 use crate::{
-    Destination, Host, KeyError, KeyRequest, KeyStore, Os, ReadError, Secret, Site, unix_now,
+    Destination, Engine, Host, KeyError, KeyRequest, KeyStore, Os, ReadError, Secret, Site, unix_now,
 };
 
 mod receiver;
@@ -98,6 +98,29 @@ pub async fn run<D: Destination>(
         return Ok(Ended::Failed);
     }
 
+    let mac_chromium = host.os == Os::MacOs && source.browser.engine == Engine::Chromium;
+    if mac_chromium {
+        match keys.confirm_copy(name, &address) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Some((item, _)) = source.browser.keychain {
+                    terminal.say(&words::undo_always_allow(item))?;
+                }
+                return stopped(terminal);
+            }
+            Err(status) => {
+                terminal.say(&format!(
+                    "macOS couldn't confirm this copy (error {status}). Nothing was copied."
+                ))?;
+                return Ok(Ended::Failed);
+            }
+        }
+        if let Err(error) = code.check(&address, unix_now()) {
+            terminal.say(&format!("{error} Nothing was copied."))?;
+            return Ok(Ended::Failed);
+        }
+    }
+
     let read = match readable(terminal, name, |terminal| {
         let keys = Explained {
             keys,
@@ -111,7 +134,7 @@ pub async fn run<D: Destination>(
     };
     let ended = sending::send(terminal, host, &address, &code, destination, read).await?;
     if ended == Ended::Sent
-        && host.os == Os::MacOs
+        && mac_chromium
         && let Some((item, _)) = source.browser.keychain
     {
         let _ = terminal.say(&words::undo_always_allow(item));

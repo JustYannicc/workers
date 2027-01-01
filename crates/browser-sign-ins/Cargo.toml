@@ -27,6 +27,8 @@ default = ["program"]
 program = [
   "dep:aes",
   "dep:cbc",
+  "dep:core-foundation",
+  "dep:core-foundation-sys",
   "dep:iii-helpers",
   "dep:iii-sdk",
   "dep:libc",
@@ -81,6 +83,9 @@ zeroize = { version = "1", features = ["serde"] }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The system's confirmation dialog.
+core-foundation = { version = "0.10", optional = true }
+core-foundation-sys = { version = "0.8", optional = true }
 # The keychain. Already in every worker's lock file, through rustls.
 security-framework = { version = "3", optional = true }
 

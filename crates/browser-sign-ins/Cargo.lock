@@ -1124,6 +1124,8 @@ dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
  "cbc",
+ "core-foundation",
+ "core-foundation-sys",
  "futures-util",
  "getrandom 0.4.4",
  "hpke",
