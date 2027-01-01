@@ -2,6 +2,7 @@
 // of it, before any worker's script runs.
 import '@/components/chat/message-look/own-looks'
 import '@/components/chat-parts/own-list'
+import '@/lib/chat-calls'
 import '@/lib/chat-frame'
 import '@/lib/model-picker-look'
 import '@/lib/theme/colors'

@@ -60,6 +60,7 @@ import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
+import { useCallsLook } from '@/lib/chat-calls'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
   assistantCopyText,
@@ -2273,6 +2274,7 @@ function FunctionCallGroup({
   onLoadActivityEntries,
   onShowObservers,
 }: FunctionCallGroupProps) {
+  const look = useCallsLook()
   // Only the set of calls whose item runs: a notice that changes nothing
   // there does not redraw the group.
   const liveBackgroundCalls = useLiveBackgroundCalls()
@@ -2499,6 +2501,7 @@ function FunctionCallGroup({
       >
         <Message
           message={message}
+          callsLook={look}
           agentName={agentName}
           observerNotification={notification}
           registration={
@@ -2599,6 +2602,10 @@ function FunctionCallGroup({
       data-expanded={expanded}
       data-can-collapse={canCollapse}
       data-live={live}
+      data-calls-look={look ? '' : undefined}
+      data-calls-letters={look?.letters}
+      data-calls-height={look?.height}
+      data-calls-failed={look?.failed}
     >
       <Pressable
         aria-expanded={expanded}

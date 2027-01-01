@@ -12,6 +12,7 @@ import type {
   UiAssetRef,
   UiAssetsEvent,
 } from '../types/injectable-ui'
+import { chatCalls } from './chat-calls'
 import { chatFrames } from './chat-frame'
 import { offeredChatLists } from './chat-parts'
 import {
@@ -1068,6 +1069,35 @@ describe('injectable UI script updates', () => {
         .map(({ key, panel }) => [key, panel])
     await vi.waitFor(() =>
       expect(offered()).toEqual([['mywork/under', 'below']]),
+    )
+    harness.stop()
+    expect(offered()).toEqual([])
+  })
+
+  it('takes how calls are drawn, and lets it go with its script', async () => {
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          host.looks.offer('chat-calls', {
+            id: 'plain',
+            title: 'Plain',
+            look: { line: ['state', 'words'] },
+          })
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'mywork/page.js', kind: 'script', hash: 'one' }],
+    })
+    const offered = () =>
+      chatCalls
+        .view()
+        .offers.filter(({ path }) => path)
+        .map(({ key, line }) => [key, ...line])
+    await vi.waitFor(() =>
+      expect(offered()).toEqual([['mywork/plain', 'state', 'words']]),
     )
     harness.stop()
     expect(offered()).toEqual([])

@@ -16,9 +16,25 @@
   font-family: var(--font-inter);
 }
 
-/* `useToolList` counts its lines by it. */
+/* A look for calls (`lib/chat-calls.ts`) may set them closer or further apart. */
+.chat-tool-group[data-calls-height="low"] {
+  --tool-row-height: 24px;
+}
+
+.chat-tool-group[data-calls-height="high"] {
+  --tool-row-height: 36px;
+}
+
+/* What waits for the person keeps its room. */
+.chat-tool-group [data-calls-own] {
+  --tool-row-height: 28px;
+}
+
+/* `useToolList` counts its lines by it. A finger needs it whatever the look. */
 @media (pointer: coarse) {
-  .chat-tool-group {
+  .chat-tool-group,
+  .chat-tool-group[data-calls-height],
+  .chat-tool-group [data-calls-own] {
     --tool-row-height: 44px;
   }
 }
@@ -419,6 +435,80 @@
 .chat-tool-row__status {
   flex-shrink: 0;
   margin-left: 2px;
+}
+
+.chat-tool-row__time {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── what a look for calls says about the line ──────────────────────── */
+
+.chat-tool-group[data-calls-letters="mono"]
+  .chat-tool-row:not([data-calls-own], [data-function-status="pending"])
+  > .chat-tool-row__head
+  :is(
+    .chat-tool-row__title,
+    .chat-tool-row__subtitle > span,
+    .chat-tool-row__meta,
+    .chat-tool-row__time
+  ),
+.chat-tool-group[data-calls-letters="mono"]
+  .chat-tool-row__line
+  :is(
+    .chat-tool-row__title,
+    .chat-tool-row__subtitle > span,
+    .chat-tool-row__meta,
+    .chat-tool-row__time
+  ) {
+  font-family: var(--font-geist-mono);
+  font-size: 12px;
+}
+
+/* Also an id without words, which has a color of its own. */
+.chat-tool-group[data-calls-failed="color"]
+  .chat-tool-row[data-function-status="error"]:not([data-calls-own])
+  > .chat-tool-row__head
+  :is(
+    .chat-tool-row__title,
+    .chat-tool-row__title *,
+    .chat-tool-row__subtitle > span
+  ),
+.chat-tool-group[data-calls-failed="color"]
+  .chat-tool-row[data-function-status="error"]
+  .chat-tool-row__line
+  :is(
+    .chat-tool-row__title,
+    .chat-tool-row__title *,
+    .chat-tool-row__subtitle > span
+  ) {
+  color: var(--color-alert);
+}
+
+/* What happened keeps its room, whatever a look puts beside it. */
+.chat-tool-group[data-calls-look]
+  .chat-tool-row:not([data-calls-own])
+  .chat-tool-row__text {
+  min-width: 55%;
+}
+
+.chat-tool-group[data-calls-look]
+  .chat-tool-row:not([data-calls-own])
+  :is(.chat-tool-row__meta, .chat-tool-row__time) {
+  overflow: hidden;
+  min-width: 0;
+  flex-shrink: 1;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 360px) {
+  .chat-tool-group[data-calls-look] .chat-tool-row__time {
+    display: none;
+  }
 }
 
 .chat-tool-row__caret {

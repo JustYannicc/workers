@@ -48,6 +48,7 @@ import {
   SideChatRepliesContext,
   splitQuotedMessage,
 } from '@/lib/chat-aside'
+import type { CallsLook } from '@/lib/chat-calls'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
@@ -105,6 +106,8 @@ import { cn } from '@/lib/utils'
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 interface MessageProps {
+  /** How the line of a call is drawn (`lib/chat-calls.ts`). */
+  callsLook?: CallsLook | null
   message: MessageType
   onResolveApproval?: (
     sessionId: string,
@@ -191,6 +194,7 @@ export function Message(props: MessageProps) {
 /** Render a message's role-specific content within the originating entry context. */
 function MessageBody({
   message,
+  callsLook,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -293,6 +297,7 @@ function MessageBody({
         <>
           <FunctionCallCard
             message={message}
+            callsLook={callsLook}
             defaultOpen={defaultOpenCalls}
             waitingOnPerson={waitingOnPerson}
             onLoadDetails={onLoadDetails}

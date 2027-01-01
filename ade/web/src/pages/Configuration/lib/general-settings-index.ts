@@ -43,6 +43,7 @@ export const GENERAL_ANCHOR = {
   newChat: 'settings-general-new-chat',
   chatList: 'settings-general-chat-list',
   chatFrame: 'settings-general-chat-frame',
+  chatCalls: 'settings-general-chat-calls',
   chatMessage: 'settings-general-chat-message',
   tabLimit: 'settings-general-tab-limit',
   providers: 'settings-general-providers',
@@ -429,6 +430,14 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     description: 'How messages are drawn, on every device.',
     keywords: ['bubble', 'letter', 'compact', 'look', 'conversation'],
     anchor: A.chatMessage,
+  },
+  {
+    key: 'chat-calls',
+    label: 'Calls',
+    trail: ['Workspace'],
+    description: 'How what an agent called is drawn, on every device.',
+    keywords: ['functions', 'tools', 'log', 'rows', 'look'],
+    anchor: A.chatCalls,
   },
   {
     key: 'tab-limit',

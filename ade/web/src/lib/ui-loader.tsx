@@ -17,6 +17,7 @@ import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
 import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
+import { chatCalls, readCallsLook } from '@/lib/chat-calls'
 import { chatFrames, readChatFrame } from '@/lib/chat-frame'
 import { offerChatList, readChatList, refreshChatLists } from '@/lib/chat-parts'
 import {
@@ -468,6 +469,10 @@ function makeHost(
           'chat-message': (look) => {
             const message = readMessageLook(look, scope, path, readRevision)
             return () => messageLooks.offer(message)
+          },
+          'chat-calls': (look) => {
+            const calls = readCallsLook(look, scope, path)
+            return () => chatCalls.offer(calls)
           },
         }
         // A worker made for a newer console keeps the rest of its page.

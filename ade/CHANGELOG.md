@@ -202,6 +202,11 @@
   together. The choice is the entry `console-chat-message` in `configuration`. A worker can offer
   another one with `host.looks.offer('chat-message', …)`; who wrote a message is drawn by the
   console.
+- **Calls can be drawn as a log.** Settings, Workspace, Calls, or "Calls" in the command palette:
+  quiet lines as before, or close lines with the time in front and failures in color. The choice is
+  the entry `console-chat-calls` in `configuration`. A worker can offer another one with
+  `host.looks.offer('chat-calls', …)`: a description, which the console draws. A call that waits for
+  you looks the same in all of them.
 - **A panel over the chat leaves the message box free,** Stop included, and closes when a question
   or a call waits for you. That goes for a narrow chat too, and for the sheet on a phone.
 - **Which chat list is drawn is one entry in `configuration`, `console-chat-list`,** so every device

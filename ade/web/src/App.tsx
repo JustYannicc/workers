@@ -78,6 +78,7 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { MAX_PANEL_MS } from '@/lib/appearance-prefs'
+import { useChatCallsCommands } from '@/lib/chat-calls'
 import { useChatFrameCommands } from '@/lib/chat-frame'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { useChatListSwitch } from '@/lib/chat-parts'
@@ -608,6 +609,7 @@ export function App({
   useStyleSwitch()
   useChatFrameCommands()
   useMessageLookCommands()
+  useChatCallsCommands()
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')

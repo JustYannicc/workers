@@ -74,6 +74,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
+import { ChatCallsRow } from './ChatCallsRow'
 import { ChatFrameRow } from './ChatFrameRow'
 import { ChatListRow } from './ChatListRow'
 import { ChatPictureRow } from './ChatPictureRow'
@@ -703,6 +704,7 @@ export function ConsoleSettingsTab({
           <ChatListRow />
           <ChatFrameRow />
           <MessageLookRow />
+          <ChatCallsRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"

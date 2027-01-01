@@ -884,6 +884,13 @@ export interface LookParts {
     author?: 'beside' | 'above'
     load(): Promise<{ default: React.ComponentType<MessageLookProps> }>
   }
+  /**
+   * The line of each call an agent made: a description the console draws
+   * itself. The look gets nothing of what a call says, and one that waits for
+   * the person is always drawn by the console. A field that isn't here is
+   * refused.
+   */
+  'chat-calls': { look: ChatCalls }
 }
 
 export interface MessageLookProps {
@@ -920,6 +927,20 @@ export interface ChatLayout {
   panel?: 'beside' | 'below' | 'over'
   /** How wide the conversation may be; left out, as the person set it. */
   conversation?: 'comfortable' | 'wide' | 'full'
+}
+
+export interface ChatCalls {
+  /** What stands on the line, from left to right, each at most once: when the
+   *  call was made, the symbol of its kind, what happened, how much came back,
+   *  how long it took, and how it stands. `words` and `state` are always
+   *  there. Left out: `symbol`, `words`, `count`, `took`, `state`. */
+  line?: readonly ('time' | 'symbol' | 'words' | 'count' | 'took' | 'state')[]
+  /** The letters of the line; `text` is the default. */
+  letters?: 'text' | 'mono'
+  /** How close the lines stand; a finger gets its room whatever it says. */
+  height?: 'low' | 'normal' | 'high'
+  /** A failed call has its mark (the default), or its words in color too. */
+  failed?: 'mark' | 'color'
 }
 
 /**

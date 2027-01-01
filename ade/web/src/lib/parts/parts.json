@@ -26,6 +26,11 @@
       "place": "components/chat/message-look/MessageFrame.tsx"
     },
     {
+      "id": "console-chat-calls",
+      "name": "Calls",
+      "place": "components/chat/MessageList.tsx"
+    },
+    {
       "id": "console-colors-light",
       "name": "Light theme",
       "place": "hooks/use-theme.ts"

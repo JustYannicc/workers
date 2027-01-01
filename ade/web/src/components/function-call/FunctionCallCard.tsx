@@ -1,3 +1,5 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { callState } from '@iii-dev/console-ui/row-words'
 import {
   Check,
@@ -7,6 +9,7 @@ import {
   Loader2,
 } from '@iii-workers/icons'
 import {
+  Fragment,
   type ReactNode,
   useEffect,
   useId,
@@ -63,6 +66,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { type CallPiece, type CallsLook, OWN_CALLS } from '@/lib/chat-calls'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { useFunctionTitle } from '@/lib/function-titles'
 import { JsonHighlight } from '@/lib/syntax'
@@ -95,6 +99,8 @@ import {
  */
 interface FunctionCallCardProps {
   message: FunctionCallMessageType
+  /** The look chosen for the calls of a chat; none is the console's own. */
+  callsLook?: CallsLook | null
   defaultOpen?: boolean
   /** The call settled but its card waits on the person (an open question):
    *  the row shows the waiting dot and says so, not a done check. */
@@ -286,6 +292,15 @@ export type FunctionCallStatus =
   | 'error'
   | 'done'
   | 'unanswered'
+
+/** What a screen reader says for the mark of a look's line. */
+const STATE_WORDS: Record<FunctionCallStatus, string> = {
+  pending: 'Waiting for you',
+  running: 'Running',
+  done: 'Done',
+  error: 'Failed',
+  unanswered: 'No result',
+}
 
 interface RendererLayer {
   key: string
@@ -567,27 +582,48 @@ function FunctionCallRowText({
 /** `4 results · 1.2s` once a call has settled; nothing while it runs. A
  *  question still open says `1 question · waiting for you` instead. */
 function FunctionCallRowMeta({
+  says,
   durationMs,
   output,
   status,
   waiting = false,
 }: {
+  says: readonly CallPiece[]
   durationMs?: number
   output: unknown
   status: FunctionCallStatus
   waiting?: boolean
 }) {
   if (status !== 'done' && status !== 'error') return null
-  const parts = [
-    status === 'done' ? resultSummary(output) : null,
+  const count = status === 'done' ? resultSummary(output) : null
+  const took =
     waiting && status === 'done'
       ? 'waiting for you'
       : typeof durationMs === 'number'
         ? formatRowDuration(durationMs)
-        : null,
-  ].filter((part): part is string => part !== null)
+        : null
+  const parts = says
+    .map((piece) => (piece === 'count' ? count : took))
+    .filter((part): part is string => part !== null)
   if (parts.length === 0) return null
   return <span className="chat-tool-row__meta">{parts.join(' · ')}</span>
+}
+
+/** When the call was made, by the clock the person chose. */
+function FunctionCallRowTime({ at }: { at: number }) {
+  const format = useDateTimeFormat()
+  return (
+    <span className="chat-tool-row__time">
+      {formatDateTime(
+        at,
+        {
+          date: false,
+          time: { hour: '2-digit', minute: '2-digit', second: '2-digit' },
+        },
+        format,
+      )}
+    </span>
+  )
 }
 
 /**
@@ -739,6 +775,7 @@ function argsPreview(input: unknown): string | null {
 
 export function FunctionCallCard({
   message,
+  callsLook = null,
   defaultOpen,
   waitingOnPerson = false,
   onLoadDetails,
@@ -751,6 +788,10 @@ export function FunctionCallCard({
 }: FunctionCallCardProps) {
   const pending = !!message.pendingApproval
   const running = !!message.running
+  // What waits for the person is drawn as the console draws it, whatever look
+  // was chosen.
+  const waits = pending || waitingOnPerson
+  const look = waits ? null : callsLook
   // A placeholder from a paged transcript read: the header knows the function
   // and the description, the arguments and result are still on the server.
   // No renderer is consulted — there is nothing to render yet — and the body
@@ -1101,8 +1142,9 @@ export function FunctionCallCard({
       unresolvedTarget={!!message.unresolvedTarget}
     />
   )
-  const rowMeta = (
+  const rowMeta = (says: readonly CallPiece[]) => (
     <FunctionCallRowMeta
+      says={says}
       durationMs={message.durationMs}
       output={rawOutput}
       status={status}
@@ -1111,6 +1153,49 @@ export function FunctionCallCard({
   )
   const statusIcon = (
     <FunctionCallStatusIcon status={status} waiting={waitingOnPerson} />
+  )
+  const drawPiece = (
+    piece: CallPiece,
+    at: number,
+    line: readonly CallPiece[],
+  ) => {
+    const before = line[at - 1]
+    const after = line[at + 1]
+    switch (piece) {
+      case 'time':
+        return <FunctionCallRowTime at={message.createdAt} />
+      case 'symbol':
+        return <TimelineActivityTrail kind={collapsedActivityKind} />
+      case 'words':
+        return rowText
+      case 'state':
+        return look ? (
+          <>
+            {statusIcon}
+            <span className="sr-only">{STATE_WORDS[status]}</span>
+          </>
+        ) : (
+          statusIcon
+        )
+      // Side by side the two read as one: `4 results · 1.2s`.
+      case 'count':
+      case 'took':
+        if (before === 'count' || before === 'took') return null
+        return rowMeta(
+          after === 'count' || after === 'took' ? [piece, after] : [piece],
+        )
+    }
+  }
+  // A look's line is read out as it stands, also where a toggle lies under it.
+  const pieceId = (piece: CallPiece) => `${textId}-${piece}`
+  const rowLine = (look ?? OWN_CALLS).line.map((piece, at, line) =>
+    look ? (
+      <span key={piece} id={pieceId(piece)} className="contents">
+        {drawPiece(piece, at, line)}
+      </span>
+    ) : (
+      <Fragment key={piece}>{drawPiece(piece, at, line)}</Fragment>
+    ),
   )
 
   if (expandableCustomDisplay) {
@@ -1139,11 +1224,8 @@ export function FunctionCallCard({
               presentation={customDisplay != null ? 'display' : 'terminal'}
             >
               {customDisplay ?? (
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <TimelineActivityTrail kind="function" />
-                  {rowText}
-                  {rowMeta}
-                  {statusIcon}
+                <div className="chat-tool-row__line flex min-w-0 items-center gap-2.5">
+                  {rowLine}
                 </div>
               )}
             </FunctionRendererPresence>
@@ -1180,6 +1262,7 @@ export function FunctionCallCard({
       data-expanded={expandedSurface}
       // What is asked for, not only the buttons.
       data-iii-must-show={pending ? 'approval' : undefined}
+      data-calls-own={waits ? '' : undefined}
       {...(unloaded ? { 'data-unloaded': '' } : {})}
       aria-label={
         pending
@@ -1201,15 +1284,12 @@ export function FunctionCallCard({
               data-message-action="toggle"
               onClick={() => setOpen((v) => !v)}
               aria-expanded={open}
-              aria-labelledby={textId}
+              aria-labelledby={look ? look.line.map(pieceId).join(' ') : textId}
               // It covers the text, so the whole of it shows from here.
               title={[summaryTitle, line].filter(Boolean).join('\n')}
               className="chat-tool-row__toggle"
             />
-            <TimelineActivityTrail kind={collapsedActivityKind} />
-            {rowText}
-            {rowMeta}
-            {statusIcon}
+            {rowLine}
           </div>
         ) : (
           <Pressable
@@ -1218,10 +1298,7 @@ export function FunctionCallCard({
             aria-expanded={open}
             className="chat-tool-row__main"
           >
-            <TimelineActivityTrail kind={collapsedActivityKind} />
-            {rowText}
-            {rowMeta}
-            {statusIcon}
+            {rowLine}
           </Pressable>
         )}
         <Pressable
