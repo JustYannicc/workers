@@ -1,4 +1,4 @@
-//! One revision per change, one event after a burst. Concurrent readers
+//! One revision per change, one event per window. Concurrent readers
 //! share only work in flight. The next independent read checks the sources
 //! again even when an event was lost.
 use std::sync::{Mutex, MutexGuard, Weak};
@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::events::TurnEvents;
 
-const QUIET: Duration = Duration::from_millis(250);
+const WINDOW: Duration = Duration::from_millis(250);
 const EXPIRY: &str = "needs-you-chats:expiry";
 
 pub(crate) struct Clock {
@@ -79,9 +79,10 @@ impl Clock {
                 state.pending = None;
                 Some(self.stamp_at(state.revision))
             } else {
-                if state.pending.replace(Instant::now() + QUIET).is_some() {
+                if state.pending.is_some() {
                     return;
                 }
+                state.pending = Some(Instant::now() + WINDOW);
                 None
             }
         };
