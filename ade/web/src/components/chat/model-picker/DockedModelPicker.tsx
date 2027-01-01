@@ -12,13 +12,16 @@ import {
   useRef,
   useState,
 } from 'react'
-import { useChosenLook } from '@/lib/model-picker-look'
+import { useChosenLook, useWorkerPicker } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './docked-context'
 import { LookChoice } from './LookChoice'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
-import { placeOfStar } from './lib/star-place'
+import { ManageModelsOf } from './ManageModelsOf'
 import { ModelPickerContent } from './ModelPickerContent'
+import { StandInLine } from './StandInLine'
+import type { TraitsSelectionInput } from './traits'
+import { WorkerPicker } from './worker-look/WorkerPicker'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
@@ -29,6 +32,10 @@ export interface DockedModelPickerProps
   modelLabel: string
   /** Absent for a picker that chooses no effort (a worker's form). */
   effortColumn?: ReactNode
+  /** The options of the chosen model, for a look that draws them itself. */
+  traits?: TraitsSelectionInput
+  /** The chosen model is known to cost by use, not by a plan. */
+  paidByUse?: boolean
   /** Under both columns, as wide as they are. */
   footer?: ReactNode
   /** The last line: usable also while nothing can be changed. */
@@ -69,15 +76,41 @@ function focusEffort(
   return row != null
 }
 
-export function DockedModelPicker({
+/** In the look one chose: a worker's, or one of the console's own. */
+export function DockedModelPicker(props: DockedModelPickerProps) {
+  const worker = useWorkerPicker()
+  const { traits } = props
+  if (traits && (worker.is === 'drawn' || worker.is === 'waiting'))
+    return (
+      <WorkerPicker
+        {...props}
+        traits={traits}
+        look={worker.is === 'drawn' ? worker : null}
+      />
+    )
+  return (
+    <OwnPicker
+      {...props}
+      standsIn={worker.is === 'away' ? <StandInLine {...worker} /> : null}
+    />
+  )
+}
+
+function OwnPicker({
   modelLabel,
   effortColumn,
   footer,
   details,
   optionsDisabled = false,
   className,
+  standsIn,
+  traits: _traits,
+  paidByUse: _paidByUse,
   ...picker
-}: DockedModelPickerProps) {
+}: DockedModelPickerProps & {
+  /** Says that a worker's look isn't there. */
+  standsIn: ReactNode
+}) {
   const { id: lookId, look } = useChosenLook()
   const { classes, LastLine, Line, Manage } = look
   const [isManaging, setIsManaging] = useState(false)
@@ -93,15 +126,6 @@ export function DockedModelPicker({
     picked.current = null
     focusEffort(rootRef, 'levels')
   }, [activeInstanceId, model])
-
-  const managed =
-    picker.instanceEntries.find(({ instanceId }) => instanceId === tab) ??
-    picker.instanceEntries.find(
-      ({ instanceId }) => instanceId === activeInstanceId,
-    )
-  const offered = (
-    picker.modelOptionsByInstance.get(managed?.instanceId ?? '') ?? []
-  ).filter((one) => !one.isFixed)
 
   const content = (
     <ModelPickerContent
@@ -191,36 +215,18 @@ export function DockedModelPicker({
             {footer}
           </fieldset>
         ) : null}
+        {standsIn}
         <LastLine onManage={Manage ? () => setIsManaging(true) : undefined}>
           {details}
           <LookChoice />
         </LastLine>
       </div>
-      {Manage && isManaging && managed ? (
-        <Manage
+      {isManaging ? (
+        <ManageModelsOf
+          {...picker}
+          instanceId={tab}
+          Manage={Manage}
           onClose={() => setIsManaging(false)}
-          harness={managed.displayName}
-          models={offered}
-          starred={picker.favorites.flatMap((star) => {
-            const its = offered.find(({ slug }) => slug === star.model)
-            return its && star.instanceId === managed.instanceId
-              ? [{ model: its, startsAt: star.startsAt }]
-              : []
-          })}
-          onToggle={(slug) => picker.onToggleFavorite(managed.instanceId, slug)}
-          onPlace={(slug, to) =>
-            picker.onMoveFavorite?.(
-              managed.instanceId,
-              slug,
-              placeOfStar(
-                picker.favorites,
-                managed.instanceId,
-                new Set(offered.map((one) => one.slug)),
-                to,
-              ),
-            )
-          }
-          onAddProvider={picker.onAddProvider}
         />
       ) : null}
     </DockedPickerContext>

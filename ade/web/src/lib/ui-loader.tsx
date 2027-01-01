@@ -33,6 +33,11 @@ import {
   readMessageLook,
   refreshMessageLooks,
 } from '@/lib/message-looks'
+import {
+  pickerLooks,
+  readPickerLook,
+  refreshPickerLooks,
+} from '@/lib/model-picker-look'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
@@ -469,6 +474,10 @@ function makeHost(
             const message = readMessageLook(look, scope, path, readRevision)
             return () => messageLooks.offer(message)
           },
+          'model-picker': (look) => {
+            const picker = readPickerLook(look, scope, path, readRevision)
+            return () => pickerLooks.offer(picker)
+          },
         }
         // A worker made for a newer console keeps the rest of its page.
         if (!Object.hasOwn(readers, part)) {
@@ -792,6 +801,7 @@ export function startUiLoader(
     const scope = path.split('/')[0]
     refreshChatLists(scope)
     refreshMessageLooks(scope)
+    refreshPickerLooks(scope)
   }
 
   /** Whether it was a module, which the looks of its worker may be made of. */

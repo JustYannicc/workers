@@ -109,7 +109,10 @@ const usedLastKeys = (props: ModelPickerContentProps) =>
 export function usePicker(
   props: ModelPickerContentProps,
   /** Which rows the look wants. */
-  list: PickerLook['list'],
+  list: PickerLook['list'] & {
+    /** False where the rows don't show their numbers. */
+    shortcuts?: boolean
+  },
 ) {
   const {
     activeInstanceId,
@@ -373,30 +376,34 @@ export function usePicker(
     if (model) handleModelSelect(model.slug, model.instanceId, additive)
   }
 
-  usePickerShortcuts(pickerContentRef, {
-    onJump: (index) => {
-      const model = modelByKey.get(jumpKeys[index] ?? '')
-      if (model && handleModelSelect(model.slug, model.instanceId))
-        announce(`Model: ${model.name}`)
+  usePickerShortcuts(
+    pickerContentRef,
+    {
+      onJump: (index) => {
+        const model = modelByKey.get(jumpKeys[index] ?? '')
+        if (model && handleModelSelect(model.slug, model.instanceId))
+          announce(`Model: ${model.name}`)
+      },
+      onAdjacentProvider: (direction) => {
+        const next = adjacentModelPickerProvider({
+          entries: sidebarEntries,
+          selected: tab,
+          direction,
+          withFavorites: list.starred !== null,
+          disabledInstanceIds: new Set(lockedInstanceIds.keys()),
+          selectableUnavailableInstanceIds: reachableUnavailable,
+        })
+        handleSelectInstance(next)
+        announce(
+          next === FAVORITES_TAB
+            ? (list.starred ?? '')
+            : (instanceEntries.find((entry) => entry.instanceId === next)
+                ?.displayName ?? next),
+        )
+      },
     },
-    onAdjacentProvider: (direction) => {
-      const next = adjacentModelPickerProvider({
-        entries: sidebarEntries,
-        selected: tab,
-        direction,
-        withFavorites: list.starred !== null,
-        disabledInstanceIds: new Set(lockedInstanceIds.keys()),
-        selectableUnavailableInstanceIds: reachableUnavailable,
-      })
-      handleSelectInstance(next)
-      announce(
-        next === FAVORITES_TAB
-          ? (list.starred ?? '')
-          : (instanceEntries.find((entry) => entry.instanceId === next)
-              ?.displayName ?? next),
-      )
-    },
-  })
+    list.shortcuts !== false,
+  )
 
   const onSearchKeyDown = pickerSearchKeys({
     query: searchQuery,
@@ -578,6 +585,8 @@ export function usePicker(
             disabledInstanceIds: isLocked
               ? new Set(lockedInstanceIds.keys())
               : NONE,
+            reasonOf: (entry: ProviderInstanceEntry) =>
+              lockedInstanceIds.get(entry.instanceId) ?? null,
             getDisabledInstanceTooltip: (entry: ProviderInstanceEntry) =>
               `${entry.displayName}: ${lockedInstanceIds.get(entry.instanceId) ?? ''}`,
           }
@@ -590,6 +599,8 @@ export function usePicker(
       startsAtChosen: !isSearching,
     },
     rowOf,
+    /** Picks the model of a row, or opens and closes a fold. */
+    activate: (key: string) => activate(key, false),
     reasonForAll: props.reasonForAll ?? null,
     notices: {
       setupEntries,

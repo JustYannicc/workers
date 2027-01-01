@@ -21,12 +21,14 @@ export function usePickerShortcuts(
     onJump: (index: number) => void
     onAdjacentProvider: (direction: 1 | -1) => void
   },
+  isOn = true,
 ) {
   const latest = useRef(handlers)
   useEffect(() => {
     latest.current = handlers
   })
   useEffect(() => {
+    if (!isOn) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -57,5 +59,5 @@ export function usePickerShortcuts(
     // Capture gives picker shortcuts priority over the composer.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [content])
+  }, [content, isOn])
 }

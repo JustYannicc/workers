@@ -88,6 +88,9 @@
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
+- **A worker can bring a look for the model picker.** It stands beside the console's three in Settings
+  and in the picker's last line. The look arranges the console's own pieces and paints them; under it
+  the console says which harness, model and options are chosen, and when the model is paid by use.
 - **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
   [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
   the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the

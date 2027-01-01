@@ -410,6 +410,11 @@ export function usePickerBridge(
       <HarnessMark harness={own} className="mx-0! size-4" />
     )
 
+  const payer = listOf(own).providers.find(({ id }) => id === provider)
+  const account = accountOf(accounts, provider)
+  const isPayerKnown =
+    account?.kind !== undefined || payer?.credential_env_var !== undefined
+
   return {
     logo,
     suffix,
@@ -533,6 +538,10 @@ export function usePickerBridge(
         ? {
             effortColumn: <ComposerEffortColumn traits={traits} />,
             footer: <ComposerPickerFooter traits={traits} />,
+            traits,
+            paidByUse:
+              isPayerKnown &&
+              connectionKindOf(provider, payer, account) === 'api',
           }
         : {}),
     },

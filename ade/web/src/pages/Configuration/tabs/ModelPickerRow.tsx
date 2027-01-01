@@ -1,7 +1,9 @@
 import { LOOKS } from '@/components/chat/model-picker/looks'
+import { PartRow } from '@/components/parts/PartRow'
 import { usePart } from '@/hooks/use-part-choices'
 import {
   choosePickerLook,
+  hasWorkerPickers,
   pickerLooks,
   usePickerLook,
 } from '@/lib/model-picker-look'
@@ -12,7 +14,18 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 /** How the model picker looks, each with a small picture. */
 export function ModelPickerRow() {
   const look = usePickerLook()
-  const { notStored } = usePart(pickerLooks)
+  const view = usePart(pickerLooks)
+  const { notStored } = view
+  // Workers bring any number of them, with names of any length.
+  if (hasWorkerPickers(view))
+    return (
+      <PartRow
+        kind={pickerLooks}
+        id={GENERAL_ANCHOR.modelPicker}
+        label="Model picker"
+        description="How the model picker looks"
+      />
+    )
   return (
     <SettingsRow
       id={GENERAL_ANCHOR.modelPicker}

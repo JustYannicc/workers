@@ -124,7 +124,8 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
   )
 }
 
-function levelsOf(
+/** A choice of values as levels, each with what a pick of it does. */
+export function levelsOf(
   control: ColumnControl,
   traits: TraitsSelection,
   locked: boolean,

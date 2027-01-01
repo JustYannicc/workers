@@ -903,6 +903,120 @@ export interface LookParts {
     author?: 'beside' | 'above'
     load(): Promise<{ default: React.ComponentType<MessageLookProps> }>
   }
+  /**
+   * The inside of the model picker. The look places the console's ready pieces
+   * and draws in them; what a click on one does stays with the console. Under
+   * the look the console says what is chosen.
+   */
+  'model-picker': {
+    load(): Promise<{ default: React.ComponentType<ModelPickerLookProps> }>
+  }
+}
+
+/** A harness in the model picker. */
+export interface ModelPickerHarness {
+  id: string
+  name: string
+  /** Its models are listed now. */
+  open: boolean
+  /** The chat runs on it. */
+  chosen: boolean
+  ready: boolean
+  /** Why it can't be used now, in a word or two; the whole sentence stands in
+   *  `Notices`. */
+  reason: string | null
+}
+
+/** A row under the harness that is open, or of what the search found. */
+export type ModelPickerRow =
+  | {
+      kind: 'model'
+      id: string
+      name: string
+      /** Who serves it. */
+      provider: string | null
+      harness: string
+      chosen: boolean
+      /** `null` for a row that takes no star. */
+      starred: boolean | null
+      /** The level a starred one starts at. */
+      startsAt: string | null
+      isNew: boolean
+      /** Why it can't be chosen now. */
+      reason: string | null
+    }
+  | {
+      /** More rows, which come after it while it is open. */
+      kind: 'fold'
+      id: string
+      label: string
+      open: boolean
+      count: number | null
+    }
+
+export type ModelPickerOptionKind = 'level' | 'thinking' | 'context' | 'speed'
+
+/** An option of the chosen model. One of another kind is drawn by the console. */
+export interface ModelPickerOption {
+  id: string
+  kind: ModelPickerOptionKind
+  label: string
+  /** Why it can't be changed now. */
+  reason: string | null
+  /** In the model's order; On and Off for a switch. */
+  values: {
+    id: string
+    label: string
+    hint: string | null
+    chosen: boolean
+    isDefault: boolean
+  }[]
+}
+
+/** How a look places one of the console's pieces, and what it draws in it. */
+export interface LookPieceProps {
+  className?: string
+  style?: React.CSSProperties
+  /** Left out: the piece's own words. */
+  children?: React.ReactNode
+}
+
+export interface ModelPickerLookProps {
+  harnesses: ModelPickerHarness[]
+  rows: ModelPickerRow[]
+  options: ModelPickerOption[]
+  /** The chosen model's name; `null` until its list was read. */
+  model: string | null
+  /** `rows` are what a search found, of all harnesses. */
+  searching: boolean
+  loading: boolean
+  /** Nothing can be changed in this chat; it can still be looked at. Why
+   *  stands in `Notices`. */
+  locked: string | null
+  /** A phone. */
+  narrow: boolean
+  /** The search field. Down goes to the first row. */
+  Search: React.ComponentType<{
+    className?: string
+    style?: React.CSSProperties
+    placeholder?: string
+  }>
+  /** Shows a harness's models. The chat moves with a click on one of them. */
+  Harness: React.ComponentType<LookPieceProps & { id: string }>
+  /** Chooses the model. Put `Star` beside it, not into it. */
+  Model: React.ComponentType<LookPieceProps & { id: string }>
+  Star: React.ComponentType<LookPieceProps & { id: string }>
+  Fold: React.ComponentType<LookPieceProps & { id: string }>
+  /** Sets one value of an option. */
+  Option: React.ComponentType<LookPieceProps & { id: string; value: string }>
+  /** The logo of a harness or a model, by its id. */
+  Logo: React.ComponentType<{ id: string; className?: string }>
+  /** What a harness needs first and why something is locked, in the console's
+   *  words and with its buttons. Nothing while there is nothing to say. */
+  Notices: React.ComponentType
+  /** Opens the console's window with all models. */
+  Manage: React.ComponentType<LookPieceProps>
+  Close: React.ComponentType<LookPieceProps>
 }
 
 export interface MessageLookProps {

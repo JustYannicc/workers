@@ -130,7 +130,9 @@ describe('the chosen style', () => {
   })
 
   it('says what its picker leaves out, if iii shows it', () => {
-    const [{ picker, ...offer }] = pickerLooks.view().offers
+    const [first] = pickerLooks.view().offers
+    if (!('picker' in first)) throw new Error('the first look is the ADE’s own')
+    const { picker, ...offer } = first
     const answers = { ...picker.answers, payment: 'left out' } as const
     const off = pickerLooks.offer({
       ...offer,
