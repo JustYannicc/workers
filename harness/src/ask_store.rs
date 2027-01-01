@@ -335,30 +335,17 @@ async fn get(deps: &Deps, session: &str, question: &str) -> Result<Entry, Harnes
         .ok_or_else(|| invalid("ask entry not found"))
 }
 
-/// Keep the private form discriminator even when reading a card written
-/// by a newer harness whose form fields this version would discard.
-pub(crate) async fn for_index(
-    deps: &Deps,
-    session: &str,
-    question: &str,
-) -> Result<(Option<Entry>, bool), HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let value =
-        crate::state::state_get(&deps.iii, SCOPE, &format!("{session}/{question}"), timeout)
-            .await?;
-    let form = value.get("form").is_some_and(|v| !v.is_null());
-    let entry = serde_json::from_value(value)
-        .map_err(|_| HarnessError::State("unreadable ask entry".into()))?;
-    Ok((entry, form))
-}
-
 /// The entry, or `None` when there is none (purged, or never asked).
 pub(crate) async fn find(
     deps: &Deps,
     session: &str,
     question: &str,
 ) -> Result<Option<Entry>, HarnessError> {
-    Ok(for_index(deps, session, question).await?.0)
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let value =
+        crate::state::state_get(&deps.iii, SCOPE, &format!("{session}/{question}"), timeout)
+            .await?;
+    serde_json::from_value(value).map_err(|_| HarnessError::State("unreadable ask entry".into()))
 }
 
 // ponytail: scan the private scope; index by session if retained history makes status reads expensive.

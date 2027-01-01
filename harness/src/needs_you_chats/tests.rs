@@ -90,7 +90,7 @@ fn question(extra: Value) -> Value {
         },
     );
     let mut cards = Cards::default();
-    cards.note(&item.id, Some(&entry), false, false);
+    cards.note(&item.id, Some(&entry), false);
     let sessions = HashMap::from([
         (
             "child".into(),

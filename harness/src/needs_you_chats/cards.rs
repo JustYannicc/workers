@@ -14,7 +14,7 @@ struct Question {
 }
 
 impl Question {
-    fn read(entry: &Entry, form: bool) -> Option<Self> {
+    fn read(entry: &Entry) -> Option<Self> {
         // A blocking expiry notice also uses Answering, without an answer.
         if !(entry.is_open() || (entry.state == AskState::Answering && entry.outcome.is_none()))
             || entry
@@ -25,7 +25,9 @@ impl Question {
             return None;
         }
         let card = &entry.card;
-        let sensitive = if form {
+        let sensitive = if card.form.is_some()
+            || entry.deliver_to.as_deref() == Some(crate::private_form::DELIVER_TO)
+        {
             Some(("form", "Private form"))
         } else if card.permission.is_some() {
             Some(("permission", "Permission requested"))
@@ -44,7 +46,7 @@ impl Question {
         };
         // A native ask is the result of the call bearing the question id.
         // Worker cards have no such transcript entry.
-        if entry.deliver_to.is_none() && !form && card.is_empty() {
+        if entry.deliver_to.is_none() && card.is_empty() {
             at.function_call_id = Some(entry.question_id.clone());
             at.entry_id = Some(crate::ids::function_result_entry_id(
                 &entry.turn_id,
@@ -86,10 +88,9 @@ impl Cards {
         &mut self,
         id: &str,
         entry: Option<&Entry>,
-        form: bool,
         unresolved: bool,
     ) -> bool {
-        let next = entry.and_then(|entry| Question::read(entry, form));
+        let next = entry.and_then(Question::read);
         let changed = self.questions.get(id) != next.as_ref();
         if changed {
             if let Some(question) = next {

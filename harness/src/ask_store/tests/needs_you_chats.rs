@@ -84,19 +84,34 @@ async fn boot_rebuilds_many_cards_without_per_card_events() {
 }
 
 #[tokio::test]
-async fn private_form_discriminator_survives_an_older_card_reader() {
+async fn private_form_words_stay_out_of_the_chat_view_even_after_rebuild() {
     let (deps, db, server) = fixture().await;
     root(&db);
-    accept(&deps, "s", "t", "q", &request(json!({})))
+    let card = serde_json::from_value(json!({"form": {
+        "v":1, "form_id":"q", "state":"waiting", "title":"marker title",
+        "name":"marker name", "for":"marker reader", "fields":[{"label":"marker label"}]
+    }})).unwrap();
+    let ask = request(json!({
+        "about":{"class":"security","why":"marker reason"},
+        "questions":[{"header":"Private","question":"marker fallback","options":[]}]
+    }));
+    accept_card(&deps, "s", "t", "q", &ask, &card, Some(crate::private_form::DELIVER_TO.into()))
         .await
         .unwrap();
-    db.lock().unwrap().rows.get_mut("s/q").unwrap()["form"] = json!({"title":"unsafe"});
-    index::note_ask(&deps, "s", "q").await;
-    let response = read(&deps, json!({"kinds":["question"]})).await;
-    assert_eq!(response["items"][0]["card_kind"], "form");
-    assert_eq!(response["items"][0]["question"], "Private form");
-    assert!(!response.to_string().contains("unsafe"));
-    assert!(!response.to_string().contains("How?"));
+    let original = needs_you(&deps).remove(0);
+    assert_eq!(original.kind, index::ItemKind::Form);
+    assert_eq!(original.summary, "marker title");
+    let req = json!({"kinds":["question"]});
+    let response = read(&deps, req.clone()).await;
+    let row = &response["items"][0];
+    assert_eq!(row["card_kind"], "form");
+    assert_eq!(row["question"], "Private form");
+    assert_eq!(row["at"], json!({"question_id":"q"}));
+    assert!(row.get("why").is_none());
+    assert!(!response.to_string().contains("marker"));
+    let deps = Deps { needs_you: index::NeedsYou::default(), ..deps };
+    index::rebuild_asks(&deps).await.unwrap();
+    assert_eq!(read(&deps, req).await["items"], response["items"]);
     server.abort();
 }
 

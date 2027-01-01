@@ -1248,7 +1248,7 @@ async fn note_ask_now(
         Ok(unresolved) => unresolved,
         Err(error) if unread == Unread::Fail => return Err(error),
         Err(error) => {
-            let changed = deps.needs_you.index().cards.note(&id, None, false, true);
+            let changed = deps.needs_you.index().cards.note(&id, None, true);
             if changed {
                 deps.events.chats_changed_now().await;
             }
@@ -1275,7 +1275,7 @@ async fn project_ask(
     question_id: &str,
     id: &str,
 ) -> Result<bool, HarnessError> {
-    let (entry, form) = crate::ask_store::for_index(deps, session_id, question_id).await?;
+    let entry = crate::ask_store::find(deps, session_id, question_id).await?;
     let relay_failed = entry.as_ref().is_some_and(|entry| {
         entry
             .relay
@@ -1300,7 +1300,7 @@ async fn project_ask(
     };
     let (events, changed) = {
         let mut index = deps.needs_you.index();
-        let changed = index.cards.note(id, entry.as_ref(), form, unresolved);
+        let changed = index.cards.note(id, entry.as_ref(), unresolved);
         (apply_locked(&mut index, id, item), changed)
     };
     // A reservation can leave the original index byte-for-byte unchanged.
