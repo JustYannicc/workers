@@ -661,7 +661,7 @@ async fn a_stop_during_the_check_or_right_before_the_next_turn_counts() {
     will_say(&stack, &[(json!(false), "The page is missing")]);
     let first = completes(&stack, "Not yet.").await;
     let asked_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.note_stop("s1", asked_at);
+    stack.deps.cancels.note_stop("s1", asked_at, None);
     turn_ended(&stack.deps, &first, true).await;
     assert!(next_messages(&stack).is_empty());
     assert!(read(&stack.deps, "s1").await.unwrap().is_none());
@@ -740,7 +740,7 @@ async fn nobody_but_a_person_uses_the_command() {
         assert_eq!(reason_of(&error), "not_a_person", "{text}");
         let error = send::handle_call(&stack.deps, req()).await.unwrap_err();
         assert_eq!(reason_of(&error), "not_a_person", "{text}");
-        let sent = send::handle_from_invoke(&stack.deps, req(), "s_agent", false).await;
+        let sent = send::handle_from_invoke(&stack.deps, req(), "s_agent", false, None).await;
         assert_eq!(reason_of(&sent.unwrap_err()), "not_a_person", "{text}");
     }
     assert!(read(&stack.deps, "s1").await.unwrap().is_none());

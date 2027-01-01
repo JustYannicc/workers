@@ -67,6 +67,7 @@ async fn retried(text: &str) -> Stack {
     let again = crate::accounts::RetryRequest {
         session_id: "s1".into(),
         report_to_parent: None,
+        resume_goal: false,
     };
     crate::accounts::retry(&stack.deps, again).await.unwrap();
     assert_eq!(stack.calls("cc-fake::harness::turn").len(), 2);

@@ -334,6 +334,7 @@ async fn start_locked(
         // After a restart the goal itself is paused.
         hold_on_restart: false,
         after_turn: false,
+        model_follows: false,
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,

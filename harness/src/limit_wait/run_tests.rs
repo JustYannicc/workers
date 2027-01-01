@@ -2008,6 +2008,7 @@ async fn a_no_during_a_persons_try_holds_for_a_send_too() {
         let retry = RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         };
         crate::accounts::retry(&stack.deps, retry).await.unwrap();
         let stop = crate::limit_wait::DontWaitRequest {

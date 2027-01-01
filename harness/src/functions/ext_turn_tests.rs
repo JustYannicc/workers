@@ -54,6 +54,8 @@ pub(crate) struct Data {
     pub(crate) limit_swap_errors: Vec<bool>,
     /// The provider llm-router picks for any model; unset, it doesn't answer.
     pub(crate) picked_provider: Option<&'static str>,
+    /// The providers llm-router lists; unset, as `discovery` says.
+    pub(crate) providers: Value,
     /// How the last look of the provider `openai` for its models went.
     pub(crate) discovery: Option<&'static str>,
     /// `session::messages` answers an error.
@@ -157,6 +159,9 @@ impl Data {
             } else {
                 self.release.clone()
             }),
+            "router::provider::list" if !self.providers.is_null() => {
+                Ok(json!({ "providers": self.providers }))
+            }
             "router::provider::list" if self.discovery.is_some() => Ok(json!({ "providers": [
                 { "id": "openai", "discovery": { "outcome": self.discovery } } ] })),
             "router::models::get" if self.picked_provider.is_some() => Ok(json!({ "model": {
