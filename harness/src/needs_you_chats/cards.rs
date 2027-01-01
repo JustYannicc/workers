@@ -130,32 +130,80 @@ impl Cards {
                 continue;
             }
             view.waiting.insert(root.session_id.clone());
-            let mut row = match item.kind {
+            let row = match item.kind {
                 ItemKind::RelayFailed => continue,
                 ItemKind::Approval => {
                     let id = format!("{}.{}", item.id, item.since_ms);
                     let mut row = ChatItem::new(root, id, Kind::Approval, item.since_ms);
+                    row.session_id.clone_from(&item.session_id);
                     row.at.function_call_id = item.reference.function_call_id.clone();
                     row.label = Some("Approval requested".into());
                     row
                 }
-                _ => {
-                    let Some(q) = self.questions.get(&item.id) else {
+                kind => {
+                    let wire = json!(kind);
+                    let Some(row) = self.question_row(root, item, wire.as_str().unwrap_or("unknown")) else {
                         continue;
                     };
-                    let mut row =
-                        ChatItem::new(root, item.id.clone(), Kind::Question, item.since_ms);
-                    row.at = q.at.clone();
-                    row.card_kind = Some(q.kind.into());
-                    row.question = Some(q.text.clone());
-                    row.why = q.why.clone();
-                    row.more = q.more;
                     row
                 }
             };
-            row.session_id.clone_from(&item.session_id);
             view.items.push(row);
         }
         view
+    }
+
+    fn question_row(&self, root: &SessionSummary, item: &Item, kind: &str) -> Option<ChatItem> {
+        let mut row = ChatItem::new(root, item.id.clone(), Kind::Question, item.since_ms);
+        row.session_id.clone_from(&item.session_id);
+        match kind {
+            // A known ask with no projection has been reserved or closed.
+            // Never bring it back as a generic wait.
+            "permission" | "question" | "trust" | "terminal" | "message" | "form" => {
+                let q = self.questions.get(&item.id)?;
+                row.at = q.at.clone();
+                row.card_kind = Some(q.kind.into());
+                row.question = Some(q.text.clone());
+                row.why = q.why.clone();
+                row.more = q.more;
+            }
+            other => {
+                row.card_kind = Some(other.into());
+                row.question = Some("Needs you".into());
+                row.at.question_id.clone_from(&item.reference.question_id);
+                row.at.function_call_id.clone_from(&item.reference.function_call_id);
+            }
+        }
+        Some(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::needs_you::{Tree, approval_draft, finish};
+
+    #[test]
+    fn an_unfamiliar_kind_keeps_only_its_name_and_navigation() {
+        let root = SessionSummary { session_id: "root".into(), ..Default::default() };
+        let draft = approval_draft(&json!({
+            "session_id":"child", "function_call_id":"call", "pending_at":12,
+            "function_id":"marker function", "session_title":"marker title", "ordinary":true
+        })).unwrap();
+        let item = finish(draft, &Tree { root_session_id:"root".into(), ..Default::default() });
+        let cards = Cards::default();
+        let row = cards.question_row(&root, &item, "action").unwrap();
+        assert_eq!(row.kind, Kind::Question);
+        assert_eq!(row.card_kind.as_deref(), Some("action"));
+        assert_eq!(row.question.as_deref(), Some("Needs you"));
+        assert_eq!(row.at.function_call_id.as_deref(), Some("call"));
+        assert_eq!(row.id, item.id);
+        assert_eq!(row.session_id, "child");
+        assert_eq!(row.root_session_id, "root");
+        assert_eq!(row.since_ms, 12);
+        assert!(!json!(row).to_string().contains("marker"));
+        for kind in ["question", "permission", "trust", "message", "terminal", "form"] {
+            assert!(cards.question_row(&root, &item, kind).is_none());
+        }
     }
 }

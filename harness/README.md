@@ -3560,7 +3560,8 @@ consumers re-read `harness::needs-you::list`.
 
 ### Needs-you chats
 
-Each screen used to sort and clear chat rows for itself. The internal
+The rows under an empty new chat (#3312) are its first user, and each screen
+sorted for itself before. The internal
 `harness::needs-you::chats { kinds?, root_session_id?, limit? }` gives them
 one order. It returns `{ epoch, revision, total, unknown, items }`. Omit
 `kinds` for all, or pass `[]` for none. Both filters apply before `total`
@@ -3578,8 +3579,9 @@ is counted and `limit` is applied. A limit of zero returns counts only.
 - A `question` has `card_kind` and the first question's words in `question`,
   with `why` when supplied and `more` for the count of further questions.
   Permission, trust, held message, terminal and private form cards use a
-  fixed phrase instead. An `approval` has a fixed `label`. Treat all display
-  text as data. Keep it out of prompts and logs. Open the card to answer.
+  fixed phrase instead. An unfamiliar index kind keeps its name in
+  `card_kind` and shows “Needs you”. An `approval` has a fixed `label`.
+  Treat all display text as data. Keep it out of prompts and logs. Open the card to answer.
   A reservation removes it, reopening restores it, and failed relays stay
   in the original index.
 - Only the latest turn of a root chat can give a `failed_chat` or
