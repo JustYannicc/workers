@@ -76,6 +76,25 @@ describe('DictationController shutdown shared by Voice and chat', () => {
     expect(rig.controller.getState().outcome).toBeUndefined()
   })
 
+  it('mentions a skipped clean-up only when the worker reports one', async () => {
+    const rig = setup()
+    const problem = { code: 'no_writing_model', message: 'No writing model is chosen.' }
+    const cases = [
+      [{ cleanup_problem: problem, cleanup_error: problem.message }, 'Not cleaned up: no writing model is chosen.'],
+      [{ cleanup_error: 'refused' }, 'Not cleaned up. Your words were kept as dictated.'],
+      [{ cleanup_model: 'demo::small' }, undefined],
+      [{}, undefined], // Off.
+      [{ text: 'Yes.' }, undefined], // Too short.
+    ] as const
+    for (const [fields, notice] of cases) {
+      const answer = { session_id: '', text: 'The order goes out today.', segments: [], duration_secs: 1, ...fields }
+      rig.stop.mockResolvedValueOnce(answer as unknown as Awaited<ReturnType<typeof rig.stop>>)
+      await rig.controller.start()
+      expect(await rig.controller.stop()).toBe(answer.text)
+      expect(rig.controller.getState().outcome).toBe(notice)
+    }
+  })
+
   it('does not say at the end what it said while the words came', async () => {
     const rig = setup()
     const problem = { code: 'live_words_stopped', message: 'Live words stopped.' } as TranscriptEvent['problem']

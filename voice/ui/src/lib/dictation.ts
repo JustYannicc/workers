@@ -145,6 +145,17 @@ export function levelFromPcm16(pcm16: Int16Array): number {
   return Math.min(1, Math.max(0, (db + 50) / 50))
 }
 
+function cleanupNotice(res: DictationStopResponse): string | undefined {
+  if (!res.cleanup_error && !res.cleanup_problem) return
+  switch (res.cleanup_problem?.code) {
+    case 'no_writing_model': return 'Not cleaned up: no writing model is chosen.'
+    case 'writing_unavailable': return 'Not cleaned up: the writing model is unavailable.'
+    case 'not_agreed': return 'Not cleaned up: the writing service needs your permission.'
+    case 'stays_on_engine': return 'Not cleaned up: these words must stay on the engine.'
+    default: return 'Not cleaned up. Your words were kept as dictated.'
+  }
+}
+
 export class DictationController {
   private state: DictationReduceState = initialDictationReduceState
   private readonly listeners = new Set<() => void>()
@@ -609,7 +620,7 @@ export class DictationController {
     this.said = text && raw && raw !== text ? { text, raw } : null
     // What was said while the words came is not said again.
     const problem = res.error ?? (res.problem?.message === this.state.notice ? undefined : res.problem?.message)
-    const outcome = [lostForGood && LOST_FOR_GOOD, problem].filter(Boolean).join(' ') || undefined
+    const outcome = [lostForGood && LOST_FOR_GOOD, problem, cleanupNotice(res)].filter(Boolean).join(' ') || undefined
     this.set((s) => ({ ...s, status: s.error ? 'error' : 'idle', partial: '', silence: undefined, outcome, unwritten: this.unwritten() }))
     return res.text
   }
