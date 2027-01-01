@@ -16,7 +16,7 @@ export const LEAVING_WAIT_MS = 30_000
 const UNSAVED_WORK = 'something here is not saved. Save it or discard it first.'
 const STILL_SENDING = 'a message is still being sent.'
 const STILL_DICTATING =
-  'a dictation is not written yet. Finish or cancel it first.'
+  'a dictation may still bring words. Try again in a moment, or cancel it.'
 const STILL_SAVING = 'a file or a draft is still being saved.'
 
 export interface LeavingState {

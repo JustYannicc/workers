@@ -177,7 +177,7 @@ describe('a window that turns into another one', () => {
     ['a message', 'a message is still being sent', () => beginChatSend('a')],
     [
       'a dictation',
-      'a dictation is not written yet',
+      'a dictation may still bring words',
       () => {
         const place = dictate('a')
         return () => place.release()
