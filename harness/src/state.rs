@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 20] = [
+const PRIVATE_SCOPES: [&str; 22] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1067,6 +1067,9 @@ const PRIVATE_SCOPES: [&str; 20] = [
     crate::steered::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
+    // An agent that took its conversation out would have guesses repeated.
+    crate::private_form::LISTS_SCOPE,
+    crate::private_form::AWAY_SCOPE,
     // Messages no agent may read before the person allows them.
     crate::tell::held::SCOPE,
 ];
@@ -1092,6 +1095,8 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::said::SCOPE
                 | crate::steered::SCOPE
                 | crate::background::SCOPE
+                | crate::private_form::LISTS_SCOPE
+                | crate::private_form::AWAY_SCOPE
                 | crate::tell::held::SCOPE
         )
 }
@@ -2071,6 +2076,8 @@ mod tests {
             crate::said::SCOPE,
             crate::steered::SCOPE,
             crate::background::SCOPE,
+            crate::private_form::LISTS_SCOPE,
+            crate::private_form::AWAY_SCOPE,
             crate::tell::held::SCOPE,
         ] {
             assert!(

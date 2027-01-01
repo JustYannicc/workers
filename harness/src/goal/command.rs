@@ -226,7 +226,15 @@ async fn set(
     send::put_words(&mut req.message, objective);
     let channel = DeliveryChannel::Direct;
     let started = match boxed(|| {
-        send::start_with_delivery_lock(deps, req, idle.is_some(), channel, Some(asked_at), None)
+        send::start_with_delivery_lock(
+            deps,
+            req,
+            idle.is_some(),
+            channel,
+            None,
+            Some(asked_at),
+            None,
+        )
     })
     .await
     {
