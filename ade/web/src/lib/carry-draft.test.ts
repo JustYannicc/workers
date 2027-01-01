@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { hashForChatWindow, shellForHash } from '@/hooks/use-hash-route'
+import { deepLinkScreen } from '@/lib/workspace-tabs'
 import type { Attachment } from '@/types/chat'
 import {
   type CarriedDraft,
@@ -250,6 +252,9 @@ describe('taking a draft along', () => {
     await carry.write(there.call)
     await carry.write(there.call)
     expect([...there.chats.keys()]).toEqual([carriedChatId(carry.hash)])
+    // In the main window, where it is opened, not in a window of its own.
+    expect(shellForHash(carry.hash)).toBe('app')
+    expect(deepLinkScreen(carry.hash)).toBeNull()
     await carry.undo(there.call)
     expect(there.chats.size).toBe(0)
   })
@@ -322,8 +327,18 @@ describe('taking a draft along', () => {
     ).rejects.toThrow('What you wrote didn’t arrive whole.')
   })
 
-  it.each(['', '#/chat', '#/chat/', '#/chat/a/b', '#/traces'])(
-    'finds no chat in %j',
-    (hash) => expect(carriedChatId(hash)).toBeNull(),
-  )
+  it.each([
+    '',
+    '#/carried-chat/',
+    '#/carried-chat/a/b',
+    '#/chat',
+    '#/chat/x',
+    '#/traces',
+  ])('finds no chat in %j', (hash) => expect(carriedChatId(hash)).toBeNull())
+
+  // Taken for one that came along, it lost its address: a reload then showed
+  // an empty new chat instead.
+  it('leaves the address of a chat’s own window alone', () => {
+    expect(carriedChatId(hashForChatWindow('s-1'))).toBeNull()
+  })
 })
