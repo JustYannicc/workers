@@ -654,6 +654,56 @@ async fn only_the_persons_own_message_picks_another_folder() {
     assert_eq!(went(), "/elsewhere");
 }
 
+// Prevents: a program's first message that runs in the default folder instead of
+// the one it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_a_folder_begins_where_its_first_message_says() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().metadata = json!({});
+    let first = json!({ "session_id": "s1", "message": "hello",
+        "options": { "metadata": { "fs_scope": { "root": "/picked" } } } });
+    crate::functions::send::handle_call(&stack.deps, request(first))
+        .await
+        .unwrap();
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns[0]["cwd"], "/picked");
+    assert_eq!(turns[0]["follow_folder"], true);
+}
+
+// Prevents: a chat of another agent whose branch keeps `chat-1a2b3c4d`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_agents_chat_has_its_branch_named_too() {
+    const NAME: &str = "shell::worktree::name";
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let chat = json!({ "meta": { "session_id": "s1", "title": "Retry delays", "harness": "acp-fake",
+        "metadata": { "title_by": "agent", "fs_scope": { "root": "/w/shop.chat-1a2b3c4d" } } } });
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.answers.insert("session::get".into(), chat);
+        data.answers.insert(
+            NAME.into(),
+            json!({ "renamed": true, "branch": "retry-delays" }),
+        );
+    }
+    let mut known = crate::discovery::snapshot_of(Vec::new());
+    known.generation = 1;
+    known.internal_ids.insert(NAME.into());
+    *stack.deps.functions.write().await = Arc::new(known);
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+    report(&stack.deps, report_req(ended)).await.unwrap();
+    for _ in 0..200 {
+        if !stack.calls(NAME).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let asked = json!({ "path": "/w/shop.chat-1a2b3c4d", "title": "Retry delays" });
+    assert_eq!(stack.calls(NAME), [asked]);
+}
+
 // Prevents: a message that waited through two moves and starts in the folder
 // before both.
 #[test]
@@ -4147,6 +4197,34 @@ async fn a_retry_hands_over_the_message_a_failed_start_never_delivered() {
     assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
 }
 
+// Prevents: a message handed over again in the folder its chat has left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_runs_where_the_chat_is_now() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.metadata = json!({ "fs_scope": { "root": "/w/shop" } });
+        data.fail_turn = true;
+    }
+    let sent = request(json!({ "session_id": "s1", "message": "hello" }));
+    handle(&stack.deps, sent).await.unwrap();
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Failed);
+    {
+        let mut data = stack.data.lock().unwrap();
+        let scope = json!({ "root": "/w/shop.fix", "moved_from": "/w/shop" });
+        data.metadata = json!({ "fs_scope": scope });
+        data.fail_turn = false;
+    }
+    let again = crate::accounts::RetryRequest {
+        session_id: "s1".into(),
+        report_to_parent: None,
+    };
+    crate::accounts::retry(&stack.deps, again).await.unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    let folders: Vec<_> = turns.iter().map(|turn| turn["cwd"].clone()).collect();
+    assert_eq!(folders, ["/w/shop", "/w/shop.fix"]);
+}
+
 // Prevents: the first of two queued messages lost when accounts cannot be
 // read: the second's turn took the record, so the retry handed over only
 // the second.
@@ -4712,6 +4790,34 @@ async fn only_the_verbose_status_shows_skip_permissions() {
     );
 }
 
+// Prevents: iii's Auto-compact size stopping short of a Claude Code chat, or
+// Claude Code's own size over one that somebody chose for the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_turn_carries_where_it_compacts() {
+    let own = json!({ "tokens": 400_000, "default": true });
+    let limit = json!({ "tokens": null });
+    let cases = [
+        (json!({}), "off", own),
+        (json!({}), "tokens", json!({ "tokens": 300_000 })),
+        (
+            json!({ "autocompact": { "mode": "tokens", "tokens": 160_000 } }),
+            "tokens",
+            json!({ "tokens": 160_000 }),
+        ),
+        (json!({ "autocompact": { "mode": "off" } }), "tokens", limit),
+    ];
+    for (metadata, global, expected) in cases {
+        let (stack, _dir) = claude_code_harness(false).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.autocompact =
+            serde_json::from_value(json!({ "mode": global, "tokens": 300_000 })).unwrap();
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        stack.data.lock().unwrap().metadata = metadata.clone();
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(turn["auto_compact"], expected, "{metadata} {global}");
+    }
+}
+
 // Prevents: another harness (even one that runs Claude Code accounts) told
 // to skip prompts it knows nothing about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4729,6 +4835,7 @@ async fn other_harnesses_get_no_skip_permissions() {
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert!(turns[0].get("skip_permissions").is_none(), "{}", turns[0]);
+    assert!(turns[0].get("auto_compact").is_none(), "{}", turns[0]);
     assert!(stack.record("s1").await.skip_permissions.is_none());
     assert!(
         verbose_status(&stack)
