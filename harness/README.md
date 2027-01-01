@@ -3560,10 +3560,10 @@ consumers re-read `harness::needs-you::list`.
 
 ### Needs-you chats
 
-The rows under an empty new chat (#3312) are its first user, and each screen
-sorted for itself before. The internal
-`harness::needs-you::chats { kinds?, root_session_id?, limit? }` gives them
-one order. It returns `{ epoch, revision, total, unknown, items }`. Omit
+For a screen that shows what waits across chats, such as the rows under an
+empty new chat. The internal
+`harness::needs-you::chats { kinds?, root_session_id?, limit? }` gives every
+such screen one order, instead of each sorting for itself. It returns `{ epoch, revision, total, unknown, items }`. Omit
 `kinds` for all, or pass `[]` for none. Both filters apply before `total`
 is counted and `limit` is applied. A limit of zero returns counts only.
 
