@@ -3945,7 +3945,9 @@ async fn settle_unreseeded(
     crate::child_report::on_completed(deps, record, terminal, status);
     // A failed write leaves the marker: the completion can repeat, never be lost.
     record.owes_completion = false;
-    crate::state::put_turn(&deps.iii, record, timeout_ms).await
+    crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    deps.events.chats_changed().await;
+    Ok(())
 }
 
 /// Consume a `submit_result` call: validate its arguments against the
@@ -5327,6 +5329,7 @@ pub(crate) async fn end_stopped_exchange(
     record.exchange_finished = true;
     record.owes_completion = false;
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    deps.events.chats_changed().await;
     crate::hooks::recall::finish_extraction(deps, record, true).await;
     Ok(true)
 }

@@ -14,7 +14,6 @@ pub(crate) struct End {
     started: i64,
     ended: i64,
     failed: bool,
-    entry_id: Option<String>,
     fired: Vec<String>,
 }
 
@@ -32,23 +31,21 @@ impl End {
         {
             return None;
         }
-        let entry_id = match r.status {
-            TurnStatus::Completed => crate::ids::assistant_entry_id(&r.turn_id, r.step),
-            TurnStatus::Failed => format!("e_{}_error", r.turn_id),
-            _ => return None,
-        };
+        if !matches!(r.status, TurnStatus::Completed | TurnStatus::Failed) {
+            return None;
+        }
         Some(Self {
             turn_id: r.turn_id.clone(),
             started: r.created_at,
             ended: r.updated_at,
             failed: r.status == TurnStatus::Failed,
-            entry_id: Some(entry_id),
             fired: r.fired_observers.clone(),
         })
     }
 
     pub(crate) fn foreign(r: &ExtTurnRecord) -> Option<Self> {
         if r.parent_session_id.is_some()
+            || !r.has_chat_outcome()
             || !matches!(r.status, TurnStatus::Failed | TurnStatus::Completed)
         {
             return None;
@@ -58,9 +55,6 @@ impl End {
             started: r.started_at,
             ended: r.ended_at.or(r.last_report_at).unwrap_or(r.started_at),
             failed: r.status == TurnStatus::Failed,
-            // The worker owns the transcript. A refused message is the
-            // only entry we can locate without reading it.
-            entry_id: r.undelivered_entry_id.clone(),
             fired: Vec::new(),
         })
     }
@@ -125,14 +119,13 @@ impl View {
                 Some("done") => false,
                 _ => continue,
             };
-            let (turn_id, since, entry) = match turns.get(id) {
+            let (turn_id, since) = match turns.get(id) {
                 Some(Some(end)) if end.failed == failed => (
                     end.turn_id.clone(),
                     session
                         .status_since
                         .filter(|at| *at >= end.started)
                         .unwrap_or(end.ended),
-                    end.entry_id.clone(),
                 ),
                 // A classified session failure can outlive its record.
                 None if self.turns_known
@@ -146,7 +139,7 @@ impl View {
                     let Some(at) = session.status_since else {
                         continue;
                     };
-                    (format!("failure_{at}"), at, None)
+                    (format!("failure_{at}"), at)
                 }
                 _ => continue,
             };
@@ -161,9 +154,9 @@ impl View {
                 Kind::FinishedChat
             };
             let key = format!("ny_t_{}_{id}.{turn_id}", id.len());
-            let mut row = ChatItem::new(session, key, kind, since);
-            row.at.entry_id = entry;
-            self.items.push(row);
+            // Neither record names the last entry. An attempted append or
+            // the id of the opening message is not proof that it was last.
+            self.items.push(ChatItem::new(session, key, kind, since));
         }
         next
     }

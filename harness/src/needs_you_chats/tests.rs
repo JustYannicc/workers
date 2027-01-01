@@ -169,7 +169,7 @@ fn expiry_uses_the_status_clock_or_turn_end_and_never_a_rename() {
     assert_eq!(reply["due"], 10 + week);
     let row = &reply["items"][0];
     assert_eq!(row["kind"], "finished_chat");
-    assert_eq!(row["at"]["entry_id"], "e_t_1_2_assistant");
+    assert_eq!(row["at"], json!({}));
     assert_eq!(row["folder"], "/work");
     assert_eq!(row["since_ms"], 10);
     assert_eq!(outcomes(vec![done.clone()], &r, &[], 10 + week)["items"], json!([]));
@@ -178,7 +178,7 @@ fn expiry_uses_the_status_clock_or_turn_end_and_never_a_rename() {
     let error = session("root", "error", json!({}));
     let failed = outcomes(vec![error], &record(TurnStatus::Failed), &[], 10 * week);
     assert_eq!(failed["items"][0]["kind"], "failed_chat");
-    assert_eq!(failed["items"][0]["at"]["entry_id"], "e_t_1_error");
+    assert_eq!(failed["items"][0]["at"], json!({}));
     assert!(failed["due"].is_null());
 }
 

@@ -1094,6 +1094,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        chat_outcome: None,
         instructions: None,
         limits: None,
         person: false,
@@ -1233,6 +1234,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        chat_outcome: None,
         instructions: None,
         limits: None,
         person: false,
@@ -2063,6 +2065,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        chat_outcome: None,
         instructions: None,
         limits: None,
         person: false,
@@ -5236,3 +5239,62 @@ mod steer;
 
 #[path = "ext_turn_sender_tests.rs"]
 mod sender;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn needs_you_chats_keeps_the_finalizers_decision_after_restart() {
+    for case in ["ask", "queued", "retry", "finished"] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        let turn = start(&stack, "first").await;
+        let mut end = TurnEnd {
+            status: TurnStatus::Completed,
+            reason: None,
+            result_error: None,
+            error_notice: None,
+            context: None,
+            harness_ended: false,
+            failure: None,
+            phase: None,
+            detail: None,
+            undelivered: false,
+        };
+        match case {
+            "ask" => {
+                ask_open(&stack.deps, ask_open_req(&turn, json!({})))
+                    .await
+                    .unwrap();
+            }
+            "queued" => {
+                start(&stack, "next").await;
+            }
+            "retry" => {
+                let live = stack.record("s1").await;
+                let mut next = live.clone();
+                next.retry = true;
+                next.undelivered_entry_id = Some("message".into());
+                assert!(swap_record(&stack.deps, Some(&live), Some(&next)).await.unwrap());
+                end = TurnEnd::refused(
+                    "Unavailable".into(),
+                    TurnFailure {
+                        code: "llm.usage_limit".into(),
+                        retryable: true,
+                        details: None,
+                    },
+                    None,
+                );
+            }
+            _ => {}
+        }
+        let _guard = stack.deps.locks.guard("s1").await;
+        let (_, queued) = settle(&stack.deps, "s1", &turn, end).await.unwrap().unwrap();
+        assert_eq!(!queued.is_empty(), case == "queued");
+        // Read the durable row again, without consulting the original cards or queue.
+        let restored = list_records(&stack.deps).await.unwrap().pop().unwrap();
+        assert_eq!(restored.chat_outcome, Some(case == "finished"), "{case}");
+        assert_eq!(
+            crate::needs_you_chats::End::foreign(&restored).is_some(),
+            case == "finished",
+            "{case}"
+        );
+    }
+}

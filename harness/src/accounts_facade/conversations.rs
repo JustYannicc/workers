@@ -333,21 +333,18 @@ pub(crate) fn all(iii: &IIIClient, kind: Kind, turns: impl Iterator<Item = Turn>
 /// stopped turn must also supersede a previous harness's completed turn.
 pub(crate) fn chat_turns(iii: &IIIClient) -> (HashMap<String, Option<End>>, bool) {
     with(iii.address(), |book| {
-        let mut latest: BTreeMap<&str, &Turn> = BTreeMap::new();
+        let mut rows = HashMap::new();
         let mut complete = book.read.contains(&Kind::Iii)
             && book.read.contains(&Kind::Foreign)
             && book.doubted.is_empty();
         for turn in book.turns.values() {
             complete &= turn.running.is_some();
-            let known = latest.entry(&turn.key.1).or_insert(turn);
-            if turn.at_ms > known.at_ms {
-                *known = turn;
+            // Match harness::status. Switching away clears the foreign
+            // record, so while it exists it wins even if clocks disagree.
+            if turn.key.0 == Kind::Foreign || !rows.contains_key(&turn.key.1) {
+                rows.insert(turn.key.1.clone(), turn.end.clone());
             }
         }
-        let mut rows = latest
-            .into_iter()
-            .map(|(id, turn)| (id.to_owned(), turn.end.clone()))
-            .collect::<HashMap<_, _>>();
         for (_, id) in book.doubted.keys() {
             rows.insert(id.clone(), None);
         }

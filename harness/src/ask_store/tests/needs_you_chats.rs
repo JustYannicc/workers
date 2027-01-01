@@ -170,7 +170,7 @@ async fn latest_turn_wins_across_harnesses_even_when_it_stops() {
     let mut first = crate::types::turn::tests::record();
     first.session_id = "switch".into();
     first.status = TurnStatus::Completed;
-    first.updated_at = now - 100;
+    first.updated_at = now; // A tie must follow the current harness.
     let mut latest: ExtTurnRecord = serde_json::from_value(json!({
         "session_id":"switch", "turn_id":"new", "status":"completed",
         "started_at":now - 50, "ended_at":now, "harness":"other",

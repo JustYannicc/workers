@@ -254,6 +254,10 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// The finalizer saw no queued continuation, held retry or open ask.
+    /// Absent on records from before the decision was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_outcome: Option<bool>,
     /// [`TurnOpts::instructions`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -266,6 +270,10 @@ pub struct ExtTurnRecord {
 }
 
 impl ExtTurnRecord {
+    pub(crate) fn has_chat_outcome(&self) -> bool {
+        self.chat_outcome.unwrap_or_else(|| !holds_queue(self))
+    }
+
     /// The send this turn runs, as [`TurnRecord::taken`]: none when its agent
     /// never got the message or was stopped, for then the same send is new.
     ///
@@ -1561,6 +1569,7 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        chat_outcome: None,
         instructions: opts.instructions.clone(),
         limits: opts.limits.clone(),
         person: opts.person,
@@ -2098,6 +2107,8 @@ async fn settle(
     let mut done = live.clone();
     done.status = end.status;
     done.ended_at = Some(AgentMessage::now_ms());
+    // The status can be visible before the queue and cards have been read.
+    done.chat_outcome = Some(false);
     done.reason = end.reason.clone();
     done.result_error = end.result_error.clone();
     done.failure = end
@@ -2189,6 +2200,17 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    if terminal && open_asks == 0 && done.status != TurnStatus::Cancelled {
+        let mut confirmed = done.clone();
+        confirmed.chat_outcome = Some(true);
+        // A failed confirmation cannot cancel the completion or the next
+        // queued start. Leave the outcome hidden if it was not confirmed.
+        match swap_record(deps, Some(&done), Some(&confirmed)).await {
+            Ok(true) => done = confirmed,
+            Ok(false) => {}
+            Err(_) => tracing::warn!(session_id, "could not keep the foreign chat outcome"),
+        }
+    }
     deps.events
         .emit_completed(
             session_id,
