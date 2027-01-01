@@ -1,12 +1,13 @@
 /**
  * A chat's own window turns into another one by a reload, which forgets
  * whatever only this page has. So it waits for messages on their way out, for
- * files and for drafts, and stays where it is, with a word, when they don't
- * get there or something here is not saved.
+ * dictated words, for files and for drafts, and stays where it is, with a word,
+ * when they don't get there or something here is not saved.
  */
 
 import { useSyncExternalStore } from 'react'
 import { chatSendsSettled, chatsSending, heldMessage } from '@/lib/chat-sends'
+import { hasHeldPlace, heldPlacesSettled } from './composer-place'
 import { errText } from './errors'
 
 /** The longest the window waits. A large file can take more: then it stays. */
@@ -14,6 +15,8 @@ export const LEAVING_WAIT_MS = 30_000
 
 const UNSAVED_WORK = 'something here is not saved. Save it or discard it first.'
 const STILL_SENDING = 'a message is still being sent.'
+const STILL_DICTATING =
+  'a dictation is not written yet. Finish or cancel it first.'
 const STILL_SAVING = 'a file or a draft is still being saved.'
 
 export interface LeavingState {
@@ -51,8 +54,8 @@ export function hasUnsavedWork(): boolean {
 }
 
 /**
- * Resolves once every message and draft on this page (or only `chat`'s) has
- * arrived; rejects with why not.
+ * Resolves once every message, dictation and draft on this page (or only
+ * `chat`'s) has arrived; rejects with why not.
  */
 export async function nothingUnderWay(chat?: string): Promise<void> {
   const sending = () =>
@@ -62,6 +65,9 @@ export async function nothingUnderWay(chat?: string): Promise<void> {
     for (;;) {
       const held = heldMessage(chat)
       if (held) throw new Error(held)
+      // First: the words go into the draft, which is saved below.
+      doing = STILL_DICTATING
+      await heldPlacesSettled(chat)
       doing = STILL_SENDING
       for (const id of sending())
         if (!(await chatSendsSettled(id, LEAVING_WAIT_MS)))
@@ -69,7 +75,7 @@ export async function nothingUnderWay(chat?: string): Promise<void> {
       // After the messages: one that fails goes back into the draft.
       doing = STILL_SAVING
       await saveDrafts?.(chat)
-      if (sending().length === 0) return
+      if (sending().length === 0 && !hasHeldPlace(chat)) return
     }
   }
   let timer: ReturnType<typeof setTimeout> | undefined

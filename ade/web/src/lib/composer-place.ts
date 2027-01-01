@@ -144,7 +144,34 @@ interface Held {
 
 const keepers = new Map<string, PlaceKeeper>()
 const held = new Set<Held>()
+const whenLetGo = new Set<() => void>()
 let drafts: StoredDrafts | null = null
+
+function letGo(place: Held): boolean {
+  if (!held.delete(place)) return false
+  for (const wake of [...whenLetGo]) wake()
+  return true
+}
+
+/** Words are still to come into a draft (only `chatId`'s, if given). */
+export function hasHeldPlace(chatId?: string): boolean {
+  for (const place of held)
+    if (chatId === undefined || place.chatId === chatId) return true
+  return false
+}
+
+/** Resolves once no words are to come any more, and those that came are written. */
+export async function heldPlacesSettled(chatId?: string): Promise<void> {
+  while (hasHeldPlace(chatId))
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        whenLetGo.delete(wake)
+        // The place goes first, its editor says a moment later what it holds.
+        setTimeout(resolve)
+      }
+      whenLetGo.add(wake)
+    })
+}
 
 export function connectStoredDrafts(next: StoredDrafts): () => void {
   drafts = next
@@ -257,7 +284,7 @@ const gapBetween = (before: string, text: string) =>
 function putWaiting(place: Held): void {
   if (!place.waiting || !place.here) return
   const { text, dictation } = place.waiting
-  held.delete(place)
+  letGo(place)
   const gap = gapBetween(place.here.around().before, text)
   if (!putInEditor(place, text, dictation, gap)) dictation?.lost?.()
   place.here.release()
@@ -282,7 +309,7 @@ function deliver(place: Held, tries = EDITOR_COMES_TRIES): void {
     setTimeout(() => deliver(place, tries - 1), EDITOR_COMES_MS)
     return
   }
-  held.delete(place)
+  letGo(place)
   const { text } = place.waiting
   const gap = gapBetween(storedPlace(place)?.before ?? '', text)
   if (boxes.length > 0 || !writeStored(place, gap + text)) {
@@ -437,7 +464,7 @@ export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
   held.add(place)
 
   const release = () => {
-    if (!held.delete(place)) return
+    if (!letGo(place)) return
     place.here?.release()
   }
   /** The chat's editor, if it is on screen and can be written to. */

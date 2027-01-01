@@ -11,10 +11,13 @@ import {
   LEAVING_WAIT_MS,
   type LeavingState,
   leaveWindow,
+  nothingUnderWay,
   saveDraftsWith,
   useLeavingWindow,
 } from './chat-window-leaving'
 import { becomeWindow, takeTargetAfterReload } from './chat-window-target'
+import { registerComposer } from './composer-insert'
+import { holdComposerPlace, registerPlaceKeeper } from './composer-place'
 
 let state: LeavingState
 let root: Root
@@ -36,6 +39,41 @@ const editSomething = () => {
   const ask = (event: Event) => event.preventDefault()
   window.addEventListener('beforeunload', ask)
   return until(() => window.removeEventListener('beforeunload', ask))
+}
+
+/** A box on screen, and a dictation that began in it. */
+const dictate = (chatId: string, heard: string[] = []) => {
+  const spot = {
+    alive: () => true,
+    around: () => ({ before: '', after: '', code: false }),
+    insert: (text: string) => {
+      heard.push(text)
+      return { text: () => text, replace: () => {}, release: () => {} }
+    },
+    saved: () => ({
+      text: '',
+      start: { before: '', after: '' },
+      end: { before: '', after: '' },
+      behind: new Set<string>(),
+    }),
+    release: () => {},
+  }
+  until(registerComposer('box', chatId))
+  until(
+    registerPlaceKeeper('box', {
+      chatId,
+      element: () => null,
+      hold: () => spot,
+      holdAt: () => spot,
+      text: () => '',
+      subject: () => null,
+      focus: () => {},
+    }),
+  )
+  const place = holdComposerPlace()
+  if (!place) throw new Error('no place')
+  until(() => place.release())
+  return place
 }
 
 beforeEach(async () => {
@@ -99,8 +137,52 @@ describe('a window that turns into another one', () => {
     expect(go).toHaveBeenCalledOnce()
   })
 
-  it.each([
+  // The page went while the words were still being written down: they were in
+  // neither chat afterwards.
+  it('waits for dictated words, then saves the draft they are in', async () => {
+    const heard: string[] = []
+    const save = vi.fn(async () => {
+      expect(heard).toEqual(['green pears'])
+    })
+    until(saveDraftsWith(save))
+    const place = dictate('a', heard)
+    await act(async () => void leaveWindow(go))
+    await later(5_000)
+    expect(state.waiting).toBe(true)
+    expect(save).not.toHaveBeenCalled()
+    expect(go).not.toHaveBeenCalled()
+    place.insert('green pears')
+    await later()
+    expect(save).toHaveBeenCalledOnce()
+    expect(go).toHaveBeenCalledOnce()
+  })
+
+  it('goes once a dictation is cancelled', async () => {
+    const place = dictate('a')
+    await act(async () => void leaveWindow(go))
+    place.release()
+    await later()
+    expect(go).toHaveBeenCalledOnce()
+  })
+
+  it('lets a chat go while somebody dictates in another one', async () => {
+    dictate('beside')
+    const gone = vi.fn()
+    void nothingUnderWay('a').then(gone)
+    await later()
+    expect(gone).toHaveBeenCalledOnce()
+  })
+
+  it.each<[string, string, () => () => void]>([
     ['a message', 'a message is still being sent', () => beginChatSend('a')],
+    [
+      'a dictation',
+      'a dictation is not written yet',
+      () => {
+        const place = dictate('a')
+        return () => place.release()
+      },
+    ],
     [
       'a file',
       'a file or a draft is still being saved',
