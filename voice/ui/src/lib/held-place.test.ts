@@ -1,3 +1,4 @@
+import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { AsSaid } from './as-said'
 import { createDictationController, type DictationStatus } from './dictation'
@@ -7,7 +8,7 @@ import { deliverTranscript } from './mic'
 vi.mock('./capture', () => ({ MIC_DENIED: '', MIC_INSECURE: '', startCapture: async () => ({ stop: async () => {} }) }))
 vi.mock('@iii-dev/console-ui', () => ({ IconButton: 'button' }))
 const copied = vi.hoisted(() => vi.fn(async (_text: string) => true))
-vi.mock('@iii-dev/console-ui/format', () => ({ copyText: copied }))
+vi.mock('@iii-dev/console-ui/format', () => ({ copyText: copied, errorMessage: String }))
 
 /** No DOM here: a field with the focus, or none. */
 class Field {
@@ -38,6 +39,7 @@ function dictating() {
   const listeners = new Set<() => void>()
   return {
     getState: () => ({ status, unwritten }),
+    bringsText: async () => true,
     keep: (failed: typeof UNWRITTEN | undefined) => { unwritten = failed },
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
     to: (next: DictationStatus) => { status = next; for (const listener of listeners) listener() },
@@ -97,29 +99,47 @@ describe('the place of a dictation', () => {
     expect(held.take()).toBe(place)
   })
 
-  it('waits for it too when the dictation before was thrown away', async () => {
+  it.each(['empty', 'failed', 'terminal'] as const)('releases an %s dictation as soon as no text can come', async (how) => {
     vi.stubGlobal('window', globalThis)
     let transcript: ((event: unknown) => void) | undefined
     const host = {
       iii: {
         browserId: 'b',
         on: (_: string, run: (event: unknown) => void) => { transcript = run; return () => {} },
-        call: async (id: string) => (id.endsWith('start') ? { session_id: 's' } : { text: '' }),
+        call: async (id: string) => {
+          if (id.endsWith('start')) return { session_id: 's' }
+          if (how === 'failed') throw new Error('failed')
+          return { text: '   ' }
+        },
       },
-    }
-    const controller = createDictationController(host as never)
+    } as unknown as Host
+    const controller = createDictationController(host)
     const place = placeIn('', '')
     const held = followDictation(controller, { holdPlace: () => place })
     await controller.start()
-    await controller.cancel()
-    vi.runAllTimers()
-    place.release.mockClear()
-    await controller.start()
-    transcript?.({ session_id: 's', seq: 1, kind: 'error', text: '', segment: 0, timestamp_ms: 0 })
-    expect(controller.getState().status).toBe('error')
-    vi.advanceTimersByTime(60_000)
+    if (how === 'terminal') transcript?.({ session_id: 's', seq: 1, kind: 'error', text: '', segment: 0, timestamp_ms: 0 })
+    else await controller.stop()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(place.release).toHaveBeenCalledOnce()
+    expect(held.isHeld()).toBe(false)
+  })
+
+  it('keeps a retry through an early error until Stop answers', async () => {
+    let answer!: (text: boolean) => void
+    const pending = new Promise<boolean>((resolve) => { answer = resolve })
+    const controller = { ...dictating(), bringsText: () => pending }
+    const held = followDictation(controller, {})
+    const place = placeIn('', '')
+    held.put(place)
+    controller.to('stopping')
+    controller.to('error')
+    await vi.advanceTimersByTimeAsync(60_000)
     expect(place.release).not.toHaveBeenCalled()
+    answer(true)
+    await pending
     expect(held.take()).toBe(place)
+    vi.runAllTimers()
+    expect(place.release).not.toHaveBeenCalled()
   })
 
   it('is given up at once when the dictation is thrown away', () => {

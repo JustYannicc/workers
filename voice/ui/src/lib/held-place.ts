@@ -45,6 +45,7 @@ const TEXT_MAY_COME_MS = 180_000
 
 interface Dictating {
   lastEndDiscarded?(): boolean
+  bringsText(): Promise<boolean>
   getState(): Pick<DictationState, 'status'>
   subscribe(listener: () => void): () => void
 }
@@ -64,8 +65,15 @@ const isForChat = () => {
 export function followDictation(controller: Dictating, chat: PlaceCapableChat | undefined, forChat: () => boolean = isForChat) {
   let place: DraftPlace | null = null
   let over = isOver(controller.getState())
+  let wait: ReturnType<typeof setTimeout> | undefined
+
+  const stopWaiting = () => {
+    clearTimeout(wait)
+    wait = undefined
+  }
 
   const drop = () => {
+    stopWaiting()
     place?.release()
     place = null
   }
@@ -74,15 +82,16 @@ export function followDictation(controller: Dictating, chat: PlaceCapableChat | 
     over = isOver(controller.getState())
     if (was === over) return
     if (over) {
-      // One sentence that failed says "error" too, and the text of the others
-      // is still on its way: the place waits for longer than a stop can take.
-      const ended = place
-      const discarded = controller.lastEndDiscarded?.() ?? false
-      setTimeout(() => {
-        if (place === ended) drop()
-      }, discarded ? 0 : TEXT_MAY_COME_MS)
+      if (!place) return
+      if (controller.lastEndDiscarded?.()) return drop()
+      // An error can precede Stop's answer. Only that answer settles whether words are coming.
+      const timer = setTimeout(drop, TEXT_MAY_COME_MS)
+      wait = timer
+      const empty = () => { if (wait === timer) drop() }
+      void controller.bringsText().then((coming) => { if (!coming) empty() }, empty)
       return
     }
+    stopWaiting()
     // Written again: nothing is recorded, and the words go where they were meant to.
     if (place && isWrittenAgain(controller.getState())) return
     drop()
@@ -100,6 +109,7 @@ export function followDictation(controller: Dictating, chat: PlaceCapableChat | 
     },
     /** The place, for the one who puts the text there. */
     take(): DraftPlace | null {
+      stopWaiting()
       const taken = place
       place = null
       return taken
