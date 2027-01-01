@@ -578,7 +578,8 @@ call says another. Claude Code has nothing to do for it.
   conversation's id for as long as it runs.
 - Claude Code could write the field itself, so it proves nothing. Never for
   `harness::`, `session::` and `engine::` functions, whose `session_id` is
-  whichever conversation the call is about.
+  whichever conversation the call is about, but for `harness::tell` and
+  `harness::peers`, where it is the one that writes.
 
 A conversation that already runs when you update the worker gets its ids the
 next time Claude Code starts for it. Until then it has none, or, when Claude
@@ -590,6 +591,22 @@ with its next change of model, effort or account.
 Unless permission questions are off, Claude Code asks before every command with
 a variable in it, even one that a rule allows. So the note tells the session to
 read the id once, with `printenv III_SESSION_ID`, and to write it out.
+
+In the modes that ask you about commands (`manual` and `acceptEdits`), two calls
+run without a card: a message to another conversation's agent
+(`iii call harness::tell`) and the list of those it can write to
+(`harness::peers`; with `all=true` that is the title, folder and id of the
+conversations of every project). The harness decides who writes to whom and asks
+you about a message itself where its rule says so, so Claude Code's question
+would only come on top. The gate that sees every call allows them when the
+command is that one call and nothing else: no second command, variable,
+redirection or other option (`--engine` would send it to another computer), no
+other conversation's id, and only in a session that started with this engine's
+`III_URL`. Any other form is asked about. Your own `deny` and `ask` rules win over
+it, and in a conversation with limits the harness judges, as for every call of
+iii. `auto`, `dontAsk` and `plan` treat the two as any other command. A
+conversation that already runs when you update the worker is asked as before
+until Claude Code next starts for it.
 
 This is not an access policy. A session has a shell on this computer, so it
 can reach any engine this computer can connect to and call any function there.
@@ -772,6 +789,12 @@ off unless you set it.
   for this folder or another. A name in your own `settings.json` counts in every
   project. A yes goes by the server's name: it still counts when the project
   changes the command behind that name.
+- **If a file cannot be checked, Claude Code does not start.** The Chat names
+  the file to fix. Each `.mcp.json` from this folder up, this folder's
+  `.claude/settings.json` and `.claude/settings.local.json`, and your account's
+  `settings.json` must be readable JSON files of at most 1 MiB when present.
+  Your account's `.claude.json` can be up to 64 MiB. A project file may link
+  only inside its folder. Account files may link elsewhere.
 - **Cards, rules and accounts** work as with a background session.
 - **Another model or effort** counts from the next message on, in the same
   process: background commands and sub-agents go on.

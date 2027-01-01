@@ -99,10 +99,6 @@ impl Links {
         true
     }
 
-    pub fn take(&self, id: &str) -> Option<Arc<Open>> {
-        self.lock().remove(id)
-    }
-
     /// Takes `open` out, unless a later one is in its place.
     pub fn drop_ended(&self, id: &str, open: &Arc<Open>) {
         let mut links = self.lock();
@@ -373,12 +369,48 @@ impl Open {
         if !wanted() {
             return Ok(false);
         }
+        self.queue(&mut course, turn, content.into())
+    }
+
+    /// Keep the queue, its UUID and the message together for a shutdown
+    /// snapshot. Stop takes the course lock before we look at the turn.
+    pub(crate) fn say_turn(
+        &self,
+        worker: &crate::cli::worker::Worker,
+        id: &str,
+        turn: &str,
+        entry: Option<&str>,
+        message: &Value,
+        content: Value,
+    ) -> Result<bool, Failed> {
+        let mut course = self.course();
+        worker
+            .with(id, |s| {
+                if !s.turn.as_ref().is_some_and(|t| t.id == turn && !t.stopping) {
+                    return Ok(false);
+                }
+                if worker.links.closed() {
+                    return Err(Failed::Gone);
+                }
+                self.queue(&mut course, Some(turn), content)?;
+                super::again::note(s, turn, entry, message, false);
+                Ok(true)
+            })
+            .unwrap_or(Ok(false))
+    }
+
+    fn queue(
+        &self,
+        course: &mut Course,
+        turn: Option<&str>,
+        content: Value,
+    ) -> Result<bool, Failed> {
         if self.ending() {
             return Err(Failed::Gone);
         }
         let line = course.send(Sent {
             turn: turn.map(str::to_string),
-            content: content.into(),
+            content,
             again: false,
             stopped: false,
         });
@@ -403,9 +435,8 @@ impl Open {
         for sent in course.sent.values_mut() {
             sent.stopped = sent.turn.is_some();
         }
-        let link = self.link.clone();
         let fields = Map::from_iter([("cancel_queued".to_string(), Value::Bool(true))]);
-        async move { link.ask("interrupt", fields, STOP).await }
+        self.link.ask("interrupt", fields, STOP)
     }
 
     /// Whether what [`Open::stop`] was called for still runs, or waits.
@@ -521,9 +552,9 @@ impl Open {
         self.running.try_lock().ok()?.as_ref()?.pid()
     }
 
-    /// Whether [`Open::end`] was called: nothing new goes to this one.
+    /// Once the output ends or we start closing, nothing new goes here.
     pub fn ending(&self) -> bool {
-        self.ending.load(Ordering::SeqCst)
+        self.ending.load(Ordering::SeqCst) || self.link.ended()
     }
 }
 
@@ -652,6 +683,20 @@ mod tests {
             [News::Ended(Some("t2".into()), End::Done)]
         );
         assert!(!claude.open.waits("t2") && !claude.open.at_work());
+    }
+
+    #[tokio::test]
+    async fn a_message_after_stop_cannot_pass_the_interrupt() {
+        let mut claude = Claude::new();
+        claude.open.say(Some("t1"), "bake", || true).unwrap();
+        claude.heard().await;
+        let stop = claude.open.stop();
+        claude.open.say(None, "with rye", || true).unwrap();
+        let line = claude.said.next_line().await.unwrap().unwrap();
+        let line: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["request"]["subtype"], "interrupt");
+        assert_eq!(claude.heard().await.1, "with rye");
+        drop(stop);
     }
 
     // Prevents: a Stop before Claude began sending the stopped message again.

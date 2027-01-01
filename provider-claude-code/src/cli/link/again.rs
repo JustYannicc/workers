@@ -25,6 +25,7 @@ pub struct Began {
     /// The Chat's entry of the message, if it has one.
     pub entry: Option<String>,
     pub message: Value,
+    pub want: Want,
     /// It was a command: `continue` would not run it again.
     pub command: bool,
     /// The ids it was sent under and that no line read so far carries.
@@ -53,11 +54,6 @@ pub struct Left {
 }
 
 impl Worker {
-    /// Notes the message `turn` began with over the stream.
-    pub(crate) fn began(&self, id: &str, turn: &str, entry: Option<&str>, message: &Value) {
-        self.with(id, |s| note(s, turn, entry, message, false));
-    }
-
     /// Whether the worker stops with the message of `turn` not sent: the next
     /// one begins the turn. Only over the stream, where Claude Code ends too.
     pub(crate) fn left_unsent(
@@ -183,8 +179,13 @@ impl Worker {
         let last = last.unwrap_or_default();
         // Else what stands there last is about a message before it.
         let waiting = self.links.said.waiting(turn_id);
-        let read = waiting.is_empty() || waiting.iter().any(|own| last.contains(own));
-        let arrived = read && !began.unsent;
+        // Older workers could save "unsent" together with a queued UUID.
+        // A matching user line still counts, including one read just above.
+        let arrived = if began.lines.is_empty() {
+            !began.unsent
+        } else {
+            waiting.len() < began.lines.len() || received(&last, &began.lines)
+        };
         if arrived && answered(&last) {
             self.end_left_turn(id, turn_id, "completed", json!({}));
             return true;
@@ -201,6 +202,8 @@ impl Worker {
             }
             return false;
         }
+        // A continuation uses the options of the last launch.
+        let want = if arrived { Want::default() } else { began.want };
         let (message, entry) = match arrived {
             true => (retry_message(), None),
             false => (began.message, began.entry),
@@ -215,7 +218,7 @@ impl Worker {
                 turn.prompt_seen = false;
                 turn.untyped = !arrived;
                 turn.entry.clone_from(&entry);
-                turn.want = Some(Want::default());
+                turn.want = Some(want.clone());
             }
             if !arrived {
                 s.unsent = Some(message.clone());
@@ -229,20 +232,24 @@ impl Worker {
         tracing::info!(session = %id, turn = %turn_id, arrived, "the worker started again: the turn goes on");
         let (me, id, turn) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
-            me.run_turn(&id, &turn, &message, entry, Want::default(), None)
-                .await;
+            me.run_turn(&id, &turn, &message, entry, want, None).await;
         });
         true
     }
 }
 
-fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: bool) {
+pub(super) fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: bool) {
     let again = s.began.as_ref().is_some_and(|b| b.turn == turn && b.again);
     let command = s.turn.as_ref().is_some_and(|t| t.slash);
     s.began = Some(Began {
         turn: turn.into(),
         entry: entry.map(str::to_string),
         message: message.clone(),
+        want: s
+            .turn
+            .as_ref()
+            .and_then(|t| t.want.clone())
+            .unwrap_or_default(),
         command,
         again,
         unsent,
@@ -250,11 +257,27 @@ fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: 
     });
 }
 
-fn last_of(file: &Path) -> String {
+pub(super) fn last_of(file: &Path) -> String {
     let size = std::fs::metadata(file).map_or(0, |about| about.len());
     let length = size.min(LAST);
     let bytes = read_at(file, size - length, length).unwrap_or_default();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn received(last: &str, sent: &[String]) -> bool {
+    last.lines().rev().any(|line| {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        // One it read in the middle of a turn stands there as an attachment.
+        let id = match entry["type"].as_str() {
+            Some("user") => &entry["uuid"],
+            Some("attachment") => &entry["attachment"]["source_uuid"],
+            _ => return false,
+        };
+        id.as_str()
+            .is_some_and(|id| sent.iter().any(|own| own == id))
+    })
 }
 
 /// Whether the transcript that ends with `last` ends with a complete answer.
@@ -280,6 +303,28 @@ fn answered(last: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a message sent twice that Claude Code had read in the middle of
+    // a turn, and one lost that only waited in its queue.
+    #[test]
+    fn a_message_arrived_as_a_prompt_or_in_the_middle_of_a_turn() {
+        let sent = ["m1".to_string()];
+        for (line, arrived) in [
+            (json!({ "type": "user", "uuid": "m1" }), true),
+            (
+                json!({ "type": "attachment", "uuid": "a1",
+                    "attachment": { "type": "queued_command", "source_uuid": "m1" } }),
+                true,
+            ),
+            (json!({ "type": "user", "uuid": "m2" }), false),
+            (
+                json!({ "type": "queue-operation", "operation": "remove", "commandUuid": "m1" }),
+                false,
+            ),
+        ] {
+            assert_eq!(received(&format!("{line}\n"), &sent), arrived, "{line}");
+        }
+    }
 
     #[test]
     fn only_a_whole_answer_ends_a_turn() {

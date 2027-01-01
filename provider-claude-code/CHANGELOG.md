@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Claude Code is told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`), whatever account or harness that one runs
+  in. In the modes that ask you about commands it does so without a permission
+  card: the harness has its own rule for who may write to whom, and asks you
+  itself. Only that one call, alone in its command, in the conversation's own name
+  and to this engine; your own `deny` and `ask` rules still win. Needs a harness
+  that has them.
+
 - **A Claude Code session from a terminal goes on in the Chat.** The new
   `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
   conversation with the session's earlier messages, drawn as the Chat's own, and
@@ -44,8 +52,9 @@
   worker talks to directly, instead of a background session it types into. When
   a turn ends and what Claude Code asks come from that process, no longer from
   its terminal's screen. A conversation keeps its Claude session when the
-  setting changes. Off by default (`background`); the README has what it does
-  not do yet.
+  setting changes. If the worker cannot check a project's MCP servers or the
+  settings for the start, it names the file to fix and starts nothing.
+  Off by default (`background`). The README has the file limits.
 - **A conversation shows the pictures of a result**, such as a screenshot Claude
   took or an image it read. Before, it said `[image]`. PNG, JPEG, GIF and WebP,
   about 3 MB in one result; another one still stands there as `[image]`.

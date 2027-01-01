@@ -30,6 +30,7 @@ agents)
   fi ;;
 stop) touch "$root/stopped" ;;
 --output-format*)
+  [ -e "$root/ending" ] && touch "$root/overlap"
   for arg in "$@"; do case "$arg" in --session-id=*|--resume=*) session=${arg#*=} ;; esac; done
   file="PROJECT/$session.jsonl"
   trap '[ -e "$root/says-cut" ] && echo "{\"type\":\"user\",\"uuid\":\"cut\",\"message\":{\"role\":\"user\",\"content\":\"[Request interrupted by user]\"}}" >> "$file"; exit 143' TERM
@@ -87,7 +88,14 @@ stop) touch "$root/stopped" ;;
       said="{\"type\":\"assistant\",\"uuid\":\"a-$uuid\",\"message\":{\"id\":\"msg-$uuid\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}}"
       echo "$said" >> "$file"
       echo "$said"
-      printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
+      printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid"
+      case "$line" in *close-output*)
+        touch "$root/ending"
+        exec >&-
+        sleep 1
+        rm "$root/ending"
+        exit ;;
+      esac ;;
     esac
   done ;;
 esac
@@ -236,6 +244,31 @@ async fn a_background_conversation_goes_on_over_the_stream() {
     assert_eq!(answers.len(), 2, "{answers:?}");
     assert_eq!(answers[0]["message"]["content"][0]["text"], "ok");
     w.stop();
+}
+
+#[tokio::test]
+async fn a_bad_file_stops_the_start_and_the_chat_names_it() {
+    for name in [
+        "app/.mcp.json",
+        "app/.claude/settings.local.json",
+        "app/.claude/settings.json",
+        "slot/settings.json",
+        "slot/.claude.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let file = root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"bad":"\ud800"}"#).unwrap();
+        send(&w, "t1", "bake").await;
+        let end = end_of(&w, "t1").await;
+        assert_eq!(end["status"], "failed", "{end}");
+        let why = end["reason"].as_str().unwrap();
+        assert!(why.contains(name) && why.contains("try again"), "{why}");
+        assert!(starts(&root).is_empty());
+        w.stop();
+    }
 }
 
 // Prevents: a command from the project's `.mcp.json` run without a question.
@@ -603,6 +636,26 @@ async fn a_late_end_is_none_of_what_claude_does_next() {
     w.stop();
 }
 
+#[tokio::test]
+async fn a_new_start_waits_for_the_process_that_closed_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "close-output").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "completed");
+    for _ in 0..200 {
+        if w.links.get("c1").is_none_or(|open| open.ending()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    send(&w, "t2", "bake").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    assert_eq!(starts(&root).len(), 2);
+    assert!(!root.join("overlap").exists());
+    w.stop();
+}
+
 // Prevents: a conversation that says it works for ever after its Claude Code
 // crashed.
 #[tokio::test]
@@ -837,7 +890,12 @@ async fn a_first_message_nothing_was_started_for_is_for_the_next_worker() {
     let w = worker(&root);
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": "late" }] });
     let mut turn = Turn::new("t1", 0);
-    (turn.want, turn.untyped) = (Some(Want::default()), true);
+    turn.want = Some(Want {
+        model: Some("sonnet".into()),
+        effort: Some("high".into()),
+        ..Want::default()
+    });
+    turn.untyped = true;
     w.with("c1", |s| {
         (s.started, s.way, s.bg) = (false, Way::Background, None);
         s.claude_session_id = None;
@@ -850,6 +908,8 @@ async fn a_first_message_nothing_was_started_for_is_for_the_next_worker() {
     again.resume_turns().await;
     again.mark_resumed();
     assert_eq!(end_of(&again, "t1").await["status"], "completed");
+    let flags = &starts(&root)[0];
+    assert!(flags.contains("--model sonnet --effort high"), "{flags}");
     let lines = std::fs::read_to_string(again.jsonl_path("c1").unwrap()).unwrap();
     assert_eq!(lines.matches("late").count(), 1, "{lines}");
     again.stop();
@@ -909,6 +969,55 @@ async fn a_turn_goes_on_after_a_restart_once() {
     assert_eq!(end_of(&third, "t1").await["status"], "failed");
     assert_eq!(starts(&root).len(), 2);
     third.stop();
+}
+
+// A worker that stopped between the write and its note saved the UUID
+// beside a message it still called unsent.
+#[tokio::test]
+async fn a_queued_message_is_repeated_only_if_it_never_arrived() {
+    for (text, arrived) in [("wait here", true), ("unheard", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let w = worker(&root);
+        send(&w, "t0", "bake").await;
+        end_of(&w, "t0").await;
+        let open = free(&w).await;
+        let mut turn = Turn::new("t1", 0);
+        turn.want = Some(Want::default());
+        turn.untyped = true;
+        w.with("c1", |s| {
+            s.turn = Some(turn);
+            s.unsent = Some(json!({"role":"user", "content":text}));
+        });
+        open.say(Some("t1"), text, || true).unwrap();
+        let file = w.jsonl_path("c1").unwrap();
+        let ready = || {
+            if arrived {
+                std::fs::read_to_string(&file).unwrap().contains(text)
+            } else {
+                root.join("once").exists()
+            }
+        };
+        for _ in 0..200 {
+            if ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready());
+        stopped(w).await;
+        let again = worker_again(&root).await;
+        let saved = again.with("c1", |s| s.began.clone()).flatten().unwrap();
+        assert!(saved.unsent && saved.lines.len() == 1);
+        still_runs(&again, "t1");
+        again.resume_turns().await;
+        again.mark_resumed();
+        assert_eq!(end_of(&again, "t1").await["status"], "completed");
+        let lines = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(lines.matches(text).count(), 1, "{lines}");
+        assert_eq!(lines.contains("continue"), arrived, "{lines}");
+        again.stop();
+    }
 }
 
 // Prevents: a message Claude Code never got, taken for answered by the answer to
@@ -1114,6 +1223,40 @@ async fn a_claude_code_nobody_uses_ends() {
 }
 
 #[tokio::test]
+async fn a_long_tool_call_keeps_a_sub_agent_alive() {
+    let call = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"a"}]}});
+    let result =
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"}]}});
+    for (hours, tail, live) in [
+        (3, format!("{call}\n"), true),
+        (3, format!("{call}\n{result}\n"), false),
+        (28, format!("{call}\n"), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let w = worker(&root);
+        send(&w, "t1", "bake").await;
+        end_of(&w, "t1").await;
+        let open = free(&w).await;
+        let child = w.new_child("c1", "a1", "c1-a1").unwrap();
+        w.with(&child, |c| (c.ready, c.done) = (true, false));
+        let file = w.with(&child, |c| c.file.clone()).flatten().unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, tail).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        std::fs::File::open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        w.with("c1", |s| s.last_activity = 0);
+        open.silent_since(super::unused::UNUSED);
+        w.end_unused().await;
+        assert_eq!(w.links.get("c1").is_some(), live);
+        w.stop();
+    }
+}
+
+#[tokio::test]
 async fn a_turn_nothing_comes_of_ends_with_words() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1129,6 +1272,33 @@ async fn a_turn_nothing_comes_of_ends_with_words() {
     let end = end_of(&w, "t1").await;
     assert_eq!(end["status"], "failed", "{end}");
     assert!(end["reason"].to_string().contains("10 minutes"), "{end}");
+    w.stop();
+}
+
+#[tokio::test]
+async fn a_steer_given_up_never_reaches_a_new_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "wait").await;
+    written(&w, "wait").await;
+    w.with("c1", |s| {
+        s.steers.push(crate::cli::sess::Steer {
+            entry_id: "e2".into(),
+            turn_id: "t1".into(),
+            text: Some("late".into()),
+            typed: Some("late".into()),
+            held: false,
+        })
+    });
+    w.give_up_steers("c1", "Claude Code starts again").await;
+    w.end_link("c1").await;
+    end_of(&w, "t1").await;
+    send(&w, "t2", "wait again").await;
+    written(&w, "wait again").await;
+    let open = w.links.get("c1").unwrap();
+    assert_eq!(w.say_steer("c1", &open, "e2", "late"), Ok(false));
+    assert!(!open.unread());
     w.stop();
 }
 

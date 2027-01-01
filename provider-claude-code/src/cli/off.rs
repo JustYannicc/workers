@@ -38,6 +38,8 @@ pub(crate) struct Places {
     /// The account's folder, and its `.claude.json`.
     pub account: PathBuf,
     pub state: PathBuf,
+    /// The servers there, when the start has read them already.
+    pub servers: Option<BTreeSet<String>>,
 }
 
 /// As the harness compares names.
@@ -84,7 +86,8 @@ impl ToolsOff {
             settings["skillOverrides"][&name] = json!("off");
         }
         let known = || {
-            let names = servers::named(&places.folder, &places.state).into_iter();
+            let read = || servers::named(&places.folder, &places.state);
+            let names = places.servers.clone().unwrap_or_else(read).into_iter();
             names.map(|name| (name.clone(), name)).collect()
         };
         let servers: Vec<String> = spelled(&self.servers, known).into_iter().collect();
@@ -187,6 +190,7 @@ mod tests {
             folder: root.join("app/src"),
             account: root.join("slot"),
             state: root.join("slot/.claude.json"),
+            servers: None,
         }
     }
 

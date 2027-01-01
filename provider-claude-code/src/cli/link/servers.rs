@@ -6,6 +6,7 @@
 //! off in the conversation's settings until the person has said yes. A yes the
 //! project brings along does not count.
 
+use super::files::{self, Files};
 use crate::cli::check::git;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -15,13 +16,6 @@ use std::path::Path;
 pub(crate) const OFF: &str = "disabledMcpjsonServers";
 const ON: &str = "enabledMcpjsonServers";
 const ALL_ON: &str = "enableAllProjectMcpServers";
-
-fn read(file: &Path) -> Option<Value> {
-    let bytes = std::fs::read(file).ok()?;
-    // Claude Code reads one with a byte order mark as well.
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    serde_json::from_slice(bytes).ok()
-}
 
 /// Where Claude Code keeps the answer given in a terminal, in the project.
 const LOCAL: &str = ".claude/settings.local.json";
@@ -48,26 +42,24 @@ fn defined(file: &Value) -> impl Iterator<Item = String> {
     servers.map(|(name, _)| name.clone())
 }
 
-/// The servers of every `.mcp.json` from `folder` up.
-fn brought(folder: &Path) -> BTreeSet<String> {
-    let files = folder.ancestors().map(|dir| read(&dir.join(".mcp.json")));
-    files
-        .flatten()
-        .flat_map(|file| defined(&file).collect::<Vec<_>>())
-        .collect()
+/// The person's own servers in their `.claude.json`: those for every project
+/// and those for `folder`. A plugin's and claude.ai's stand elsewhere.
+fn own(account: &Value, folder: &Path) -> BTreeSet<String> {
+    let projects = account["projects"].as_object().into_iter().flatten();
+    let here = projects.filter(|(path, _)| folder.starts_with(path));
+    let here = here.flat_map(|(_, project)| defined(project).collect::<Vec<_>>());
+    defined(account).chain(here).collect()
 }
 
-/// The servers `folder` has by name: the project's, and the person's own in
-/// `state`, for every project and for this one. A plugin's and claude.ai's
-/// stand elsewhere.
+/// The servers `folder` has by name: the project's and the person's own. For
+/// whoever has no [`Scan`], which has them in `known`.
 pub(crate) fn named(folder: &Path, state: &Path) -> BTreeSet<String> {
     let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
-    let mut names = brought(&folder);
-    if let Some(state) = read(state) {
-        names.extend(defined(&state));
-        let projects = state["projects"].as_object().into_iter().flatten();
-        for (_, project) in projects.filter(|(path, _)| folder.starts_with(path)) {
-            names.extend(defined(project));
+    let account = files::account(state).ok().flatten().unwrap_or_default();
+    let mut names = own(&account, &folder);
+    for dir in folder.ancestors() {
+        if let Some(file) = files::setting(&dir.join(".mcp.json")) {
+            names.extend(defined(&file));
         }
     }
     names
@@ -82,26 +74,56 @@ pub(crate) struct Unanswered {
     pub local_counts: bool,
 }
 
-/// The names Claude Code would start in `folder` without a word: those of
-/// every `.mcp.json` from there up, but the ones the person allowed. `state` is
-/// the account's `.claude.json`, `settings` its `settings.json`; the third place
-/// is the folder's [`LOCAL`].
-pub(crate) fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unanswered {
-    let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
-    let mut names = brought(&folder);
-    if names.is_empty() {
-        return Unanswered::default();
+/// What the start and, if needed, its trust card use.
+#[derive(Debug)]
+pub(crate) struct Scan {
+    pub files: Files,
+    pub off: Unanswered,
+    /// Every server the folder has by name, allowed or not.
+    pub known: BTreeSet<String>,
+    pub(super) trusted: bool,
+    pub(super) folder: std::path::PathBuf,
+}
+
+pub(super) fn scan(cwd: &Path, state: &Path, settings: &Path) -> Result<Scan, String> {
+    let folder = cwd.canonicalize().map_err(|_| {
+        format!(
+            "cannot open `{}`. Check the folder and try again.",
+            cwd.display()
+        )
+    })?;
+    let mut files = Files::default();
+    let mut names = BTreeSet::new();
+    for dir in folder.ancestors() {
+        let file = files::read(&dir.join(".mcp.json"), Some(dir), 1)?;
+        names.extend(file.iter().flat_map(defined));
+        if dir == folder.as_path() {
+            files.keep(cwd.join(".mcp.json"), file);
+        }
     }
-    let own = read(state).and_then(|mut state| {
-        let project = state.get_mut("projects")?.get_mut(folder.to_str()?)?;
-        Some(project.take())
-    });
-    let local_counts = is_the_persons(&folder);
-    let local = read(&folder.join(LOCAL)).filter(|_| local_counts);
-    let answers = [own, read(settings), local];
-    for answer in answers.iter().flatten() {
+    let account = files::account(state)?.unwrap_or_default();
+    let trusted = super::trust::in_folder(&account, &folder);
+    let mut known = own(&account, &folder);
+    known.extend(names.iter().cloned());
+    let answered = folder.to_str().and_then(|dir| account["projects"].get(dir));
+    let global = files::read(settings, None, 1)?;
+    let local_path = folder.join(LOCAL);
+    let (local, linked) = files::read_with_link(&local_path, Some(&folder), 1)?;
+    let team = ".claude/settings.json";
+    files.keep(
+        cwd.join(team),
+        files::read(&folder.join(team), Some(&folder), 1)?,
+    );
+    let local_counts = !names.is_empty() && !linked && is_the_persons(&folder);
+    let answers = [
+        answered,
+        global.as_ref(),
+        local.as_ref().filter(|_| local_counts),
+    ];
+    for answer in answers.into_iter().flatten() {
         if answer[ALL_ON] == true {
-            return Unanswered::default();
+            names.clear();
+            break;
         }
         for name in answer[ON].as_array().into_iter().flatten() {
             if let Some(name) = name.as_str() {
@@ -109,10 +131,19 @@ pub(crate) fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unansw
             }
         }
     }
-    Unanswered {
+    files.keep(cwd.join(LOCAL), local);
+    files.keep(settings.to_path_buf(), global);
+    let off = Unanswered {
         names: names.into_iter().collect(),
         local_counts,
-    }
+    };
+    Ok(Scan {
+        files,
+        off,
+        known,
+        trusted,
+        folder,
+    })
 }
 
 /// Turns `names` off in the conversation's `settings`, beside those that are.
@@ -154,6 +185,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unanswered {
+        scan(folder, state, settings).unwrap().off
+    }
+
     fn write(file: &Path, content: &str) {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, content).unwrap();
@@ -171,6 +206,26 @@ mod tests {
             root.join("slot/settings.json"),
         ];
         (dir, files)
+    }
+
+    // Prevents: a server the person switched off that runs, because the start
+    // read its name in another moment than the file it goes by.
+    #[test]
+    fn the_scan_knows_every_server_of_the_folder() {
+        let (_dir, [app, state, settings]) = project();
+        let account = json!({
+            "mcpServers": { "everywhere": {} },
+            "projects": {
+                app.to_str().unwrap(): { "mcpServers": { "here": {} }, ON: ["notes"] },
+                "/elsewhere": { "mcpServers": { "not-here": {} } },
+            },
+        });
+        write(&state, &account.to_string());
+        let scan = scan(&app, &state, &settings).unwrap();
+        assert_eq!(scan.off.names, ["acme-db"]);
+        let known = ["acme-db", "everywhere", "here", "notes"];
+        assert!(scan.known.iter().eq(known), "{:?}", scan.known);
+        assert_eq!(scan.known, named(&app, &state));
     }
 
     // Prevents: a command from the project's `.mcp.json` started without a
@@ -220,11 +275,10 @@ mod tests {
             );
         }
         let (_dir, [app, state, settings]) = project();
-        // What cannot be read allows nothing.
         write(&settings, "{ enabledMcpjsonServers");
-        assert_eq!(unanswered(&app, &state, &settings).names.len(), 2);
+        assert!(scan(&app, &state, &settings).is_err());
         write(&app.join(".mcp.json"), "{}");
-        assert!(unanswered(&app, &state, &settings).names.is_empty());
+        assert!(scan(&app, &state, &settings).is_err());
     }
 
     const YES: &str = r#"{"enableAllProjectMcpServers":true}"#;
