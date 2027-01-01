@@ -66,7 +66,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from discover_changed_workers import CRATE_FIXTURE_PREFIXES, SHARED_TEST_SUPPORT
+from discover_changed_workers import CRATE_FIXTURE_PREFIXES, SHARED_TEST_SUPPORT, TEST_ONLY_INPUTS
 
 SCHEMA = "v1"
 # A binary whose crate is not a worker's folder: (worker folder, crate folder).
@@ -336,7 +336,8 @@ class Keys:
 
     def lent_to_tests(self, worker: str) -> set[str]:
         """What discover_changed_workers.py knows a worker's tests read."""
-        lent = {path.rstrip("/") for path, workers in SHARED_TEST_SUPPORT.items() if worker in workers}
+        lent = {path.rstrip("/") for inputs in (SHARED_TEST_SUPPORT, TEST_ONLY_INPUTS)
+                for path, workers in inputs.items() if worker in workers}
         crates = {path.split("/")[1] for path in cargo_path_dependencies(self.tree, worker) if path.startswith("crates/")}
         lent |= {path.rstrip("/") for crate in crates for path in CRATE_FIXTURE_PREFIXES.get(crate, ())}
         return {path for path in lent if self.tree.exists(path)}

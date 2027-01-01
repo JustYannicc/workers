@@ -52,7 +52,9 @@ fn answer(others: &IIIClient, id: &str, value: Value) {
     );
 }
 
-fn session(others: &IIIClient, arguments: Value, result: Value) {
+type Requests = Arc<Mutex<Vec<Value>>>;
+
+fn session(others: &IIIClient, arguments: Value, result: Value, attachments: Requests) {
     answer(
         others,
         "session::messages",
@@ -67,15 +69,17 @@ fn session(others: &IIIClient, arguments: Value, result: Value) {
                 "origin": { "changed_by_hook": { "input": false, "result": false } } },
         ] }),
     );
-    answer(
-        others,
+    others.register_function(
         "session::put-attachment",
-        json!({ "attachment": { "attachment_id": "p1" } }),
+        RegisterFunction::new(move |request: Value| {
+            attachments.lock().unwrap().push(request);
+            Ok::<_, iii_sdk::Error>(json!({ "attachment": { "attachment_id": "p1" } }))
+        }),
     );
 }
 
-fn browser(others: &IIIClient, knows_apps: bool) -> Arc<Mutex<Vec<Value>>> {
-    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+fn browser(others: &IIIClient, knows_apps: bool) -> Requests {
+    let asked = Requests::default();
     let seen = asked.clone();
     others.register_function(
         "browser::render-html",
@@ -133,6 +137,7 @@ async fn drawn_by(
         &others,
         json!({ "season": "spring" }),
         json!({ "content": [{ "type": "text", "text": "Three beds" }] }),
+        Requests::default(),
     );
     // The server's functions as mcp-client registers them, by its own test.
     let registered: Vec<Value> = serde_json::from_str(AS_REGISTERED).unwrap();

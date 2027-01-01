@@ -263,7 +263,7 @@ jobs:
           )
           # The workers these tests start embed their own pages too.
           if [[ "$WORKER" == home ]]; then roots+=(../state); fi
-          if [[ "$WORKER" == harness ]]; then roots+=(../mcp-client); fi
+          if [[ "$WORKER" == harness ]]; then roots+=(../mcp-client ../browser); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -447,12 +447,21 @@ jobs:
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
         run: cargo test --locked --all-features
 
-      - name: Build mcp-client and its stdio server for the harness
+      - name: Build mcp-client, its stdio server and the browser for the harness
         if: matrix.worker == 'harness'
         run: |
           set -euo pipefail
           cargo build --locked --manifest-path ../mcp-client/Cargo.toml --target-dir "$PWD/target" --features test-fixtures --bins
+          cargo build --locked --manifest-path ../browser/Cargo.toml --target-dir "$PWD/target" --bin browser
           echo "III_MCP_CLIENT_BIN=$PWD/target/debug/mcp-client" >> "$GITHUB_ENV"
+          echo "III_BROWSER_BIN=$PWD/target/debug/browser" >> "$GITHUB_ENV"
+
+      # As in browser-scrapling-e2e.yml, the runner's Chrome draws apps only in its sandbox.
+      - name: Let Chromium have its sandbox
+        if: matrix.worker == 'harness'
+        run: |
+          google-chrome --version
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # `cargo test` runs one test binary at a time, and the harness's mostly
       # wait. Its unit and integration tests take as long as each other and

@@ -170,15 +170,19 @@ SHARED_TEST_SUPPORT = {
 
 # The same for what only a worker's own tests read or start: no program of the
 # integration stack has it, so that stack doesn't run for it.
-# harness's app picture tests stand in for the browser worker with its schema,
-# and run mcp-client with its stdio server.
+# The harness draws an app with mcp-client, its stdio server and the browser.
+# It also uses a saved listing and schema for cases they cannot produce.
 TEST_ONLY_INPUTS = {
+    "browser/src/functions/render_html.rs": ("harness",),
+    "browser/src/html_render.rs": ("harness",),
+    "browser/src/html_render/": ("harness",),
     "browser/tests/golden/schemas/browser.render-html.json": ("harness",),
     "mcp-client/Cargo.lock": ("harness",),
     "mcp-client/Cargo.toml": ("harness",),
     "mcp-client/build.rs": ("harness",),
     "mcp-client/src/": ("harness",),
     "mcp-client/tests/fixtures/fake_mcp_stdio.rs": ("harness",),
+    "mcp-client/tests/fixtures/garden.html": ("harness",),
     "mcp-client/tests/fixtures/server_with_an_app.json": ("harness",),
 }
 

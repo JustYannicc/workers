@@ -132,7 +132,12 @@ def test_a_shared_case_table_runs_the_worker_that_reads_it(
 @pytest.mark.parametrize(
     "path",
     [
+        "browser/src/functions/render_html.rs",
+        "browser/src/html_render.rs",
+        "browser/src/html_render/app.js",
+        "browser/src/html_render/sandbox.rs",
         "browser/tests/golden/schemas/browser.render-html.json",
+        "mcp-client/tests/fixtures/garden.html",
         "mcp-client/tests/fixtures/server_with_an_app.json",
         "mcp-client/tests/fixtures/fake_mcp_stdio.rs",
         "mcp-client/Cargo.toml",
@@ -152,6 +157,16 @@ def test_what_the_app_picture_test_reads_of_others_runs_harness(
     assert "harness" in payload["by_language"]["rust"]
     assert "harness" not in payload["source_changed"]
     assert not payload["integration_changed"]
+
+
+def test_unrelated_browser_changes_do_not_run_harness(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["browser/src/session.rs"])
+    assert discover.main(["--base", "main"]) == 0
+    assert "harness" not in json.loads(capsys.readouterr().out)["changed_workers"]
 
 
 @pytest.mark.parametrize(

@@ -399,6 +399,20 @@ def test_a_pass_does_not_outlive_what_the_checks_read(repository, bucket, monkey
     assert unpassed(capsys, "alpha") == ["alpha"]
 
 
+def test_a_harness_pass_expires_when_the_app_renderer_changes(repository, bucket, monkeypatch, capsys):
+    path = "browser/src/html_render/app.js"
+    (repository / path).parent.mkdir(parents=True)
+    (repository / path).write_text("// first")
+    commit()
+    as_pull_request(monkeypatch)
+    harness = key("harness")
+    passed("harness")
+    assert unpassed(capsys, "harness") == []
+    change(repository, path)
+    assert key("harness") == harness
+    assert unpassed(capsys, "harness") == ["harness"]
+
+
 def test_a_pass_expires_and_a_broken_record_is_none(repository, bucket, monkeypatch, capsys):
     as_pull_request(monkeypatch)
     passed("alpha")

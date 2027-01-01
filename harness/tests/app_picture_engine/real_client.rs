@@ -1,7 +1,11 @@
 //! The harness and mcp-client on one engine. Build mcp-client with
 //! `--features test-fixtures --bins` and set III_MCP_CLIENT_BIN to mcp-client.
 //! Its neighbour fake-mcp-stdio serves the app. Secrets, state,
-//! session-manager and the browser are stand-ins.
+//! session-manager and, except in real_browser, the browser are stand-ins.
+
+#[cfg(target_os = "linux")]
+#[path = "real_browser.rs"]
+mod real_browser;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 use super::engine::{Engine, isolated_engine, worker_options};
-use super::{browser, dependencies, session};
+use super::{Requests, browser, dependencies, session};
 
 const WAIT: Duration = Duration::from_secs(15);
 const BEDS: &str = "mcp::garden::beds";
@@ -89,7 +93,7 @@ struct Stack {
     client: Client,
     others: IIIClient,
     server: PathBuf,
-    asked: Arc<Mutex<Vec<Value>>>,
+    attachments: Requests,
     _harness: Arc<IIIClient>,
     _engine: Engine,
 }
@@ -115,7 +119,6 @@ impl Stack {
         let others = register_worker(&engine.url, worker_options("others"));
         secrets(&others);
         state(&others);
-        let asked = browser(&others, true);
         others.wait_until_registered(WAIT).await.unwrap();
 
         let harness = Arc::new(register_worker(&engine.url, worker_options("harness")));
@@ -131,7 +134,7 @@ impl Stack {
             client: Client(client),
             others,
             server,
-            asked,
+            attachments: Requests::default(),
             _harness: harness,
             _engine: engine,
         };
@@ -142,16 +145,26 @@ impl Stack {
         stack.configure("North").await;
         let arguments = json!({ "season": "spring" });
         let result = stack.call(BEDS, arguments.clone()).await;
-        session(&stack.others, arguments, result);
+        session(&stack.others, arguments, result, stack.attachments.clone());
         stack
             .wait_for(&["session::messages", "session::put-attachment"])
             .await;
         Some(stack)
     }
 
+    async fn with_stand_in() -> Option<(Self, Requests)> {
+        let mut stack = Self::start().await?;
+        let asked = browser(&stack.others, true);
+        stack.wait_for(&["browser::render-html"]).await;
+        Some((stack, asked))
+    }
+
     async fn call(&self, id: &str, payload: Value) -> Value {
         let request = CallRequest {
-            timeout_ms: Some(15_000),
+            timeout_ms: Some(match id {
+                "harness::app::picture" | "browser::render-html" => 60_000,
+                _ => 15_000,
+            }),
             ..CallRequest::new(id, payload)
         };
         self.others
@@ -238,7 +251,7 @@ impl Stack {
 // Prevents: the call losing its app between the MCP tool listing and the browser.
 #[tokio::test]
 async fn the_browser_gets_the_page_and_the_call_that_brought_it() {
-    let Some(stack) = Stack::start().await else {
+    let Some((stack, asked)) = Stack::with_stand_in().await else {
         return;
     };
     let identity = stack.identity().await;
@@ -258,8 +271,9 @@ async fn the_browser_gets_the_page_and_the_call_that_brought_it() {
     let event = timeout(WAIT, reads.recv()).await.unwrap().unwrap();
     assert_eq!(event["input"]["uri"], "ui://garden/beds.html");
     assert_eq!(event["input"]["identity"], identity);
-    assert_eq!(event["output"]["text"], "<p>North</p>");
-    let asked = stack.asked.lock().unwrap();
+    let page = event["output"]["text"].as_str().unwrap();
+    assert!(page.contains("<p>North</p>"));
+    let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0]["sandboxed"], true);
     assert_eq!(asked[0]["html"], event["output"]["text"]);
@@ -273,7 +287,7 @@ async fn the_browser_gets_the_page_and_the_call_that_brought_it() {
 // Prevents: another server inheriting a yes given to the old one by name.
 #[tokio::test]
 async fn another_garden_waits_for_a_yes_to_its_own_identity() {
-    let Some(mut stack) = Stack::start().await else {
+    let Some((mut stack, asked)) = Stack::with_stand_in().await else {
         return;
     };
     // Choose before drawing: a picture already kept for this call would be reused.
@@ -285,23 +299,24 @@ async fn another_garden_waits_for_a_yes_to_its_own_identity() {
     let answer = stack.picture().await;
     assert_eq!(answer["reason"], "server_changed", "{answer}");
     assert_eq!(answer["changed"], json!({ "identity": new, "read": true }));
-    assert!(stack.asked.lock().unwrap().is_empty());
+    assert!(asked.lock().unwrap().is_empty());
     stack.choose("show", &answer["changed"]["identity"]).await;
     let answer = stack.picture().await;
     assert_eq!(answer["picture"]["attachment_id"], "p1", "{answer}");
-    let asked = stack.asked.lock().unwrap();
+    let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0]["html"], "<p>South</p>");
+    let page = asked[0]["html"].as_str().unwrap();
+    assert!(page.contains("<p>South</p>"));
 }
 
 // Prevents: drawing a server's app after the person turned it off.
 #[tokio::test]
 async fn dont_show_hands_the_browser_nothing() {
-    let Some(stack) = Stack::start().await else {
+    let Some((stack, asked)) = Stack::with_stand_in().await else {
         return;
     };
     let identity = stack.identity().await;
     stack.choose("dont_show", &identity).await;
     assert_eq!(stack.picture().await, Value::Null);
-    assert!(stack.asked.lock().unwrap().is_empty());
+    assert!(asked.lock().unwrap().is_empty());
 }

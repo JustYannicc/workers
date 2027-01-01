@@ -259,7 +259,7 @@ impl ServerHandler for Fake {
             "ui://garden/beds.html" if self.on("FAKE_MCP_APP") => {
                 let garden = std::env::args().nth(1).expect("the garden");
                 json!([{"uri": uri, "mimeType": "text/html;profile=mcp-app",
-                    "text": format!("<p>{garden}</p>")}])
+                    "text": include_str!("garden.html").replace("GARDEN", &garden)}])
             }
             "file:///a.txt" => json!([{"uri": uri, "mimeType": "text/plain", "text": "alpha"}]),
             "file:///b.txt" => json!([{"uri": uri, "mimeType": "text/plain", "text": "beta"}]),
