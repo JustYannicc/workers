@@ -43,3 +43,15 @@ describe('failure notice placement', () => {
     ])
   })
 })
+
+describe("a worker's look that was chosen elsewhere", () => {
+  // A phone with a chat open draws no list, and the look can be of any part.
+  it('is asked about beside the panes, once, whatever they show', () => {
+    expect(jsxChildren('./App.tsx', 'Sheet')).toContain('PartQuestion')
+    const list = new URL(
+      './components/chat-parts/ChatListPart.tsx',
+      import.meta.url,
+    )
+    expect(readFileSync(list, 'utf8')).not.toContain('PartQuestion')
+  })
+})

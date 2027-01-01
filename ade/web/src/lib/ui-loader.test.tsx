@@ -12,6 +12,7 @@ import type {
   UiAssetRef,
   UiAssetsEvent,
 } from '../types/injectable-ui'
+import { chatFrames } from './chat-frame'
 import { offeredChatLists } from './chat-parts'
 import {
   markComposerUsed,
@@ -19,6 +20,7 @@ import {
   registerComposer,
 } from './composer-insert'
 import type { EngineConnectionInfo, IiiClient } from './iii-client'
+import { messageLooks } from './message-looks'
 import {
   getPanelContext,
   resetPanelContextForTests,
@@ -893,6 +895,9 @@ describe('injectable UI script updates', () => {
     await vi.waitFor(() =>
       expect(offeredChatLists()[0].revision).not.toBe(before),
     )
+    // Its module goes: what is offered is without it at once.
+    harness.emit({ op: 'delete', path: 'mywork/list.js' })
+    await vi.waitFor(() => expect(offeredChatLists()[0].revision).toBe(before))
     const seen = vi.fn(() => titles())
     set('two')
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
@@ -1030,6 +1035,81 @@ describe('injectable UI script updates', () => {
     await vi.waitFor(() => expect(keys()).toEqual([['second/mine', 'Second']]))
     harness.stop()
     expect(keys()).toEqual([])
+  })
+
+  it('takes a layout that is described, and says what is wrong with another', async () => {
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          host.looks.offer('chat-layout', {
+            id: 'under',
+            title: 'Under it',
+            look: { panel: 'below' },
+          })
+          expect(() =>
+            host.looks.offer('chat-layout', {
+              id: 'mine',
+              title: 'Mine',
+              look: { height: 3 } as object,
+            }),
+          ).toThrow('height is no field')
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'mywork/page.js', kind: 'script', hash: 'one' }],
+    })
+    const offered = () =>
+      chatFrames
+        .view()
+        .offers.filter(({ path }) => path)
+        .map(({ key, panel }) => [key, panel])
+    await vi.waitFor(() =>
+      expect(offered()).toEqual([['mywork/under', 'below']]),
+    )
+    harness.stop()
+    expect(offered()).toEqual([])
+  })
+
+  it('takes how a message is drawn, and its new code', async () => {
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          host.looks.offer('chat-message', {
+            id: 'letters',
+            title: 'Letters',
+            author: 'beside',
+            load: async () => ({ default: () => null }),
+          })
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'mywork/letters.js', kind: 'module', hash: 'one' },
+        { path: 'mywork/page.js', kind: 'script', hash: 'one' },
+      ],
+    })
+    const offered = () =>
+      messageLooks.view().offers.find(({ path }) => path !== undefined)
+    await vi.waitFor(() =>
+      expect(offered()).toMatchObject({
+        key: 'mywork/letters',
+        author: 'beside',
+      }),
+    )
+    const before = offered()?.revision
+    harness.emit({
+      op: 'set',
+      asset: { path: 'mywork/letters.js', kind: 'module', hash: 'two' },
+    })
+    await vi.waitFor(() => expect(offered()?.revision).not.toBe(before))
+    harness.stop()
+    expect(offered()).toBeUndefined()
   })
 
   it('retains the last good form when a replacement fails', async () => {

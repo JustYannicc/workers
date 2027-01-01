@@ -79,6 +79,7 @@ import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
+import { MessageFrame, useMessageLook } from './message-look/MessageFrame'
 import { formatModelLabel, providerName } from './model-picker-presentation'
 import { PlacedChipsContext } from './PlacedChips'
 import { ReplyHarnessContext } from './reply-harness'
@@ -589,9 +590,9 @@ function useComposerHandoff(
 ) {
   useLayoutEffect(() => {
     const bubble = bubbleRef.current
-    if (!bubble) return
+    // Taken either way: under a look there is no bubble to form.
     const from = takeComposerHandoff(messageId)
-    if (!from) return
+    if (!bubble || !from) return
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
     // The words sit inside the bubble's padding: match the draft's first
     // line to the bubble's first line, not box to box.
@@ -686,6 +687,7 @@ function UserMessage({
   )
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
+  const look = useMessageLook()
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
   if (sideReplies && isSummaryPrompt(message.content)) {
     return (
@@ -701,78 +703,67 @@ function UserMessage({
       </article>
     )
   }
-  return (
-    <article
-      className="chat-message group flex flex-col items-end gap-2"
-      data-message-role="user"
-    >
-      {quoted && sideQuotes ? (
-        <Pressable
-          onClick={() => sideQuotes.jump(quoted.quote)}
-          aria-label="Show the quoted message"
-          title="Show the quoted message"
-          className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-left hover:bg-surface-active @2xl:max-w-[80%]"
-        >
-          <Eyebrow className="text-ink-ghost">
-            Quoted · {quoted.quote.agent || 'Agent'}
-          </Eyebrow>
-          <span className="line-clamp-3 text-xs leading-4.5 text-ink-faint">
-            {quoted.quote.text}
-          </span>
-        </Pressable>
-      ) : null}
-      {prose.trim() || chips.length > 0 ? (
-        <div className="chat-user-row">
-          <div className="chat-user-bubble-wrap">
-            <div
-              ref={bubbleRef}
-              className="chat-user-bubble chat-prose break-words"
-            >
-              {/* What the person attached rides in their message, at its
-                  place in the words or above them, not on a line of its own
-                  under the bubble. */}
-              {above.length > 0 ? (
-                <div
-                  data-user-attachments=""
-                  className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
-                >
-                  {above.map((a) => (
-                    <AttachmentChip
-                      key={a.id}
-                      attachment={a}
-                      sessionId={sessionId}
-                      uploading={message.upload?.pendingIds?.includes(a.id)}
-                      className="bg-background"
-                    />
-                  ))}
-                </div>
-              ) : null}
-              {prose.trim() ? (
-                <PlacedChipsContext.Provider value={placedChips}>
-                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                    {prose}
-                  </Markdown>
-                </PlacedChipsContext.Provider>
-              ) : null}
-            </div>
-            {/* The copy affordance rides the bubble's top-right edge and
- shows on hover; the bubble's shape already says who spoke. */}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
-          </div>
-        </div>
-      ) : null}
+  const hasProse = prose.trim() !== ''
+  const jumpToQuote =
+    quoted && sideQuotes ? (
+      <Pressable
+        onClick={() => sideQuotes.jump(quoted.quote)}
+        aria-label="Show the quoted message"
+        title="Show the quoted message"
+        className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-left hover:bg-surface-active @2xl:max-w-[80%]"
+      >
+        <Eyebrow className="text-ink-ghost">
+          Quoted · {quoted.quote.agent || 'Agent'}
+        </Eyebrow>
+        <span className="line-clamp-3 text-xs leading-4.5 text-ink-faint">
+          {quoted.quote.text}
+        </span>
+      </Pressable>
+    ) : null
+  /* What the person attached rides in their message, at its place in the
+     words or above them, not on a line of its own under the bubble. */
+  const files =
+    above.length > 0 ? (
+      <div
+        data-user-attachments=""
+        className={cn('flex flex-wrap gap-2', !look && hasProse && 'mb-2')}
+      >
+        {above.map((a) => (
+          <AttachmentChip
+            key={a.id}
+            attachment={a}
+            sessionId={sessionId}
+            uploading={message.upload?.pendingIds?.includes(a.id)}
+            className="bg-background"
+          />
+        ))}
+      </div>
+    ) : null
+  const words = hasProse ? (
+    <PlacedChipsContext.Provider value={placedChips}>
+      <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
+        {prose}
+      </Markdown>
+    </PlacedChipsContext.Provider>
+  ) : null
+  const copy = (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <CopyMessageButton
+            text={message.content}
+            attachments={chips}
+            sessionId={sessionId}
+            className={look ? undefined : 'chat-user-copy'}
+          />
+        }
+      />
+      <TooltipContent side="top">Copy message</TooltipContent>
+    </Tooltip>
+  )
+  const inBubble = hasProse || chips.length > 0
+  const others = (
+    <>
       {message.upload ? <UploadStatus upload={message.upload} /> : null}
       {blocks.length > 0 ? (
         <div
@@ -780,7 +771,7 @@ function UserMessage({
           // No prose: room above the first block so the copy never covers its header.
           className={cn(
             'relative flex w-full flex-col gap-2',
-            !prose && 'pt-5',
+            !look && !prose && 'pt-5',
           )}
         >
           {blocks.map((block, index) => {
@@ -792,24 +783,48 @@ function UserMessage({
           })}
           {/* No bubble left to carry the copy: it rides above the first
  block's top-right edge, in the room the padding leaves. */}
-          {prose.trim() || chips.length > 0 ? null : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
-          )}
+          {inBubble ? null : copy}
         </div>
       ) : null}
       <ForkMarks messageId={message.id} />
+    </>
+  )
+  if (look) {
+    return (
+      <MessageFrame
+        from="person"
+        at={message.createdAt}
+        body={words && <div className="chat-prose break-words">{words}</div>}
+        files={files}
+        foot={inBubble ? <div className="flex">{copy}</div> : null}
+        before={jumpToQuote}
+        after={others}
+      />
+    )
+  }
+  return (
+    <article
+      className="chat-message group flex flex-col items-end gap-2"
+      data-message-role="user"
+    >
+      {jumpToQuote}
+      {inBubble ? (
+        <div className="chat-user-row">
+          <div className="chat-user-bubble-wrap">
+            <div
+              ref={bubbleRef}
+              className="chat-user-bubble chat-prose break-words"
+            >
+              {files}
+              {words}
+            </div>
+            {/* The copy affordance rides the bubble's top-right edge and
+ shows on hover; the bubble's shape already says who spoke. */}
+            {copy}
+          </div>
+        </div>
+      ) : null}
+      {others}
     </article>
   )
 }
@@ -845,6 +860,7 @@ function AssistantMessage({
   // writing out, so it never lands under a half-written reply.
   const [revealing, setRevealing] = useState(watched)
   const sideChat = useContext(AskInSideChatContext)
+  const look = useMessageLook()
   // A turn of only function calls has no prose but still carries a copy payload (its
   // function calls) via copyText; direct renders without a list-provided
   // payload fall back to the prose gate.
@@ -867,80 +883,110 @@ function AssistantMessage({
       />
     )
   }
+  /* An agent worker names itself on the message; the harness's own turns do
+     not. Fall back to the session's configured profile name, then to the
+     literal "Agent": a model id is not a name, since two agents can run the
+     same model. */
+  const who = showHeader ? (
+    <>
+      <span className="chat-agent-name">
+        {message.agent || agentName || 'Agent'}
+      </span>
+      {message.model ? (
+        <ReplyModel model={message.model} providerId={replyProviderId} />
+      ) : null}
+    </>
+  ) : null
+  const marks = (
+    <>
+      {message.memory ? <MemoryChip memory={message.memory} /> : null}
+      {quoted ? (
+        <span
+          className="inline-flex items-center gap-1 text-meta text-ink-faint"
+          data-quoted-in-side-chat=""
+        >
+          <MessageSquareQuote aria-hidden className="size-4 shrink-0" />
+          In side chat
+        </span>
+      ) : null}
+    </>
+  )
+  const hasMarks = hasMemoryChip(message.memory) || quoted
+  const words =
+    message.content || !pictures.length ? (
+      <div className="chat-prose min-w-0 pr-1">
+        {message.content ? (
+          <StreamingMarkdown
+            content={message.content}
+            streaming={generating}
+            revealOnMount={watched}
+            onRevealingChange={setRevealing}
+          />
+        ) : (
+          <div className="font-sans text-body text-ink-faint thinking-shimmer">
+            thinking
+          </div>
+        )}
+      </div>
+    ) : null
+  const files = pictures.length ? (
+    <ReplyPictures pictures={pictures} sessionId={sessionId} />
+  ) : null
+  const foot =
+    !message.streaming && !(revealing && message.content) ? (
+      // A footer under a reply this list watched being written arrives
+      // once the last word has landed; one under a reply from the
+      // transcript was always there.
+      <div
+        className="chat-reply-footer-slot"
+        data-arrived={watched ? '' : undefined}
+      >
+        <ReplyFooter
+          message={message}
+          copySource={copySource}
+          agentName={agentName}
+          turnDurationMs={turnDurationMs}
+          changedFiles={changedFiles ?? []}
+        />
+      </div>
+    ) : null
+  const forks = <ForkMarks messageId={message.id} />
+  if (look) {
+    return (
+      <MessageFrame
+        from="agent"
+        at={message.createdAt}
+        continues={!showHeader}
+        working={generating}
+        name={who}
+        before={
+          hasMarks ? (
+            <div className="flex flex-wrap items-center gap-2">{marks}</div>
+          ) : null
+        }
+        body={words}
+        files={files}
+        foot={foot}
+        after={forks}
+      />
+    )
+  }
   return (
     <article
       className="chat-message group flex flex-col gap-2"
       data-message-role="assistant"
       data-continuation={showHeader ? undefined : ''}
     >
-      {showHeader || hasMemoryChip(message.memory) || quoted ? (
+      {showHeader || hasMarks ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
-          {showHeader ? (
-            <>
-              {/* An agent worker names itself on the message; the harness's own
- turns do not. Fall back to the session's configured profile
- name, then to the literal "Agent" — a model id is not a name,
- since two agents can run the same model. */}
-              <span className="chat-agent-name">
-                {message.agent || agentName || 'Agent'}
-              </span>
-              {message.model ? (
-                <ReplyModel
-                  model={message.model}
-                  providerId={replyProviderId}
-                />
-              ) : null}
-            </>
-          ) : null}
-          {message.memory ? <MemoryChip memory={message.memory} /> : null}
-          {quoted ? (
-            <span
-              className="inline-flex items-center gap-1 text-meta text-ink-faint"
-              data-quoted-in-side-chat=""
-            >
-              <MessageSquareQuote aria-hidden className="size-4 shrink-0" />
-              In side chat
-            </span>
-          ) : null}
+          {who}
+          {marks}
         </header>
       ) : null}
-      {message.content || !pictures.length ? (
-        <div className="chat-prose min-w-0 pr-1">
-          {message.content ? (
-            <StreamingMarkdown
-              content={message.content}
-              streaming={generating}
-              revealOnMount={watched}
-              onRevealingChange={setRevealing}
-            />
-          ) : (
-            <div className="font-sans text-body text-ink-faint thinking-shimmer">
-              thinking
-            </div>
-          )}
-        </div>
-      ) : null}
-      {pictures.length ? (
-        <ReplyPictures pictures={pictures} sessionId={sessionId} />
-      ) : null}
-      {!message.streaming && !(revealing && message.content) ? (
-        // A footer under a reply this list watched being written arrives
-        // once the last word has landed; one under a reply from the
-        // transcript was always there.
-        <div
-          className="chat-reply-footer-slot"
-          data-arrived={watched ? '' : undefined}
-        >
-          <ReplyFooter
-            message={message}
-            copySource={copySource}
-            agentName={agentName}
-            turnDurationMs={turnDurationMs}
-            changedFiles={changedFiles ?? []}
-          />
-        </div>
-      ) : null}
-      <ForkMarks messageId={message.id} />
+      {words}
+      {files}
+      {foot}
+      {forks}
     </article>
   )
 }

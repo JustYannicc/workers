@@ -74,10 +74,12 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
+import { ChatFrameRow } from './ChatFrameRow'
 import { ChatListRow } from './ChatListRow'
 import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { MessageLookRow } from './MessageLookRow'
 import { ModelPickerRow } from './ModelPickerRow'
 import { NewChatsSection } from './NewChatsSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -699,6 +701,8 @@ export function ConsoleSettingsTab({
             }
           />
           <ChatListRow />
+          <ChatFrameRow />
+          <MessageLookRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"

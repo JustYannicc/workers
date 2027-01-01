@@ -172,6 +172,20 @@
   the ADE's own list and back. Workers: `host.looks.offer('chat-list', …)`, any number of them; the
   console's rows and its headings, which fold, are theirs to place. Without such a worker nothing
   changes.
+- **A chat can stand in three ways.** Settings, Workspace, Chat layout, or "Chat layout" in the
+  command palette: the side panel beside the chat as before, below the conversation, or over the
+  chat when you ask for it. Below it, the panel takes at most about a third of the height and gives
+  way when the conversation needs the room. Over the chat, no strip of it stays at the edge: the
+  header's button opens it, and carries the dot for a new reply in the side chat. The choice is the
+  entry `console-chat-layout` in `configuration`, so every device follows. A worker can offer
+  another one with `host.looks.offer('chat-layout', …)`: a description, which the console draws.
+- **Messages can be drawn in three ways.** Settings, Workspace, Messages, or "Messages" in the
+  command palette: your words in a bubble as before, as a letter over the full width, or close
+  together. The choice is the entry `console-chat-message` in `configuration`. A worker can offer
+  another one with `host.looks.offer('chat-message', …)`; who wrote a message is drawn by the
+  console.
+- **A panel over the chat leaves the message box free,** Stop included, and closes when a question
+  or a call waits for you. That goes for a narrow chat too, and for the sheet on a phone.
 - **Which chat list is drawn is one entry in `configuration`, `console-chat-list`,** so every device
   follows: `ade:own` for the console's own, `WORKER/ID` for a worker's, `null` while none was
   chosen. A worker's list chosen on another device asks once before it is drawn on this one.

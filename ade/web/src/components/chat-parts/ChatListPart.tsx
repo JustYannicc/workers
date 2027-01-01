@@ -7,7 +7,6 @@ import {
   useState,
 } from 'react'
 import { UsageFooter } from '@/components/chat/UsageFooter'
-import { PartQuestion } from '@/components/parts/PartQuestion'
 import { Button } from '@/components/shadcn/button'
 import type { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
@@ -20,10 +19,9 @@ import {
   partThrew,
   type RegisteredChatList,
 } from '@/lib/chat-parts'
-import { partKinds } from '@/lib/parts/kinds'
 import { ListTop } from './ListTop'
 import { NeedsYouLine } from './NeedsYouLine'
-import { useLoadedList } from './use-loaded-list'
+import { useLoadedLook } from './use-loaded-look'
 import { useWaitingForPerson } from './use-waiting-for-person'
 import { WorkerList } from './WorkerList'
 
@@ -36,15 +34,10 @@ export type ListProps = ComponentProps<typeof ConversationSidebar>
 export function ChatListPart(props: ListProps) {
   const { offers, wanted } = usePart(chatLists)
   const part = offers.find((list) => list.key === wanted)
-  return (
-    <>
-      {part && 'Component' in part ? (
-        <part.Component {...props} />
-      ) : (
-        <ChosenList key={wanted} chosen={wanted} part={part} {...props} />
-      )}
-      <PartQuestion kinds={partKinds} />
-    </>
+  return part && 'Component' in part ? (
+    <part.Component {...props} />
+  ) : (
+    <ChosenList key={wanted} chosen={wanted} part={part} {...props} />
   )
 }
 
@@ -61,7 +54,7 @@ function ChosenList({
   part,
   ...props
 }: ListProps & { chosen: string; part: RegisteredChatList | undefined }) {
-  const { state, retry } = useLoadedList(chosen, part)
+  const { state, retry } = useLoadedLook(chosen, part)
   const waiting = useWaitingForPerson(props.conversations)
   // Of which version of the code; new code draws again by itself.
   const [broken, setBroken] = useState<number>()
@@ -74,8 +67,7 @@ function ChosenList({
   const name = part?.title ?? 'The chat list you chose'
   const isBroken =
     state.is === 'ready' &&
-    (state.version === broken ||
-      (threw !== undefined && threw === part?.revision))
+    (state.version === broken || threw === state.revision)
   const why =
     state.is === 'hung'
       ? `${name} didn't finish drawing last time.`
@@ -128,7 +120,7 @@ function ChosenList({
                 onBroke={() => {
                   // It came back from drawing: it didn't hang.
                   markPartDrawn(chosen, place)
-                  markPartThrew(chosen, part.revision)
+                  markPartThrew(chosen, state.revision)
                   setBroken(state.version)
                 }}
               />
@@ -137,6 +129,7 @@ function ChosenList({
             <WorkerList
               part={part}
               Body={state.Body}
+              revision={state.revision}
               place={place}
               waiting={waiting.all}
               onDrawn={() => setStuck(undefined)}

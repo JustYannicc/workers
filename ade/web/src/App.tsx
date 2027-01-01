@@ -26,6 +26,7 @@ import { EngineHost } from '@/components/engine/EngineHost'
 import { InstalledThemes } from '@/components/InstalledThemes'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
+import { PartQuestion } from '@/components/parts/PartQuestion'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
 import {
   Dialog,
@@ -77,6 +78,7 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { MAX_PANEL_MS } from '@/lib/appearance-prefs'
+import { useChatFrameCommands } from '@/lib/chat-frame'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { useChatListSwitch } from '@/lib/chat-parts'
 import { requestChatDialog } from '@/lib/chat-requests'
@@ -86,6 +88,7 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { useMessageLookCommands } from '@/lib/message-looks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
@@ -98,6 +101,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
+import { partKinds } from '@/lib/parts/kinds'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -602,6 +606,8 @@ export function App({
  down, is the registry's call — not this component's. */
   useChatListSwitch()
   useStyleSwitch()
+  useChatFrameCommands()
+  useMessageLookCommands()
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')
@@ -676,6 +682,7 @@ export function App({
           }}
         />
         <AgentLookNotice hasBar />
+        <PartQuestion kinds={partKinds} />
         <InstalledThemes />
         <ExtOverlays />
         <EngineDisconnectOverlay />

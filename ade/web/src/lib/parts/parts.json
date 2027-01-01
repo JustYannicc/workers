@@ -16,6 +16,16 @@
       "place": "components/chat-parts/ChatListPart.tsx"
     },
     {
+      "id": "console-chat-layout",
+      "name": "Chat layout",
+      "place": "components/chat/ChatView.tsx"
+    },
+    {
+      "id": "console-chat-message",
+      "name": "Messages",
+      "place": "components/chat/message-look/MessageFrame.tsx"
+    },
+    {
       "id": "console-colors-light",
       "name": "Light theme",
       "place": "hooks/use-theme.ts"

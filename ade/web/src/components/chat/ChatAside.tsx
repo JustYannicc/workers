@@ -103,6 +103,8 @@ import type { Conversation, SystemMessage } from '@/types/chat'
 import { ChatContextPanel } from './ChatContextPanel'
 import { ChatView } from './ChatView'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
+import { PanelBelow } from './chat-frame/PanelBelow'
+import type { PanelPlace } from './chat-frame/use-panel-place'
 import type { FinishedChecklist } from './checklist/checklist'
 import {
   ConfirmSideChatDelete,
@@ -186,7 +188,20 @@ function storeTab(tab: AsideTab) {
   }
 }
 
+/** A side chat's strip, a few of its lines and its message box. */
+const SIDE_CHAT_LEAST = 300
+/** The panel's own header row. */
+const PANEL_HEADER_PX = 44
+
+const BESIDE: PanelPlace = { at: 'beside', box: 0 }
+
 interface ChatAsideProps {
+  /** Where the chat's frame puts it; beside the chat when left out. */
+  place?: PanelPlace
+  /** Counts what starts to wait for the person: each closes a panel over it. */
+  newWaits?: number
+  /** A reply in the side chat that wasn't on screen yet, or none any more. */
+  onUnreadChange?: (unread: boolean) => void
   conversation: Conversation
   /** The pane edge it hugs: opposite the conversation list. */
   side: 'left' | 'right'
@@ -267,6 +282,9 @@ export function ChatAside({
   onVisibleChange,
   engineSideChats = false,
   onSideChatsChanged,
+  place = BESIDE,
+  newWaits = 0,
+  onUnreadChange,
 }: ChatAsideProps) {
   useDateTimeFormat()
   const ctx = useConversationsCtx()
@@ -281,6 +299,7 @@ export function ChatAside({
   // covers the stored preference, the toggle and the narrow drawer alike.
   const contentRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(true)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the panel is another element in another place.
   useEffect(() => {
     if (phone) return
     const aside = contentRef.current?.closest('aside')
@@ -293,7 +312,7 @@ export function ChatAside({
       attributeFilter: ['data-collapsed'],
     })
     return () => observer.disconnect()
-  }, [phone])
+  }, [phone, place.at])
   const visible = phone ? sheetOpen : expanded
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
@@ -352,6 +371,12 @@ export function ChatAside({
   const forkRef = useRef(fork)
   forkRef.current = fork
   const [focusSide, setFocusSide] = useState(false)
+  // In another place the panel is drawn anew: that is no wish to write in it.
+  const [focusedAt, setFocusedAt] = useState(place.at)
+  if (focusedAt !== place.at) {
+    setFocusedAt(place.at)
+    setFocusSide(false)
+  }
   const [actionError, setActionError] = useState<{
     headline: string
     detail: string
@@ -887,6 +912,10 @@ export function ChatAside({
     seen !== null &&
     seen.id === loadedForkId &&
     replies > seen.count
+  useEffect(() => {
+    onUnreadChange?.(unread)
+    return () => onUnreadChange?.(false)
+  }, [onUnreadChange, unread])
 
   // On a phone the clock says what the dropped "Temporary" row did.
   const SideChatIcon = phone ? Clock : MessagesSquare
@@ -1390,6 +1419,54 @@ export function ChatAside({
     )
   }
 
+  const header = engine ? (
+    sideOpen ? (
+      <SideChatHeader
+        title={openChat?.title ?? 'Side chat'}
+        onBack={leaveSideChat}
+        menu={openChat ? sideMenu(openChat.id) : null}
+      />
+    ) : (
+      <>
+        {contextHeading}
+        <ContextSectionsMenu phone={false} />
+        {foldAll}
+      </>
+    )
+  ) : (
+    <>
+      {tabs}
+      {tab === 'context' ? <ContextSectionsMenu phone={false} /> : null}
+      {foldAll}
+    </>
+  )
+  if (place.at === 'below') {
+    return (
+      <>
+        <PanelBelow
+          // A side chat needs more than a list; it gets what there is, and
+          // scrolls to its message box where that isn't enough.
+          height={
+            sideOpen
+              ? Math.min(
+                  place.most,
+                  Math.max(place.height, SIDE_CHAT_LEAST + PANEL_HEADER_PX),
+                )
+              : place.height
+          }
+          least={sideOpen ? SIDE_CHAT_LEAST : 0}
+          header={header}
+          expandRequest={expandSeq}
+          collapseRequest={hideRequest}
+        >
+          <div ref={contentRef} className="flex min-h-0 flex-1 flex-col">
+            {engine ? (sideView ?? listView) : content}
+          </div>
+        </PanelBelow>
+        {sideExtras}
+      </>
+    )
+  }
   return (
     <>
       <PageSidebar
@@ -1408,6 +1485,7 @@ export function ChatAside({
         resizable
         // Inline only while the chat keeps its own 560px beside the panel's 340.
         narrowBelow={900}
+        narrow={place.at === 'over' || undefined}
         narrowMode="drawer"
         closeDrawerOnSelect={false}
         expandRequest={expandSeq}
@@ -1416,29 +1494,11 @@ export function ChatAside({
         // (PageHeader beside a pane), so the pane button that opened it, now
         // "Hide context pane", stays in reach to close it.
         drawerOffsetTop={CHAT_HEADER_PX}
-        header={
-          engine ? (
-            sideOpen ? (
-              <SideChatHeader
-                title={openChat?.title ?? 'Side chat'}
-                onBack={leaveSideChat}
-                menu={openChat ? sideMenu(openChat.id) : null}
-              />
-            ) : (
-              <>
-                {contextHeading}
-                <ContextSectionsMenu phone={false} />
-                {foldAll}
-              </>
-            )
-          ) : (
-            <>
-              {tabs}
-              {tab === 'context' ? <ContextSectionsMenu phone={false} /> : null}
-              {foldAll}
-            </>
-          )
-        }
+        // Stop and the message box stay in reach, and so does what waits.
+        drawerOffsetBottom={place.box}
+        drawerYieldRequest={newWaits}
+        drawerRail={place.at !== 'over'}
+        header={header}
         collapsedActions={
           <>
             <IconButton

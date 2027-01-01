@@ -767,7 +767,10 @@ export interface ChatListItem {
   id: string
   title: string
   /**
-   * `needs-you`: it, or a sub-agent, stands still for an answer or a yes. `waiting`: an observer will wake it up.
+   * `needs-you`: it, or a chat under it, needs something only the person can
+   * give or do: a yes, an answer, a step somewhere else. Mostly it stands still
+   * until then; an agent that asked a question may go on working meanwhile.
+   * `waiting`: it goes on once an observer notifies it.
    * `finished`: done while the person was elsewhere, not opened since.
    */
   state: 'working' | 'needs-you' | 'waiting' | 'failed' | 'finished' | 'idle'
@@ -848,6 +851,41 @@ export interface LookParts {
    * draws it through the same guard as any other: text stays readable.
    */
   colors: { look: { light?: LookColors; dark?: LookColors } }
+  /**
+   * How a chat and its side panel stand: a description the console draws
+   * itself. Header, conversation and message box are always there, in this
+   * order. A field that isn't here is refused.
+   */
+  'chat-layout': { look: ChatLayout }
+  /**
+   * What the person writes and what the agent answers. The look arranges
+   * three ready pieces of the console's. The console draws who wrote a
+   * message, outside the look's area: `author` puts that beside it or above.
+   * Calls, questions and notices are drawn by the console.
+   */
+  'chat-message': {
+    author?: 'beside' | 'above'
+    load(): Promise<{ default: React.ComponentType<MessageLookProps> }>
+  }
+}
+
+export interface MessageLookProps {
+  /** To arrange by; the console says itself who wrote it. */
+  from: 'person' | 'agent'
+  /** When, in ms. */
+  at: number
+  /** The answer goes on from the message above it, in the same turn. */
+  continues: boolean
+  /** The answer is still being written. */
+  working: boolean
+  /** A phone, or a narrow pane. */
+  narrow: boolean
+  /** The words. */
+  Body: React.ComponentType
+  /** Attachments and pictures; nothing where there are none. */
+  Files: React.ComponentType
+  /** Copy, how long it took, changed files. */
+  Foot: React.ComponentType
 }
 
 /** One mode of a theme: some of the design system's colors by their names
@@ -857,6 +895,14 @@ export interface LookColors {
   colors: Record<string, string>
   /** Colors of code (`keyword`, `string` …). Left out: the console's own. */
   code?: Record<string, string>
+}
+
+export interface ChatLayout {
+  /** Where the side panel stands: `beside` the chat (the default), `below`
+   *  the conversation, or `over` the chat when it is asked for. */
+  panel?: 'beside' | 'below' | 'over'
+  /** How wide the conversation may be; left out, as the person set it. */
+  conversation?: 'comfortable' | 'wide' | 'full'
 }
 
 /**

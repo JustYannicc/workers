@@ -90,6 +90,7 @@ import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
+import { MessageLookPlace } from './message-look/MessageFrame'
 import {
   type OffscreenQuestions,
   type QuestionJumps,
@@ -1932,14 +1933,16 @@ export function MessageList({
               onLoadOlder={onLoadOlder}
             />
           ) : null}
-          {virtualItems
-            ? rowsWithSpacers(
-                virtualItems,
-                virtualizer.getTotalSize(),
-                (index) => renderFlatRow(flatRows[index], index),
-                (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
-              )
-            : flatRows.map(renderFlatRow)}
+          <MessageLookPlace list={containerRef} sent={startedBy !== undefined}>
+            {virtualItems
+              ? rowsWithSpacers(
+                  virtualItems,
+                  virtualizer.getTotalSize(),
+                  (index) => renderFlatRow(flatRows[index], index),
+                  (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
+                )
+              : flatRows.map(renderFlatRow)}
+          </MessageLookPlace>
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"

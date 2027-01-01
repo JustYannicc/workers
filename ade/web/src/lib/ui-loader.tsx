@@ -17,6 +17,7 @@ import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
 import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
+import { chatFrames, readChatFrame } from '@/lib/chat-frame'
 import { offerChatList, readChatList, refreshChatLists } from '@/lib/chat-parts'
 import {
   attachToComposer,
@@ -27,6 +28,11 @@ import {
 } from '@/lib/composer-insert'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
+import {
+  messageLooks,
+  readMessageLook,
+  refreshMessageLooks,
+} from '@/lib/message-looks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
@@ -455,6 +461,14 @@ function makeHost(
             const { theme, ...offer } = readWorkerColors(look, scope, path)
             return () => offerColors(theme, offer)
           },
+          'chat-layout': (look) => {
+            const frame = readChatFrame(look, scope, path)
+            return () => chatFrames.offer(frame)
+          },
+          'chat-message': (look) => {
+            const message = readMessageLook(look, scope, path, readRevision)
+            return () => messageLooks.offer(message)
+          },
         }
         // A worker made for a newer console keeps the rest of its page.
         if (!Object.hasOwn(readers, part)) {
@@ -770,8 +784,25 @@ export function startUiLoader(
   }
 
   function dispose(path: string) {
+    if (drop(path)) refreshLooks(path)
+  }
+
+  /** Every look of a worker that loads code may be made of its modules. */
+  function refreshLooks(path: string) {
+    const scope = path.split('/')[0]
+    refreshChatLists(scope)
+    refreshMessageLooks(scope)
+  }
+
+  /** Whether it was a module, which the looks of its worker may be made of. */
+  function drop(path: string): boolean {
+    const wasModule = modules.delete(path)
+    dropLoaded(path)
+    return wasModule
+  }
+
+  function dropLoaded(path: string) {
     releaseBlob(path)
-    modules.delete(path)
     const entry = loaded.get(path)
     if (!entry) return
     loaded.delete(path)
@@ -880,12 +911,12 @@ export function startUiLoader(
     // what it was first.
     if (kind === 'module') {
       const changed = modules.get(path) !== hash
-      dispose(path)
+      drop(path)
       modules.set(path, hash)
-      if (changed) refreshChatLists(path.split('/')[0])
+      if (changed) refreshLooks(path)
       return
     }
-    modules.delete(path)
+    if (modules.delete(path)) refreshLooks(path)
     const current = loaded.get(path)
     if (current?.hash === hash) return // dedupe (replay, reconnect sync)
     if (kind === 'style') {

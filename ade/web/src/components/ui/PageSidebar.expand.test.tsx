@@ -63,6 +63,60 @@ describe('PageSidebar expandRequest', () => {
   })
 })
 
+describe('PageSidebar drawer over what needs to be seen', () => {
+  const props: PageSidebarProps = {
+    narrow: true,
+    narrowMode: 'drawer',
+    expandRequest: 0,
+    drawerOffsetTop: 44,
+    drawerOffsetBottom: 120,
+  }
+
+  it('ends above what stands at the bottom, its scrim too', () => {
+    const { render, aside } = mount(props)
+    render({ ...props, expandRequest: 1 })
+    expect(aside().style.getPropertyValue('--page-sidebar-drawer-bottom')).toBe(
+      '120px',
+    )
+    const scrim = aside().querySelector('button[aria-label="close side"]')
+    const content = aside()
+      .querySelector('button:not([aria-label])')
+      ?.closest('[tabindex="-1"]')
+    for (const part of [scrim, content]) {
+      expect(part?.className).toContain('top-[var(--page-sidebar-drawer-top')
+      expect(part?.className).toContain(
+        'bottom-[var(--page-sidebar-drawer-bottom',
+      )
+    }
+  })
+
+  it('closes for each new thing that waits, and opens again only when asked', () => {
+    const { render, aside } = mount({ ...props, drawerYieldRequest: 0 })
+    const state = () => aside().getAttribute('data-drawer')
+    render({ ...props, expandRequest: 1, drawerYieldRequest: 0 })
+    expect(state()).toBe('open')
+    render({ ...props, expandRequest: 1, drawerYieldRequest: 1 })
+    expect(state()).toBe('closed')
+    render({ ...props, expandRequest: 2, drawerYieldRequest: 1 })
+    expect(state()).toBe('open')
+    // Drawn again with nothing new: it stays.
+    render({ ...props, expandRequest: 2, drawerYieldRequest: 1 })
+    expect(state()).toBe('open')
+    render({ ...props, expandRequest: 2, drawerYieldRequest: 2 })
+    expect(state()).toBe('closed')
+  })
+
+  it('leaves a column beside the content alone', () => {
+    const beside: PageSidebarProps = {
+      collapsible: true,
+      drawerYieldRequest: 0,
+    }
+    const { render, aside } = mount(beside)
+    render({ ...beside, drawerYieldRequest: 1 })
+    expect(aside().hasAttribute('data-collapsed')).toBe(false)
+  })
+})
+
 describe('PageSidebar collapseRequest', () => {
   it('ignores its first value and folds the column on each new one', () => {
     const props: PageSidebarProps = { collapsible: true, collapseRequest: 0 }
@@ -169,5 +223,42 @@ describe('PageSidebar closeDrawerOnSelect', () => {
 
   it('keeps the drawer open for a panel people work in', () => {
     expect(open(false)).toBe('open')
+  })
+})
+
+describe('PageSidebar drawer without a rail', () => {
+  const props: PageSidebarProps = {
+    narrow: true,
+    narrowMode: 'drawer',
+    drawerRail: false,
+    collapsedActions: <button type="button">in the rail</button>,
+    expandRequest: 0,
+    collapseRequest: 0,
+  }
+
+  it('leaves nothing at the edge while it is closed', () => {
+    const { render, aside } = mount(props)
+    expect(aside().style.width).toBe('0px')
+    expect(aside().className).toContain('border-0')
+    expect(aside().className).not.toMatch(/\bborder-[lr]\b/)
+    expect(aside().textContent).not.toContain('in the rail')
+    expect(aside().querySelector('[aria-controls]')).toBeNull()
+    render({ ...props, expandRequest: 1 })
+    expect(aside().getAttribute('data-drawer')).toBe('open')
+    expect(aside().style.width).toBe('0px')
+    expect(aside().querySelector('[aria-controls]')).not.toBeNull()
+  })
+
+  it('gives the focus back to what opened it', () => {
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+    const { render, aside } = mount(props)
+    opener.focus()
+    render({ ...props, expandRequest: 1 })
+    aside().querySelector<HTMLElement>('button:not([tabindex])')?.focus()
+    expect(aside().contains(document.activeElement)).toBe(true)
+    render({ ...props, expandRequest: 1, collapseRequest: 1 })
+    expect(document.activeElement).toBe(opener)
+    opener.remove()
   })
 })
