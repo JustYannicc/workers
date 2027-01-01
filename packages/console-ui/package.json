@@ -44,6 +44,10 @@
       "types": "./agent-symbol.d.mts",
       "default": "./agent-symbol.mjs"
     },
+    "./page-from-module": {
+      "types": "./page-from-module.d.mts",
+      "default": "./page-from-module.mjs"
+    },
     "./build-worker-ui": {
       "types": "./build-worker-ui.d.mts",
       "default": "./build-worker-ui.mjs"
@@ -72,6 +76,9 @@
     "hooks.d.mts",
     "agent-symbol.mjs",
     "agent-symbol.d.mts",
+    "page-from-module.mjs",
+    "page-from-module.d.mts",
+    "page-modules.mjs",
     "build-worker-ui.mjs",
     "build-worker-ui.d.mts",
     "lint-worker-ui.mjs",
