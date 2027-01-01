@@ -271,12 +271,12 @@ export function installDictationKeys(host: Host, controller: DictationController
       // A press in progress must not start a recording after teardown.
       optionKey.dispose()
       fnKey.dispose()
-      window.removeEventListener('keydown', onKeyDown, true)
-      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('keydown', onKeyDown, { capture: true })
+      window.removeEventListener('keyup', onKeyUp, { capture: true })
       window.removeEventListener('blur', onBlur)
-      window.removeEventListener('pointerdown', onPointer, true)
-      window.removeEventListener('wheel', onPointer, true)
-      window.removeEventListener('contextmenu', onPointer, true)
+      window.removeEventListener('pointerdown', onPointer, { capture: true })
+      window.removeEventListener('wheel', onPointer, { capture: true })
+      window.removeEventListener('contextmenu', onPointer, { capture: true })
       offObserver?.()
       offHandler()
     }
