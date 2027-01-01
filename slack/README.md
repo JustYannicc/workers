@@ -196,7 +196,7 @@ The describer of `slack::chat::post-message` is
 `slack::chat::post-message::describe`, and so on. A function names it in its
 metadata as `approval_describe`, and it is marked `read_only`. It takes
 `{ arguments, within_ms? }`, the call as it is held and how long the caller goes
-on waiting (300 when omitted, and at most), and answers
+on waiting (300 when omitted, 1000 at most), and answers
 `{ summary, account?, refused? }`. An approval gate that reads `approval_describe`
 shows the line. `approval-gate` does not yet:
 there the person reads the arguments. For a line to be made, the describer itself
@@ -289,8 +289,8 @@ the line is not used up. A message of more than 4,000 characters fails with
 Start the worker with this flag when a gate asks about every one of these functions:
 then a call that was not described since the worker started, or whose line was used
 already, fails with `not_described`. A line counts for a day, and only when it was
-ready within 300 ms of being asked for (or within a smaller `within_ms`), since a
-gate may not wait longer. A later line is never used, but the call has to agree with
+ready within the gate's `within_ms` (300 ms when it gives none, a second at most), since
+a gate may not wait longer. A later line is never used, but the call has to agree with
 it too. It is a flag and no setting, so that no change of the configuration lifts
 it, and `slack::config-status` answers `only_described: true` while it is on. Other
 workers that call these functions need a line then too.

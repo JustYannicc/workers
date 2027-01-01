@@ -8,7 +8,7 @@
       "arguments": true,
       "within_ms": {
         "default": null,
-        "description": "How long the caller goes on waiting, for one that has less than 300 ms left: a line that takes longer doesn't count as shown.",
+        "description": "How many milliseconds the caller goes on waiting, 300 when left out and 1000 at most: a line that takes longer doesn't count as shown.",
         "format": "uint64",
         "minimum": 0.0,
         "type": [

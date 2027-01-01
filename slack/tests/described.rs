@@ -284,6 +284,52 @@ async fn a_slow_slack_leaves_the_ids_and_names_from_before() {
     drop(quiet);
 }
 
+/// Slack alone can need longer than a gate that says nothing may wait. The stand-in blocks
+/// while it takes its time, so it gets threads of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gate_that_waits_longer_gets_the_name_from_a_slow_slack() {
+    let slack = acme();
+    let standin = standin::start(move |request| {
+        if method(request) == "conversations.info" {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        Response::json(slack.lock().unwrap()[method(request)].clone())
+    })
+    .await;
+    let call = json!({ "channel": "C1", "text": "Hi" });
+    let held = |within_ms| Held {
+        arguments: call.clone(),
+        within_ms,
+    };
+    let named = r#"the channel "general""#;
+    let deps = deps_at(&standin.origin);
+    let short = describe::<Routed<PostMessageReq>>(&deps, POST_ID, held(None)).await;
+    assert!(!short.summary.contains(named), "{}", short.summary);
+
+    let deps = deps_at(&standin.origin);
+    deps.said.only_described();
+    let long = describe::<Routed<PostMessageReq>>(&deps, POST_ID, held(Some(1_400))).await;
+    assert!(long.summary.contains(named), "{}", long.summary);
+    // It came after more than 300 ms and counts all the same.
+    post(&deps, &call).await.unwrap();
+    assert_eq!(sent(&standin, "chat.postMessage").len(), 1);
+}
+
+/// Nobody is kept waiting for a Slack that never answers, whatever the gate allows.
+#[tokio::test]
+async fn a_line_takes_a_second_at_most() {
+    let quiet = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    slack::config::allow_loopback_api_base(true);
+    let deps = deps_at(&format!("http://{}", quiet.local_addr().unwrap()));
+    let held = Held {
+        arguments: json!({ "channel": "C1", "text": "Hi" }),
+        within_ms: Some(60_000),
+    };
+    let describing = describe::<Routed<PostMessageReq>>(&deps, POST_ID, held);
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), describing).await;
+    assert!(line.unwrap().summary.contains("the conversation C1"));
+}
+
 /// Whoever waited for it has gone on without it.
 #[tokio::test]
 async fn a_line_that_comes_too_late_does_not_count() {

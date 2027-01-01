@@ -53,9 +53,13 @@ use crate::deps::Deps;
 use crate::functions::Routed;
 use crate::httpio::now_unix;
 
-/// A gate waits half a second for a line, its own lookups included. One that took
-/// longer than this may have come too late, so it counts for nothing.
+/// How long a line may take when the gate doesn't say how long it waits: some wait half
+/// a second, their own lookups included. One that took longer may have come too late, so
+/// it counts for nothing.
 const WITHIN: Duration = Duration::from_millis(300);
+/// How long it may take for a gate that says it waits that long. Slack alone needs about a
+/// quarter of a second to answer.
+const AT_MOST: Duration = Duration::from_secs(1);
 /// How long a line is good for, and how many are.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const LINES: usize = 2_000;
@@ -352,8 +356,8 @@ fn sorted(value: &Value, out: &mut String) {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Held {
     pub arguments: Value,
-    /// How long the caller goes on waiting, for one that has less than 300 ms left:
-    /// a line that takes longer doesn't count as shown.
+    /// How many milliseconds the caller goes on waiting, 300 when left out and 1000 at
+    /// most: a line that takes longer doesn't count as shown.
     #[serde(default)]
     pub within_ms: Option<u64>,
 }
@@ -380,7 +384,7 @@ const NOT_A_CALL: &str = "The call can't be read: a field is missing or is not o
 pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> Description {
     let began = Instant::now();
     let within = held.within_ms.map_or(WITHIN, Duration::from_millis);
-    let within = within.min(WITHIN);
+    let within = within.min(AT_MOST);
     let refused = |why: &str, instead: Option<&str>| Description {
         summary: format!("Slack: {id}. {why} It is refused, whatever you answer."),
         account: None,
