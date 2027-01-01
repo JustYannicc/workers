@@ -69,7 +69,6 @@ One thing is not a list. Things named in passing in a sentence that says somethi
 
 In the examples \n is a line break. Use no other Markdown, no quotes around the text, no code fences, no comment. Output only the text."#;
 
-const PROVIDER_LIST_TIMEOUT_MS: u64 = 5_000;
 /// The most tokens a reply may take.
 const MOST_OUTPUT_TOKENS: u64 = 4_096;
 /// Tokens for what a rewrite adds, however short the text.
@@ -95,19 +94,15 @@ pub struct Tidier {
 }
 
 impl Tidier {
-    /// `pinned`, else the default model of the first provider that is
-    /// configured and available. `owner` has the model of a `pinned` without a
-    /// provider.
+    /// A provider list can describe a choice, never make one.
     fn of(listed: &[RouterProvider], pinned: &str, owner: Option<&str>) -> Option<Self> {
-        let (id, model) = match pinned.trim() {
-            "" => listed
-                .iter()
-                .filter(|it| it.configured && it.available)
-                .find_map(|it| Some((it.id.as_str(), it.default_model.as_deref()?)))?,
-            pinned => pinned
-                .split_once("::")
-                .unwrap_or((owner.unwrap_or_default(), pinned)),
-        };
+        let pinned = pinned.trim();
+        if pinned.is_empty() {
+            return None;
+        }
+        let (id, model) = pinned
+            .split_once("::")
+            .unwrap_or((owner.unwrap_or_default(), pinned));
         let known = listed.iter().find(|it| it.id == id);
         let name = known
             .map(|it| it.display_name.clone())
@@ -251,22 +246,18 @@ impl Leave {
     /// The model that may tidy, and nobody else in its place.
     async fn model(&self, iii: &IIIClient, chosen: &Pinned) -> Result<Asked, String> {
         let pinned = chosen.model.as_str();
-        let as_it_was = async || {
-            Ok(Asked {
-                model: resolve_model(iii, pinned).await?,
-                provider: chosen.provider.clone(),
-                local_only: false,
-            })
+        let ask = || Asked {
+            model: chosen.model.clone(),
+            provider: chosen.provider.clone(),
+            local_only: false,
         };
         if !self.agreed.is_told() && self.is_known_to_be_no_step() {
-            return as_it_was().await;
+            return Ok(ask());
         }
         let listed = router::providers(iii).await.unwrap_or_default();
-        let Some(tidier) = Tidier::among(iii, &listed, pinned).await else {
-            // Nobody gets it, whoever calls. What the router says tells why.
-            let why = resolve_model(iii, pinned).await.err();
-            return Err(why.unwrap_or_else(|| NOBODY_TIDIES.into()));
-        };
+        let tidier = Tidier::among(iii, &listed, pinned)
+            .await
+            .ok_or_else(no_model)?;
         // Nothing leaves, whoever calls.
         if tidier.local {
             return Ok(Asked {
@@ -280,7 +271,7 @@ impl Leave {
             return Err(Problem::stays_on_the_engine().into());
         }
         if !self.agreed.is_told() {
-            return as_it_was().await;
+            return Ok(ask());
         }
         if tidier.id.is_empty() {
             return Err(format!(
@@ -560,20 +551,26 @@ pub async fn polish_with(
     }
     let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let pinned = tokio::time::timeout(budget, chosen(iii, cfg))
+    let resolve = async {
+        let pinned = chosen(iii, cfg).await?;
+        leave.model(iii, &pinned).await
+    };
+    let asked = tokio::time::timeout(budget, resolve)
         .await
-        .map_err(|_| "clean-up timed out resolving a model".to_string())??;
-    let asked = leave.model(iii, &pinned).await?;
-    let remaining = budget
-        .checked_sub(started.elapsed())
-        .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
+        .map_err(|_| unavailable())??;
+    let remaining = budget.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(unavailable().into());
+    }
     let shown = self::hints(&[hints, names].concat());
     let question = Question {
         system: with_hints(system_prompt(&cfg.stt.cleanup.instructions), &shown),
         text: raw,
         max_output_tokens: max_output_tokens(raw),
     };
-    let answered = answer(iii, &asked, question, remaining).await;
+    let answered = tokio::time::timeout(remaining, answer(iii, &asked, question, remaining))
+        .await
+        .map_err(|_| "clean-up timed out".to_string())?;
     let (text, model) = answered.map_err(|none| none.why)?;
     let allowed = [hints, &put_right(raw, &text, names)].concat();
     let text = accept(raw, &text, &allowed).ok_or_else(|| {
@@ -678,106 +675,79 @@ pub fn extract_text(reply: &str) -> String {
     text.to_string()
 }
 
-/// Where llm-router says which model the person chose for all texts.
-const KINDS: &str = "router::kinds";
-/// It answers within 3 s, also when the engine doesn't name it the functions.
 const KINDS_TIMEOUT_MS: u64 = 4_000;
-pub(crate) const UNSAID: &str = "a model may be chosen for all texts, and llm-router can't say which now; the \
-                                 text goes to no other one. Update llm-router, or choose a model for the \
-                                 clean-up itself";
 
-/// A model somebody chose; empty when nobody did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+fn no_model() -> Problem {
+    Problem::new(
+        "no_writing_model",
+        "No writing model is chosen. Your text stays as dictated.",
+        &[],
+    )
+}
+
+pub(crate) fn unavailable() -> Problem {
+    Problem::new(
+        "writing_unavailable",
+        "Voice could not find out which writing model to use. Your text stays as dictated.",
+        &[],
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pinned {
     pub model: String,
-    /// Its provider where that is known, for the router to ask no other one.
     provider: Option<String>,
 }
 
-/// The model that was chosen to tidy: Voice's own setting, else the one chosen
-/// for all texts in llm-router's; empty when neither is. The one that writes
-/// there without a choice does not count: nobody chose it to get dictations.
-/// An error when one may be chosen and nobody can tell which: the text goes to
-/// no other in its place.
-pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, String> {
+/// Only Voice's own setting may name a bare model.
+fn resolve_model(model: &str, own: bool) -> Result<Pinned, Problem> {
+    let model = model.trim();
+    let provider = match model.split_once("::") {
+        Some((id, name)) if !id.trim().is_empty() && !name.trim().is_empty() => Some(id.to_owned()),
+        None if own && !model.is_empty() => None,
+        _ => return Err(no_model()),
+    };
+    Ok(Pinned {
+        model: model.to_owned(),
+        provider,
+    })
+}
+
+/// An older installation has only the router's explicit writing choice.
+pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Problem> {
     let own = cfg.stt.cleanup.model.trim();
     if !own.is_empty() {
-        // `::` may be a part of a model's own name here: the router looks.
-        return Ok(Pinned {
-            model: own.to_string(),
-            provider: None,
-        });
+        return resolve_model(own, true);
     }
-    let asked = iii
-        .call(CallRequest {
-            function_id: KINDS.into(),
+    let kinds = |id: &str| {
+        iii.call(CallRequest {
+            function_id: id.into(),
             payload: json!({}),
             action: None,
             timeout_ms: Some(KINDS_TIMEOUT_MS),
         })
-        .await;
-    match asked {
-        Ok(reply) => {
-            let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
-            match reply["model_chosen"].as_bool() {
-                // Always `provider::model`.
-                Some(true) if !model.is_empty() => Ok(Pinned {
-                    model: model.to_string(),
-                    provider: model.split_once("::").map(|(id, _)| id.to_string()),
-                }),
-                // It says one was chosen but won't name it: the text goes to no
-                // other one.
-                Some(true) => Err(UNSAID.into()),
-                // Nobody chose one, or a router too old to carry `model_chosen`
-                // (it answers without the field, as main does before #2995): the
-                // clean-up stays on Voice's own, no error.
-                _ => Ok(Pinned::default()),
-            }
+    };
+    let (reply, writing) = match kinds("writing::kinds").await {
+        Ok(reply) => (reply, true),
+        Err(e) if router::is_not_found(&e) => {
+            let reply = kinds("router::kinds").await.map_err(|e| {
+                if router::is_not_found(&e) {
+                    no_model()
+                } else {
+                    unavailable()
+                }
+            })?;
+            (reply, false)
         }
-        // A router that doesn't offer `router::kinds`: no model is chosen for all
-        // texts to follow, so the clean-up stays on Voice's own.
-        Err(e) if router::is_not_found(&e) => Ok(Pinned::default()),
-        // Late, or its settings can't be read: one may be chosen.
-        Err(_) => Err(UNSAID.into()),
-    }
-}
-
-/// The configured model, else the default model of the first provider that
-/// is configured and available, as `provider::model`.
-async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, String> {
-    let pinned = configured.trim();
-    if !pinned.is_empty() {
-        return Ok(pinned.to_string());
-    }
-    let reply = iii
-        .call(CallRequest {
-            function_id: "router::provider::list".into(),
-            payload: json!({}),
-            action: None,
-            timeout_ms: Some(PROVIDER_LIST_TIMEOUT_MS),
-        })
-        .await
-        .map_err(|e| describe(&e))?;
-    default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())
-}
-
-const NOBODY_TIDIES: &str = "no llm-router provider is configured; add a provider key in Settings \
-                             or set stt.cleanup.model";
-
-/// Pick the clean-up model from a `router::provider::list` reply.
-pub fn default_model_from(reply: &Value) -> Option<String> {
-    reply
-        .get("providers")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter(|p| {
-            p["configured"].as_bool() == Some(true) && p["available"].as_bool() == Some(true)
-        })
-        .find_map(|p| {
-            let provider = p["id"].as_str()?;
-            let model = p["default_model"].as_str()?;
-            Some(format!("{provider}::{model}"))
-        })
+        Err(_) => return Err(unavailable()),
+    };
+    let chosen = reply["chosen_model"].as_str().unwrap_or_default().trim();
+    let model = if writing && chosen.is_empty() {
+        reply["automatic_model"].as_str().unwrap_or_default()
+    } else {
+        chosen
+    };
+    resolve_model(model, false)
 }
 
 /// Why the call to the model failed. Its message may repeat the transcript,
@@ -941,17 +911,12 @@ mod tests {
     }
 
     #[test]
-    fn the_first_configured_available_provider_names_the_model() {
-        let reply = json!({"providers": [
-            {"id": "github-copilot", "configured": false, "available": true, "default_model": "copilot/gpt-4.1"},
-            {"id": "anthropic", "configured": true, "available": true, "default_model": "claude-sonnet-5-5"},
-            {"id": "openai", "configured": true, "available": true},
-        ]});
-        assert_eq!(
-            default_model_from(&reply).as_deref(),
-            Some("anthropic::claude-sonnet-5-5")
-        );
-        assert!(default_model_from(&json!({"providers": []})).is_none());
+    fn a_writing_model_must_name_both_provider_and_model() {
+        for model in ["", "small", "::small", "demo::", "demo::  "] {
+            assert!(resolve_model(model, false).is_err());
+        }
+        assert_eq!(resolve_model("small", true).unwrap().provider, None);
+        assert!(Tidier::of(&[], "", None).is_none());
     }
 
     #[test]

@@ -14,12 +14,22 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use common::Bus;
 use iii_sdk::{InitOptions, register_worker};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::RwLock;
 use voice::cleanup::{Leave, polish, polish_with};
 use voice::config::WorkerConfig;
+use voice::engine::Engine;
+use voice::events::{Emitter, IiiDeliverer};
+use voice::functions::{AppState, cleanup};
+use voice::session::Sessions;
+use voice::steps::Steps;
+use voice::tts::Speaker;
 
 #[derive(Deserialize)]
 struct Dictation {
@@ -105,91 +115,104 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Which model tidied, with Voice's own setting and what llm-router says.
-async fn tidied_by(bus: &Bus, iii: &iii_sdk::IIIClient, own: &str) -> Result<Value, String> {
+const SAID: &str = "so the order leaves at eight";
+const TIDY: &str = "So the order leaves at eight.";
+
+async fn writing() -> (Arc<Bus>, AppState) {
+    let (bus, url) = Bus::start(json!({})).await;
+    let iii = Arc::new(register_worker(&url, InitOptions::default()));
+    let cfg = Arc::new(RwLock::new(Arc::new(cfg(""))));
+    let emitter = Arc::new(Emitter::new(Arc::new(IiiDeliverer::new(iii.clone()))));
+    let engine = Arc::new(Engine::new());
+    let sessions = Sessions::new(iii.clone(), engine.clone(), emitter.clone(), cfg.clone());
+    let state = AppState {
+        sessions: Arc::new(sessions),
+        steps: Steps::new(iii.clone()),
+        speaker: Arc::new(Speaker::new(emitter.clone())),
+        calls: Arc::default(),
+        talks: Arc::default(),
+        settings: Arc::default(),
+        desk: Arc::default(),
+        iii,
+        cfg,
+        engine,
+        emitter,
+    };
+    bus.answer(
+        "router::complete",
+        json!({ "message": { "stop_reason": "end", "content": TIDY } }),
+    );
+    bus.answer(
+        "router::provider::list",
+        json!({ "providers": [{ "id": "other", "configured": true,
+            "available": true, "default_model": "large" }] }),
+    );
+    bus.answer("router::kinds", json!({ "chosen_model": "old::small" }));
+    (bus, state)
+}
+
+async fn check_model(bus: &Bus, state: &AppState, expected: Option<&str>) {
     let before = bus.asked("router::complete").len();
-    let said = "so the order leaves at eight";
-    polish(iii, &cfg(own), said, &[], &Leave::default()).await?;
-    let mut asked = bus.asked("router::complete");
-    assert_eq!(asked.len(), before + 1);
-    Ok(asked.pop().unwrap()["model"].clone())
+    let request = serde_json::from_value(json!({ "text": SAID })).unwrap();
+    let done = cleanup::handle(state, request).await.unwrap();
+    let calls = bus.asked("router::complete");
+    if let Some(model) = expected {
+        assert_eq!(calls.len(), before + 1);
+        assert_eq!(calls[before]["model"], model);
+        assert_eq!(calls[before]["provider"], model.split_once("::").unwrap().0);
+        assert_eq!(done.text, TIDY);
+    } else {
+        assert_eq!(calls.len(), before);
+        assert_eq!(done.text, SAID);
+        assert!(done.cleanup_model.is_none());
+        let problem = done.cleanup_problem.unwrap();
+        assert!(problem.message.contains("stays as dictated"));
+        assert_eq!(done.cleanup_error, Some(problem.message));
+    }
 }
 
 #[tokio::test]
 async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
-    let (bus, url) = Bus::start(json!({})).await;
-    let iii = register_worker(&url, InitOptions::default());
-    let text = json!([{ "type": "text", "text": "So the order leaves at eight." }]);
+    let (bus, state) = writing().await;
     bus.answer(
-        "router::complete",
-        json!({ "message": { "stop_reason": "end", "content": text } }),
+        "writing::kinds",
+        json!({ "chosen_model": "demo::small", "automatic_model": "demo::mini" }),
     );
-    let provider =
-        json!({ "id": "demo", "configured": true, "available": true, "default_model": "large" });
-    bus.answer("router::provider::list", json!({ "providers": [provider] }));
-    let kinds = |chosen: Value, is: bool| {
-        let answer =
-            json!({ "chosen_model": chosen, "model_chosen": is, "automatic_model": "demo::mini" });
-        bus.answer("router::kinds", answer);
-    };
+    check_model(&bus, &state, Some("demo::small")).await;
+    bus.answer("writing::kinds", json!({ "automatic_model": "demo::mini" }));
+    check_model(&bus, &state, Some("demo::mini")).await;
+    *state.cfg.write().await = Arc::new(cfg("mine::own"));
+    check_model(&bus, &state, Some("mine::own")).await;
+    assert_eq!(bus.asked("writing::kinds"), [json!({}), json!({})]);
+    assert!(bus.asked("router::kinds").is_empty());
+}
 
-    // An older router without `router::kinds`; or one that says nobody chose.
-    let model = tidied_by(&bus, &iii, "").await;
-    assert_eq!(model.unwrap(), "demo::large");
-    kinds(Value::Null, false);
-    let model = tidied_by(&bus, &iii, "").await;
-    assert_eq!(model.unwrap(), "demo::large");
-
-    kinds(json!("demo::small"), true);
-    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::small");
-    // With its provider beside it: the router gives a model of one it doesn't
-    // know to its default provider, and nobody chose that.
-    let asked = bus.asked("router::complete").pop().unwrap();
-    assert_eq!(asked["provider"], "demo");
-    let own = tidied_by(&bus, &iii, "demo::own").await;
-    assert_eq!(own.unwrap(), "demo::own");
-
-    // One is chosen or may be, and nobody says which: the text goes to nobody.
-    // `can't tell`: it names a choice but no model. `fails`: an invalid writing
-    // block answers `router/no_model`.
-    for state in ["can't tell", "fails"] {
-        match state {
-            "can't tell" => kinds(Value::Null, true),
-            _ => bus.fail("router::kinds", "router/no_model: no such kind"),
-        }
-        let asked = bus.asked("router::complete").len();
-        let error = tidied_by(&bus, &iii, "").await.unwrap_err();
-        assert!(error.contains("no other one"), "{state}: {error}");
-        assert_eq!(bus.asked("router::complete").len(), asked, "{state}");
-        let own = tidied_by(&bus, &iii, "demo::own").await;
-        assert_eq!(own.unwrap(), "demo::own", "{state}");
-    }
-
-    // A router too old for `model_chosen` answers `router::kinds` without the
-    // field (as main does before #2995): nobody chose one, so the clean-up
-    // stays on Voice's own default, no error.
-    bus.answer("router::kinds", json!({ "kinds": [] }));
-    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::large");
-    bus.answer("router::kinds", json!({ "chosen_model": "demo::small" }));
-    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::large");
-
-    // A router that doesn't offer `router::kinds`: the clean-up stays on Voice's
-    // own default model, no error.
+#[tokio::test]
+async fn only_a_missing_writing_worker_uses_the_routers_explicit_choice() {
+    let (bus, state) = writing().await;
+    check_model(&bus, &state, Some("old::small")).await;
+    bus.answer("router::kinds", json!({ "automatic_model": "old::mini" }));
+    check_model(&bus, &state, None).await;
     bus.is_gone("router::kinds");
-    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::large");
+    check_model(&bus, &state, None).await;
+}
 
-    // It may take 3 s to say it, and a clean-up with less time than that ends
-    // with the text as it was heard, not with another model.
-    kinds(json!("demo::small"), true);
-    bus.slows("router::kinds", std::time::Duration::from_millis(2_500));
-    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::small");
+#[tokio::test]
+async fn no_other_model_gets_the_text_when_writing_cannot_name_one() {
+    let (bus, state) = writing().await;
+    bus.answer("writing::kinds", json!({}));
+    check_model(&bus, &state, None).await;
+    bus.fail("writing::kinds", "bad settings");
+    check_model(&bus, &state, None).await;
     let mut hasty = cfg("");
     hasty.stt.cleanup.timeout_ms = 500;
-    let asked = bus.asked("router::complete").len();
-    let said = "so the order leaves at eight";
-    let late = polish(&iii, &hasty, said, &[], &Leave::default()).await;
-    assert!(late.unwrap_err().contains("timed out"));
-    assert_eq!(bus.asked("router::complete").len(), asked);
+    *state.cfg.write().await = Arc::new(hasty);
+    bus.answer("writing::kinds", json!({ "chosen_model": "demo::small" }));
+    bus.slows("writing::kinds", Duration::from_secs(3));
+    let began = std::time::Instant::now();
+    check_model(&bus, &state, None).await;
+    assert!(began.elapsed() < Duration::from_secs(3));
+    assert!(bus.asked("router::kinds").is_empty());
 }
 
 /// The model sees the person's names after the caller's hints, and may put one

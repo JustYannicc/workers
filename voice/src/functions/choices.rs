@@ -295,7 +295,6 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         pinned,
     );
     let tidies = async {
-        // One is chosen and can't be told: nobody tidies then, so nobody is named.
         let pinned = &pinned.as_ref()?.model;
         Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned).await
     };
@@ -332,7 +331,6 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         reads: reads.unwrap_or_default(),
         chats: None,
         tidies,
-        tidier_unsaid: pinned.is_none(),
         summarizes,
         accents,
         host: tts::host_command().is_some(),

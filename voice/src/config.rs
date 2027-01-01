@@ -324,10 +324,8 @@ pub struct CleanupConfig {
     pub enabled: bool,
 
     /// Chat model as llm-router lists it (`provider::model`, or a bare id the
-    /// router resolves). Empty uses the model chosen for all texts in
-    /// llm-router's settings, else the default model of the first configured
-    /// provider. While nobody can say which was chosen, the text stays as it
-    /// was heard.
+    /// router resolves). Empty uses Writing's chosen or automatic model.
+    /// Without a model the text stays as dictated.
     #[serde(default)]
     pub model: String,
 

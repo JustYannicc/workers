@@ -62,14 +62,9 @@
   `voice::talk::start` take `from` (`{ device: { name, form }, system, app }`) and send
   it with each message of the person, so that "open it here" means their device. It
   needs a harness that takes `options.from`.
-- **The clean-up follows the model chosen for texts.** While `stt.cleanup.model` is
-  empty, a dictation is tidied by the model chosen for all texts in llm-router's
-  `writing` settings. Without a choice there nothing changes, and the clean-up stays
-  on Voice's own model. Only when the router names a choice but can't give it — or an
-  invalid `writing` block answers `router/no_model` — does the text stay as it was
-  heard and go to no other model. A router too old to carry that choice (its
-  `router::kinds` answers without it), or without `router::kinds` at all, leaves the
-  clean-up on Voice's own model.
+- **Dictation follows Writing.** An empty `stt.cleanup.model` uses Writing's
+  chosen or automatic model. Only when Writing is absent does the router's
+  explicit choice apply. Without a model your text stays as dictated.
 - **One switch each for dictation, reading aloud and voice chat.** On Voice → Setup,
   and as `parts` in the configuration. What is off is gone from every screen: no mic,
   no key, no button under a reply. Its functions refuse to start, what runs of it

@@ -1997,6 +1997,9 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         "whisper_cpp": { "model": model, "command": cli } } }))
     .await;
     let provider = |locality: &str| {
+        world
+            .bus
+            .answer("writing::kinds", json!({ "chosen_model": "demoai::small-1" }));
         world.bus.answer(
             "router::provider::list",
             json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
@@ -2065,7 +2068,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
             json!({ "agreed": ["demoai"], "hints": ["Inventory-Sync"] }),
             json!("demoai"),
         ),
-        (json!({}), Value::Null),
+        (json!({}), json!("demoai")),
     ] {
         let wrote = dictates(&world, phone, json!({}), stop).await;
         assert_eq!(
@@ -2173,12 +2176,13 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;
     assert_eq!(wrote["text"], TIDY);
     assert_eq!(sent(), 9);
+    world.bus.answer("writing::kinds", json!({}));
     let nobody_tidies = json!({ "providers": [] });
     world.bus.answer("router::provider::list", nobody_tidies);
     let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;
     assert_eq!(wrote["text"], SAID);
     let error = wrote["cleanup_error"].as_str().unwrap();
-    assert!(error.contains("no llm-router provider"), "{error}");
+    assert!(error.contains("No writing model"), "{error}");
     assert!(began.elapsed() < Duration::from_secs(4), "it waited");
     provider("local");
     let list = world.list().await;
@@ -2187,11 +2191,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     // A setting whose provider the router does not know, by a wrong letter or
     // because it is gone: it would find somebody else by the model alone.
     provider("remote");
-    for (setting, of) in [
-        ("DemoAI::small-1", "DemoAI"),
-        ("carol::tidy-9", "carol"),
-        ("demoai::", "demoai"),
-    ] {
+    for (setting, of) in [("DemoAI::small-1", "DemoAI"), ("carol::tidy-9", "carol")] {
         let mut settings = world.state.cfg.read().await.to_json();
         settings["stt"]["cleanup"]["model"] = json!(setting);
         world.wrote(settings).await;
@@ -2201,6 +2201,13 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         dictates(&world, phone, json!({}), yes).await;
         assert_eq!(named(), (json!(of), Value::Null), "{setting}");
     }
+    let mut settings = world.state.cfg.read().await.to_json();
+    settings["stt"]["cleanup"]["model"] = json!("demoai::");
+    world.wrote(settings).await;
+    let before = sent();
+    let wrote = dictates(&world, phone, json!({}), json!({})).await;
+    assert_eq!(wrote["cleanup_problem"]["code"], "no_writing_model");
+    assert_eq!(sent(), before);
 }
 
 const SARVAM: &str = "service:sarvam";
@@ -2724,6 +2731,9 @@ async fn cleans(world: &World, who: Option<&str>, request: Value) -> Value {
 
 /// A chat provider on the router, on this machine or not.
 fn chat_provider(world: &World, locality: &str) {
+    world
+        .bus
+        .answer("writing::kinds", json!({ "chosen_model": "demoai::small-1" }));
     world.bus.answer(
         "router::provider::list",
         json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
@@ -2809,7 +2819,10 @@ async fn a_text_comes_back_as_it_was_when_nothing_good_comes_of_it() {
     world
         .bus
         .answer("router::provider::list", json!({ "providers": [] }));
-    stays(BROUGHT, "no llm-router provider").await;
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT, "cleanup": true })).await;
+    assert_eq!(wrote["text"], BROUGHT);
+    assert_eq!(wrote["cleanup_problem"]["code"], "no_writing_model");
+    assert_eq!(sent(), 0);
     chat_provider(&world, "remote");
     stays(BROUGHT, "llm-router is not running").await;
     world.bus.fail("router::complete", BROUGHT);
