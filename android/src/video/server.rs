@@ -24,6 +24,9 @@ const FETCH: &str = "could not download scrcpy's server over HTTPS";
 const SAVE: &str = "could not save scrcpy's server in the worker's data folder";
 const WRONG: &str = "wrong SHA-256 for scrcpy's server";
 static DOWNLOAD: Mutex<()> = Mutex::const_new(());
+/// A program takes seconds to start on a busy emulator. Whether the device is
+/// locked is asked all the while.
+const START: Duration = Duration::from_secs(8);
 
 fn check(bytes: &[u8], expected: &str) -> Result<(), String> {
     if bytes.len() > LIMIT {
@@ -173,8 +176,8 @@ impl Server {
                     Err("scrcpy ended before both connections opened".into())
                 }
             }
-            result = timeout(Duration::from_secs(2), connect) => {
-                result.map_err(|_| "both scrcpy connections must open within two seconds")?
+            result = timeout(START, connect) => {
+                result.map_err(|_| "scrcpy did not open both connections within eight seconds")?
                     .map_err(|_| "adb did not connect to scrcpy".into())
             }
         }

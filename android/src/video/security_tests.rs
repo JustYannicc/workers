@@ -93,15 +93,23 @@ async fn a_late_answer_is_asked_for_again_and_never_counts() {
     assert_eq!(sdk.read("late"), "");
     // One late answer in between ends nothing.
     sdk.write("late", "1\n");
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(sdk.read("late"), "");
-    assert_eq!(sdk.emulators.videos.lock().sessions.len(), 1);
+    until("the late answer", || sdk.read("late").is_empty()).await;
+    // It is asked again, and once more after that only when the answer was good.
+    let questions = || {
+        sdk.read("adb-calls")
+            .matches("shell dumpsys window policy")
+            .count()
+    };
+    let before = questions();
+    until("two more questions", || questions() >= before + 2).await;
+    assert!(sdk.emulators.videos.showing(PHONE));
     // None in time any more: it ends, whatever they would have said.
     sdk.write("late", "1\n".repeat(40));
-    // What had arrived before may still come.
+    // What had arrived before may still come, and an empty piece while nothing
+    // moves on the screen.
     let last = loop {
         let next = frame(&mut picture).await;
-        if next[4] == 7 {
+        if next.get(4) == Some(&7) {
             break next;
         }
     };
@@ -152,12 +160,12 @@ async fn the_start_line_found_another_file_and_refused_it() {
 }
 
 #[tokio::test]
-async fn two_seconds_for_both_connections() {
+async fn eight_seconds_for_both_connections() {
     let (sdk, _adb) = boot().await;
     let e = &sdk.emulators;
     enable(e);
     let why = e.view(PHONE, person(e), SUM).await.unwrap_err();
-    assert!(why.contains("two seconds"), "{why}");
+    assert!(why.contains("eight seconds"), "{why}");
     clean(&sdk).await;
 }
 
