@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::steer::{INTERRUPTED, STOPPED};
 use crate::cli::worker::tests_support::notices;
 
 const SECOND: &str = "second, sent into it";
@@ -56,7 +57,7 @@ impl Rig {
         self.until("keys", |rig| rig.read("keys") == keys).await;
     }
 
-    async fn lost(&self, ids: &[&str]) {
+    async fn lost(&self, ids: &[&str], notice: &str) {
         let reported = |field: &str| {
             calls(&self.w)
                 .into_iter()
@@ -72,11 +73,7 @@ impl Rig {
         lost.sort_by_key(Value::to_string);
         assert_eq!(json!(lost), json!(ids));
         assert!(reported("read").is_empty());
-        assert!(
-            notices(&self.w)
-                .iter()
-                .all(|n| n == crate::cli::steer::STOPPED)
-        );
+        assert!(notices(&self.w).iter().all(|n| n == notice));
         assert_eq!(self.w.with("c1", |s| s.steers.len()), Some(0));
     }
 
@@ -96,7 +93,7 @@ async fn stop_recalls_the_queue_and_only_resume_sends_it() {
         rig.stop().await;
         rig.keys("up\nescape\n").await;
         rig.stopped().await;
-        rig.lost(&["e2", "e3"]).await;
+        rig.lost(&["e2", "e3"], STOPPED).await;
         rig.until("not erased", |r| r.read("box").is_empty()).await;
         assert_eq!(rig.aside().as_deref(), Some(BOTH));
         if resume {
@@ -117,6 +114,9 @@ async fn stop_recalls_the_queue_and_only_resume_sends_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_persons_draft_never_goes_with_the_queue() {
+    let draft = shown("draft with queue");
+    assert!(!offers_queue(draft.screen()));
+    assert_eq!(Draft::read(draft.screen()).unwrap().text, "myowndraft");
     for mixed in [false, true] {
         let rig = Rig::waiting().await;
         if mixed {
@@ -137,7 +137,7 @@ async fn the_persons_draft_never_goes_with_the_queue() {
             rig.w.with("c1", |s| follow(s, &entry));
             rig.w.on_user("c1", &entry).await;
             rig.keys("escape\nescape\n").await;
-            rig.lost(&["e2", "e3"]).await;
+            rig.lost(&["e2", "e3"], INTERRUPTED).await;
         }
         rig.stopped().await;
         let expected = if mixed {
@@ -213,7 +213,7 @@ async fn stopped_before_typing_even_if_the_turn_has_ended() {
             false,
         )
         .await;
-    rig.lost(&["e2"]).await;
+    rig.lost(&["e2"], STOPPED).await;
     assert_eq!(rig.sent(), ["first message"]);
 }
 
@@ -230,7 +230,7 @@ async fn only_the_stopped_turn_gets_one_more_escape() {
         rig.w.on_user("c1", &entry).await;
     }
     rig.keys("escape\nescape\n").await;
-    rig.lost(&["e2", "e3"]).await;
+    rig.lost(&["e2", "e3"], INTERRUPTED).await;
     assert!(!calls(&rig.w).iter().any(|(f, _)| f == "harness::send"));
     rig.until("not put aside", |r| r.aside().as_deref() == Some(BOTH))
         .await;
@@ -280,7 +280,7 @@ async fn before_the_first_word_resume_includes_only_what_came_back() {
         rig.stop().await;
         rig.keys("up\nescape\n").await;
         rig.stopped().await;
-        rig.lost(&["e2", "e3"]).await;
+        rig.lost(&["e2", "e3"], STOPPED).await;
         rig.resume(None).await;
         let expected = if first_back { all.as_str() } else { BOTH };
         assert_eq!(
@@ -318,17 +318,40 @@ async fn a_message_taken_while_up_is_in_flight_stays_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_multiline_paste_is_kept_as_words_for_resume() {
     let rig = Rig::waiting().await;
-    let lines = "a steer\na b\nc\nd\ne";
-    assert!(only("steers", &[lines, "one more"]));
+    let lines = "second, sent into it\nnext line\nthird line\nlast line";
+    let screen = "recalled paste";
+    assert!(find(screen, &[lines, THIRD], Some(0)).unwrap().sure);
+    assert!(find(screen, &[lines, THIRD], Some(1)).is_none());
     rig.w.with("c1", |s| {
-        s.steers = vec![steer("e2", lines), steer("e3", "one more")];
-        s.pasted = Some(10);
+        s.steers = vec![steer("e2", lines), steer("e3", THIRD)];
+        s.pasted = Some(1);
     });
-    rig.put("up", "[Pasted text #11 +4 lines]\none more");
+    rig.put("up", "[Pasted text #1 +3 lines]\nthird, sent into it");
     rig.queued().await;
     rig.stop().await;
     rig.keys("up\nescape\n").await;
     rig.stopped().await;
-    rig.lost(&["e2", "e3"]).await;
-    assert_eq!(rig.aside(), Some(format!("{lines}\none more")));
+    rig.lost(&["e2", "e3"], STOPPED).await;
+    assert_eq!(rig.aside(), Some(format!("{lines}\n{THIRD}")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_recalled_as_claude_reads_the_queue_stays_in_the_prompt() {
+    let rig = Rig::waiting().await;
+    assert!(!only("history after read", &[THIRD]));
+    rig.queued().await;
+    rig.put("up", THIRD);
+    let read = async {
+        rig.until("Up", |r| r.read("keys").starts_with("up")).await;
+        rig.w
+            .on_queued_command("c1", &json!({"type":"queued_command", "prompt":BOTH}));
+    };
+    tokio::join!(rig.stop(), read);
+    rig.keys("up\nescape\n").await;
+    rig.interrupted().await;
+    assert_eq!(rig.w.with("c1", |s| s.steers.len()), Some(0));
+    assert_eq!(rig.read("box"), THIRD);
+    assert_eq!(rig.aside(), None);
+    assert_eq!(rig.sent(), ["first message"]);
+    assert!(notices(&rig.w).is_empty());
 }

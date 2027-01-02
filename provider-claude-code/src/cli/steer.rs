@@ -44,7 +44,7 @@ use crate::cli::turns::THEIR_WORDS;
 use crate::cli::worker::Worker;
 
 mod stop;
-pub(crate) use stop::{STOPPED, Stop};
+pub(crate) use stop::{INTERRUPTED, STOPPED, Stop};
 
 /// Claude Code ran the queue itself, for example after a terminal Escape.
 const CONTINUED: &str = "Claude Code goes on with the message you sent while it worked.";
@@ -355,7 +355,7 @@ impl Worker {
             return Some(text.to_string());
         };
         if stopped {
-            self.lost_on_stop(id, &taken);
+            self.lost_on_stop(id, &taken, INTERRUPTED);
             return None;
         }
         self.save_state();

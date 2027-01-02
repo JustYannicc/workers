@@ -1,8 +1,8 @@
 //! Escape alone lets Claude Code run the queue. Recall it first, only
 //! while Claude Code offers to do that in an otherwise empty prompt.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::cli::pane::Pane;
@@ -12,6 +12,9 @@ use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
 pub(crate) const STOPPED: &str = "You stopped Claude Code before it read your queued message.";
+
+pub(crate) const INTERRUPTED: &str =
+    "Stop interrupted the queue. Claude Code may already have read your message.";
 
 pub(crate) struct Stop {
     turn: String,
@@ -50,14 +53,14 @@ pub(super) fn stopped(s: &Sess, steer: &Steer) -> bool {
 
 impl Worker {
     /// Do not wait for a report or a notice before pressing Escape.
-    pub(crate) fn lost_on_stop(self: &Arc<Self>, id: &str, lost: &[Steer]) {
+    pub(crate) fn lost_on_stop(self: &Arc<Self>, id: &str, lost: &[Steer], notice: &'static str) {
         if lost.is_empty() {
             return;
         }
         self.tell(id, "lost", lost);
         self.save_state();
         let (me, id) = (self.clone(), id.to_string());
-        tokio::spawn(async move { me.notice(&id, STOPPED).await });
+        tokio::spawn(async move { me.notice(&id, notice).await });
     }
 
     /// Recheck the unread messages on each look. A queued_command can
@@ -89,7 +92,8 @@ impl Worker {
                 if texts.is_empty() || s.turn.as_ref().is_none_or(|t| t.id != turn) {
                     return Some(vec![]);
                 }
-                pane.find(&texts, s.pasted).filter(|found| found.sure)?;
+                pane.find_recalled(&texts, s.pasted)
+                    .filter(|found| found.sure)?;
                 // Hold the next paste if the person edits this before erasure.
                 s.kept.store(true, Ordering::SeqCst);
                 let before_queue = s
@@ -111,6 +115,9 @@ impl Worker {
             });
             match found {
                 Some(None) => sleep_ms(15).await,
+                // The queue ran while Up was in flight. It may have
+                // recalled history instead, so leave that prompt alone.
+                Some(Some(taken)) if taken.is_empty() => break,
                 Some(Some(taken)) => return taken,
                 None => return vec![],
             }

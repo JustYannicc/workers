@@ -3180,7 +3180,7 @@ impl Worker {
                 crate::cli::put_back::stopped(s);
             }
         });
-        self.lost_on_stop(&id, &lost);
+        self.lost_on_stop(&id, &lost, crate::cli::steer::STOPPED);
         self.save_state();
         let me = self.clone();
         if self.pane(&id).is_none() && self.followed_in_terminal(&id).is_some() {
@@ -3198,7 +3198,10 @@ impl Worker {
             // The interruption can end the turn before the queue comes back.
             let waiting = |s: &mut Sess| match &s.turn {
                 Some(t) => t.id == turn_id,
-                None => s.steer_stop.as_ref().is_some_and(|stop| stop.recent(&turn_id)),
+                None => s
+                    .steer_stop
+                    .as_ref()
+                    .is_some_and(|stop| stop.recent(&turn_id)),
             };
             while me.with(&id, waiting) == Some(true) && now_ms() < until {
                 sleep_ms(100).await;

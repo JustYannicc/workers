@@ -351,7 +351,9 @@ What the Chat gets:
   it once, where it was sent. When Claude Code finishes before it takes it,
   it runs the message as its next prompt and the turn goes on until that one
   ends. Stop takes back unread messages and marks them unconfirmed in the
-  Chat. Resume sends them again in order. A new message goes alone.
+  Chat. Resume sends recalled messages in order. A new message goes alone.
+  If the prompt holds a draft or the queue starts during Stop, the worker
+  interrupts it again. Claude Code may already have read those messages.
   While a card waits for its answer, while Claude Code starts or shows a
   dialog, before the turn's own message has reached it and during a slash
   command, the message waits in the harness's queue for the turn to end

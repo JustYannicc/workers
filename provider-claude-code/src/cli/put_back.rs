@@ -350,7 +350,9 @@ impl Draft {
             text.push_str(&row.typed);
         }
         // With more under it, the cursor is somewhere above its end.
-        let moved = MORE.is_match(drawn[prompt.end])
+        // Up after the queue ran can show the same words from history.
+        let moved = drawn[prompt.start - 1].starts_with("─── History ")
+            || MORE.is_match(drawn[prompt.end])
             || cursor.is_some_and(|at| !solid(&text[at..]).is_empty());
         Some(Draft {
             moved,
@@ -503,6 +505,13 @@ impl Pane {
     pub(crate) fn find(&self, texts: &[String], pasted: Option<u32>) -> Option<Found> {
         self.draft()?.find(texts, pasted)
     }
+
+    /// Up restores the queue with its original paste numbers (2.1.358).
+    /// Draft::find counts from the number *before* the first paste.
+    pub(crate) fn find_recalled(&self, texts: &[String], pasted: Option<u32>) -> Option<Found> {
+        let count = texts.iter().filter(|text| long(text)).count() as u32;
+        self.find(texts, pasted.and_then(|last| last.checked_sub(count)))
+    }
 }
 
 /// For a Claude Code that just started, its transcript read: what was stopped in
@@ -525,13 +534,21 @@ impl Worker {
         let back = |s: &Sess| {
             let typed = s.typed.as_ref();
             let due = typed.filter(|typed| typed.stopped.is_some() || !stopped)?;
-            if let Some(found) = pane.find(&due.texts, s.pasted) {
+            let found = if due.before_queue.is_some() {
+                pane.find_recalled(&due.texts, s.pasted)
+            } else {
+                pane.find(&due.texts, s.pasted)
+            };
+            if let Some(found) = found {
                 return (found.sure || due.before_queue.is_none() && due.just_stopped())
                     .then(|| (due.id.clone(), found.keys, false));
             }
-            let first = due.before_queue.as_ref().filter(|first| !first.is_empty())?;
+            let first = due
+                .before_queue
+                .as_ref()
+                .filter(|first| !first.is_empty())?;
             let all = [first.as_slice(), due.texts.as_slice()].concat();
-            let found = pane.find(&all, s.pasted)?;
+            let found = pane.find_recalled(&all, s.pasted)?;
             found.sure.then(|| (due.id.clone(), found.keys, true))
         };
         let Some((message, _, _)) = self.with(id, |s| back(s)).flatten() else {
