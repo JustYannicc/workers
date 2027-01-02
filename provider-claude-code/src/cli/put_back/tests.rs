@@ -330,7 +330,8 @@ async fn what_ran_after_a_stop_is_followed_too() {
 /// prompt, and with `<root>/hides` then too; what they chose in it is in
 /// `<root>/answered`. `<root>/next` becomes it with the next paste. With
 /// `<root>/late` the prompt is drawn a moment after the dialog went, with
-/// `<root>/slow` what was erased stays drawn until something else is typed.
+/// `<root>/slow` what was erased stays drawn until something else is typed, with
+/// `<root>/lags` the next paste is drawn a second later.
 fn worker(root: &Path) -> Arc<Worker> {
     let script = format!(
         r#"#!/bin/bash
@@ -386,6 +387,7 @@ attach)
         IFS= read -r -d $'\033' paste || exit 0
         ends=${{paste//[!$'\n']/}}
         [ ${{#ends}} -ge 3 ] && n=$((n+1)) && paste="[Pasted text #$n +${{#ends}} lines]"
+        [ ! -e lags ] || {{ rm lags; sleep 1; }}
         box=$box$paste
         k=; while [ "$k" != '~' ]; do key 5; done
         [ ! -e next ] || mv next dialog
@@ -1029,6 +1031,25 @@ async fn a_permission_is_no_screen_of_a_command() {
     assert_eq!(rig.read("answered"), "");
     rig.answered();
     rig.stopped().await;
+}
+
+// Prevents: a message stopped before Claude Code drew it left in the prompt, and
+// sent together with the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_drawn_after_its_stop_is_erased_too() {
+    let mut rig = Rig::new();
+    rig.send("first").await;
+    let pane = rig.w.pane("c1").unwrap();
+    std::fs::write(rig.root.join("lags"), "").unwrap();
+    // Not stopped yet as it is pasted, and stopped before its Enter.
+    let pasted = Instant::now();
+    let stopped = || pasted.elapsed() > Duration::from_millis(150);
+    assert!(!pane.paste_and_enter("stopped", stopped).await.unwrap());
+    assert_eq!(rig.read("box"), "", "drawn before the Stop");
+    assert!(pane.paste_and_enter("second", || false).await.unwrap());
+    rig.until("not sent", |rig| rig.sent().len() > 1).await;
+    assert_eq!(rig.sent(), ["first", "second"]);
+    assert!(!rig.root.join("lags").exists());
 }
 
 // Prevents: a message typed into a dialog that opened just before it, where a

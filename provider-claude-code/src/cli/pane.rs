@@ -262,12 +262,12 @@ impl Pane {
             // One Backspace takes a long paste, and what the person wrote before
             // it stays.
             match draft {
-                Some(draft) if draft.can_erase_suffix(&text) => {
+                // An empty prompt is one that is drawn late: the keys come after the paste.
+                Some(draft) if draft.is_empty() || draft.can_erase_suffix(&text) => {
                     self.write(&vec![0x7f; draft.keys_behind(&text)])?;
                 }
-                Some(draft) if !draft.is_empty() => self.kept.store(true, Ordering::SeqCst),
+                Some(_) => self.kept.store(true, Ordering::SeqCst),
                 None => self.leave(text),
-                _ => {}
             }
             return Ok(Entered::Stopped);
         }
