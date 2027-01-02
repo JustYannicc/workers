@@ -29,6 +29,9 @@ use crate::types::turn::{TurnRecord, TurnStatus};
 /// sidebar and the tab row.
 pub const AWAITING_ANSWER_REASON: &str = "awaiting answer";
 
+/// The `done` reason of a turn that somebody stopped.
+pub const STOPPED_REASON: &str = "stopped";
+
 /// The session status a turn status projects to, or `None` while the turn is
 /// live (the loop owns those phases). `ended_on_ask` is a completed turn whose
 /// last step showed a `harness::ask` card.
@@ -40,7 +43,7 @@ pub fn projection_for(
     match status {
         TurnStatus::Completed if ended_on_ask => Some(("done", Some(AWAITING_ANSWER_REASON))),
         TurnStatus::Completed => Some(("done", None)),
-        TurnStatus::Cancelled => Some(("done", Some("stopped"))),
+        TurnStatus::Cancelled => Some(("done", Some(STOPPED_REASON))),
         TurnStatus::Failed => Some(("error", result_error)),
         TurnStatus::Running | TurnStatus::AwaitingFunctions => None,
     }
@@ -115,9 +118,23 @@ pub async fn repair(deps: &Deps, session_id: &str) -> Result<bool, HarnessError>
 async fn repair_locked(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
     let cfg = deps.cfg().await;
     let session = deps.session().await;
-    match crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms).await? {
+    let record =
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    // A chat that moved to another harness may still have iii's record of the
+    // turn before: that harness's own record decides. Unread, the chat counts
+    // as iii's.
+    if record.is_some() {
+        let stored = session.stored(session_id).await.ok().flatten();
+        let harness = stored.as_ref().and_then(|s| s.harness.as_deref());
+        if crate::functions::harnesses::refuse_iii_turn(session_id, harness).is_err() {
+            return repair_foreign(deps, &session, session_id).await;
+        }
+    }
+    match record {
         Some(record) if record.status.is_terminal() => {
             project(&session, &record).await;
+            // The record alone doesn't say what the session still waits for.
+            crate::finished::look(deps, session_id);
             Ok(true)
         }
         // ponytail: a live record whose queue job is gone (an enqueue wedge) is
@@ -221,7 +238,11 @@ pub async fn reconcile(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
 /// a turn that started since owns the status now.
 pub fn spawn_project(deps: &Deps, record: TurnRecord) {
     let deps = deps.clone();
+    #[cfg(test)]
+    let under_way = crate::finished::end_tests::UnderWay::of(&deps);
     tokio::spawn(async move {
+        #[cfg(test)]
+        let _under_way = under_way;
         let _guard = deps.locks.guard(&record.session_id).await;
         let cfg = deps.cfg().await;
         let current = match crate::state::get_turn_unhydrated(
@@ -246,7 +267,24 @@ pub fn spawn_project(deps: &Deps, record: TurnRecord) {
             && current.status.is_terminal()
         {
             let session = deps.session().await;
+            let stored = session.summary(&record.session_id).await.ok().flatten();
+            let said = stored.as_ref().and_then(|stored| {
+                let status = stored.status.as_deref()?;
+                Some((status, stored.status_reason.as_deref()))
+            });
+            // `done` with what the session waits for says more than the record:
+            // `finished::look` keeps that up.
+            if projection(&current) == Some(("done", None))
+                && said.is_some_and(|(status, reason)| {
+                    crate::finished::shown_wait(Some(status), reason).is_some()
+                })
+            {
+                return;
+            }
             project(&session, &current).await;
+            if said.is_some() && said != projection(&current) {
+                crate::finished::look(&deps, &record.session_id);
+            }
         }
     });
 }

@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AskInSideChatContext } from '@/lib/chat-aside'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import { changedFilesFromCalls } from '@/lib/turn-summary'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
 import type { AssistantMessage, UserMessage } from '@/types/chat'
@@ -106,7 +107,7 @@ describe('AssistantMessage', () => {
       <Message message={assistantMessage} agentName="Researcher" />,
     )
 
-    expect(html).toContain('>Researcher</span>')
+    expect(html).toContain('>Researcher</h3>')
     expect(html).toContain('codex/gpt-5.6-sol')
   })
 
@@ -154,6 +155,86 @@ describe('AssistantMessage', () => {
       />,
     )
     expect(snapshot).not.toContain('class="assistant-stream-surface')
+  })
+})
+
+describe('sharing a reply', () => {
+  /** The labels in the reply's "More" menu, and a way to pick one. */
+  async function openMenu(message: AssistantMessage) {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => root.render(<Message message={message} />))
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[data-message-action="more"]')
+        ?.click(),
+    )
+    const items = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+    return {
+      labels: items.map((item) => item.textContent),
+      pick: (label: string) =>
+        act(async () =>
+          items.find((item) => item.textContent === label)?.click(),
+        ),
+      close: async () => {
+        await act(async () => root.unmount())
+        container.remove()
+      },
+    }
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'share')
+    vi.restoreAllMocks()
+  })
+
+  function shareSheet(share: (data: ShareData) => Promise<void>) {
+    Object.defineProperty(navigator, 'share', {
+      value: share,
+      configurable: true,
+    })
+  }
+
+  it('hands its text to the share sheet', async () => {
+    const share = vi.fn(async () => {})
+    shareSheet(share)
+    const menu = await openMenu(assistantMessage)
+    await menu.pick('Share…')
+    expect(share).toHaveBeenCalledExactlyOnceWith({ text: 'Done.' })
+    await menu.close()
+  })
+
+  it('is quiet when the sheet is closed without picking an app', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const share = vi.fn(async () => {
+      throw new DOMException('Share canceled', 'AbortError')
+    })
+    shareSheet(share)
+    const menu = await openMenu(assistantMessage)
+    await menu.pick('Share…')
+    expect(share).toHaveBeenCalledOnce()
+    expect(logged).not.toHaveBeenCalled()
+    await menu.close()
+
+    share.mockRejectedValueOnce(new DOMException('No', 'NotAllowedError'))
+    const again = await openMenu(assistantMessage)
+    await again.pick('Share…')
+    expect(logged).toHaveBeenCalledOnce()
+    await again.close()
+  })
+
+  it('is not offered where the browser has no share sheet, or without words', async () => {
+    const without = await openMenu(assistantMessage)
+    expect(without.labels).toEqual(['Download as Markdown'])
+    await without.close()
+
+    shareSheet(async () => {})
+    const silent = await openMenu({ ...assistantMessage, content: '' })
+    expect(silent.labels).not.toContain('Share…')
+    await silent.close()
   })
 })
 
@@ -246,6 +327,36 @@ describe('Message in a chat with a side panel', () => {
     const html = render([])
     expect(html).toContain('aria-label="More reply actions"')
     expect(html).toContain('data-reply-footer=""')
+  })
+
+  it('names uncertain changes and counts only confirmed edits, even when folded', () => {
+    const write = (path: string, uncertain: boolean) => ({
+      id: path,
+      role: 'function-call' as const,
+      functionId: 'shell::fs::write',
+      input: { path, content: 'a\nb\nc' },
+      output: uncertain
+        ? { error: { details: { effect_unknown: true } } }
+        : { success: true },
+      createdAt: 0,
+    })
+    const files = changedFilesFromCalls([
+      write('/notes.md', true),
+      write('/done.md', false),
+      write('/other.md', true),
+      write('/last.md', false),
+    ])
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <Message message={reply} changedFiles={files} />,
+    )
+    const notes = host.querySelector('[data-reply-file="/notes.md"]')
+    expect(notes?.textContent).toContain('may have changed')
+    expect(notes?.querySelector('[data-sign]')).toBeNull()
+    const done = host.querySelector('[data-reply-file="/done.md"]')
+    const folded = host.querySelector('[data-reply-more-files]')
+    expect(done?.textContent).toContain('+3')
+    expect(folded?.textContent).toBe('+2 more+3')
   })
 
   it('marks a reply the side chat holds a quote of', () => {
@@ -432,7 +543,32 @@ describe('CompactionMarker', () => {
   })
 })
 
-describe('HarnessSwitchDivider', () => {
+describe('who wrote a reply', () => {
+  const by = (agent?: string) =>
+    renderToStaticMarkup(
+      <Message
+        agentName="Reviewer"
+        message={{
+          id: 'a1',
+          role: 'assistant',
+          content: 'Done.',
+          agent,
+          createdAt: 0,
+        }}
+      />,
+    )
+
+  it('is an agent by its name, not its id', () => {
+    expect(by('acp-codex')).toContain('<h3 class="chat-agent-name">Codex<')
+    expect(by('claude-code')).toContain('"chat-agent-name">Claude Code<')
+  })
+
+  it('is the chat’s profile when no agent is named', () => {
+    expect(by()).toContain('<h3 class="chat-agent-name">Reviewer<')
+  })
+})
+
+describe('HarnessSwitchLine', () => {
   it.each([
     ['codex', 'Codex'],
     ['some-agent', 'some-agent'],
@@ -479,9 +615,27 @@ describe('HarnessSwitchDivider', () => {
   )
 })
 
+it('draws the line of a fresh session, with no summary to open', () => {
+  const html = renderToStaticMarkup(
+    <Message
+      message={{
+        id: 'e_line',
+        role: 'system',
+        kind: 'compaction',
+        cleared: true,
+        content: 'New session',
+        createdAt: 0,
+      }}
+    />,
+  )
+  expect(html).toContain('role="separator"')
+  expect(html).toContain('aria-label="New session"')
+  expect(html).not.toContain('show summary')
+})
+
 describe('replyProvider', () => {
   it('names the provider that served a reply, for its logo', async () => {
-    const { replyProvider } = await import('./Message')
+    const { replyProvider } = await import('./reply-harness')
     expect(replyProvider('openrouter/aion-labs/aion-3.5')).toBe('openrouter')
     expect(replyProvider('claude-code/claude-sonnet-5')).toBe('claude-code')
     expect(replyProvider('gpt-5')).toBeNull()

@@ -12,6 +12,7 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
 import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { harnessRowSummary } from '../function-call-message/words'
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
@@ -36,6 +37,9 @@ import {
   turnPositionOf,
   watchAskSession,
 } from '../lib/ask'
+import { canBeRead, declines, parseHeldMessage } from '../lib/held-message'
+import { HeldMessage } from './held-message'
+import { AskedBy } from './asked-by'
 
 const ASK_ID = 'harness::ask'
 const STATUS_ID = 'harness::status'
@@ -152,14 +156,17 @@ function QuestionTitle({
   index,
   total,
   kind,
+  whole,
 }: {
   question: AskQuestionView
   index: number
   total: number
   /** The card's class (`scope`), shown on a single question's label line. */
   kind?: string
+  /** A permission card's: shown as it is. */
+  whole: boolean
 }) {
-  const { lead } = splitQuestion(question.question)
+  const { lead } = splitQuestion(question.question, whole)
   // A lone question needs no label line: its header is the agent's answer
   // key (`Start`), not something the person decides with. Only a class
   // worth a warning (security, publish, cost, data) stays above it.
@@ -189,8 +196,8 @@ function QuestionTitle({
 /** Lines a detail folds to before Show more. */
 const DETAIL_FOLD_LINES = 4
 
-function QuestionDetail({ question }: { question: AskQuestionView }) {
-  const { detail } = splitQuestion(question.question)
+function QuestionDetail({ question, whole }: { question: AskQuestionView; whole: boolean }) {
+  const { detail } = splitQuestion(question.question, whole)
   const [open, setOpen] = useState(false)
   const detailId = useId()
   if (!detail) return null
@@ -242,6 +249,7 @@ function QuestionFields({
   index,
   total,
   kind,
+  whole,
   canSkip,
   selection,
   disabled,
@@ -251,6 +259,7 @@ function QuestionFields({
   index: number
   total: number
   kind?: string
+  whole: boolean
   /** Whether the question has its own Skip; a lone question that the card's
    *  "Let the agent decide" already covers does not. */
   canSkip: boolean
@@ -312,9 +321,9 @@ function QuestionFields({
   return (
     <fieldset className="harness-ui-ask-q" data-skipped={skipped || undefined}>
       <legend className="harness-ui-ask-legend">
-        <QuestionTitle question={question} index={index} total={total} kind={kind} />
+        <QuestionTitle question={question} index={index} total={total} kind={kind} whole={whole} />
       </legend>
-      <QuestionDetail question={question} />
+      <QuestionDetail question={question} whole={whole} />
       <div className="harness-ui-ask-row">
         <p className="harness-ui-ask-note" role="status">
           {skipped
@@ -327,6 +336,7 @@ function QuestionFields({
         </p>
         {canSkip ? (
           <Button
+            data-iii-must-show="question"
             type="button"
             variant="ghost"
             size="sm"
@@ -339,13 +349,14 @@ function QuestionFields({
           </Button>
         ) : null}
       </div>
-      <div className="harness-ui-ask-options">
+      <div className="harness-ui-ask-options" data-iii-must-show="question">
         {question.options.map((option, index) => {
           const checked = selection.picked.includes(option.label)
           const descriptionId = option.description ? `${baseId}-d${index}` : undefined
           return (
             <div key={option.label} className="harness-ui-ask-option">
               <Checkbox
+                data-iii-must-show="question"
                 className="harness-ui-ask-choice"
                 label={<OptionLabel label={option.label} recommended={option.recommended} />}
                 checked={checked}
@@ -368,11 +379,14 @@ function QuestionFields({
         {textOnly ? (
           <div className="harness-ui-ask-option" data-other>
             <Input
+              data-iii-must-show="question"
               className="harness-ui-ask-other-input"
               value={selection.other ?? ''}
               disabled={locked}
               onChange={setOther}
               placeholder="Type your answer"
+              autoCapitalize="sentences"
+              autoCorrect="on"
               aria-label="Your answer"
               autoComplete="off"
             />
@@ -389,6 +403,7 @@ function QuestionFields({
             data-other-off={(otherShown || otherChecked) && !otherChecked ? '' : undefined}
           >
             <Checkbox
+              data-iii-must-show="question"
               className="harness-ui-ask-choice"
               label="Something else"
               checked={otherChecked}
@@ -399,12 +414,15 @@ function QuestionFields({
             <div className="harness-ui-ask-other">
               {otherShown || otherChecked ? (
                 <Input
+                  data-iii-must-show="question"
                   id={otherId}
                   className="harness-ui-ask-other-input"
                   value={otherChecked ? (selection.other ?? draft) : draft}
                   disabled={locked}
                   onChange={setOther}
                   placeholder="Type your own answer"
+                  autoCapitalize="sentences"
+                  autoCorrect="on"
                   aria-label="Your own answer"
                   autoComplete="off"
                   autoFocus={focusOther}
@@ -425,11 +443,13 @@ function QuestionSummary({
   question,
   index,
   total,
+  whole,
   selection,
 }: {
   question: AskQuestionView
   index: number
   total: number
+  whole: boolean
   selection?: AskSelection
 }) {
   const headingId = useId()
@@ -438,9 +458,9 @@ function QuestionSummary({
   return (
     <div className="harness-ui-ask-q" role="group" aria-labelledby={headingId}>
       <div id={headingId} className="harness-ui-ask-legend">
-        <QuestionTitle question={question} index={index} total={total} />
+        <QuestionTitle question={question} index={index} total={total} whole={whole} />
       </div>
-      <QuestionDetail question={question} />
+      <QuestionDetail question={question} whole={whole} />
       {skipped ? <p className="harness-ui-ask-note">Skipped: the agent decides this one.</p> : null}
       <ul className="harness-ui-ask-summary">
         {question.options.map((option) => {
@@ -488,7 +508,6 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
     acceptEntry,
   } = useSettlement(host, view.sessionId, view.questionId)
   const [, knownTurn, rereadTurn] = useTurnPosition(host, view.sessionId)
-  const [selections, setSelections] = useState<AskSelection[]>(() => view.questions.map(recommendedSelection))
   const [phase, setPhase] = useState<SendPhase>('idle')
   const [intent, setIntent] = useState<AskOutcome>('answered')
   const [sendError, setSendError] = useState('')
@@ -514,14 +533,36 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   const interactive = !settled && (entry !== null || canCompose)
   const loading = entry === undefined
   const about = entry?.about ?? view.about
-  const allowDismiss = mayDismiss({ ...view, about })
+  const heldCard = entry?.held_message ?? view.held_message
+  const held = parseHeldMessage(heldCard, entry?.deliver_to)
+  // A focus or session refresh can replace the batch between picking and sending.
+  const batch = held ? JSON.stringify([entry?.deliver_to, heldCard]) : undefined
+  const [previousBatch, setPreviousBatch] = useState(batch)
+  const [selections, setSelections] = useState<AskSelection[]>(() =>
+    held ? view.questions.map(() => ({ picked: [] })) : view.questions.map(recommendedSelection),
+  )
+  if (batch !== previousBatch) {
+    setPreviousBatch(batch)
+    setSelections(view.questions.map(() => ({ picked: [] })))
+  }
+  const deliveryQuestion = held?.behind.length ? 'Deliver these messages?' : 'Deliver this message?'
+  const allowDismiss = !held && mayDismiss({ ...view, about })
   // `scope` is the default class and says nothing to the person; the others
   // (security, publish, external cost, data) are worth a word above the question.
+  const whole = about?.class === 'security'
   const kind = about?.class && about.class !== 'scope' ? about.class.replaceAll('_', ' ') : undefined
   // This card's own send is what settled it, so the summary can show what
   // was chosen.
   const sentHere = settled && phase === 'sending'
-  const text = formatAnswer(view, selections)
+  // A held message is answered only by its choices. No free text, skip or legacy composer.
+  const only = held && (!canBeRead(held) || !entry?.held_message) ? declines(heldCard) : null
+  const offered = (question: AskQuestionView): AskQuestionView => {
+    if (!held) return question
+    const options = only ? question.options.filter(({ label }) => only.has(label)) : question.options
+    return { ...question, question: deliveryQuestion, options, freeText: false }
+  }
+  const closed = only !== null && selections.some(({ picked }) => picked.length !== 1 || !only.has(picked[0]))
+  const text = closed ? null : formatAnswer(view, selections)
   const answeredSelections =
     entry?.answers?.map((answer) => ({
       picked: answer.choices ?? (answer.choice ? [answer.choice] : []),
@@ -576,6 +617,16 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
     try {
       // Re-read before sending: a stale tab must never choose the legacy path.
       const current = await readAskEntry(host.iii, view.sessionId, view.questionId)
+      if (held || current?.held_message != null) {
+        if (!current?.held_message) throw new Error('Could not confirm the message. Try again.')
+        if (JSON.stringify([current.deliver_to, current.held_message]) !== batch) {
+          acceptEntry(current)
+          pending.current = false
+          setPhase('failed')
+          setSendError('The messages changed. Read them and choose again.')
+          return
+        }
+      }
       if (current !== null || entry) {
         if (current !== null) acceptEntry(current)
         const answered = await host.iii.call('harness::ask::answer', {
@@ -619,7 +670,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
     void rereadTurn()
   }
 
-  const canSkip = view.questions.length > 1 || !allowDismiss
+  const canSkip = !held && (view.questions.length > 1 || !allowDismiss)
   let note: string
   if (state === 'withdrawn') note = 'Withdrawn by the agent.'
   else if (state === 'answered') note = entry?.by ? answeredBy(entry.by) : sentHere ? 'Sent as your reply.' : ''
@@ -636,12 +687,15 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   return (
     <form
       className="harness-ui-ask"
+      // Also while it can only be answered in the chat.
+      data-iii-must-show={settled ? undefined : 'question'}
       aria-label="Questions from the agent"
       aria-busy={sending || undefined}
       noValidate
       onSubmit={submit}
       onFocus={onFocus}
     >
+      <AskedBy host={host} entry={entry} settled={settled} />
       {kind && view.questions.length > 1 ? <p className="harness-ui-ask-note">Questions · {kind}</p> : null}
       {about?.why ? <p className="harness-ui-ask-note">{about.why}</p> : null}
       {about?.ticket || about?.blocks?.length ? (
@@ -650,15 +704,19 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           {about.blocks?.length ? `Blocks: ${about.blocks.join(', ')}.` : ''}
         </p>
       ) : null}
+      {held ? <HeldMessage message={held} /> : null}
       {view.questions.map((question, index) => (
         <Fragment key={`${index}:${question.header}`}>
           {index > 0 ? <hr className="harness-ui-ask-divider" /> : null}
-          {interactive ? (
+          {interactive && only && !offered(question).options.length ? (
+            <p className="harness-ui-ask-note">No decline option is available.</p>
+          ) : interactive ? (
             <QuestionFields
-              question={question}
+              question={offered(question)}
               index={index}
               total={view.questions.length}
               kind={view.questions.length > 1 ? undefined : kind}
+              whole={whole}
               canSkip={canSkip}
               selection={selections[index] ?? { picked: [] }}
               disabled={sending || loading}
@@ -666,9 +724,10 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
             />
           ) : (
             <QuestionSummary
-              question={question}
+              question={held ? { ...question, question: deliveryQuestion } : question}
               index={index}
               total={view.questions.length}
+              whole={whole}
               selection={state === 'answered' ? answeredSelections?.[index] : undefined}
             />
           )}
@@ -685,12 +744,19 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
         ) : interactive ? (
           <>
             {readFailed ? (
-              <Button type="button" variant="secondary" size="sm" onClick={() => void recheckSettlement()}>
+              <Button
+                data-iii-must-show="question"
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void recheckSettlement()}
+              >
                 Retry
               </Button>
             ) : null}
             {allowDismiss ? (
               <Button
+                data-iii-must-show="question"
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -702,6 +768,8 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               </Button>
             ) : null}
             <Button
+              risky="Sends your answers to the agent, which goes on with them"
+              data-iii-must-show="question"
               type="submit"
               variant="primary"
               size="sm"
@@ -743,6 +811,7 @@ export function createAskRenderer(host: Host): FunctionCallRenderer {
     id: 'harness/page.js#ask',
     isMatch: (functionId) => functionId === ASK_ID,
     metadata: { display: true },
+    rowSummary: harnessRowSummary,
     tryRender: render,
     tryRenderDisplay: render,
   }

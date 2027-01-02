@@ -47,6 +47,9 @@ let lastRead = 0
 /** Reads on their way whose item was deleted since: their answer is older. */
 const outdated = new Set<number>()
 
+/** Counts `refreshMentionViews`, so that whatever shows an item reads again. */
+let round = 0
+
 const LOADING: MentionViewState = { status: 'loading' }
 const entries = new Map<string, Entry>()
 const listeners = new Set<() => void>()
@@ -150,10 +153,21 @@ export async function requestMentionView(
   if (getMentionProvidersSnapshot().status !== 'ready') {
     await loadMentionProviders()
   }
-  const provider = findMentionProvider(name)
+  let provider = findMentionProvider(name)
+  let known = getMentionProvidersSnapshot().status === 'ready'
+  if (!provider && known) {
+    // Before saying that nobody provides it: look through every function.
+    await getMentionRuntime().whenQuiet?.()
+    // Its worker may have started meanwhile.
+    provider = findMentionProvider(name)
+    if (!provider) {
+      known = await loadMentionProviders({ all: true })
+      provider = findMentionProvider(name)
+    }
+  }
   if (!provider) {
     settle(
-      getMentionProvidersSnapshot().status === 'ready'
+      known
         ? { status: 'unknown-provider' }
         : { status: 'error', message: 'mention providers unavailable' },
     )
@@ -272,6 +286,20 @@ export function mentionDeleted(
   })
 }
 
+/**
+ * Changes may have been missed, as in a break of the connection: every view is
+ * old, and what is on screen reads its own again. It stays on screen meanwhile.
+ * A read on its way is given up, as its answer may never come.
+ */
+export function refreshMentionViews(): void {
+  for (const [key, entry] of entries) {
+    if (entry.inflight && entry.read !== undefined) outdated.add(entry.read)
+    entries.set(key, { ...entry, at: 0, inflight: false, read: undefined })
+  }
+  round += 1
+  emit()
+}
+
 /** Drop cached views (all of a provider's, or one item's). */
 export function invalidateMentionViews(name?: string, id?: string): void {
   if (name !== undefined && id !== undefined) {
@@ -308,10 +336,17 @@ export function useMentionView(
     () => getLiveMentionView(name, id),
   )
   const isLive = live !== undefined
+  const refreshes = useSyncExternalStore(
+    subscribe,
+    () => round,
+    () => round,
+  )
   useEffect(() => {
-    if (isLive && !readLive) return
+    void refreshes
+    // No id: a reader that has no item right now.
+    if (!id || (isLive && !readLive)) return
     void requestMentionView(name, id)
-  }, [name, id, isLive, readLive])
+  }, [name, id, isLive, readLive, refreshes])
   return useMemo(() => {
     if (!live) return cached
     const view = cached.status === 'ready' ? cached.view : { id }

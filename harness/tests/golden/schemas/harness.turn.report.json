@@ -3,6 +3,32 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "EarlierPart": {
+        "description": "What became of the earlier part of a chat, which an agent gets with its first message there.",
+        "oneOf": [
+          {
+            "description": "The agent has read it, or there was none.",
+            "enum": [
+              "taken"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent turned the message that carried it down; it is not sent again.",
+            "enum": [
+              "refused"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has not read it yet: it comes with the next message. A newer worker's word reads as this.",
+            "enum": [
+              "owed"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ErrorKind": {
         "description": "Why a turn failed, as the worker classified it.",
         "oneOf": [
@@ -23,6 +49,26 @@
             "type": "string"
           }
         ]
+      },
+      "RanModel": {
+        "description": "The model a turn ran on, as its worker's agent names it.",
+        "properties": {
+          "id": {
+            "description": "The model id the agent takes.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name for a person.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
       },
       "RanOn": {
         "description": "The account a worker ran a turn on instead of the turn's.",
@@ -80,6 +126,39 @@
           "used"
         ],
         "type": "object"
+      },
+      "StoppedBy": {
+        "description": "Who ended a turn that was cancelled without `harness::stop`.",
+        "oneOf": [
+          {
+            "description": "Somebody stopped the agent itself, as in its own terminal.",
+            "enum": [
+              "person"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker, to move the conversation to another account.",
+            "enum": [
+              "switch"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent ended its turn by itself, and nobody asked it to.",
+            "enum": [
+              "agent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A newer worker's word counts as a person's.",
+            "enum": [
+              "other"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
@@ -172,6 +251,17 @@
         "default": null,
         "description": "Tokens in the window, and the window."
       },
+      "earlier": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/EarlierPart"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What became of the earlier part of the chat, while its agent is owed it or once it was sent: the line of a chat that was handed over says \"done\" only then. Absent: nothing was owed, or an older worker."
+      },
       "error_kind": {
         "anyOf": [
           {
@@ -196,6 +286,34 @@
       },
       "kind": {
         "$ref": "#/definitions/ReportKind"
+      },
+      "lost": {
+        "default": [],
+        "description": "The ones it took and could not hand to the agent after all. `read` counts over it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RanModel"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The model the turn runs on."
+      },
+      "read": {
+        "default": [],
+        "description": "The `user_entry_id`s of messages taken into a turn that the agent has read by now, for a worker that answered `confirms_read: true` to `<namespace>::harness::steer`. Also taken from a report on a turn that is over.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "reason": {
         "default": null,
@@ -225,12 +343,23 @@
         ],
         "description": "For `completed`; absent means `completed`."
       },
+      "stopped_by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StoppedBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "For an end that `harness::stop` did not ask for, `cancelled` or `completed`: after `person` what waits is held. After `switch` and `agent` the queue goes on, and so it does when this is absent, as for a worker from before it."
+      },
       "turn_id": {
         "type": "string"
       },
       "undelivered": {
         "default": false,
-        "description": "For a `failed` end: the worker failed before it handed the turn's message to its agent, so `harness::retry` hands that message over again instead of `retry: true` (chat-harnesses H23).",
+        "description": "For a `failed` or `cancelled` end: it came before the worker handed the turn's message to its agent, so `harness::retry` or `harness::resume` hands that message over again instead of `retry: true` (chat-harnesses H23).",
         "type": "boolean"
       }
     },

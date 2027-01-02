@@ -3,6 +3,7 @@
 //! exposure, and generic function dispatch (`iii.call`) for the target of
 //! an `agent_call` call.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,8 +17,14 @@ use serde_json::{Value, json};
 pub const ENGINE_RESTART_INTERRUPTED: &str =
     "execution interrupted by engine restart; the call ran at most once and its result is unknown";
 
-/// A registry function descriptor (id, namespace + optional schemas/description). Only
-/// the fields the harness reads are typed; the rest pass through as `extra`.
+/// The callable functions and what they say about linking their results.
+#[derive(Clone, Default)]
+pub(crate) struct FunctionList {
+    pub functions: Vec<FunctionDescriptor>,
+    pub creators: BTreeSet<String>,
+}
+
+/// A registry function descriptor (id, namespace + optional schemas/description).
 #[derive(Debug, Clone)]
 pub struct FunctionDescriptor {
     pub function_id: String,
@@ -141,6 +148,7 @@ pub struct EngineClient {
     session: Option<String>,
     /// See [`Self::for_agent_call`].
     agent_call: bool,
+    exec: Option<(String, String)>,
 }
 
 impl EngineClient {
@@ -157,6 +165,7 @@ impl EngineClient {
             compose: ComposeScope::from_env(),
             session: None,
             agent_call: false,
+            exec: None,
         }
     }
 
@@ -180,6 +189,17 @@ impl EngineClient {
     pub fn for_session(&self, session_id: &str) -> Self {
         Self {
             session: Some(session_id.to_string()),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn for_exec(&self, dispatch: Option<&crate::background::running::Dispatch>) -> Self {
+        let exec = dispatch.map(|d| {
+            let (call, run) = d.stamp();
+            (call.to_string(), run.to_string())
+        });
+        Self {
+            exec,
             ..self.clone()
         }
     }
@@ -223,6 +243,12 @@ impl EngineClient {
             let mut stamp = session_stamp(session);
             if self.agent_call {
                 stamp[AGENT_STAMP] = json!(true);
+            }
+            if function_id == "shell::exec"
+                && let Some((call, run)) = &self.exec
+            {
+                stamp["__harness_call"] = json!(call);
+                stamp["__harness_run"] = json!(run);
             }
             request = request.metadata(stamp);
         }
@@ -275,6 +301,12 @@ impl EngineClient {
     /// List registry function descriptors. `None` on failure, so the caller
     /// keeps its previous list instead of declaring every function gone.
     pub async fn functions_list(&self) -> Option<Vec<FunctionDescriptor>> {
+        self.functions_and_creators()
+            .await
+            .map(|list| list.functions)
+    }
+
+    pub(crate) async fn functions_and_creators(&self) -> Option<FunctionList> {
         self.list(json!({}))
             .await
             .map(|v| parse_descriptor_list(&v))
@@ -726,15 +758,30 @@ fn parse_dispatch_error_json(value: &Value) -> Option<DispatchError> {
     }
 }
 
-fn parse_descriptor_list(v: &Value) -> Vec<FunctionDescriptor> {
-    descriptor_items(v)
-        .into_iter()
-        // Only its host calls a private function (an event source, by the
-        // workers' contract): never a tool an agent could call. An agent
-        // observes one through `harness::observe` when its policy allows it.
-        .filter(|item| item.get("private").and_then(Value::as_bool) != Some(true))
-        .filter_map(descriptor_of)
-        .collect()
+pub(crate) fn parse_descriptor_list(v: &Value) -> FunctionList {
+    let mut list = FunctionList::default();
+    let rows = descriptor_items(v);
+    let callable = || rows.iter().copied().filter(|row| row["private"] != true);
+    let creates = |row: &Value| row["metadata"]["linked_items"]["creates"] == true;
+    for row in callable() {
+        let Some(function) = descriptor_of(row) else {
+            continue;
+        };
+        if creates(row) {
+            list.creators.insert(function.function_id.clone());
+        }
+        list.functions.push(function);
+    }
+    // A transcript names the function without its namespace. All copies must agree.
+    if !list.creators.is_empty() {
+        for id in callable()
+            .filter(|row| !creates(row))
+            .filter_map(descriptor_id)
+        {
+            list.creators.remove(id);
+        }
+    }
+    list
 }
 
 /// The descriptor items of a list response, in the envelopes engines return.
@@ -822,12 +869,30 @@ mod tests {
     }
 
     #[test]
+    fn only_callable_functions_that_agree_across_namespaces_create_items() {
+        let yes = json!({ "linked_items": { "creates": true } });
+        let listed = parse_descriptor_list(&json!({ "items": [
+            { "id": "a::open", "metadata": yes },
+            { "name": "a::open", "namespace": "other", "metadata": yes },
+            { "id": "b::open", "metadata": yes },
+            { "id": "b::open", "namespace": "other" },
+            { "id": "c::open", "private": true, "metadata": yes },
+            { "id": "d::open", "metadata": { "linked_items": { "creates": "true" } } }
+        ]}));
+        assert_eq!(listed.creators, BTreeSet::from(["a::open".to_string()]));
+    }
+
+    #[test]
     fn a_private_function_is_no_tool() {
         let listed = parse_descriptor_list(&json!({ "functions": [
             { "function_id": "state::get" },
             { "function_id": "state::on-changed", "private": true },
         ]}));
-        let ids: Vec<&str> = listed.iter().map(|d| d.function_id.as_str()).collect();
+        let ids: Vec<&str> = listed
+            .functions
+            .iter()
+            .map(|d| d.function_id.as_str())
+            .collect();
         assert_eq!(ids, ["state::get"]);
     }
 
@@ -838,6 +903,7 @@ mod tests {
             { "function_id": "shell::exec", "namespace": "default" },
             { "function_id": "state::get" } ]}));
         let rows: Vec<(&str, &str)> = listed
+            .functions
             .iter()
             .map(|d| (d.namespace.as_str(), d.function_id.as_str()))
             .collect();
@@ -1189,12 +1255,13 @@ mod tests {
                 if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
                     continue;
                 }
-                let result = if msg["function_id"] == "svc::work" {
-                    seen.lock().unwrap().push(msg.clone());
-                    json!({})
-                } else {
-                    json!({ "workers": [] })
-                };
+                let result =
+                    if msg["function_id"] == "svc::work" || msg["function_id"] == "shell::exec" {
+                        seen.lock().unwrap().push(msg.clone());
+                        json!({})
+                    } else {
+                        json!({ "workers": [] })
+                    };
                 let reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
                     "invocation_id": msg["invocation_id"], "result": result });
                 if socket
@@ -1226,11 +1293,23 @@ mod tests {
             .dispatch("svc::work", None, json!({}))
             .await
             .unwrap();
+        let args = json!({"command":"pwd", "session_id":"other", "function_call_id":"other",
+            "call_id":"other", "__harness_call":"other", "__harness_run":"other", "__harness_session":"other"});
+        let mut live = engine.for_session("s_1");
+        live.exec = Some(("c_1".into(), "run".into()));
+        live.dispatch("shell::exec", None, args.clone())
+            .await
+            .unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent.len(), 4, "{sent:?}");
+        assert_eq!(sent[3]["data"], args);
+        assert_eq!(
+            sent[3]["metadata"],
+            json!({SESSION_STAMP:"s_1", "__harness_call":"c_1", "__harness_run":"run"})
+        );
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert_eq!(sent[0]["data"], forged, "{:?}", sent[0]);
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);

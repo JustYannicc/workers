@@ -664,6 +664,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let w = Worker::with_accounts(
@@ -760,16 +761,21 @@ esac
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
                 limited: false,
                 auto_compact: None,
                 engine_url: None,
+                follows: false,
+                mode: None,
             });
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
             skip_permissions: None,
+            options: None,
             auto_compact: None,
+            mode: None,
         };
         let started = w.ensure_claude("c1", &want).await;
         assert!(
@@ -827,16 +833,21 @@ esac
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
                 limited: false,
                 auto_compact: None,
                 engine_url: None,
+                follows: false,
+                mode: None,
             })
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
             skip_permissions: None,
+            options: None,
             auto_compact: None,
+            mode: None,
         };
         let error = match w.ensure_claude("c1", &want).await {
             Err(crate::cli::turns::EnsureError::Failed(reason)) => reason,

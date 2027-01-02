@@ -1,6 +1,11 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { AgentFormSkeleton, COMPOSER_PLACEHOLDER_MAX_CHARS, withComposerPlaceholder } from './agent-fields'
+import {
+  AgentFormSkeleton,
+  COMPOSER_PLACEHOLDER_MAX_CHARS,
+  parseReasoningEfforts,
+  withComposerPlaceholder,
+} from './agent-fields'
 // @ts-expect-error Vite exposes source files imported with the raw query.
 import agentFieldsSource from './agent-fields.tsx?raw'
 import { frontmatterBody, readFrontmatterField } from './frontmatter'
@@ -34,6 +39,14 @@ describe('AgentFormSkeleton', () => {
     expect(classes).toContain('dir-agent-settings')
     // Model, Based on, Composer example, Hide from the new-chat list.
     expect(classes.filter((name) => name === 'dir-agent-setting')).toHaveLength(4)
+  })
+})
+
+describe('the efforts of a model in the agent form', () => {
+  // Prevents: "Default (Medium)" on an agent that runs at its base's high.
+  it('leaves out which one is the model\'s own, since an unset effort is inherited first', () => {
+    const row = [{ effort: 'low' }, { effort: 'medium', description: ' Balanced ', default: true }]
+    expect(parseReasoningEfforts(row)).toEqual([{ effort: 'low' }, { effort: 'medium', description: 'Balanced' }])
   })
 })
 
@@ -105,6 +118,17 @@ describe('AgentForm loading', () => {
   })
 })
 
+describe('AgentForm pickers', () => {
+  it.each([
+    ['skills', 'directory::skills::on-change'],
+    ['functions', 'engine::on-functions-changed'],
+    ['models', 'router::models::on-changed'],
+    ['agents', 'directory::agents::on-change'],
+  ])('follows the %s while it is open', (name, source) => {
+    expect(agentFieldsSource).toContain(`useCatalog(host, '${name}', ['${source}'],`)
+  })
+})
+
 describe('AgentForm creation', () => {
   const createSource = agentFieldsSource.slice(agentFieldsSource.indexOf('function AgentCreateView'))
 
@@ -140,7 +164,7 @@ describe('AgentForm creation', () => {
 
   it('keeps Back, Next and one Create action on the foot; Next and Create wait for a usable name', () => {
     expect(createSource).toContain('const nameOk = nameTyped && !nameUnusable')
-    expect(createSource).toContain('const canCreate = nameOk && !saving')
+    expect(createSource).toContain('const canCreate = nameOk && !saving && fresh')
     expect(createSource).toContain('disabled={!nameOk || saving} onClick={() => goTo(stepIndex + 1)}')
     expect(createSource).toContain('disabled={!canCreate} onClick={onSave}')
     expect(createSource).toContain("saving ? 'Creating…' : saveError ? 'Try again' : 'Create agent'")

@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { engineReturned } from './engine-return'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_CATALOG,
@@ -7,10 +10,12 @@ import {
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
+  harnessNameOf,
   harnessPickable,
   harnessStateLabel,
   harnessSwitchBlock,
   parseHarnessCatalog,
+  profileInUse,
   refreshHarnessCatalog,
   sessionHarnessId,
   setHarnessCatalogForTests,
@@ -95,6 +100,7 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       switch_from: false,
       switch_to: false,
       background: false,
+      steer: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
     // No worker named: the id stands in, as the describe contract defaults it.
@@ -102,7 +108,38 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(catalog.harnesses[4].description).toBe('')
   })
 
-  it('reads the two switch flags, false when absent, and never for iii', () => {
+  it('allows side chats where the harness consults the chat or copies it', () => {
+    const rows = [{ side_chats: true }, { fork: true }, { stop: true }]
+    const { harnesses } = parseHarnessCatalog({
+      harnesses: rows.map((capabilities, i) => ({ id: `h${i}`, capabilities })),
+    })
+    expect(harnesses.map((h) => h.capabilities.side_chats === true)).toEqual([
+      true,
+      true,
+      false,
+    ])
+  })
+
+  it('reads whether a message can join the running turn, false when absent', () => {
+    const steer = (capabilities: object) =>
+      parseHarnessCatalog({
+        harnesses: [{ id: 'a', name: 'A', state: 'ready', capabilities }],
+      }).harnesses[0].capabilities.steer
+    expect(steer({ steer: true })).toBe(true)
+    expect(steer({ stop: true })).toBe(false)
+    expect(steer({ steer: 'yes' })).toBe(false)
+  })
+
+  it('takes a switch to count with the next message only when the harness says so', () => {
+    const read = (switch_when?: unknown) =>
+      parseHarnessCatalog({ ...LIST, switch_when }).switchesWithNextMessage
+    expect(read(['next_message'])).toBe(true)
+    expect(read(['now', 'next_message'])).toBe(true)
+    for (const older of [undefined, [], ['now'], 'next_message', null])
+      expect(read(older)).toBeUndefined()
+  })
+
+  it('leaves switch flags off when absent, including in the fallback entry for iii', () => {
     const catalog = parseHarnessCatalog({
       harnesses: [
         {
@@ -283,6 +320,14 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(getHarnessCatalog().harnesses).toHaveLength(5)
   })
 
+  it('reads again after a break, also when the first read lost its answer', async () => {
+    mocks.call.mockRejectedValueOnce(new Error('lost'))
+    await refreshHarnessCatalog()
+    mocks.call.mockResolvedValueOnce({ ...LIST, default: 'beta' })
+    engineReturned()
+    await vi.waitFor(() => expect(getHarnessCatalog().default).toBe('beta'))
+  })
+
   it('shares the read in flight, or with `fresh` reads again after it', async () => {
     let answer: (value: unknown) => void = () => undefined
     mocks.call.mockReturnValueOnce(
@@ -334,7 +379,7 @@ describe('switching a started chat', () => {
       harnessSwitchBlock(catalog, { ...idle, harness: 'codex' }, claude),
     ).toBeNull()
   })
-  it('keeps iii, legacy and sub-agent chats where they are', () => {
+  it('keeps older iii, legacy and sub-agent chats where they are', () => {
     for (const chat of [
       { ...idle },
       { ...idle, harness: 'iii' },
@@ -345,6 +390,61 @@ describe('switching a started chat', () => {
         'This chat can’t switch yet',
       )
     }
+  })
+  it('lets a chat leave iii once the harness worker hands iii’s chats over', () => {
+    const newer = parseHarnessCatalog({
+      harnesses: [
+        {
+          id: 'iii',
+          name: 'iii',
+          state: 'ready',
+          capabilities: { switch_from: true, switch_to: false },
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          state: 'ready',
+          capabilities: { switch_from: true, switch_to: true },
+        },
+      ],
+    })
+    const [own, codex] = newer.harnesses
+    const chat = { ...idle, harness: 'iii' }
+    expect(harnessSwitchBlock(newer, chat, codex)).toBeNull()
+    expect(harnessSwitchBlock(newer, { ...chat, idle: false }, codex)).toBe(
+      'Wait for the current turn to finish',
+    )
+    // The other way round is the target's to say.
+    expect(harnessSwitchBlock(newer, { ...idle, harness: 'codex' }, own)).toBe(
+      'iii can’t take over a chat yet',
+    )
+    // A chat that doesn't say what runs it, and a sub-agent's, stay.
+    for (const stays of [{ ...idle }, { ...chat, parentId: 'parent' }])
+      expect(harnessSwitchBlock(newer, stays, codex)).toBe(
+        'This chat can’t switch yet',
+      )
+  })
+  it('lets iii hand over and take a chat when both flags are advertised', () => {
+    const both = { switch_from: true, switch_to: true }
+    const current = parseHarnessCatalog({
+      harnesses: [
+        { ...iii, capabilities: both, follows_chat_mode: true },
+        { ...claude, capabilities: both, follows_chat_mode: true },
+      ],
+    })
+    const [own, other] = current.harnesses
+    expect(
+      harnessSwitchBlock(current, { ...idle, harness: own.id }, other),
+    ).toBeNull()
+    expect(
+      harnessSwitchBlock(current, { ...idle, harness: other.id }, own),
+    ).toBeNull()
+  })
+  it('uses a profile only while iii has the chat', () => {
+    const profile = { id: 'reviewer' }
+    expect(profileInUse(undefined, profile)).toBe(profile)
+    expect(profileInUse('iii', profile)).toBe(profile)
+    expect(profileInUse('codex', profile)).toBeUndefined()
   })
   it('lets a chat leave an agent the catalogue no longer lists', () => {
     expect(
@@ -380,5 +480,23 @@ describe('switching a started chat', () => {
         ),
       ).not.toBeNull()
     }
+  })
+})
+
+describe('the name of a harness the catalogue lacks', () => {
+  it('is the one acp-client gives the agent', () => {
+    const table = readFileSync(
+      join(import.meta.dirname, '../../../../acp-client/src/builtin.rs'),
+      'utf8',
+    ).split('pub const BUILTINS')[1]
+    const rows = [...table.matchAll(/\brow\(\s*"([a-z-]+)",\s*"([^"]+)"/g)]
+    expect(rows.length).toBeGreaterThan(30)
+    for (const [, id, name] of rows)
+      expect(harnessNameOf(`acp-${id}`)).toBe(name)
+  })
+
+  it('keeps the name recorded by the chat ahead of a built-in name', () => {
+    const catalog = { ...BUILT_IN_CATALOG, names: { 'acp-codex': 'Studio' } }
+    expect(harnessEntry(catalog, 'acp-codex').name).toBe('Studio')
   })
 })

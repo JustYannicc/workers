@@ -33,6 +33,8 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { claimEscape } from '@/lib/claim-escape'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { cn } from '@/lib/utils'
 import {
@@ -384,7 +386,7 @@ export function TabStrip({
   useEffect(() => {
     if (!dragging) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') endDrag(false)
+      if (claimEscape(e)) endDrag(false)
     }
     // Non-passive so a touch drag pans the tab, not the page.
     const onTouchMove = (e: TouchEvent) => e.preventDefault()
@@ -912,13 +914,14 @@ function TabContextMenu({
   onDismiss,
 }: TabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
+  useCloseOnBack(true, onDismiss)
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
       if (menuRef.current?.contains(e.target as Node)) return
       onDismiss()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onDismiss()
+      if (claimEscape(e)) onDismiss()
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
@@ -941,7 +944,7 @@ function TabContextMenu({
         left: Math.min(x, window.innerWidth - 160),
         zIndex: 60,
       }}
-      className="min-w-37.5 rounded-lg bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
+      className="min-w-37.5 rounded-lg glass bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
     >
       <Pressable role="menuitem" className={itemCls} onClick={onRename}>
         Rename

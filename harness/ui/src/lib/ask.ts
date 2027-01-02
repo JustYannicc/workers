@@ -46,6 +46,8 @@ export interface AskView {
   turnId: string
   questions: AskQuestionView[]
   about?: { ticket?: string; blocks?: string[]; class?: string; why?: string }
+  /** The card object of a message from another conversation (`held-message.ts`). */
+  held_message?: unknown
 }
 
 /** The only `details.status` an accepted ask records. */
@@ -122,6 +124,7 @@ export function parseAsk(message: Pick<FunctionCallMessage, 'output'>): AskView 
     turnId: turn_id,
     questions: parsed,
     ...(isRecord(details.about) ? { about: details.about as AskView['about'] } : {}),
+    ...(details.held_message == null ? {} : { held_message: details.held_message }),
   }
 }
 
@@ -136,9 +139,14 @@ const SPLIT_SENTENCE_CHARS = 160
  * question and follow it with a paragraph ("Build this? You get: ..."), so the
  * first `?` followed by more text ends the heading. Text with no `?` splits at
  * its first sentence end only when it is long; a short question stays whole.
+ *
+ * What a permission card asks about is a command or a file, not a paragraph
+ * (`whole`): it stays as it is, so nothing of it is folded away or put in
+ * another form before the person says yes.
  */
-export function splitQuestion(text: string): { lead: string; detail: string } {
+export function splitQuestion(text: string, whole = false): { lead: string; detail: string } {
   const trimmed = text.trim()
+  if (whole) return { lead: trimmed, detail: '' }
   const asked = /^([^?]*\?)\s+(\S[\s\S]*)$/.exec(trimmed)
   if (asked) return { lead: asked[1], detail: asked[2] }
   if (trimmed.length >= SPLIT_SENTENCE_CHARS) {
@@ -312,6 +320,11 @@ export interface AskEntry {
   about?: AskView['about']
   by?: { channel: string; user?: string }
   outcome?: string
+  deliver_to?: string
+  /** The card object of a message from another conversation, with all that waits for the answer by now. */
+  held_message?: unknown
+  /** A worker's permission card: the sub-agent it is for, if one asked. */
+  permission?: { subagent?: { session_id?: string; name?: string } | null }
 }
 
 /** A complete successful list is required before using the legacy composer. */

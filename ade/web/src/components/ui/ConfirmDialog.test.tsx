@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmDialog, type ConfirmOptions, useConfirm } from './ConfirmDialog'
 
 ;(
@@ -49,6 +49,38 @@ afterEach(() => {
 })
 
 describe('useConfirm', () => {
+  it('says on the control what a dangerous yes does, and only there', () => {
+    const marks = () =>
+      [...document.querySelectorAll('[data-agent-confirm]')].map((el) => [
+        el.textContent,
+        el.getAttribute('data-agent-confirm'),
+      ])
+    const { confirm } = mount()
+    void confirm({
+      title: 'Delete index.html?',
+      description: 'It can’t be undone.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    })
+    expect(marks()).toEqual([
+      ['Delete', 'Delete index.html? It can’t be undone.'],
+    ])
+    // The words, also when the description is made of elements.
+    const Lines = ({ lines }: { lines: string[] }) =>
+      lines.map((line) => <span key={line}>{line} </span>)
+    void confirm({
+      title: 'Remove files?',
+      description: <Lines lines={['Its rule goes too.', 'For good.']} />,
+      confirmLabel: 'Remove',
+      tone: 'danger',
+    })
+    expect(marks()).toEqual([
+      ['Remove', 'Remove files? Its rule goes too. For good.'],
+    ])
+    void confirm({ title: 'Reload the page?' })
+    expect(marks()).toEqual([])
+  })
+
   it('renders nothing until asked, then resolves true on confirm', async () => {
     const { confirm } = mount()
     expect(dialog()).toBeNull()
@@ -59,6 +91,66 @@ describe('useConfirm', () => {
     act(() => button('Delete')?.click())
     await expect(answer).resolves.toBe(true)
     expect(dialog()).toBeNull()
+  })
+
+  it('asks a second question in a dialog of its own', async () => {
+    const { confirm } = mount()
+    const first = confirm({ title: 'Move it?', confirmLabel: 'Move' })
+    const pressed = button('Move')
+    act(() => pressed?.focus())
+    const second = confirm({ title: 'Anyway?', confirmLabel: 'Anyway' })
+    await expect(first).resolves.toBe(false)
+    // The control that had the focus is gone, not renamed.
+    expect(button('Anyway')).toBeDefined()
+    expect(button('Anyway')).not.toBe(pressed)
+    expect(document.activeElement).not.toBe(button('Anyway'))
+    act(() => button('Cancel')?.click())
+    await expect(second).resolves.toBe(false)
+  })
+
+  it('sits beside the dialog of another one', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const asks: Array<ReturnType<typeof useConfirm>> = []
+    function Two() {
+      asks[0] = useConfirm()
+      asks[1] = useConfirm()
+      return (
+        <>
+          {asks[0].dialog}
+          {asks[1].dialog}
+        </>
+      )
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => root.render(<Two />))
+    await act(async () => void asks[1].confirm({ title: 'Move it?' }))
+    expect(dialog()?.textContent).toContain('Move it?')
+    // React names two children with the same key.
+    expect(said).not.toHaveBeenCalled()
+    said.mockRestore()
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
+  it('takes no half of a double click for a dangerous yes', async () => {
+    const { confirm } = mount()
+    let settled = false
+    const answer = confirm({ title: 'Delete?', tone: 'danger' })
+    void answer.then(() => {
+      settled = true
+    })
+    const click = (detail: number) =>
+      act(async () => {
+        button('Continue')?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail }),
+        )
+      })
+    await click(2)
+    expect(settled).toBe(false)
+    await click(1)
+    await expect(answer).resolves.toBe(true)
   })
 
   it('resolves false on cancel', async () => {

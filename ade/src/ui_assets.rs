@@ -20,9 +20,9 @@
 //!   every call, so a tab receives every event in one shape.
 //!
 //! "Same path ⇒ override" is console-worker policy: a path-keyed
-//! last-writer-wins registry. A later observer of a path supersedes the
-//! earlier one, which is late-rejected with `UI_ASSET_SUPERSEDED`, so at most
-//! one asset observer per path stays active in steady state.
+//! last-writer-wins registry. A later observer of the same path and target
+//! supersedes the earlier one, which is late-rejected with `UI_ASSET_SUPERSEDED`.
+//! A worker's page comes back when another worker that served the same file is gone.
 //!
 //! The SDK runs observer hooks one at a time per function, and these are two
 //! functions, so every added and removed observer of both — and the
@@ -49,7 +49,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::allowed_workers::AllowedWorkers;
 use crate::for_observer;
+use crate::registrant::{self, Registrant};
 
 /// The asset function: one observer per asset; the console calls it once per
 /// observer to fetch the asset's content.
@@ -57,14 +59,21 @@ pub const ASSET_FN: &str = "ade::ui::asset";
 /// The tabs' live feed of asset changes.
 pub const ON_ASSETS_CHANGED_FN: &str = "ade::ui::on-assets-changed";
 
-/// Late rejection of an asset observer a later observer of its path replaced.
+/// Late rejection of an asset observer a later observer of its path and target replaced.
 pub const CODE_SUPERSEDED: &str = "UI_ASSET_SUPERSEDED";
 /// Late rejection of an asset observer whose content could not be fetched.
 pub const CODE_FETCH_FAILED: &str = "UI_ASSET_FETCH_FAILED";
 /// Late rejection of an asset observer whose content is over the size cap.
 pub const CODE_TOO_LARGE: &str = "UI_ASSET_TOO_LARGE";
+/// Late rejection of an asset observer whose worker is not on the list of
+/// allowed workers. It never reaches the registry, so it replaces nothing.
+pub const CODE_NOT_ALLOWED: &str = "UI_ASSET_NOT_ALLOWED";
 /// Rejection of an asset observer whose args name an invalid path.
 const CODE_INVALID_ARGS: &str = "INVALID_ARGS";
+
+/// Refused workers the settings name. One started without a name of its own has
+/// a new one each time.
+const REFUSED_MAX: usize = 50;
 
 /// Max bytes per fetched asset. Multi-MiB assets are a bundling smell; the
 /// cap keeps a misbehaving worker from ballooning ADE worker memory.
@@ -91,7 +100,7 @@ pub struct AssetArgs {
     /// `module` (served, imported on demand with `host.importModule`).
     pub kind: AssetKind,
     /// Asset identity. Convention: `<worker>/<name>.<ext>`. A later observer
-    /// of the same path supersedes this one.
+    /// of the same path and target supersedes this one.
     pub path: String,
 }
 
@@ -155,6 +164,7 @@ pub enum UiAssetsEvent {
 pub struct Asset {
     /// The `ade::ui::asset` observer that ships it.
     pub observer_id: String,
+    pub target: String,
     pub kind: AssetKind,
     /// First 16 hex chars of sha256(content) — the version that travels in
     /// events, the manifest, and `?v=` cache busting.
@@ -190,6 +200,10 @@ pub struct ManifestWorker {
     pub enabled: bool,
     /// Number of registered assets (served only while enabled).
     pub assets: usize,
+    /// Why this ADE doesn't load the worker's assets: it is not on the
+    /// list the console was started with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// The scope a path belongs to — its first segment, by the authoring
@@ -206,8 +220,8 @@ const UNDISABLEABLE_WORKER: &str = "console";
 
 #[derive(Default)]
 struct RegistryInner {
-    /// path → asset (content pinned to the advertised hash).
-    by_path: HashMap<String, Asset>,
+    /// path → assets (content pinned to the advertised hash).
+    by_path: HashMap<String, Vec<Asset>>,
     /// asset observer id → path. A removed observer carries only its id
     /// here, hence the second key.
     by_id: HashMap<String, String>,
@@ -216,18 +230,35 @@ struct RegistryInner {
     /// entry). Observers are still accepted while disabled so a toggle back
     /// on restores the UI without worker restarts.
     disabled_workers: HashSet<String>,
+    /// Workers the list of allowed workers kept out, and why, by the name the
+    /// engine has for them. For the settings page only, and at most
+    /// [`REFUSED_MAX`]; the log names every one.
+    refused: HashMap<String, String>,
+    /// The list itself, as it was written.
+    allowed: Option<Vec<String>>,
 }
 
 impl RegistryInner {
+    fn note_refused(&mut self, worker: String, reason: String) {
+        if self.refused.len() < REFUSED_MAX || self.refused.contains_key(&worker) {
+            self.refused.insert(worker, reason);
+        }
+    }
+
     fn is_enabled(&self, path: &str) -> bool {
         !self.disabled_workers.contains(worker_of(path))
+    }
+
+    fn current_assets(&self) -> impl Iterator<Item = (&String, &Asset)> {
+        self.by_path
+            .iter()
+            .filter_map(|(path, assets)| Some((path, assets.last()?)))
     }
 
     /// The served set, as a `sync` names it.
     fn served(&self) -> Vec<AssetRef> {
         let mut assets: Vec<AssetRef> = self
-            .by_path
-            .iter()
+            .current_assets()
             .filter(|(path, _)| self.is_enabled(path))
             .map(|(path, a)| AssetRef {
                 path: path.clone(),
@@ -255,7 +286,7 @@ impl UiRegistry {
         if !inner.is_enabled(path) {
             return None;
         }
-        let asset = inner.by_path.get(path)?;
+        let asset = inner.by_path.get(path)?.last()?;
         Some((
             asset.content.clone(),
             asset.content_type.clone(),
@@ -268,8 +299,7 @@ impl UiRegistry {
     pub fn manifest(&self) -> Vec<ManifestAsset> {
         let inner = self.lock();
         let mut assets: Vec<ManifestAsset> = inner
-            .by_path
-            .iter()
+            .current_assets()
             .filter(|(path, _)| inner.is_enabled(path))
             .map(|(path, a)| ManifestAsset {
                 path: path.clone(),
@@ -299,6 +329,7 @@ impl UiRegistry {
                 worker: (*worker).to_string(),
                 enabled: !inner.disabled_workers.contains(*worker),
                 assets: *count,
+                refused: inner.refused.get(*worker).cloned(),
             })
             .collect();
         for disabled in &inner.disabled_workers {
@@ -307,11 +338,27 @@ impl UiRegistry {
                     worker: disabled.clone(),
                     enabled: false,
                     assets: 0,
+                    refused: inner.refused.get(disabled).cloned(),
+                });
+            }
+        }
+        for (worker, reason) in &inner.refused {
+            if !workers.iter().any(|row| row.worker == *worker) {
+                workers.push(ManifestWorker {
+                    worker: worker.clone(),
+                    enabled: true,
+                    assets: 0,
+                    refused: Some(reason.clone()),
                 });
             }
         }
         workers.sort_by(|a, b| a.worker.cmp(&b.worker));
         workers
+    }
+
+    /// The workers whose assets are loaded, when only some are.
+    pub fn allowed_workers(&self) -> Option<Vec<String>> {
+        self.lock().allowed.clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RegistryInner> {
@@ -329,6 +376,8 @@ pub trait UiBus: Send + Sync + 'static {
     /// Resolves `true` once the observer is accepted (active), `false` when
     /// it was rejected or removed first.
     async fn accepted(&self, observer_id: &str) -> bool;
+    /// The worker that made the observer, asked of the engine right now.
+    async fn registrant(&self, observer_id: &str, path: &str) -> Result<Registrant, String>;
     /// Call `ade::ui::asset` with `{path}` for one asset observer; its
     /// deliver hook calls the observer's target (the worker's content
     /// function) and answers `{content, content_type?}`.
@@ -346,6 +395,7 @@ pub trait UiBus: Send + Sync + 'static {
 
 #[derive(Debug, Clone)]
 pub struct FetchedContent {
+    pub target: String,
     pub content: String,
     pub content_type: Option<String>,
 }
@@ -378,6 +428,10 @@ impl UiBus for SdkBus {
         }
     }
 
+    async fn registrant(&self, observer_id: &str, path: &str) -> Result<Registrant, String> {
+        registrant::of_observer(&self.iii, observer_id, path).await
+    }
+
     async fn fetch_content(&self, observer_id: &str, path: &str) -> Result<FetchedContent, String> {
         let target = self
             .observers
@@ -407,6 +461,7 @@ impl UiBus for SdkBus {
                         .and_then(Value::as_str)
                         .map(str::to_string);
                     return Ok(FetchedContent {
+                        target,
                         content,
                         content_type,
                     });
@@ -526,18 +581,56 @@ fn validate_args(args: &AssetArgs) -> Result<(), String> {
 pub struct Processor {
     registry: Arc<UiRegistry>,
     bus: Arc<dyn UiBus>,
+    /// Absent: every worker's assets are loaded.
+    allowed: Option<AllowedWorkers>,
 }
 
 impl Processor {
-    pub fn new(registry: Arc<UiRegistry>, bus: Arc<dyn UiBus>) -> Self {
-        Self { registry, bus }
+    pub fn new(
+        registry: Arc<UiRegistry>,
+        bus: Arc<dyn UiBus>,
+        allowed: Option<AllowedWorkers>,
+    ) -> Self {
+        registry.lock().allowed = allowed.as_ref().map(AllowedWorkers::entries);
+        Self {
+            registry,
+            bus,
+            allowed,
+        }
+    }
+
+    /// Whether the asset may be loaded. Asked for every registration, before
+    /// its content is fetched and before it can take another one's path. No
+    /// answer from the engine is a no.
+    async fn admit(&self, observer_id: &str, path: &str) -> bool {
+        let Some(allowed) = &self.allowed else {
+            return true;
+        };
+        let (worker, reason) = match self.bus.registrant(observer_id, path).await {
+            Ok(worker) => match allowed.admit(&worker, path) {
+                Ok(()) => {
+                    self.registry.lock().refused.remove(&worker.name);
+                    return true;
+                }
+                Err(reason) => (Some(worker.name), reason),
+            },
+            Err(reason) => (None, reason),
+        };
+        tracing::warn!(path = %path, worker = ?worker, %reason, "ui asset not loaded");
+        if let Some(worker) = worker {
+            self.registry.lock().note_refused(worker, reason.clone());
+        }
+        self.bus.reject(observer_id, CODE_NOT_ALLOWED, &reason);
+        false
     }
 
     async fn run(self, mut rx: mpsc::UnboundedReceiver<QueueEvent>) {
         while let Some(event) = rx.recv().await {
             match event {
                 QueueEvent::AssetAdded { observer_id, args } => {
-                    if self.bus.accepted(&observer_id).await {
+                    if self.bus.accepted(&observer_id).await
+                        && self.admit(&observer_id, &args.path).await
+                    {
                         self.commit_asset(&observer_id, args).await;
                     }
                 }
@@ -574,7 +667,7 @@ impl Processor {
         {
             let mut inner = self.registry.lock();
             let prev = std::mem::replace(&mut inner.disabled_workers, next);
-            for (path, asset) in &inner.by_path {
+            for (path, asset) in inner.current_assets() {
                 let worker = worker_of(path);
                 let was_disabled = prev.contains(worker);
                 let is_disabled = inner.disabled_workers.contains(worker);
@@ -650,6 +743,7 @@ impl Processor {
             tracing::warn!(path = %path, "style lint: {w}");
         }
         let asset = Asset {
+            target: fetched.target,
             observer_id: observer_id.to_string(),
             kind,
             hash: hash.clone(),
@@ -668,27 +762,30 @@ impl Processor {
             let mut inner = self.registry.lock();
             enabled = inner.is_enabled(&path);
 
-            if let Some(existing) = inner.by_path.get(&path) {
+            let assets = inner.by_path.entry(path.clone()).or_default();
+            if let Some(index) = assets.iter().position(|a| a.target == asset.target) {
+                let existing = &assets[index];
                 if existing.observer_id == observer_id && existing.hash == hash {
                     // Accepted again, nothing changed: publish nothing.
                     return;
                 }
                 if existing.observer_id != observer_id {
-                    // Supersede: last writer wins, including across workers.
+                    // Supersede: last writer wins.
                     tracing::warn!(
                         path = %path,
                         old_observer = %existing.observer_id,
                         new_observer = %observer_id,
                         "ui asset path observed again; superseding the previous observer"
                     );
-                    let old_id = existing.observer_id.clone();
-                    inner.by_id.remove(&old_id);
-                    superseded = Some(old_id);
+                    superseded = Some(existing.observer_id.clone());
                 }
+                assets.remove(index);
             }
-
+            assets.push(asset);
+            if let Some(old_id) = &superseded {
+                inner.by_id.remove(old_id);
+            }
             inner.by_id.insert(observer_id.to_string(), path.clone());
-            inner.by_path.insert(path.clone(), asset);
         }
 
         if let Some(old_id) = superseded {
@@ -719,17 +816,29 @@ impl Processor {
     /// own removal looks like.
     async fn remove_asset(&self, observer_id: &str) {
         let mut removed: Option<String> = None;
+        let mut restored = None;
         {
             let mut inner = self.registry.lock();
             if let Some(path) = inner.by_id.remove(observer_id) {
-                let matches = inner
-                    .by_path
-                    .get(&path)
-                    .is_some_and(|a| a.observer_id == observer_id);
-                if matches && inner.is_enabled(&path) {
+                let enabled = inner.is_enabled(&path);
+                let Some(assets) = inner.by_path.get_mut(&path) else {
+                    return;
+                };
+                let current = assets.last().is_some_and(|a| a.observer_id == observer_id);
+                assets.retain(|a| a.observer_id != observer_id);
+                if !current {
+                    return;
+                }
+                if let Some(asset) = assets.last() {
+                    restored = enabled.then(|| AssetRef {
+                        path,
+                        kind: asset.kind,
+                        hash: asset.hash.clone(),
+                    });
+                } else if enabled {
                     inner.by_path.remove(&path);
                     removed = Some(path);
-                } else if matches {
+                } else {
                     // Disabled worker: tabs never saw the asset, so no
                     // delete — just drop the held bytes.
                     inner.by_path.remove(&path);
@@ -737,7 +846,9 @@ impl Processor {
                 }
             }
         }
-        if let Some(path) = removed {
+        if let Some(asset) = restored {
+            self.bus.publish(UiAssetsEvent::Set { asset }).await;
+        } else if let Some(path) = removed {
             tracing::info!(path = %path, "ui asset removed");
             self.bus.publish(UiAssetsEvent::Delete { path }).await;
         }
@@ -748,7 +859,10 @@ impl Processor {
 /// their observer hooks, and spawn the queue consumer. Returns the registry
 /// the HTTP routes and `ade::ui-manifest` read from, plus the control
 /// handle the configuration module feeds the per-worker toggles through.
-pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
+pub fn start(
+    iii: &Arc<IIIClient>,
+    allowed: Option<AllowedWorkers>,
+) -> (Arc<UiRegistry>, UiControl) {
     let registry = Arc::new(UiRegistry::default());
     let observers = Arc::new(Observers::default());
     let bus = Arc::new(SdkBus {
@@ -757,7 +871,7 @@ pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
     });
     let (tx, rx) = mpsc::unbounded_channel();
     let control = UiControl { tx: tx.clone() };
-    tokio::spawn(Processor::new(registry.clone(), bus).run(rx));
+    tokio::spawn(Processor::new(registry.clone(), bus, allowed).run(rx));
 
     // Hooks by id before registering, so they see every observer.
     {
@@ -843,9 +957,10 @@ pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
                  function as the target. Once the observer is active, the ADE worker calls this \
                  function with { path } for that observer alone, and the target receives \
                  { path } and answers { content, content_type? }, which the ADE worker serves. \
-                 A later observer of the same path supersedes the earlier one \
+                 A later observer of the same path and target supersedes the earlier one \
                  (UI_ASSET_SUPERSEDED); a failed fetch rejects the observer \
-                 (UI_ASSET_FETCH_FAILED). An observer announced again after its worker \
+                 (UI_ASSET_FETCH_FAILED), and so does a worker this ADE was not \
+                 started to load (UI_ASSET_NOT_ALLOWED). An observer announced again after its worker \
                  reattached is fetched again.",
             )
             .args_format::<AssetArgs>()
@@ -1103,14 +1218,15 @@ pub(crate) mod test_support {
             .insert(observer_id.to_string(), path.to_string());
         inner.by_path.insert(
             path.to_string(),
-            Asset {
+            vec![Asset {
+                target: observer_id.to_string(),
                 observer_id: observer_id.to_string(),
                 kind: AssetKind::Script,
                 hash: content_hash(content),
                 content: content.to_string(),
                 content_type: AssetKind::Script.content_type().to_string(),
                 warnings: Vec::new(),
-            },
+            }],
         );
     }
 }
@@ -1120,11 +1236,16 @@ mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
 
+    const PAGE: &str = "state/page.js";
+
     /// Scripted bus: canned content per path; records what it sends,
     /// publishes and rejects. Every observer is accepted unless refused.
     struct MockBus {
         content: StdMutex<HashMap<String, Result<String, String>>>,
+        target: StdMutex<String>,
         refused: StdMutex<HashSet<String>>,
+        /// Whose each observer is, by its id: `state@1.0.0`.
+        registrants: StdMutex<HashMap<String, String>>,
         sent: StdMutex<Vec<(String, UiAssetsEvent)>>,
         published: StdMutex<Vec<UiAssetsEvent>>,
         rejected: StdMutex<Vec<(String, String)>>,
@@ -1134,7 +1255,9 @@ mod tests {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 content: StdMutex::new(HashMap::new()),
+                target: StdMutex::new("state::ui-content".to_string()),
                 refused: StdMutex::new(HashSet::new()),
+                registrants: StdMutex::new(HashMap::new()),
                 sent: StdMutex::new(Vec::new()),
                 published: StdMutex::new(Vec::new()),
                 rejected: StdMutex::new(Vec::new()),
@@ -1146,6 +1269,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .insert(path.to_string(), Ok(content.to_string()));
+        }
+
+        async fn page(&self, p: &Processor, target: &str, id: &str) {
+            *self.target.lock().unwrap() = target.to_string();
+            self.set_content(PAGE, id);
+            p.commit_asset(id, script(PAGE)).await;
         }
 
         fn set_error(&self, path: &str, err: &str) {
@@ -1178,6 +1307,20 @@ mod tests {
             !self.refused.lock().unwrap().contains(observer_id)
         }
 
+        async fn registrant(&self, observer_id: &str, _: &str) -> Result<Registrant, String> {
+            let registrants = self.registrants.lock().unwrap();
+            let (name, version) = registrants
+                .get(observer_id)
+                .and_then(|worker| worker.split_once('@'))
+                .ok_or("the engine did not say whose it is")?;
+            Ok(Registrant {
+                name: name.to_string(),
+                version: Some(version.to_string()),
+                own: false,
+                elsewhere: None,
+            })
+        }
+
         async fn fetch_content(
             &self,
             _observer_id: &str,
@@ -1185,6 +1328,7 @@ mod tests {
         ) -> Result<FetchedContent, String> {
             match self.content.lock().unwrap().get(path) {
                 Some(Ok(c)) => Ok(FetchedContent {
+                    target: self.target.lock().unwrap().clone(),
                     content: c.clone(),
                     content_type: None,
                 }),
@@ -1221,7 +1365,133 @@ mod tests {
 
     fn processor(bus: Arc<MockBus>) -> (Processor, Arc<UiRegistry>) {
         let registry = Arc::new(UiRegistry::default());
-        (Processor::new(registry.clone(), bus), registry)
+        (Processor::new(registry.clone(), bus, None), registry)
+    }
+
+    /// Runs `added` (observer, worker, path) under the list `allowed`.
+    async fn run_allowed(
+        bus: &Arc<MockBus>,
+        allowed: &str,
+        added: &[(&str, &str, AssetArgs)],
+    ) -> Arc<UiRegistry> {
+        let registry = Arc::new(UiRegistry::default());
+        let list = Some(allowed.parse().unwrap());
+        let processor = Processor::new(registry.clone(), bus.clone(), list);
+        let mut events = Vec::new();
+        for (observer_id, worker, args) in added {
+            bus.registrants
+                .lock()
+                .unwrap()
+                .insert(observer_id.to_string(), worker.to_string());
+            events.push(QueueEvent::AssetAdded {
+                observer_id: observer_id.to_string(),
+                args: args.clone(),
+            });
+        }
+        run_events(processor, events).await;
+        registry
+    }
+
+    fn served(registry: &UiRegistry) -> Vec<String> {
+        registry.manifest().into_iter().map(|a| a.path).collect()
+    }
+
+    #[tokio::test]
+    async fn a_list_covers_scripts_styles_and_modules() {
+        let bus = MockBus::new();
+        let mut added = Vec::new();
+        for (kind, file) in [
+            (AssetKind::Script, "page.js"),
+            (AssetKind::Style, "page.css"),
+            (AssetKind::Module, "part.js"),
+        ] {
+            for worker in ["state", "shell"] {
+                let path = format!("{worker}/{file}");
+                bus.set_content(&path, "x");
+                added.push((
+                    path.clone(),
+                    format!("{worker}@1.0.0"),
+                    AssetArgs { kind, path },
+                ));
+            }
+        }
+        let added: Vec<_> = added
+            .iter()
+            .map(|(id, worker, args)| (id.as_str(), worker.as_str(), args.clone()))
+            .collect();
+        let registry = run_allowed(&bus, "state", &added).await;
+        assert_eq!(
+            served(&registry),
+            ["state/page.css", "state/page.js", "state/part.js"]
+        );
+        let rejected = bus.rejected();
+        assert_eq!(rejected.len(), 3);
+        assert!(
+            rejected
+                .iter()
+                .all(|(id, code)| id.starts_with("shell/") && code == CODE_NOT_ALLOWED)
+        );
+
+        let workers = registry.workers();
+        let shell = workers.iter().find(|w| w.worker == "shell").unwrap();
+        assert!(shell.refused.is_some() && shell.assets == 0);
+        let state = workers.iter().find(|w| w.worker == "state").unwrap();
+        assert!(state.refused.is_none() && state.assets == 3);
+    }
+
+    #[tokio::test]
+    async fn one_that_is_not_allowed_replaces_nothing() {
+        let bus = MockBus::new();
+        bus.set_content("state/page.js", "x");
+        let registry = run_allowed(
+            &bus,
+            "state",
+            &[
+                ("first", "state@1.0.0", script("state/page.js")),
+                ("second", "shell@1.0.0", script("state/page.js")),
+            ],
+        )
+        .await;
+        assert_eq!(served(&registry), ["state/page.js"]);
+        assert_eq!(
+            bus.rejected(),
+            [("second".to_string(), CODE_NOT_ALLOWED.to_string())]
+        );
+        assert_eq!(bus.published().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn each_registration_is_looked_at_again() {
+        let bus = MockBus::new();
+        bus.set_content("state/page.js", "x");
+        let old = ("old", "state@1.0.0", script("state/page.js"));
+        let new = ("new", "state@2.0.0", script("state/page.js"));
+        let registry = run_allowed(&bus, "state@1.0.0", &[old.clone(), new.clone()]).await;
+        assert_eq!(served(&registry), ["state/page.js"]);
+        assert_eq!(
+            registry.workers()[0].refused.as_deref(),
+            Some("runs 2.0.0, and this ADE allows 1.0.0")
+        );
+        // Back in the allowed one, nothing is left of the refusal.
+        let registry = run_allowed(&bus, "state@1.0.0", &[new, old]).await;
+        assert_eq!(served(&registry), ["state/page.js"]);
+        assert_eq!(registry.workers()[0].refused, None);
+    }
+
+    #[tokio::test]
+    async fn without_an_answer_from_the_engine_nothing_is_loaded() {
+        let bus = MockBus::new();
+        bus.set_content("state/page.js", "x");
+        let registry = Arc::new(UiRegistry::default());
+        let list = Some("state".parse().unwrap());
+        let processor = Processor::new(registry.clone(), bus.clone(), list);
+        let event = QueueEvent::AssetAdded {
+            observer_id: "nobody".to_string(),
+            args: script("state/page.js"),
+        };
+        run_events(processor, vec![event]).await;
+        assert!(served(&registry).is_empty());
+        assert_eq!(bus.rejected()[0].1, CODE_NOT_ALLOWED);
     }
 
     fn set_of(path: &str, kind: AssetKind, content: &str) -> UiAssetsEvent {
@@ -1420,11 +1690,116 @@ mod tests {
             ]
         );
 
+        assert_eq!(registry.lock().by_path[PAGE].len(), 1);
+
         // The superseded observer's removal arrives as an unknown id —
         // nothing removed, no delete.
         p.remove_asset("o1").await;
         assert!(registry.serve("state/page.js").is_some());
         assert_eq!(bus.published().len(), 2);
+    }
+
+    async fn two_pages() -> (Arc<MockBus>, Processor, Arc<UiRegistry>) {
+        let bus = MockBus::new();
+        let (p, registry) = processor(bus.clone());
+        bus.page(&p, "a", "a1").await;
+        bus.page(&p, "b", "b1").await;
+        assert!(bus.rejected().is_empty());
+        assert_eq!(registry.serve(PAGE).unwrap().0, "b1");
+        assert_eq!(registry.manifest().len(), 1);
+        assert_eq!(registry.workers()[0].assets, 1);
+        (bus, p, registry)
+    }
+
+    #[tokio::test]
+    async fn a_page_comes_back_and_is_announced_to_open_and_new_tabs() {
+        let (bus, p, registry) = two_pages().await;
+        p.remove_asset("b1").await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "a1");
+        assert_eq!(registry.manifest()[0].hash, content_hash("a1"));
+        assert_eq!(
+            bus.published(),
+            ["a1", "b1", "a1"].map(|c| set_of(PAGE, AssetKind::Script, c))
+        );
+        p.sync_tab("tab").await;
+        let UiAssetsEvent::Sync { assets } = &bus.sent()[0].1 else {
+            panic!("expected a sync");
+        };
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].hash, content_hash("a1"));
+    }
+
+    #[tokio::test]
+    async fn three_pages_come_back_in_turn() {
+        let (bus, p, registry) = two_pages().await;
+        bus.page(&p, "c", "c1").await;
+        for (id, content) in [("c1", "b1"), ("b1", "a1")] {
+            p.remove_asset(id).await;
+            assert_eq!(registry.serve(PAGE).unwrap().0, content);
+            assert_eq!(
+                bus.published().pop().unwrap(),
+                set_of(PAGE, AssetKind::Script, content)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_does_not_come_back_if_its_worker_left_first() {
+        let (bus, p, registry) = two_pages().await;
+        p.remove_asset("a1").await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "b1");
+        assert_eq!(bus.published().len(), 2);
+        p.remove_asset("b1").await;
+        assert!(registry.serve(PAGE).is_none());
+        assert_eq!(bus.published().pop().unwrap(), delete_of(PAGE));
+    }
+
+    #[tokio::test]
+    async fn a_restart_leaves_no_old_page_behind() {
+        let (bus, p, registry) = two_pages().await;
+        bus.page(&p, "a", "a2").await;
+        assert_eq!(
+            bus.rejected(),
+            [("a1".to_string(), CODE_SUPERSEDED.to_string())]
+        );
+        assert_eq!(registry.serve(PAGE).unwrap().0, "a2");
+        p.remove_asset("a2").await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "b1");
+        p.remove_asset("b1").await;
+        assert!(registry.serve(PAGE).is_none());
+        assert!(registry.lock().by_id.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ten_saves_leave_one_version() {
+        let bus = MockBus::new();
+        let (p, registry) = processor(bus.clone());
+        for i in 1..=10 {
+            bus.page(&p, "a", &i.to_string()).await;
+        }
+        assert_eq!(bus.rejected().len(), 9);
+        assert_eq!(registry.lock().by_id.len(), 1);
+        assert_eq!(registry.lock().by_path[PAGE].len(), 1);
+        assert_eq!(registry.serve(PAGE).unwrap().0, "10");
+        p.remove_asset("10").await;
+        assert!(registry.serve(PAGE).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_page_only_comes_back_when_enabled_again() {
+        let (bus, p, registry) = two_pages().await;
+        p.apply_disabled_workers(disabled(&["state"])).await;
+        let before = bus.published();
+        p.remove_asset("b1").await;
+        assert!(registry.serve(PAGE).is_none());
+        assert!(registry.manifest().is_empty());
+        assert_eq!(bus.published(), before);
+        p.apply_disabled_workers(disabled(&[])).await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "a1");
+        assert_eq!(
+            bus.published().pop().unwrap(),
+            set_of(PAGE, AssetKind::Script, "a1")
+        );
     }
 
     #[tokio::test]

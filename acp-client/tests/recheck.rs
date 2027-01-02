@@ -6,7 +6,7 @@
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use acp_client::builtin::{Builtin, Fallback};
 use acp_client::cache::ProbeStatus;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
-use acp_client::runtime::RunTimings;
+use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
 use support::{FakeHost, Started, boot, eventually, fast_run};
@@ -31,8 +31,13 @@ const TABLE: &[Builtin] = &[Builtin {
     iii_cli_env: &[],
     protocol: 1,
     moves_sessions: false,
+    continues_commands: false,
     account_family: None,
+    app_server: None,
+    env: &[],
+    shared_name: false,
     asks_in: &[],
+    asks: acp_client::builtin::Asks::Seen,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -290,8 +295,12 @@ const WITH_FALLBACK: &[Builtin] = &[Builtin {
 /// A manager on the fallback table, `npx` the fake agent and `fake-needs`
 /// a file never run, both in the worker PATH's folder, with `{"agents": {}}` applied.
 async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
+    through_npx_on(WITH_FALLBACK, agent, run).await
+}
+
+async fn through_npx_on(table: &'static [Builtin], agent: &Scripted, run: RunTimings) -> Lab {
     let lab = Lab::unconfigured(None, |dir| ManagerOptions {
-        builtins: WITH_FALLBACK,
+        builtins: table,
         ..options(dir, run)
     });
     agent.wrapper(lab.dir.path(), "npx");
@@ -303,7 +312,14 @@ async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
 
 const MOVES: &[Builtin] = &[Builtin {
     moves_sessions: true,
+    continues_commands: false,
     ..TABLE[0]
+}];
+
+/// Finds its sessions by their id, and runs through `npx` until installed.
+const MOVES_WITH_FALLBACK: &[Builtin] = &[Builtin {
+    moves_sessions: true,
+    ..WITH_FALLBACK[0]
 }];
 
 /// The `session/load` frames and the count of `session/new` frames a
@@ -334,9 +350,72 @@ async fn moved_turn(table: &'static [Builtin]) -> (Vec<Value>, usize, Lab) {
     run_turn(&lab.host, "found", other.path(), "s1", "t2").await;
     let log = agent.log().into_iter();
     let loads: Vec<Value> = log.filter(|f| f["method"] == "session/load").collect();
-    let there = json!(other.path());
+    let there = json!(named(table, other.path()));
     assert!(loads.iter().all(|f| f["params"]["cwd"] == there));
     (loads, opened(&agent) - before, lab)
+}
+
+/// `folder` as an agent of `table` is told it.
+fn named(table: &[Builtin], folder: &Path) -> PathBuf {
+    match cfg!(target_os = "macos") && table[0].moves_sessions {
+        true => folder.canonicalize().unwrap(),
+        false => folder.to_path_buf(),
+    }
+}
+
+/// Prevents: a Codex on macOS whose every command fails, because its sandbox
+/// takes no folder a link leads to, or that stays in the folder a link led to
+/// before.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_folder_is_named_to_codex_by_its_own_path_on_macos_alone() {
+    use std::os::unix::fs::symlink;
+    let hello = json!({"result": {"protocolVersion": 1, "agentCapabilities": {
+        "loadSession": true, "sessionCapabilities": {"additionalDirectories": {}}}}});
+    for table in [MOVES, TABLE] {
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        for folder in ["cache", "one", "two"] {
+            std::fs::create_dir(at(folder)).unwrap();
+        }
+        symlink(at("cache"), at("linked-cache")).unwrap();
+        symlink(at("one"), at("link")).unwrap();
+        let mut script = says_ok();
+        script["answers"] = json!({ "initialize": hello });
+        let agent = Scripted::new(script);
+        let lab = Lab::unconfigured(Some(&agent), |dir| ManagerOptions {
+            builtins: table,
+            uploads_cache: Some(at("linked-cache")),
+            ..options(dir, fast_run())
+        });
+        let raw = RawConfig::from_value(&json!({"agents": {}}));
+        lab.manager.apply_config(raw).await;
+        lab.probed().await;
+        let opened = |method: &str| {
+            let log = agent.log().into_iter().filter(|f| f["method"] == method);
+            log.map(|frame| frame["params"].clone()).collect::<Vec<_>>()
+        };
+        let probes = opened("session/new").len();
+        for turn in ["t1", "t2"] {
+            run_turn(&lab.host, "found", &at("link"), "s1", turn).await;
+        }
+        // The second turn goes on in the session of the first.
+        let new = opened("session/new").split_off(probes);
+        assert_eq!((new.len(), opened("session/load").len()), (1, 0));
+        assert_eq!(new[0]["cwd"], json!(named(table, &at("link"))));
+        let uploads = named(table, &at("linked-cache/iii/acp/uploads"));
+        assert_eq!(new[0]["additionalDirectories"], json!([uploads]));
+
+        std::fs::remove_file(at("link")).unwrap();
+        symlink(at("two"), at("link")).unwrap();
+        let now = named(table, &at("link"));
+        run_turn(&lab.host, "found", &at("link"), "s1", "t3").await;
+        let again = opened("session/load");
+        match now == at("link") {
+            true => assert!(again.is_empty(), "{again:?}"),
+            false => assert_eq!(again[0]["cwd"], json!(now)),
+        }
+    }
 }
 
 fn has_no_resume_notice(lab: &Lab) -> bool {
@@ -462,6 +541,56 @@ async fn a_live_builtin_stays_on_its_command_while_only_npx_is_found() {
     assert_eq!(
         message,
         "Found CLI now starts with another command, so this conversation starts a new agent session that does not remember the earlier messages."
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_finds_its_sessions_keeps_them_when_its_command_changes() {
+    let can_load =
+        json!({"result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}});
+    let mut script = says_ok();
+    script["answers"] = json!({"initialize": can_load});
+    let agent = Scripted::new(script.clone());
+    let lab = through_npx_on(MOVES_WITH_FALLBACK, &agent, idle(200)).await;
+    lab.probed().await;
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t1").await;
+    let row = || lab.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    let before = row();
+    let count = |method: &str| methods(&agent).iter().filter(|m| *m == method).count();
+
+    // Another command, as another version in the `npx` arguments is.
+    agent.wrapper(lab.dir.path(), "fake-cli");
+    assert!(lab.manager.recheck().await);
+    // Its probe opens a session too.
+    lab.probed().await;
+    let opened = count("session/new");
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t2").await;
+    let log = agent.log().into_iter();
+    let loads: Vec<Value> = log.filter(|f| f["method"] == "session/load").collect();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["params"]["sessionId"], before["acp_session_id"]);
+    assert_eq!(count("session/new"), opened);
+    assert!(!has_no_resume_notice(&lab));
+    assert_eq!(row()["acp_session_id"], before["acp_session_id"]);
+    assert_ne!(row()["fingerprint"], before["fingerprint"]);
+
+    // One it can't open any more is replaced, and the chat says so.
+    let refused = json!({"error": {"code": -32603, "message": "no such session"}});
+    script["answers"]["session/load"] = refused;
+    agent.rewrite(script);
+    std::fs::remove_file(lab.wrapper()).unwrap();
+    eventually("the entry is back on npx", || async {
+        lab.manager.recheck().await;
+        !lab.manager.entry("found").await.unwrap().args.is_empty()
+    })
+    .await;
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t3").await;
+    let entries = lab.host.transcript("s1");
+    let notice = entries.iter().find(|e| e["id"] == "e_t3_no_resume");
+    let message = &notice.expect("the no_resume notice")["custom"]["data"]["message"];
+    assert!(
+        message.as_str().unwrap().contains("could not resume"),
+        "{message}"
     );
 }
 

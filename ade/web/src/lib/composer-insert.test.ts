@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { Attachment } from '@/types/chat'
 import {
   attachToChat,
   type ComposerInsert,
@@ -110,7 +111,7 @@ describe('files for one chat', () => {
   const file = (name: string) => new File([], name)
 
   it('wait for that chat’s composer, and are claimed once', () => {
-    const other: File[][] = []
+    const other: (File[] | Attachment[])[] = []
     const offOther = registerComposer('other', 'chat-2')
     const off = onComposerAttach((files) => other.push(files), 'other')
     const [a, b] = [file('a'), file('b')]
@@ -125,7 +126,7 @@ describe('files for one chat', () => {
   })
 
   it('go straight to its composer when the chat is open', () => {
-    const seen: File[][] = []
+    const seen: (File[] | Attachment[])[] = []
     const offComposer = registerComposer('open', 'chat-1')
     const off = onComposerAttach((files) => seen.push(files), 'open')
     const a = file('a')

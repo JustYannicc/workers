@@ -13,13 +13,22 @@ discovery, `pr-checks`, links, the dependency audit and the kits. Everything
 that compiles, starts an engine or needs macOS or Windows waits for the pull
 request to be marked ready (`gh pr ready`), which starts a run of its own, and
 then runs on every push. In `ci.yml` the gate is `discover_changed_workers.py
---draft`, which selects none of the heavy jobs; the other workflows skip their
-jobs on `github.event.pull_request.draft`. A new workflow with a `pull_request`
+--draft`, which selects none of the heavy jobs; `unused-code` and the other workflows
+skip on `github.event.pull_request.draft`. A new workflow with a `pull_request`
 trigger does the same, or its jobs join `LIGHT_JOBS` in
 [`test_rust_ci_workflows.py`](../../.github/scripts/tests/test_rust_ci_workflows.py).
 
 Re-running a run repeats the event that started it: one that started on a draft
 stays a draft's. How agents work with this: [`AGENTS.md`](../../AGENTS.md).
+
+## Pull request size
+
+[`pr-size.yml`](../../.github/workflows/pr-size.yml) labels every open pull
+request `size:XS` to `size:XXL` by its changed lines, twice an hour. Test files
+don't count unless there is nothing else, and lock files never do; Rust tests
+inside a source file do. The limits are in
+[`pr_size.py`](../../.github/scripts/pr_size.py). A pull request that stands on
+others counts their lines too, until they are merged.
 
 ## Discovery
 
@@ -94,7 +103,24 @@ a visit asks for more files or bytes than
 median of three rounds is compared with each limit, so one odd visit does not
 fail a run. The limits are counts and sizes, which the machine hardly moves;
 times are printed only. A change that makes opening the console cheaper lowers
-them ([README](../../ade/web/e2e/stress/README.md#cold-start)).
+them ([README](../../ade/web/e2e/stress/README.md#cold-start)). The same step
+checks that the chat list of the last visit is on screen before the engine is
+reached, never another project's, and sooner than without it. That last one is
+a time, but the difference between two pages that take turns on one machine.
+Its chats are the real session-manager's, which the step builds first.
+[`chat-traffic.spec.ts`](../../ade/web/e2e/stress/chat-traffic.spec.ts) does for
+an open chat what the cold start limits do for the console. It fails when
+opening a chat, scrolling back, switching, reconnecting, an answer in another
+chat or an agent at work in this one brings the page more from the engine than
+the limits in the spec.
+
+**Workspace switching limits.** The `ade-web` job clicks between workspaces of
+the real console in Chromium, over a made-up engine, and fails when coming back
+to one costs more calls or loses more than
+[`workspaces.spec.ts`](../../ade/web/e2e/stress/workspaces.spec.ts) allows, when
+one out of sight goes on working, or when memory grows with the switches. The
+limits are counts; times are printed only
+([README](../../ade/web/e2e/stress/README.md#workspace-switching)).
 
 ### Rust reproducibility and caches
 
@@ -154,6 +180,19 @@ inputs behind it: compare two commits to see why a worker was rebuilt.
 - **Expiry.** An entry is never updated, only replaced by another key. Keep a
   lifecycle rule on the bucket that deletes objects after 30 days.
 
+## Unused files and exports
+
+`unused-code` warns about the files and exports of the pnpm workspace that a
+pull request leaves unused, new ones and ones that lost their last use. It
+never fails and tells no old finding:
+[`unused_code.py`](../../.github/scripts/unused_code.py) runs knip on the change
+and on its base. What knip can't see as an entry point goes in
+[`knip.jsonc`](../../knip.jsonc). Stylesheets and the folders outside the
+workspace aren't looked at. On a branch: `python3 .github/scripts/unused_code.py
+--base "$(git merge-base origin/main HEAD)"` (in a fork, the remote that is this
+repository), with everything committed and the dependencies installed. It switches
+the checkout to the base and back.
+
 ## Fixed ports
 
 The engine's port, 49134, and the other fixed ports CI listens on (49200 for
@@ -190,6 +229,9 @@ prove that this metadata is present or typed.
    (`engine::observers::list`); asserts a non-empty, typed interface and no
    observer in state `error` (a `pending` observer whose target is not
    registered is a warning)
+5. `worker_events.py` — fails when a worker changes data without an event, or
+   when a `watch` cannot be stopped or read
+   ([events and watches](../sops/events-and-watches.md))
 
 **Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `acp`).
 The release compiler records this as `interface_capture: skipped`; only that
@@ -213,6 +255,8 @@ Some workers have harness-level e2e beyond unit tests:
 | `database-e2e.yml` | `database` |
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
+| `acp-agents-e2e.yml` | `acp-client`, with the real OpenCode, pi and fx and a made-up model: no account, no tokens. Each Monday also with their newest versions |
+| `acp-client-e2e.yml` | `acp-client`, with real `harness`, `session-manager`, `queue` and `state` binaries and a scripted agent |
 | `mesh-e2e.yml` | `mesh` (deprecated, manual runs only), with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
 | `router-writing-e2e.yml` | The titles and drafts of `llm-router`, with real `state` and `provider-openai` binaries and a made-up model server |
 | `router-writing-prompts.yml` | The prompts of those titles and drafts, and of the check of a goal, with a real model, every Monday and on demand; not on pull requests |

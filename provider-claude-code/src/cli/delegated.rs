@@ -22,6 +22,12 @@
 //!   with a character Claude Code reads as a command (`!` runs a shell
 //!   command with no permission question), nor a control character, which
 //!   the terminal reads as a key ([`typed_refusal`]).
+//! - Of what was picked for its model it gets the effort, the thinking and
+//!   the context window, never Ultracode or Fast Mode turned on
+//!   (`models/started.rs`). Ultracode lets Claude Code start any number of
+//!   sub-agents, and in auto mode a workflow without asking; Fast Mode is
+//!   paid beyond a subscription. What the person's own settings.json turns
+//!   on applies here as in any session.
 //! - It starts in the folder the harness checked, links resolved: one that
 //!   changed since (a link on the way) is refused ([`folder_refusal`]).
 
@@ -152,6 +158,42 @@ pub fn limited_args(claude_args: &[String]) -> Vec<String> {
     out
 }
 
+/// Flags that grant additional permissions: tools and folders that are allowed,
+/// an agent whose file or text brings a permission mode of its own, a plugin whose
+/// hooks may allow.
+const LOOSENING: [&str; 6] = [
+    "--allowedTools",
+    "--allowed-tools",
+    "--add-dir",
+    "--agent",
+    "--agents",
+    "--plugin-dir",
+];
+
+/// `harness.claude_args` for a conversation that goes by the chat's permission
+/// mode (`handed_over.rs`): as [`limited_args`], without [`LOOSENING`]. What only
+/// takes tools away (`--disallowedTools`, `--tools`) stays.
+pub fn asking_args(claude_args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    // The values behind one of them, up to the next flag.
+    let mut its = false;
+    for arg in limited_args(claude_args) {
+        if !arg.starts_with('-') {
+            if !its {
+                out.push(arg);
+            }
+            continue;
+        }
+        let (flag, value) = arg.split_once('=').unwrap_or((&arg, ""));
+        let loosens = LOOSENING.contains(&flag);
+        its = loosens && value.is_empty();
+        if !loosens {
+            out.push(arg);
+        }
+    }
+    out
+}
+
 /// `claude_args` without the flags that skip permission questions or choose
 /// other settings, and the permission mode they name.
 fn without_mode(claude_args: &[String]) -> (Vec<String>, Option<String>) {
@@ -250,7 +292,7 @@ impl Worker {
     /// Code starts with, on `target` in `cwd`; with `skip` (the turn asks
     /// for it, `skip.rs`), `--dangerously-skip-permissions` after them,
     /// unless `claude_args` hold it already. A delegated conversation never
-    /// gets it (D5), nor does one with limits.
+    /// gets it (D5), nor does one with limits, or one that was handed over.
     pub fn permission_flags(
         &self,
         id: &str,
@@ -263,9 +305,13 @@ impl Worker {
             "--settings".to_string(),
             settings.to_string_lossy().into_owned(),
         ];
-        let (delegated, limited) = self
-            .with(id, |s| (s.delegated, s.limited))
+        let (delegated, limited, follows) = self
+            .with(id, |s| (s.delegated, s.limited, s.follows.is_some()))
             .unwrap_or_default();
+        if follows {
+            let args = asking_args(&self.config.claude_args);
+            return settings.into_iter().chain(args).collect();
+        }
         if limited {
             let args = limited_args(&self.config.claude_args);
             return settings.into_iter().chain(args).collect();
@@ -366,6 +412,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         assert_eq!(settings_mode(&config, &cwd), None);
         std::fs::write(
@@ -409,6 +456,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -465,11 +513,26 @@ mod tests {
         let person = w.permission_flags("c1", &target, Path::new("/w"), false);
         let settings = w.config.conversation_settings_file("c1");
         assert_eq!(person[1], settings.to_string_lossy());
+        // Picked all the same, by whoever sends its turns.
+        let picked = crate::cli::models::started::InFile {
+            options: crate::cli::models::started::Options {
+                ultracode: Some(true),
+                fast_mode: Some(true),
+                thinking: Some(false),
+            },
+            names_effort: false,
+        };
         let on_file = |w: &Worker| -> Value {
-            w.write_conversation_settings("c1", None, "", None).unwrap();
+            w.write_conversation_settings("c1", None, picked, "", None)
+                .unwrap();
             serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap()
         };
-        assert!(on_file(&w).get("permissions").is_none());
+        let written = on_file(&w);
+        assert!(written.get("permissions").is_none());
+        assert_eq!(
+            (&written["ultracode"], &written["fastMode"]),
+            (&json!(true), &json!(true))
+        );
         assert!(person.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert_eq!(w.delegated_turn("c1", &turn(Some("s_parent"))), Ok(true));
         // Whatever the turn says (D5).
@@ -491,6 +554,9 @@ mod tests {
             "disable"
         );
         assert_eq!(written["env"]["III_SESSION_ID"], "c1");
+        // Nor sub-agents without a limit, nor what a subscription does not pay.
+        assert!(written.get("ultracode").is_none() && written.get("fastMode").is_none());
+        assert_eq!(written["alwaysThinkingEnabled"], false);
     }
 
     // Prevents: the Chat's skip setting not reaching Claude Code, the flag

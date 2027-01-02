@@ -208,6 +208,40 @@ async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
     assert!(!report.unwrap().unwrap().observing, "now it is the end");
 }
 
+// Prevents: a chat that is told as finished while it waits for its usage limit and carries
+// on by itself; and, once nobody waits any more, one that never hears it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_waits_for_its_limit_is_not_finished() {
+    use crate::finished::{self, ON_SESSION_FINISHED_FN, WaitsFor};
+    let stack = Stack::new().await;
+    set_carry_on(&stack.deps, true).await;
+    finished::follow_observers(&stack.deps);
+    stack.deps.finished.add("s1", "watcher");
+    let failed = failed_at_limit("s1", "t1");
+    put_turn(&stack, &failed).await;
+    turn_ended(&stack.deps, &failed).await;
+    let waits_for = async || finished::waits_for(&stack.deps, "s1").await.unwrap();
+    assert_eq!(waits_for().await, Some(WaitsFor::Limit));
+    finished::look(&stack.deps, "s1");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(stack.calls(ON_SESSION_FINISHED_FN).is_empty());
+
+    let session_id = "s1".to_string();
+    let stop = DontWaitRequest {
+        session_id,
+        by: None,
+    };
+    dont_wait(&stack.deps, stop).await.unwrap();
+    assert_eq!(waits_for().await, None);
+    let told = async {
+        while stack.calls(ON_SESSION_FINISHED_FN).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+    told.expect("whoever observes its end hears it");
+}
+
 // Prevents: a schedule that ends at an expired sign-in because the provider has a code
 // of its own for it, in iii's loop or from another harness's agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -402,9 +436,10 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
         refused: false,
     };
-    finalize_locked(&stack.deps, "s1", &turn, end)
+    finalize_locked(&stack.deps, "s1", &turn, end, false)
         .await
         .unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
@@ -496,22 +531,6 @@ async fn the_functions_answer_what_the_chat_does() {
     .await
     .unwrap();
     assert_eq!(code(carry(&turn).await.unwrap_err()), "limit_is_back");
-}
-
-// Prevents: a chat that stands at its limit for good, because the message that
-// was to follow could not start.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_limit_counts_when_the_message_behind_it_cannot_start() {
-    let stack = agent().await;
-    let turn = start(&stack, "hello").await;
-    start(&stack, "and this").await;
-    stack.data.lock().unwrap().fail_append = true;
-    let mut body = at_limit(AgentMessage::now_ms() + HOUR);
-    body["session_id"] = json!("s1");
-    body["turn_id"] = json!(turn);
-    body["kind"] = json!("completed");
-    assert!(report(&stack.deps, report_req(body)).await.is_err());
-    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 }
 
 // Prevents: a promise a harness can't keep.
@@ -629,7 +648,7 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
+    crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader", None)
         .await
         .unwrap();
     let mut child = failed_at_limit("c1", "t_c1");

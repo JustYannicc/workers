@@ -9,6 +9,7 @@ use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
+use crate::limit_wait::usage;
 use crate::limit_wait::{
     CarryOnRequest, CheckRequest, TryAccount, carry_on, check, foreign_turn_ended, starting,
     tell_moved, try_account, turn_ended,
@@ -54,6 +55,38 @@ async fn a_chat_carries_on_once_when_its_limit_is_back() {
     assert_eq!(state(&stack).await, None);
     assert_eq!(round(&stack).await, None);
     assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: a run nobody hears the end of, because the harness went down between the
+// line of a fresh session and the end of the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_left_from_before_a_fresh_session_is_told_as_over() {
+    let stack = agent().await;
+    let failed = hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    let line = crate::fresh::line(AgentMessage::now_ms());
+    let session = stack.deps.session().await;
+    let drawn = session.append_custom("s1", crate::context_path::COMPACTION, line, "line", None);
+    drawn.await.unwrap();
+    let over = || {
+        let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        let over = ends.into_iter().filter(|end| end["terminal"] == true);
+        over.map(|end| end["turn_id"].clone()).collect::<Vec<_>>()
+    };
+    assert!(over().is_empty());
+
+    round(&stack).await;
+
+    let told = async {
+        while over().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), told).await;
+    told.expect("the end is told");
+    assert_eq!(over(), [json!(failed)]);
+    assert_eq!(state(&stack).await, None);
+    assert_eq!(stack.calls(TURN).len(), 1, "nothing started");
 }
 
 // Prevents: a second start after the harness went down between starting the
@@ -446,7 +479,8 @@ async fn a_chat_that_would_go_on_with_another_account_does_not_start() {
 
     stack.data.lock().unwrap().tmux = accounts("work");
     // Picked between the look at the account and the start.
-    let went = start(&stack.deps, "s1").await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let went = start(&stack.deps, "s1", &turn_id).await;
     assert_eq!(went.unwrap(), Look::Settled);
     assert_eq!(state(&stack).await, Some(WaitState::Off));
     assert_eq!(stack.calls(TURN).len(), 1);
@@ -571,6 +605,14 @@ async fn accounts_that_are_away_for_a_moment_are_no_pick() {
     assert_eq!(stack.calls(turn).len(), 4);
 }
 
+/// A person writes into the chat: answers the turn.
+async fn writes(stack: &Stack, session_id: &str) -> String {
+    let sent = json!({ "session_id": session_id, "message": "and now?", "provider": "p",
+        "model": "m", "idempotency_key": uuid::Uuid::new_v4().to_string() });
+    let sent = crate::functions::send::handle_call(&stack.deps, request(sent)).await;
+    sent.unwrap().turn_id
+}
+
 /// The harness went down in a try `by` someone, days before the chat is due.
 async fn went_down_trying(stack: &Stack, by: Trier) {
     store::update(&stack.deps, "s1", |wait| {
@@ -601,7 +643,7 @@ async fn a_try_the_harness_went_down_in_is_over_once_it_is_back() {
     assert_eq!(stack.calls(TURN).len(), 1, "nothing starts by it");
 
     // While the turn runs, in another worker: its end counts, not this.
-    let turn = sends(&stack, "again").await;
+    let turn = writes(&stack, "s1").await;
     went_down_trying(&stack, Trier::Person).await;
     assert!(settle_left(&stack.deps).await);
     assert_eq!(trying().await, Some(Trier::Person));
@@ -1180,6 +1222,7 @@ async fn news_to(
         AgentMessage::user_text("[notification] the build is done"),
         Some(entry_id),
         Some(&json!({ "notification": true, "binding": "sub_1" })),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap()
@@ -1226,13 +1269,7 @@ async fn news_waits_for_a_limit_another_chat_met() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_a_person_asks_for_starts_at_once_all_the_same() {
     let stack = one_at_its_limit_and_one_idle().await;
-    let write = async || {
-        let sent = json!({ "session_id": "s2", "message": "and now?",
-            "provider": "p", "model": "m" });
-        let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-        sent.unwrap().turn_id
-    };
-    let turn = write().await;
+    let turn = writes(&stack, "s2").await;
     assert_eq!(stack.calls(TURN).len(), 2);
     end(&stack, "s2", &turn, json!({})).await;
 
@@ -1254,7 +1291,7 @@ async fn what_a_person_asks_for_starts_at_once_all_the_same() {
     met_again(&stack).await;
     news(&stack, "e_second").await;
     assert_eq!(stack.calls(TURN).len(), 3);
-    write().await;
+    writes(&stack, "s2").await;
     let turns = stack.calls(TURN);
     assert_eq!(turns.len(), 4, "a message");
     assert_eq!(turns[3]["user_entry_id"], "e_second");
@@ -1292,6 +1329,64 @@ async fn news_before_a_persons_message_is_not_held() {
         .await;
         let turns = stack.calls(TURN);
         assert_eq!(turns.len(), if person { 2 } else { 1 }, "{turns:?}");
+    }
+}
+
+// Prevents: a schedule's message that waits for a known limit without a try, though a
+// person has just pressed Resume; and one that is tried though nobody did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_tries_a_schedules_message_at_once() {
+    for resumes in [true, false] {
+        let stack = one_at_its_limit_and_one_idle().await;
+        let row = crate::state::QueuedMessage {
+            id: "q_nightly".into(),
+            session_id: "s2".into(),
+            message: AgentMessage::user_text("every night"),
+            entry_id: "e_nightly".into(),
+            origin: None,
+            sender: None,
+            channel: Some(crate::functions::send::DeliveryChannel::Direct),
+            written_at: None,
+            by_person: false,
+            at_most: None,
+            time_zone: None,
+            turn_opts: Some(crate::functions::ext_turn::TurnOpts {
+                model: Some("m".into()),
+                provider: Some("p".into()),
+                carry_on: true,
+                ..Default::default()
+            }),
+            voice: None,
+            carry_on: false,
+            carry_on_at: None,
+            hold_on_restart: false,
+            held: resumes,
+            held_for: resumes.then_some(crate::held_queue::HeldFor::Stop),
+            editors: Vec::new(),
+            alone: None,
+            after_turn: false,
+            model_follows: false,
+            picks: None,
+            queued_at: AgentMessage::now_ms(),
+        };
+        crate::state::enqueue_message(&stack.deps.iii, &row, 1_000)
+            .await
+            .unwrap();
+
+        if resumes {
+            let session_id = "s2".into();
+            let req = crate::held_queue::ResumeQueuedRequest { session_id };
+            crate::held_queue::resume(&stack.deps, req).await.unwrap();
+        } else {
+            let last = stack.record("s2").await;
+            let _guard = stack.deps.locks.guard("s2").await;
+            crate::functions::ext_turn::start_waiting(&stack.deps, &last)
+                .await
+                .unwrap();
+        }
+
+        let turns = stack.calls(TURN);
+        assert_eq!(turns.len(), if resumes { 2 } else { 1 }, "{turns:?}");
     }
 }
 
@@ -1429,6 +1524,9 @@ async fn only_a_matching_automatic_default_switch_changes_the_wait() {
                             account: Some(json!({ "mode": "pinned", "account_id": "work" })),
                             autocompact: None,
                             skip_permissions: None,
+                            repositories: None,
+                            worktree: None,
+                            scripts: None,
                         },
                         None,
                     )
@@ -1545,7 +1643,8 @@ async fn an_undone_switch_restores_the_wait_and_is_checked_at_the_start() {
         stack.data.lock().unwrap().tmux = rule_accounts("main", false, "");
         if last_check {
             // Undone between the look and the start.
-            let _ = start(&stack.deps, "s1").await;
+            let turn_id = stack.record("s1").await.turn_id;
+            let _ = start(&stack.deps, "s1", &turn_id).await;
             assert_eq!(state(&stack).await, Some(WaitState::Waiting));
             store::update(&stack.deps, "s1", |wait| {
                 let mut wait = wait.cloned().unwrap();
@@ -1779,8 +1878,8 @@ async fn a_retry_that_did_not_start_says_nothing_about_switching() {
     assert!(switch_notices(&stack).is_empty());
 }
 
-/// `s1` waits because the setting is on, on the account `main`; then news comes, which
-/// meets the same limit: known beforehand, or said by the provider once more.
+/// `s1` waits because the setting is on, on the account `main`; then news comes. It waits
+/// along, behind the message that met the limit: `known`, where that one says its model.
 async fn news_into_a_wait_by_setting(known: bool) -> Stack {
     let stack = agent().await;
     describe(
@@ -1801,22 +1900,33 @@ async fn news_into_a_wait_by_setting(known: bool) -> Stack {
         (WaitState::Waiting, AskedBy::Setting)
     );
 
-    news_to(&stack, "s1", "e_news").await;
-    assert_eq!(stack.calls(TURN).len(), if known { 1 } else { 2 });
-    let turn = stack.record("s1").await;
-    assert_ne!(turn.turn_id, before.turn_id);
-    assert!(turn.carry_on && turn.news);
-    if !known {
-        end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
-    }
+    assert!(news_to(&stack, "s1", "e_news").await.queued);
+    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
+    assert_eq!(held_at_limit(&stack).await, ["e_news"]);
     let after = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!(
         (after.state, after.by),
         (WaitState::Waiting, AskedBy::Setting)
     );
     assert_eq!(after.due_at_ms, Some(resets));
-    assert_eq!(after.turn_id, turn.turn_id, "the news is what goes on");
+    assert_eq!(after.turn_id, before.turn_id, "the message is what goes on");
     stack
+}
+
+/// What waits along with `s1` for its limit, in order.
+async fn held_at_limit(stack: &Stack) -> Vec<String> {
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+    let mut rows = rows.unwrap();
+    rows.retain(|row| row.held && row.held_for == Some(crate::held_queue::HeldFor::Limit));
+    rows.into_iter().map(|row| row.entry_id).collect()
+}
+
+/// A schedule's message for `s1`, which asks to be carried on. It waits along.
+async fn every_morning(stack: &Stack) {
+    let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
+        "model": "m", "options": { "carry_on": true } });
+    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+    assert_eq!(sent.unwrap().queued, Some(true));
 }
 
 fn on_account(stack: &Stack, id: &str) {
@@ -1856,28 +1966,24 @@ async fn another_account_still_ends_a_wait_that_news_came_into() {
     }
 }
 
-// Prevents: the same through the chat's own try, which answers the news once more.
+// Prevents: the same through the chat's own try, which the news waits for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_try_of_news_still_waits_by_the_setting() {
+async fn a_refused_try_before_news_still_waits_by_the_setting() {
     let stack = news_into_a_wait_by_setting(false).await;
     came(&stack, "s1", 0).await;
     round(&stack).await;
     let tried = stack.record("s1").await;
-    assert_eq!((tried.status, tried.news), (TurnStatus::Running, true));
+    assert_eq!((tried.status, tried.news), (TurnStatus::Running, false));
     let resets = AgentMessage::now_ms() + 2 * HOUR;
     end(&stack, "s1", &tried.turn_id, at_limit(resets)).await;
     let wait = stored(&stack, "s1").await.unwrap();
     assert_eq!(wait.shown.by, AskedBy::Setting);
-    assert_eq!((wait.shown.due_at_ms, wait.refused), (Some(resets), 2));
+    assert_eq!((wait.shown.due_at_ms, wait.refused), (Some(resets), 1));
+    assert_eq!(held_at_limit(&stack).await, ["e_news"]);
 
     // Somebody who writes into the chat and asks for it is a send like any other.
-    let sent = json!({ "session_id": "s1", "message": "every morning",
-        "options": { "carry_on": true } });
-    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-    let turn = stack.record("s1").await;
-    assert_eq!(sent.unwrap().turn_id, turn.turn_id);
-    assert!(turn.carry_on && !turn.news);
-    end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
+    every_morning(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
 }
@@ -2044,28 +2150,27 @@ async fn iiis_loop_asks_the_provider_when_somebody_wants_an_answer_now() {
     }
 }
 
-// Prevents: a chat that waits again although the setting was switched off, because news
-// was just being answered then.
+// Prevents: a chat that waits again although the setting was switched off, because it was
+// just trying its limit then, with news or a schedule's message behind it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_setting_switched_off_while_news_runs_ends_its_wait_too() {
-    let resets = AgentMessage::now_ms() + HOUR;
+async fn a_setting_switched_off_while_the_chat_tries_ends_its_wait_too() {
     for by_send in [false, true] {
         let stack = agent().await;
         hit(&stack).await;
         if by_send {
-            let sent = json!({ "session_id": "s1", "message": "every morning",
-                "options": { "carry_on": true } });
-            let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-            sent.unwrap();
+            every_morning(&stack).await;
         } else {
-            news_to(&stack, "s1", "e_news").await;
+            assert!(news_to(&stack, "s1", "e_news").await.queued);
         }
+        came(&stack, "s1", 0).await;
+        round(&stack).await;
         let turn = stack.record("s1").await;
-        assert_eq!((turn.status, turn.news), (TurnStatus::Running, !by_send));
+        assert_eq!((turn.status, turn.news), (TurnStatus::Running, false));
         set_carry_on(&stack.deps, false).await;
         crate::limit_wait::setting_changed(&stack.deps, false)
             .await
             .unwrap();
+        let resets = AgentMessage::now_ms() + HOUR;
         end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
         // What a send asks for outlasts the setting.
         let expected = match by_send {
@@ -2074,6 +2179,8 @@ async fn a_setting_switched_off_while_news_runs_ends_its_wait_too() {
         };
         let wait = stored(&stack, "s1").await.unwrap().shown;
         assert_eq!((wait.state, wait.by), expected);
+        assert_eq!(stack.calls(TURN).len(), 2);
+        assert_eq!(held_at_limit(&stack).await.len(), usize::from(by_send));
     }
 }
 
@@ -2083,23 +2190,17 @@ async fn a_setting_switched_off_while_news_runs_ends_its_wait_too() {
 async fn what_comes_behind_held_news_keeps_it_held() {
     let stack = news_into_a_wait_by_setting(true).await;
     assert!(news_to(&stack, "s1", "e_second").await.queued);
-    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
-    let held = stack.record("s1").await;
-    assert_eq!(held.undelivered_entry_id.as_deref(), Some("e_news"));
-    assert!(held.carry_on && held.news);
+    assert_eq!(held_at_limit(&stack).await, ["e_news", "e_second"]);
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!(
         (wait.state, wait.by),
         (WaitState::Waiting, AskedBy::Setting)
     );
 
-    let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
-        "model": "m", "options": { "carry_on": true } });
-    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-    assert_eq!(sent.unwrap().queued, Some(true));
-    assert_eq!(stack.calls(TURN).len(), 1);
-    let held = stack.record("s1").await;
-    assert!(held.carry_on && !held.news);
+    every_morning(&stack).await;
+    let held = held_at_limit(&stack).await;
+    assert_eq!((held.len(), &held[0]), (3, &"e_news".to_string()));
+    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
 }
@@ -2189,30 +2290,321 @@ async fn news_behind_a_send_leaves_the_persons_wait_theirs() {
 }
 
 // Prevents: a schedule's message that nobody carries on once the setting is off, because
-// news stood before it in the queue.
+// a sub-agent's report stood before it in the queue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_send_behind_news_in_the_queue_outlasts_the_setting() {
+async fn a_send_behind_a_report_in_the_queue_outlasts_the_setting() {
     let stack = news_into_a_wait_by_setting(true).await;
     came(&stack, "s1", 0).await;
     round(&stack).await;
     let tried = stack.record("s1").await;
     assert_eq!(tried.status, TurnStatus::Running);
     assert!(news_to(&stack, "s1", "e_second").await.queued);
-    let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
-        "model": "m", "options": { "carry_on": true } });
-    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-    assert_eq!(sent.unwrap().queued, Some(true));
+    every_morning(&stack).await;
     let resets = AgentMessage::now_ms() + HOUR;
     end(&stack, "s1", &tried.turn_id, at_limit(resets)).await;
-    // The news is held at the limit that is known, and the message behind it.
+    // All of it waits along again, and the message keeps the chat trying.
     assert_eq!(stack.calls(TURN).len(), 2);
-    let held = stack.record("s1").await;
-    assert_eq!(held.undelivered_entry_id.as_deref(), Some("e_second"));
-    assert!(held.carry_on && !held.news);
+    let held = held_at_limit(&stack).await;
+    assert_eq!((held.len(), &held[1]), (3, &"e_second".to_string()));
     set_carry_on(&stack.deps, false).await;
     crate::limit_wait::setting_changed(&stack.deps, false)
         .await
         .unwrap();
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
+    assert_eq!(held_at_limit(&stack).await, held);
+}
+
+// Prevents: every chat waiting until tomorrow because none can answer first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_chats_notice_room_again_without_another_answer() {
+    let (stack, _dir) = rule_chat().await;
+    let stack = stack
+        .with_registry(&[
+            "agent::harness::describe",
+            TURN,
+            "tmux::accounts::list",
+            "tmux::usage::read",
+        ])
+        .await;
+    let now = AgentMessage::now_ms();
+    let resets = now + 4 * HOUR;
+    for id in ["s1", "s2"] {
+        let sent = json!({ "session_id": id, "message": "hello" });
+        let sent = crate::functions::send::handle(&stack.deps, request(sent))
+            .await
+            .unwrap();
+        end(&stack, id, &sent.turn_id, at_limit(resets)).await;
+        store::update(&stack.deps, id, |wait| {
+            let mut wait = wait.cloned().unwrap();
+            assert_eq!(wait.shown.account.as_deref(), Some("main"));
+            assert_eq!(wait.shown.due_at_ms, Some(resets));
+            wait.shown.since_ms = now - 3 * 60_000;
+            wait.met_at_ms = Some(wait.shown.since_ms);
+            Ok(Some(wait))
+        })
+        .await
+        .unwrap();
+    }
+    stack.data.lock().unwrap().tmux["accounts"][0]["usage"] = json!({
+        "as_of_ms": now, "five_hour": { "used_percent": 12, "resets_at_ms": resets }
+    });
+    let looping = tokio::spawn(run(Arc::new(stack.deps.clone())));
+    let resumed = tokio::time::timeout(Duration::from_secs(5), async {
+        while stack.calls(TURN).len() < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    looping.abort();
+    resumed.expect("both chats should look before their old time");
+    assert_eq!(stack.calls("tmux::usage::read"), [json!({"refresh": true})]);
+    for id in ["s1", "s2"] {
+        assert_eq!(
+            stored(&stack, id).await.unwrap().early.unwrap().due_at_ms,
+            resets
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hung_usage_read_does_not_hold_a_stop_or_repeat_on_the_next_pass() {
+    let (stack, _dir) = rule_chat().await;
+    let stack = stack
+        .with_registry(&[
+            "agent::harness::describe",
+            TURN,
+            "tmux::accounts::list",
+            "tmux::usage::read",
+        ])
+        .await;
+    stack.data.lock().unwrap().tmux["hang_usage"] = json!(true);
+    assert_eq!(round(&stack).await, None);
+    let turn = hit(&stack).await;
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(round(&stack).await, Some(wait.met_at_ms() + 120_000));
+    assert!(stack.calls("tmux::usage::read").is_empty());
+    let at = wait.met_at_ms() + 120_000;
+    let reads = |now| usage::schedule(&stack.deps, std::slice::from_ref(&wait), now);
+    assert_eq!(reads(at), Some(at + 300_000));
+    assert_eq!(reads(at + 1), Some(at + 300_000));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while stack.calls("tmux::usage::read").is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _guard = stack.deps.locks.guard("s1").await;
+        control::stopped(&stack.deps, "s1", Some(&turn))
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    assert_eq!(round(&stack).await, None);
+    assert_eq!(stack.calls("tmux::usage::read").len(), 1);
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_refused_early_tries_leave_only_the_old_time() {
+    let (stack, _dir) = rule_chat().await;
+    let resets = AgentMessage::now_ms() + 4 * HOUR;
+    let first = sends(&stack, "hello").await;
+    end(&stack, "s1", &first, at_limit(resets)).await;
+    for tries in 0..=3 {
+        store::update(&stack.deps, "s1", |wait| {
+            let mut wait = wait.cloned().unwrap();
+            assert_eq!(wait.early_tries, tries);
+            assert_eq!(wait.shown.due_at_ms, Some(resets));
+            let now = AgentMessage::now_ms();
+            wait.met_at_ms = Some(now - HOUR);
+            wait.shown.last_tried_at_ms = Some(now - HOUR);
+            let usage = serde_json::from_value(json!({"as_of_ms": now,
+                "windows":[{"kind":"five_hour","used_percent":10}]}))
+            .unwrap();
+            decide::read_usage(&mut wait, &usage, now);
+            Ok(Some(wait))
+        })
+        .await
+        .unwrap();
+        round(&stack).await;
+        if tries == 3 {
+            assert_eq!(stack.calls(TURN).len(), 4);
+            assert_eq!(
+                stored(&stack, "s1").await.unwrap().shown.due_at_ms,
+                Some(resets)
+            );
+            break;
+        }
+        let turn = stack.record("s1").await.turn_id;
+        end(&stack, "s1", &turn, at_limit(resets)).await;
+    }
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_wait_reads_only_its_own_account_from_its_owner() {
+    const READ: &str = "provider::openai-codex::accounts::usage::read";
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    let stack = stack
+        .with_registry(&[
+            "acp-codex::harness::describe",
+            "acp-codex::harness::turn",
+            "provider::openai-codex::accounts::describe",
+            "provider::openai-codex::accounts::list",
+            READ,
+            "tmux::usage::read",
+        ])
+        .await;
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .get_mut("acp-codex")
+        .unwrap()["capabilities"]["retry"] = json!(true);
+    set_carry_on(&stack.deps, true).await;
+    hit(&stack).await;
+    let now = AgentMessage::now_ms();
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.met_at_ms = Some(now - HOUR);
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+    stack.data.lock().unwrap().codex_owner["harnesses"][0]["accounts"][0]["usage"] = json!({
+        "as_of_ms":now, "windows":[{"kind":"five_hour","used_percent":15}]
+    });
+    let next = round(&stack).await.unwrap();
+    assert!((now + 15 * 60_000..=AgentMessage::now_ms() + 15 * 60_000).contains(&next));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while stored(&stack, "s1").await.unwrap().early.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        stack.calls(READ),
+        [json!({"harness":"codex", "account":"default", "refresh":true})]
+    );
+    assert!(stack.calls("tmux::usage::read").is_empty());
+}
+
+const DEMO_READ: &str = "demo::accounts::usage::read";
+
+async fn demo_wait(can_read: bool, windows: Value) -> (Stack, tempfile::TempDir, Wait) {
+    let (stack, dir) = rule_chat().await;
+    let stack = stack
+        .with_registry(&[
+            "agent::harness::describe",
+            TURN,
+            "demo::accounts::describe",
+            "demo::accounts::list",
+            DEMO_READ,
+            "tmux::usage::read",
+        ])
+        .await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.get_mut("agent").unwrap()["account_family"] = json!("agent");
+        data.demo_owner = codex_accounts(json!("default"));
+        let family = &mut data.demo_owner["harnesses"][0];
+        family["id"] = json!("agent");
+        family["name"] = json!("Agent");
+        family["owner"] = json!("demo");
+        family["runs"] = json!(["agent"]);
+        family["can"]["usage"] = json!(can_read);
+    }
+    hit(&stack).await;
+    let now = AgentMessage::now_ms();
+    let wait = store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.met_at_ms = Some(now - 180_000);
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(wait.shown.account.as_deref(), Some("default"));
+    stack.data.lock().unwrap().demo_owner["harnesses"][0]["accounts"][0]["usage"] =
+        json!({"as_of_ms": now, "windows": windows});
+    (stack, dir, wait)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_that_reports_usage_can_resume_its_waiting_chat() {
+    let windows = json!([{"kind":"five_hour","used_percent":12}]);
+    let (stack, _dir, wait) = demo_wait(true, windows).await;
+    usage::read(&stack.deps, vec![wait]).await;
+    round(&stack).await;
+    assert_eq!(
+        stack.calls(DEMO_READ),
+        [json!({"harness":"agent","account":"default","refresh":true})]
+    );
+    assert!(stack.calls("tmux::usage::read").is_empty());
+    assert_eq!(stack.calls(TURN)[1]["retry"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_read_without_the_usage_capability_is_not_called() {
+    let windows = json!([{"kind":"five_hour","used_percent":12}]);
+    let (stack, _dir, wait) = demo_wait(false, windows).await;
+    usage::read(&stack.deps, vec![wait.clone()]).await;
+    assert!(stack.calls(DEMO_READ).is_empty());
+    assert!(stack.calls("tmux::usage::read").is_empty());
+    assert_eq!(stored(&stack, "s1").await, Some(wait));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows_only_for_groups_or_models_are_read_once_for_the_same_wait() {
+    let windows = json!([
+        {"kind":"five_hour","group":{"id":"one","name":"One"},"used_percent":12},
+        {"kind":"week","model":"other","used_percent":10}
+    ]);
+    let (stack, _dir, wait) = demo_wait(true, windows).await;
+    usage::read(&stack.deps, vec![wait.clone()]).await;
+    let now = AgentMessage::now_ms();
+    for minutes in [5, 20] {
+        assert_eq!(
+            usage::schedule(
+                &stack.deps,
+                std::slice::from_ref(&wait),
+                now + minutes * 60_000
+            ),
+            None
+        );
+    }
+    assert_eq!(stack.calls(DEMO_READ).len(), 1);
+    assert_eq!(stored(&stack, "s1").await.as_ref(), Some(&wait));
+
+    let mut later = wait;
+    later.shown.turn_id = "another".into();
+    later.met_at_ms = Some(now);
+    assert_eq!(
+        usage::schedule(&stack.deps, &[later], now),
+        Some(now + 120_000)
+    );
+}
+
+// Prevents: one agent's old wait that delays the first reading for another agent's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_agents_whose_accounts_share_a_name_are_read_each_in_its_own_time() {
+    let windows = json!([{"kind":"five_hour","used_percent":100}]);
+    let (stack, _dir, old) = demo_wait(true, windows).await;
+    let now = AgentMessage::now_ms();
+    let mut new = old.clone();
+    new.shown.session_id = "s2".into();
+    new.shown.harness = Some("other".into());
+    new.met_at_ms = Some(now);
+    assert_eq!(new.shown.account, old.shown.account);
+    let both = [old, new];
+    // The old one is read now and then in five minutes, the new one in two.
+    assert_eq!(
+        usage::schedule(&stack.deps, &both, now),
+        Some(now + 120_000)
+    );
 }

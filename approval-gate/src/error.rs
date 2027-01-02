@@ -11,6 +11,14 @@ pub enum ApprovalError {
     #[error("approval/invalid_payload: {0}")]
     InvalidPayload(String),
 
+    #[error(
+        "approval/move_changed: The chat or its mode changed meanwhile. Read the question again."
+    )]
+    MoveChanged,
+
+    #[error("approval/chat_unread: The chat's details could not be read. Try again in a moment.")]
+    ChatUnread,
+
     /// A `state::*` call failed; the operation cannot proceed safely.
     #[error("approval/state_unavailable: {0}")]
     StateUnavailable(String),
@@ -19,6 +27,10 @@ pub enum ApprovalError {
     /// so the decision stays resolvable until turn/session cleanup.
     #[error("approval/harness_unavailable: {0}")]
     HarnessUnavailable(String),
+
+    /// The caller is not one the configuration's `deciders` names.
+    #[error("approval/not_a_decider: {0}")]
+    NotADecider(String),
 }
 
 impl ApprovalError {
@@ -26,8 +38,11 @@ impl ApprovalError {
     pub fn code(&self) -> &'static str {
         match self {
             ApprovalError::InvalidPayload(_) => "approval/invalid_payload",
+            ApprovalError::ChatUnread => "approval/chat_unread",
+            ApprovalError::MoveChanged => "approval/move_changed",
             ApprovalError::StateUnavailable(_) => "approval/state_unavailable",
             ApprovalError::HarnessUnavailable(_) => "approval/harness_unavailable",
+            ApprovalError::NotADecider(_) => "approval/not_a_decider",
         }
     }
 }
@@ -46,6 +61,8 @@ mod tests {
     fn display_is_code_colon_message() {
         let variants = vec![
             ApprovalError::InvalidPayload("m".into()),
+            ApprovalError::ChatUnread,
+            ApprovalError::MoveChanged,
             ApprovalError::StateUnavailable("m".into()),
             ApprovalError::HarnessUnavailable("m".into()),
         ];

@@ -25,7 +25,10 @@ a2ui::template::list  asks
 a2ui::template::save  asks
 approval::add-always-allow  never
 approval::approve-always  never
+approval::clear-grants  never
 approval::clear-settings  never
+approval::confirm-move  never
+approval::confirmed-move  never
 approval::evaluate  never
 approval::filesystem-access-watch  never
 approval::gate  never
@@ -181,6 +184,7 @@ claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
 claude-code::harness::describe  asks
 claude-code::harness::models  asks
+claude-code::harness::release  asks
 claude-code::harness::steer  asks
 claude-code::harness::turn  asks
 claude-code::inbox::get  asks
@@ -294,6 +298,8 @@ github::issue::list  read
 github::issue::reopen  each time
 github::issue::view  read
 github::item  read
+github::linked-items::find  asks
+github::linked-items::read  asks
 github::pending  read
 github::pr::artifact  read
 github::pr::artifact-media  asks
@@ -390,6 +396,7 @@ harness::handoff::render  asks
 harness::harnesses::commands  asks
 harness::harnesses::list  asks
 harness::harnesses::models  asks
+harness::harnesses::on-changed  asks
 harness::hook::on-post-call  asks
 harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
@@ -405,10 +412,15 @@ harness::link  asks
 harness::link-card  asks
 harness::linked-chats  asks
 harness::links  asks
+harness::links::by-branch  asks
+harness::links::on-changed  asks
+harness::links::standing  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
+harness::move-to-worktree  asks
 harness::needs-you::list  asks
+harness::next-prompt  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read
@@ -430,6 +442,7 @@ harness::projects::list  read
 harness::projects::update  never
 harness::projects::upsert  never
 harness::regenerate-title  asks
+harness::repositories::settings  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
@@ -528,6 +541,7 @@ iii-cloud::watch  asks
 iii::background::list  asks
 iii::background::on-changed  asks
 iii::background::read  asks
+iii::background::running  never
 iii::background::stop  asks
 memory-consolidate::alias-undo  asks
 memory-consolidate::run  each time
@@ -754,6 +768,7 @@ session::append-many  never
 session::archive  asks
 session::attachments::mention::get  asks
 session::attachments::mention::search  asks
+session::changes  asks
 session::config-status  asks
 session::create  never
 session::delete  never
@@ -774,8 +789,10 @@ session::on-config-change  asks
 session::on-created  asks
 session::on-deleted  each time
 session::on-message-added  asks
+session::on-message-streamed  asks
 session::on-message-updated  asks
 session::on-meta-updated  asks
+session::on-result-brief  asks
 session::on-status-changed  asks
 session::patch-meta  never
 session::put-attachment  never
@@ -789,6 +806,7 @@ session::set-status  never
 session::sizes  read
 session::store::add-attachment  never
 session::store::append-upload  never
+session::store::changes  never
 session::store::commit-append  never
 session::store::copy-attachment  never
 session::store::create-upload  never
@@ -824,6 +842,8 @@ session::upload-chunk  never
 session::upload-finish  never
 session::upload-start  never
 session::upload-status  asks
+shell::background::on-disconnect  never
+shell::background::running  never
 slack::assistant::set-status  each time
 slack::assistant::set-suggested-prompts  each time
 slack::assistant::set-title  each time
@@ -987,6 +1007,7 @@ tmux::windows::select  each time
 widget::call  asks
 widget::feed  asks
 widget::native-ui  asks
+workflow::list-all  asks
 worktree::claim  asks
 worktree::create  asks
 worktree::get  read

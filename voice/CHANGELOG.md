@@ -12,6 +12,15 @@
   be used: it is the one that was sent when nothing good comes of the clean-up.
   A text of over 5952 characters or 3000 words is not sent, and `cleanup_error`
   says so.
+- **A player for what is read aloud.** Pause, back to the word that is heard, how
+  loud, how fast (0.75 to 2 times) and stop, above the message box of the chat
+  that is read, and at the bottom of the screen while that chat is out of sight.
+  Speed and volume change what is heard at once, on every voice, without making
+  the sound again, and are kept in your browser. Dictating pauses the reading.
+- **Set how you like to be read to.** On Voice → Read aloud, per person and kept in
+  the browser: speed, volume, your own voice, language, reading new answers by
+  themselves, and whether code, tables and web addresses are read.
+  `voice::speech::prepare` takes `code`, `tables` and `links` for it.
 - **The clean-up follows the model chosen for texts.** While `stt.cleanup.model` is
   empty, a dictation is tidied by the model chosen for all texts in llm-router's
   `writing` settings. Without a choice there nothing changes, and the clean-up stays
@@ -20,6 +29,31 @@
   heard and go to no other model. A router too old to carry that choice (its
   `router::kinds` answers without it), or without `router::kinds` at all, leaves the
   clean-up on Voice's own model.
+- **A short name for the model for texts stays local.** When llm-router
+  cannot confirm you saved the provider too, only a model on the engine may
+  tidy a dictation. To use a remote one, save `writing.model` as
+  `provider::model` or choose the model in Voice.
+- **The Voice page hears when the model for texts changes.** It looks again
+  at who tidies a dictation when llm-router reloads its settings.
+- **Setup and `voice::doctor` check who can tidy a dictation.** They say
+  when the chosen provider is missing, is not configured or is unavailable,
+  also for a model set in Voice itself.
+- **An invalid writing setting is named.** When `router::kinds` answers
+  `router/no_model`, Voice says which setting to correct, without its value.
+- **A hint when the chosen model cannot tidy a dictation.** With the new
+  `cleanup_problem` code `choose_model`, Voice gives you the words first,
+  then says how to set the model. The hint appears once until a clean-up
+  succeeds or you reload the page. Without a model choice it stays quiet.
+- **Pause and stop on the lock screen.** While a chat is read aloud, a phone's lock screen and a
+  computer's media panel can pause it, go on and stop it. They say "Reading aloud", never what is read.
+  The browser decides when it shows them: Chrome leaves out a clip of under about five seconds, so a
+  short reply has none.
+- **One switch each for dictation, reading aloud and voice chat.** On Voice → Setup,
+  and as `parts` in the configuration. What is off is gone from every screen: no mic,
+  no key, no button under a reply. Its functions refuse to start, what runs of it
+  ends with what was said so far, and no model is loaded for it. `voice::doctor` says
+  what is on, and `voice::speak` takes `voice_chat` for an answer in a voice chat. Choosing **Off** under Who listens or
+  Who reads aloud takes the mic or the buttons away too.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what
@@ -82,9 +116,15 @@
   `worker_away`, `program_missing`, `reading_off`, `voice_gone` or
   `service_failed`, with the service and the ways out. `code` and `message` are as
   before.
+- **Read aloud under every reply, and from any place in it.** A button beside Copy
+  reads that reply, or from the text on that you marked in it. It needs an ADE that
+  has a place for it, and shows while reading aloud is on and there is a voice.
 - **A call says which answer was not read aloud.** The event has `entry_id`, the
   message in the side chat, beside `error` and `problem`. An app had to guess it
   when two answers came in a row. An `error` about anything else has none.
+- **`voice::speak` says when each word is said.** With `words: true` the answer
+  has `words`, `{text, start, end}` in seconds, from the voices of the router
+  that know it. Reading in the chat asks for it.
 - **`worker_away`: a worker that does not answer now.** When the worker of a
   service, or llm-router, is not there, Voice asks Compose what became of it. For
   one that is starting or restarts the way out is to try again. For one that
@@ -105,6 +145,11 @@
 - **A worker that is starting is waited for five minutes.** Then the options say
   that it does not answer, without `installed`, `voice::on-choice` says `options`,
   and `worker_away` offers to try again and to add it again.
+- **The word you hear lights up.** While a reply, a selection or a voice chat is
+  read in the chat, its words light up one after another and the chat goes
+  along; a click on a word reads on from there. A long reply is read in clips of
+  whole sentences, so it starts sooner and `tts.max_speak_chars` no longer ends
+  it.
 - **What went wrong names the service that failed.** With no service in the
   settings llm-router picks one. When that one does not answer, it is the one that
   is named, and none is when llm-router does not say who it was. To find it out
@@ -162,9 +207,19 @@
 - **Models are not downloaded or removed by a step** of `fp::pipe` or
   `fp::batch`: call `voice::models::download` and `voice::models::remove` by
   themselves.
+- Voice keeps the model list in the tab while it checks what is installed.
+  Switching workspaces keeps the section and draft text where possible.
+  Recordings and keys stay out of the saved list.
 
 ### Fixed
 
+- **A German dictation is cleaned up.** The comparison with what was said knew
+  Portuguese, English and Spanish words, so most good German replies were refused
+  ("ähm schick das an Anna nein an Paul" stayed as it was), and some bad ones got
+  through: "fünfzig" for "fünfzehn", "einen" for "keinen". It now knows German
+  fillers, corrections, denials, numbers, times and days. The instructions for the model
+  have German examples too: with Portuguese, English and Spanish ones alone some models
+  answered a German dictation in Portuguese.
 - **A card in a talk that Claude Code has is said to wait, and what comes after the tap
   is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
   answer" over a card that still waited, and nothing of the turn after it. The same when

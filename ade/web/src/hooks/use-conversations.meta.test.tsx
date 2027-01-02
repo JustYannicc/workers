@@ -14,6 +14,7 @@ import {
   type SessionDirectoryHandlers,
   subscribeSessionDirectory,
 } from '@/lib/sessions/events'
+import { pendingHandoverOf } from '@/lib/sessions/pending-handover'
 import type { SessionMeta } from '@/lib/sessions/types'
 import {
   __resetWorktreeClaimsForTests,
@@ -61,6 +62,7 @@ let api: ConversationsApi
 let root: Root
 let host: HTMLDivElement
 let handlers: SessionDirectoryHandlers
+let connection: (state: string) => void
 
 function Probe() {
   api = useConversations(undefined, false, true)
@@ -80,7 +82,8 @@ beforeEach(async () => {
   document.body.append(host)
   root = createRoot(host)
   vi.mocked(getIiiClient).mockResolvedValue({
-    addConnectionStateListener: (listener: (state: string) => void) => {
+    addConnectionStateListener: (listener: typeof connection) => {
+      connection = listener
       listener('connected')
       return () => {}
     },
@@ -108,6 +111,53 @@ afterEach(async () => {
   host.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('confirms a remote creation and a metadata event without waiting for a watched read', async () => {
+  vi.mocked(getSession).mockImplementation(
+    () => new Promise<SessionMeta>(() => {}),
+  )
+  await act(async () =>
+    handlers.onCreated?.({
+      session_id: 'remote',
+      title: 'Remote',
+      description: '',
+      status: 'idle',
+      created_at: 3,
+    }),
+  )
+  let release = () => {}
+  await act(async () => {
+    release = api.watchConversation('remote')
+  })
+  await act(async () => release())
+  expect(api.directory('remote')).toBe('listed')
+  await act(async () =>
+    handlers.onMetaUpdated?.({
+      session_id: 'renamed',
+      title: 'Renamed',
+      description: '',
+      metadata: {},
+      timestamp: 4,
+    }),
+  )
+  expect(api.directory('renamed')).toBe('listed')
+})
+
+it('only a later event can name a retained row omitted by the new list', async () => {
+  vi.mocked(listSessions).mockResolvedValue([])
+  await act(async () => api.retryConversations())
+  expect(api.conversations.some((chat) => chat.id === id)).toBe(true)
+  expect(api.directory(id)).toBeUndefined()
+  await act(async () =>
+    handlers.onStatusChanged?.({
+      session_id: id,
+      status: 'working',
+      previous_status: 'done',
+      timestamp: 5,
+    }),
+  )
+  expect(api.directory(id)).toBe('listed')
 })
 
 describe('session metadata writes', () => {
@@ -142,6 +192,50 @@ describe('session metadata writes', () => {
   })
 
   // ModelPicker.selectModel: onChange(next), then onThinkingLevelChange.
+  // Prevents: "Try again" in the folder the chat has left, because the harness
+  // read the chat before its new folder was stored.
+  it('says when a new folder is stored, also when that failed', async () => {
+    let stored = (_: unknown) => {}
+    vi.mocked(setSessionMeta).mockReturnValueOnce(
+      new Promise((resolve) => {
+        stored = resolve
+      }) as never,
+    )
+    const done = vi.fn()
+    act(() => api.setWorkingDir(id, '/work/shop'))
+    const first = api.folderStored?.(id).then(done)
+    await act(async () => {})
+    expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/work/shop' } })
+    expect(done).not.toHaveBeenCalled()
+    stored({ meta })
+    await act(async () => first)
+    expect(done).toHaveBeenCalledTimes(1)
+
+    // One that failed is written once more, and a second failure is told.
+    vi.mocked(setSessionMeta).mockRejectedValueOnce(new Error('refused'))
+    act(() => api.setWorkingDir(id, '/work/other'))
+    let kept: boolean | undefined
+    const ask = () =>
+      act(async () => {
+        kept = await api.folderStored?.(id)
+      })
+    await ask()
+    expect(kept).toBe(true)
+    expect(setSessionMeta).toHaveBeenCalledTimes(3)
+    expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/work/other' } })
+
+    vi.mocked(setSessionMeta)
+      .mockRejectedValueOnce(new Error('refused'))
+      .mockRejectedValueOnce(new Error('refused'))
+    act(() => api.setWorkingDir(id, '/work/third'))
+    await ask()
+    expect(kept).toBe(false)
+    await ask()
+    expect(kept).toBe(true)
+    // Nothing to wait for.
+    expect(await api.folderStored?.('another')).toBe(true)
+  })
+
   it('sends a model pick and its effort as one write', async () => {
     await act(async () => {
       api.setModel(id, NEW_MODEL)
@@ -207,6 +301,35 @@ describe('session metadata writes', () => {
     })
   })
 
+  // Prevents: a value set while another write is out, gone with that one's event.
+  it('keeps a key set while the write before it is still out', async () => {
+    let answer = () => {}
+    vi.mocked(setSessionMeta).mockImplementationOnce(async (input) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      handlers.onMetaUpdated?.({
+        session_id: input.session_id,
+        title: meta.title,
+        description: '',
+        metadata: input.metadata,
+        timestamp: 10,
+      })
+      return { meta }
+    })
+    await act(async () => api.setModel(id, NEW_MODEL))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
+    await act(async () =>
+      api.setSessionMetadata(id, { judge_provider: 'semif' }),
+    )
+    await act(async () => answer())
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(2))
+    expect(lastMetadata()).toMatchObject({
+      model: NEW_MODEL,
+      judge_provider: 'semif',
+    })
+  })
+
   it('carries a rename and a model pick of the same tick in one write', async () => {
     await act(async () => {
       api.rename(id, '  Renamed  ')
@@ -245,6 +368,63 @@ describe('session metadata writes', () => {
     await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
     expect(vi.mocked(setSessionMeta).mock.calls[0]?.[0].session_id).toBe(id)
   })
+})
+
+describe('the agent picked for the next message', () => {
+  const pick = () => {
+    const chat = api.conversations.find((c) => c.id === id)
+    return chat && pendingHandoverOf(chat)?.harness
+  }
+  const event = (metadata: Record<string, unknown>, timestamp: number) =>
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: { ...meta.metadata, ...metadata },
+      timestamp,
+    })
+
+  it('is the chat’s: another window’s pick shows here, and goes again', async () => {
+    expect(pick()).toBeUndefined()
+    await act(async () =>
+      event({ pending_handover: { harness: 'acp-codex' } }, 10),
+    )
+    expect(pick()).toBe('acp-codex')
+    await act(async () => event({}, 11))
+    expect(pick()).toBeUndefined()
+  })
+
+  it('shows what the harness answered at once, and writes nothing', async () => {
+    await act(async () =>
+      api.setPendingHandover(id, { harness: 'acp-codex', picked_at: 5 }, 2),
+    )
+    expect(pick()).toBe('acp-codex')
+    await act(async () => api.setPendingHandover(id, null, 2))
+    expect(pick()).toBeUndefined()
+    expect(setSessionMeta).not.toHaveBeenCalled()
+    expect(patchSessionMeta).not.toHaveBeenCalled()
+  })
+})
+
+it('lets an event that came during the call count before the late answer', async () => {
+  const picked = () =>
+    api.conversations.find((c) => c.id === id)?.sessionMetadata
+      ?.pending_handover
+  const askedAt = api.conversations.find(
+    (c) => c.id === id,
+  )?.serverMetadataUpdatedAt
+  // In one go: nothing was drawn in between.
+  await act(async () => {
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: { pending_handover: { harness: 'acp-opencode' } },
+      timestamp: 10,
+    })
+    api.setPendingHandover(id, { harness: 'acp-codex' }, askedAt)
+  })
+  expect(picked()).toEqual({ harness: 'acp-opencode' })
 })
 
 describe('the time of a conversation is its session updated_at (D50)', () => {
@@ -417,6 +597,8 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     expect(listed(id)).toBe(false)
     expect(listed(sub.session_id)).toBe(false)
     expect(listed(side.session_id)).toBe(false)
+    for (const chat of [meta, sub, side])
+      expect(api.directory(chat.session_id)).toBe('archived')
     // PR review (CodeRabbit 4924155936): the records stay for a panel.
     expect(held(id)).toBe(true)
     expect(held(sub.session_id)).toBe(true)
@@ -1000,5 +1182,26 @@ describe('opening a conversation from a link (chat-archive §7)', () => {
     expect(openInPanel).not.toHaveBeenCalled()
     expect(api.activeId).toBe(id)
     release()
+  })
+})
+
+describe('back after a lost connection', () => {
+  // A move to a project leaves the session's own date alone.
+  it('shows a chat moved meanwhile where it is now', async () => {
+    const moved = (project_id: string) => ({
+      ...meta,
+      metadata: { ...meta.metadata, project_id },
+    })
+    const project = () =>
+      api.conversations.find((c) => c.id === id)?.sessionMetadata?.project_id
+    await act(async () =>
+      handlers.onMetaUpdated?.({ ...moved('one'), timestamp: 5_000 }),
+    )
+    expect(project()).toBe('one')
+    vi.mocked(listSessions).mockResolvedValue([moved('two')])
+    vi.mocked(getSession).mockResolvedValue(moved('two'))
+    await act(async () => connection('disconnected'))
+    await act(async () => connection('connected'))
+    expect(project()).toBe('two')
   })
 })

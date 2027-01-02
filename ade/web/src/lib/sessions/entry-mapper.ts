@@ -40,6 +40,7 @@ import {
   parseCompactionFacts,
 } from '@/lib/autocompact'
 import { attachedFileLabel, parseAttachedFileHeader } from '@/lib/file-mentions'
+import { hostNow } from '@/lib/host-clock'
 import { parseMemoryNote } from '@/lib/memory-note'
 import { isProvidersNote, parseMentionsNote } from '@/lib/mentions/notes'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
@@ -57,6 +58,14 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { peerMessageText } from './peer-message'
+import { parseMessageSender } from './sender'
+import {
+  HARNESS_SWITCH_CUSTOM_TYPE,
+  HARNESS_SWITCH_FAILED_CUSTOM_TYPE,
+  handoverSentence,
+  parseHarnessSwitch,
+} from './handover'
 import {
   directCallEnvelope,
   heldCall,
@@ -66,6 +75,7 @@ import {
   observerFiredOf,
   wrappedArguments,
 } from './stored-records'
+import { TURN_STOPPED_CUSTOM_TYPE, turnStoppedRow } from './turn-stopped'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
 export const COMPACTION_CUSTOM_TYPE = 'compaction'
@@ -139,8 +149,6 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 /** Harness or hook notice shown to the model (`{ text, kind? }`), replayed
  * to it on later steps. */
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
-/** Written by `harness::switch` (`{ from, to }`, harness ids). */
-const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
 const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
 
@@ -180,7 +188,10 @@ function customSegments(
     case COMPACTION_CUSTOM_TYPE:
       return [compactionMarker(entryId, data, timestamp)]
     case HARNESS_SWITCH_CUSTOM_TYPE:
-      return harnessSwitchDivider(entryId, data, timestamp)
+    case HARNESS_SWITCH_FAILED_CUSTOM_TYPE:
+      return harnessSwitchLine(entryId, customType, data, timestamp)
+    case TURN_STOPPED_CUSTOM_TYPE:
+      return turnStoppedRow(entryId, data, timestamp)
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
@@ -247,6 +258,12 @@ function modelNotice(
   // Under the console's broad policy any worker restart fires it: noise to
   // the person reading the chat. The model still gets the note.
   if (d.kind === 'registry-changed') return []
+  // The day, in every chat every day: the person knows it.
+  if (d.kind === 'today') return []
+  // iii stores the earlier text for its own turns. The handover already shows it.
+  if (d.kind === 'earlier_conversation') return []
+  // The notice beside it tells the person the same.
+  if (d.kind === 'fresh-session') return []
   // The list of mention names an agent may write: bookkeeping, every session.
   if (isProvidersNote(d.text)) return []
   const mentions = parseMentionsNote(d.text)
@@ -535,13 +552,14 @@ function lifecycleNotice(
 }
 
 /** The harness wraps every function call in agent_call; unwrap for display. */
-function unwrapFunctionCall(
+export function unwrapFunctionCall(
   block: Extract<ContentBlock, { type: 'function_call' }>,
 ): {
   functionId: string
   input: unknown
   description?: string
   unresolvedTarget?: boolean
+  calledNamespace?: string
   writtenInput?: unknown
 } {
   if (isAgentCall(block.function_id)) {
@@ -550,6 +568,7 @@ function unwrapFunctionCall(
         function?: unknown
         description?: unknown
         payload?: unknown
+        namespace?: unknown
         _streaming?: unknown
       }
       // Mid-stream, the harness supplies both incrementally reconstructed
@@ -562,6 +581,10 @@ function unwrapFunctionCall(
         args.description.trim().length > 0
           ? args.description.trim()
           : undefined
+      const calledNamespace =
+        typeof args.namespace === 'string' && args.namespace.trim()
+          ? { calledNamespace: args.namespace.trim() }
+          : {}
       if (typeof args.function === 'string' && args.function.length > 0) {
         if (streaming !== undefined) {
           const input =
@@ -577,12 +600,14 @@ function unwrapFunctionCall(
             functionId: args.function,
             input,
             description,
+            ...calledNamespace,
           }
         }
         return {
           functionId: args.function,
           input: wrappedArguments(args),
           description,
+          ...calledNamespace,
         }
       }
       if (streaming !== undefined) {
@@ -870,21 +895,26 @@ function compactionMarker(
     summary?: unknown
     tokens_before?: unknown
     timestamp?: unknown
+    cleared?: unknown
   }
   const tokensBefore = typeof d.tokens_before === 'number' ? d.tokens_before : 0
   // Phase 3 (contract C): the record says what fired it, at what size, by
   // which rule, and the whole context before and after. `/compact` and an
   // older record (no `trigger`) read as before (§3.3.5).
   const facts = markedCompaction(parseCompactionFacts(data))
+  const cleared = d.cleared === true
   return {
     id: entryId,
     role: 'system',
     kind: 'compaction',
-    content: facts
-      ? compactionMarkerText(facts)
-      : tokensBefore > 0
-        ? `compacted ${tokensBefore.toLocaleString()} tokens`
-        : 'conversation compacted',
+    content: cleared
+      ? 'New session'
+      : facts
+        ? compactionMarkerText(facts)
+        : tokensBefore > 0
+          ? `compacted ${tokensBefore.toLocaleString()} tokens`
+          : 'conversation compacted',
+    ...(cleared ? { cleared } : {}),
     tone: 'info',
     summaryText: typeof d.summary === 'string' ? d.summary : undefined,
     tokensBefore,
@@ -893,25 +923,35 @@ function compactionMarker(
   }
 }
 
-/** The divider a harness switch leaves in the chat. The ids in `content`
- * serve export and any reader without the catalogue. */
-function harnessSwitchDivider(
+/** The line a move to another harness leaves in the chat. `content` serves
+ * export and any reader without the catalogue: the harness's own sentence,
+ * else the ids. An entry that doesn't name both sides shows its sentence. */
+function harnessSwitchLine(
   entryId: string,
+  customType: string,
   data: unknown,
   timestamp: number,
 ): Message[] {
-  const { from, to } = (data ?? {}) as { from?: unknown; to?: unknown }
-  if (typeof from !== 'string' || !from || typeof to !== 'string' || !to) {
-    return []
+  const entry = parseHarnessSwitch(customType, data)
+  const sentence = handoverSentence(data)
+  if (!entry) {
+    return sentence
+      ? [customNotice(entryId, data, 'info', sentence, timestamp)]
+      : []
   }
+  const failed = entry.handover?.state === 'failed'
   return [
     {
       id: entryId,
       role: 'system',
       kind: 'harness-switch',
-      tone: 'info',
-      content: `Switched from ${from} to ${to}`,
-      harnessSwitch: { from, to },
+      tone: failed ? 'warn' : 'info',
+      content:
+        sentence ??
+        (failed
+          ? `Handing over from ${entry.from} to ${entry.to} failed`
+          : `Switched from ${entry.from} to ${entry.to}`),
+      harnessSwitch: entry,
       createdAt: timestamp,
     },
   ]
@@ -985,8 +1025,12 @@ export function entrySegments(
               },
         ]
       }
+      const sender = parseMessageSender(item.sender)
+      // Another chat's agent wrote it: a message, though it comes as a notification.
+      const told = sender ? peerMessageText(text, item) : null
       const isNotif =
-        origin?.notification === true || isNotificationEntryId(item.entry_id)
+        told === null &&
+        (origin?.notification === true || isNotificationEntryId(item.entry_id))
       const observerId = isNotif
         ? notificationBindingId(item.entry_id, origin?.binding)
         : undefined
@@ -1004,7 +1048,9 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
-      const split = isReaction ? splitReactionTask(text) : { task: text }
+      const split = isReaction
+        ? splitReactionTask(text)
+        : { task: told ?? text }
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
@@ -1013,6 +1059,7 @@ export function entrySegments(
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(isNotif ? { notification: true } : {}),
         ...(observerId ? { observerId } : {}),
+        ...(sender ? { sender } : {}),
         ...(isReaction ? { reaction: true } : {}),
         ...(isSpawn ? { spawn: true } : {}),
         ...(isValidation ? { validation: true } : {}),
@@ -1027,6 +1074,11 @@ export function entrySegments(
         sessionId,
         item.elided === true,
       )
+      // Also on the calls: a step without a word still says where it worked.
+      const root = item.origin?.root
+      if (root === null || (typeof root === 'string' && root.startsWith('/'))) {
+        for (const segment of segments) segment.root = root
+      }
       // Hook annotations from the entry origin: which memory bank and
       // memories fed this generate. Tag the first assistant segment so
       // the chat renders one memory chip per reply.
@@ -1245,6 +1297,7 @@ function assistantSegments(
           model: message.model,
           ...(message.provider ? { provider: message.provider } : {}),
           stopReason: message.stop_reason,
+          ...(message.streaming ? { unfinished: true } : {}),
           createdAt: message.timestamp,
         })
         break
@@ -1254,6 +1307,7 @@ function assistantSegments(
           input,
           description,
           unresolvedTarget,
+          calledNamespace,
           writtenInput,
         } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
@@ -1263,6 +1317,7 @@ function assistantSegments(
           description,
           input,
           unresolvedTarget,
+          ...(calledNamespace ? { calledNamespace } : {}),
           writtenInput,
           functionCallId: block.id,
           sessionId,
@@ -1349,7 +1404,9 @@ export type FcallPatch = Partial<
     | 'unresolvedTarget'
     | 'unloaded'
     | 'failed'
+    | 'brief'
     | 'resultEntryId'
+    | 'resultRevision'
   >
 >
 
@@ -1364,6 +1421,53 @@ export function isCallSettled(row: FunctionCallMessage): boolean {
 }
 
 /**
+ * A call id is unique within a turn only: some models use the same ones again
+ * in the next. So an id is looked up among the rows of one session, and a row
+ * made by another transcript entry (`<entry>:<block>`) is another call.
+ */
+function rowsOfCallId(
+  messages: Message[],
+  functionCallId: string,
+  sessionId: string | undefined,
+): FunctionCallMessage[] {
+  return messages.filter(
+    (m): m is FunctionCallMessage =>
+      m.role === 'function-call' &&
+      m.functionCallId === functionCallId &&
+      (!sessionId || !m.sessionId || m.sessionId === sessionId),
+  )
+}
+
+export const isEntryRow = (m: Message) => m.id.includes(':')
+
+/** Finished, and somebody wrote since: a call of an earlier turn. */
+const isFromBefore = (messages: Message[], row: FunctionCallMessage) =>
+  isCallSettled(row) &&
+  messages.slice(messages.indexOf(row)).some((m) => m.role === 'user')
+
+/**
+ * The rows a result belongs to: the one that has it already, or the last call
+ * with its id and what the page made for that call. A call of an earlier turn
+ * is not it, nor one that has another result: a call never gets a second one.
+ * Then the result came ahead of its own call.
+ */
+function rowsOfResult(
+  messages: Message[],
+  functionCallId: string,
+  resultEntryId: string,
+  sessionId: string | undefined,
+): Set<Message> {
+  const rows = rowsOfCallId(messages, functionCallId, sessionId)
+  const known = rows.filter((row) => row.resultEntryId === resultEntryId)
+  if (known.length > 0) return new Set(known)
+  const last = rows.filter(isEntryRow).at(-1)
+  const own = rows.filter((row) => !isEntryRow(row) && !isCallSettled(row))
+  if (!last || last.resultEntryId !== undefined || isFromBefore(messages, last))
+    return new Set(own)
+  return new Set([last, ...own])
+}
+
+/**
  * Patch the function-call row matching `functionCallId`. Returns the same
  * array when no row matched (caller may then append a fallback row).
  */
@@ -1371,11 +1475,13 @@ export function applyFcallPatch(
   messages: Message[],
   functionCallId: string,
   patch: FcallPatch | ((row: FunctionCallMessage) => FcallPatch),
+  only: ReadonlySet<Message> | null = null,
 ): { messages: Message[]; found: boolean } {
   let found = false
   const next = messages.map((m) => {
     if (m.role !== 'function-call' || m.functionCallId !== functionCallId)
       return m
+    if (only && !only.has(m)) return m
     found = true
     return {
       ...m,
@@ -1383,6 +1489,69 @@ export function applyFcallPatch(
     } as Message
   })
   return { messages: found ? next : messages, found }
+}
+
+/**
+ * The row of a call from its entry (`segment`), with what this window already
+ * knows of the call (`existing`): its result, an approval it waits for.
+ */
+export function carryLiveCall(
+  segment: FunctionCallMessage,
+  existing: FunctionCallMessage,
+): FunctionCallMessage {
+  // A re-read page elides a call this window already holds whole (a
+  // reconnect re-hydrates the tail), or whole but for its long result.
+  // Nothing on the page is newer than the row: keep it, under the page's
+  // segment id.
+  if (
+    segment.unloaded &&
+    (!existing.unloaded || existing.input !== undefined)
+  ) {
+    return {
+      ...existing,
+      id: segment.id,
+      createdAt: segment.createdAt,
+      // A row made from an approval lacks what the agent said the call is for.
+      description: existing.description ?? segment.description,
+    }
+  }
+  // A whole entry replacing a placeholder brings the arguments, but the
+  // result is its own entry. If that result is known and still unfetched,
+  // the row stays a placeholder until it lands; a placeholder with no
+  // result on record has none coming (an interrupted call) and settles.
+  const stillUnloaded =
+    segment.unloaded === true ||
+    (existing.unloaded === true &&
+      existing.resultEntryId !== undefined &&
+      existing.output === undefined)
+  return {
+    ...segment,
+    output: existing.output,
+    durationMs: existing.durationMs,
+    running: existing.running,
+    pendingApproval: existing.pendingApproval,
+    sessionId: existing.sessionId ?? segment.sessionId,
+    namespace: existing.namespace ?? segment.namespace,
+    calledNamespace: existing.calledNamespace ?? segment.calledNamespace,
+    filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
+    pendingAt: existing.pendingAt,
+    resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
+    ...(stillUnloaded ? { unloaded: true } : {}),
+    ...(existing.failed ? { failed: true } : {}),
+    ...(existing.brief ? { brief: existing.brief } : {}),
+    ...(existing.resultRevision !== undefined
+      ? { resultRevision: existing.resultRevision }
+      : {}),
+    // A re-read placeholder keeps the label its result already resolved
+    // when the page itself only knows the wrapper name.
+    ...(segment.unloaded && !isAgentCall(existing.functionId)
+      ? { functionId: existing.functionId, unresolvedTarget: false }
+      : {}),
+    // The gate holds the call that will run: its record stands while the call
+    // waits, whatever a revision of the entry says.
+    ...(existing.pendingApproval ? heldCall(existing, segment) : {}),
+    description: segment.description ?? existing.description,
+  }
 }
 
 /**
@@ -1431,13 +1600,21 @@ export function applyEntryUpsert(
     // reads can land the result first, and a row without its `input` is
     // still a placeholder (the output rides along until the call lands).
     const elided = item.elided === true
+    const { brief, revision } = item
     const result = item.message
+    const rows = rowsOfResult(
+      messages,
+      result.function_call_id,
+      item.entry_id,
+      opts?.sessionId,
+    )
     // A hidden call's result has no row to fill and gets none of its own.
     if (isHiddenFunctionId(result.function_id)) {
       const kept = messages.filter(
         (m) =>
-          m.role !== 'function-call' ||
-          m.functionCallId !== result.function_call_id,
+          !rows.has(m) ||
+          // A call of its own, cut off with the same id.
+          (m.role === 'function-call' && isEntryRow(m) && !m.unresolvedTarget),
       )
       return kept.length === messages.length ? messages : kept
     }
@@ -1445,32 +1622,54 @@ export function applyEntryUpsert(
       running: false,
       pendingApproval: false,
       resultEntryId: item.entry_id,
+      ...(revision === undefined ? {} : { resultRevision: revision }),
     }
-    const patch = elided
-      ? (row: FunctionCallMessage): FcallPatch =>
-          // A re-read page elides a result this window already holds: the
-          // output stays, and so does the settled label.
-          row.output !== undefined
-            ? settled
-            : {
-                ...settled,
-                unloaded: true,
-                functionId: result.function_id,
-                unresolvedTarget: false,
-                ...(result.is_error ? { failed: true } : {}),
-              }
-      : (row: FunctionCallMessage): FcallPatch =>
-          row.unloaded && (row.input === undefined || row.inputExcerpt)
-            ? { ...settled, output: functionResultOutput(result) }
-            : {
-                ...settled,
-                output: functionResultOutput(result),
-                unloaded: false,
-              }
+    const patch = (row: FunctionCallMessage): FcallPatch => {
+      const held = row.resultRevision
+      const known = revision !== undefined && held !== undefined
+      const changed = known && revision !== held
+      // Reads and events overlap: this one is from before what the row has.
+      if (known && revision < held) return {}
+      const failed: FcallPatch =
+        elided && result.is_error
+          ? { failed: true }
+          : row.failed
+            ? { failed: false }
+            : {}
+      if (!elided) {
+        // A row made from the result itself has no call to wait for.
+        const callToCome =
+          row.unloaded &&
+          (row.input === undefined || row.inputExcerpt) &&
+          row.id !== item.entry_id
+        return {
+          ...settled,
+          ...failed,
+          output: functionResultOutput(result),
+          brief: undefined,
+          ...(callToCome ? {} : { unloaded: false }),
+        }
+      }
+      // A re-read page elides a result this window already holds: the output
+      // stays, and so does the settled label. Not when the result has changed
+      // since: the row then reads it again.
+      if (row.output !== undefined && !changed) return settled
+      return {
+        ...settled,
+        ...failed,
+        ...(row.output === undefined ? {} : { output: undefined }),
+        unloaded: true,
+        brief: brief ?? (changed || result.is_error ? undefined : row.brief),
+        // A concrete call may name the machine as well as the function.
+        functionId: row.unresolvedTarget ? result.function_id : row.functionId,
+        unresolvedTarget: false,
+      }
+    }
     const { messages: patched, found } = applyFcallPatch(
       messages,
       result.function_call_id,
       patch,
+      rows,
     )
     if (found) return patched
     // Fallback (assistant snapshot lost): standalone row carrying the result.
@@ -1480,9 +1679,14 @@ export function applyEntryUpsert(
       functionId: result.function_id,
       input: undefined,
       ...(elided
-        ? { unloaded: true, ...(result.is_error ? { failed: true } : {}) }
+        ? {
+            unloaded: true,
+            ...(brief ? { brief } : {}),
+            ...(result.is_error ? { failed: true } : {}),
+          }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
+      resultRevision: revision,
       functionCallId: result.function_call_id,
       sessionId: opts?.sessionId,
       createdAt: result.timestamp,
@@ -1499,52 +1703,16 @@ export function applyEntryUpsert(
   segments = segments.map((segment) => {
     if (segment.role !== 'function-call' || !segment.functionCallId)
       return segment
-    const existing = messages.find(
-      (m): m is FunctionCallMessage =>
-        m.role === 'function-call' &&
-        m.functionCallId === segment.functionCallId,
-    )
+    const rows = rowsOfCallId(messages, segment.functionCallId, opts?.sessionId)
+    const existing =
+      rows.find((row) => belongsToEntry(row.id, item.entry_id)) ??
+      rows
+        .filter((row) => !isEntryRow(row) && !isFromBefore(messages, row))
+        .at(-1)
     if (!existing) return segment
     if (!belongsToEntry(existing.id, item.entry_id))
       absorbedLocalIds.add(existing.id)
-    // A re-read page elides a call this window already holds whole (a
-    // reconnect re-hydrates the tail). Nothing on the page is newer than the
-    // row: keep it, under the page's segment id.
-    if (segment.unloaded && !existing.unloaded) {
-      return { ...existing, id: segment.id, createdAt: segment.createdAt }
-    }
-    // A whole entry replacing a placeholder brings the arguments, but the
-    // result is its own entry. If that result is known and still unfetched,
-    // the row stays a placeholder until it lands; a placeholder with no
-    // result on record has none coming (an interrupted call) and settles.
-    const stillUnloaded =
-      segment.unloaded === true ||
-      (existing.unloaded === true &&
-        existing.resultEntryId !== undefined &&
-        existing.output === undefined)
-    return {
-      ...segment,
-      output: existing.output,
-      durationMs: existing.durationMs,
-      running: existing.running,
-      pendingApproval: existing.pendingApproval,
-      sessionId: existing.sessionId ?? segment.sessionId,
-      namespace: existing.namespace ?? segment.namespace,
-      filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
-      pendingAt: existing.pendingAt,
-      resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
-      ...(stillUnloaded ? { unloaded: true } : {}),
-      ...(existing.failed ? { failed: true } : {}),
-      // A re-read placeholder keeps the label its result already resolved
-      // when the page itself only knows the wrapper name.
-      ...(segment.unloaded && !isAgentCall(existing.functionId)
-        ? { functionId: existing.functionId, unresolvedTarget: false }
-        : {}),
-      // The gate holds the call that will run: its record stands while the
-      // call waits, whatever a revision of the entry says.
-      ...(existing.pendingApproval ? heldCall(existing, segment) : {}),
-      description: segment.description ?? existing.description,
-    }
+    return carryLiveCall(segment, existing)
   })
 
   // While the session is working, an unpaired call (no result yet, not held
@@ -1572,12 +1740,18 @@ export function applyEntryUpsert(
   // they are the durable truth; optimistic chips only fill the gap.
   segments = segments.map((segment) => {
     if (segment.role !== 'user') return segment
-    if (segment.attachments) return segment
+    if (segment.attachments && segment.sender) return segment
     const existing = messages.find(
       (m): m is UserMessage => m.role === 'user' && m.id === segment.id,
     )
-    if (!existing?.attachments) return segment
-    return { ...segment, attachments: existing.attachments }
+    // An update event names no sender: who sent it does not change.
+    const attachments = segment.attachments ?? existing?.attachments
+    const sender = segment.sender ?? existing?.sender
+    return {
+      ...segment,
+      ...(attachments ? { attachments } : {}),
+      ...(sender ? { sender } : {}),
+    }
   })
 
   if (opts?.streaming) {
@@ -1669,6 +1843,49 @@ export function inChainOrder(
   ]
 }
 
+/** Short enough to look through for every entry in it. */
+const PART_ENTRIES = 40
+
+/** What an entry can share with another one: its own id, and its calls'. */
+function linksOf({ entry_id, message }: TranscriptItem): string[] {
+  const links = [`entry ${entryIdOfMessage(entry_id)}`]
+  if (message?.role === 'function_result')
+    links.push(`call ${message.function_call_id}`)
+  if (message?.role === 'assistant')
+    for (const block of message.content)
+      if (block.type === 'function_call') links.push(`call ${block.id}`)
+  return links
+}
+
+/**
+ * Where each part of a transcript starts, so that no entry of a later part
+ * meets a row of an earlier one. Every entry is looked up among the rows
+ * before it: over a whole long chat that takes seconds, over parts it is
+ * nothing. A chat that uses the same call ids all over stays in one part.
+ */
+function partsOf(items: TranscriptItem[]): number[] {
+  const first = new Map<string, number>()
+  const reaches = items.map((item, at) => {
+    let back = at
+    for (const link of linksOf(item)) {
+      const seen = first.get(link)
+      if (seen === undefined) first.set(link, at)
+      else back = Math.min(back, seen)
+    }
+    return back
+  })
+  const starts: number[] = []
+  let end = items.length
+  let back = items.length
+  for (let at = items.length - 1; at > 0; at--) {
+    back = Math.min(back, reaches[at])
+    if (back < at || end - at < PART_ENTRIES) continue
+    starts.push(at)
+    end = at
+  }
+  return [0, ...starts.reverse()]
+}
+
 /** Full hydration: fold the active path into an ordered message list. */
 export function transcriptToMessages(
   items: TranscriptItem[],
@@ -1687,14 +1904,17 @@ export function transcriptToMessages(
       }
     }
   }
-  let messages: Message[] = []
-  for (const [i, item] of items.entries()) {
-    messages = applyEntryUpsert(messages, item, {
-      sessionId,
-      working: i === lastAssistantIdx,
-    })
-  }
-  return messages
+  return partsOf(items).flatMap((start, part, starts) => {
+    let messages: Message[] = []
+    const end = starts[part + 1] ?? items.length
+    for (let i = start; i < end; i++) {
+      messages = applyEntryUpsert(messages, items[i], {
+        sessionId,
+        working: i === lastAssistantIdx,
+      })
+    }
+    return messages
+  })
 }
 
 /**
@@ -1729,8 +1949,9 @@ const THOUGHT_ANCHOR_MAX_MS = 10 * 60_000
  * Providers often hand thinking over in one piece once it is done, so the
  * first frame that shows it is not when it began. A thought that opens its
  * reply (block 0) began with the model call, which is the entry's timestamp;
- * that is the start, unless the two clocks disagree past belief. Any other
- * thought starts when the window first saw it.
+ * that is the start, on the host's clock, unless the two clocks disagree past
+ * belief. Any other thought starts when the window first saw it, on this
+ * device's: what is learned of the host's meanwhile must not add to it.
  */
 export function timeThought(
   next: ThoughtMessage,
@@ -1746,7 +1967,7 @@ export function timeThought(
     if (prior?.startedAt !== undefined) {
       return { ...next, startedAt: prior.startedAt }
     }
-    const sinceCall = now - next.createdAt
+    const sinceCall = hostNow(now) - next.createdAt
     const opensReply =
       next.id.endsWith(':0') &&
       sinceCall >= 0 &&
@@ -1754,7 +1975,9 @@ export function timeThought(
     return { ...next, startedAt: opensReply ? next.createdAt : now }
   }
   if (prior?.startedAt !== undefined) {
-    return { ...settled, durationMs: Math.max(1, now - prior.startedAt) }
+    const beganWithCall = prior.startedAt === prior.createdAt
+    const end = beganWithCall ? hostNow(now) : now
+    return { ...settled, durationMs: Math.max(1, end - prior.startedAt) }
   }
   return settled
 }

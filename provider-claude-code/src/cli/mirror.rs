@@ -100,7 +100,8 @@ impl Worker {
     /// the transcript could not be read: a read is then still due.
     pub async fn poll_session(self: &Arc<Self>, id: &str) -> bool {
         let claimed = self.with(id, |s| {
-            if s.busy || !s.started {
+            // One that may be another agent's by now is read once that is known.
+            if s.busy || !s.started || s.whose != crate::cli::whose::Whose::Ours {
                 return false;
             }
             s.busy = true;
@@ -308,6 +309,7 @@ impl Worker {
         if m["model"] == "<synthetic>" {
             return;
         }
+        self.tell_slow(id, &m["usage"]);
         let ctx = self.label_ctx(id);
         let (blocks, calls) = map_assistant_blocks(&m["content"], &ctx);
         if blocks.is_empty() {
@@ -349,6 +351,7 @@ impl Worker {
         // Already in the Chat, token by token, from the stream proxy.
         let Some(plan) = self
             .with(id, |s| {
+                s.cut.in_transcript(&msg_id);
                 for (call, function) in calls {
                     s.calls.insert(call, function);
                 }
@@ -380,6 +383,9 @@ impl Worker {
             return;
         };
         let (first, retry, entry_id, content) = plan;
+        // Claude Code can ask again without a stream.
+        self.with(id, |s| s.cut.next_reply(&msg_id));
+        self.replace_cut(id, &msg_id, &content).await;
         if first {
             let mut payload = json!({
                 "session_id": id, "entry_id": entry_id,
@@ -469,6 +475,7 @@ impl Worker {
         if text.is_empty() {
             return;
         }
+        self.with(id, |s| s.cut.stays());
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {
@@ -571,6 +578,9 @@ impl Worker {
             }
         });
         if ours != Some(false) {
+            if self.with(id, crate::cli::earlier::arrived) == Some(true) {
+                self.save_state();
+            }
             return;
         }
         // Typed straight into the session: make it a Chat message and a turn.
@@ -664,7 +674,7 @@ impl Worker {
         }
     }
 
-    async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
+    pub(crate) async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
             // What a Stop was owed for ended (`Worker::gate`).
@@ -722,14 +732,15 @@ impl Worker {
                     (s.turn_id(), s.launch.as_ref().and_then(|l| l.model.clone()))
                 })
                 .unwrap_or((None, None));
-            self.notice(id, &compacted_line(meta)).await;
+            self.notice_compaction(id, &compacted_line(meta)).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let size = self.compact_window(id, &model);
-                self.call_void(
-                    "harness::turn::report",
-                    json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
-                );
+                if let Some(size) = self.compact_window(id, &model) {
+                    self.call_void(
+                        "harness::turn::report",
+                        json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
+                    );
+                }
             }
             return;
         }
@@ -741,6 +752,9 @@ impl Worker {
                 return self.on_command_output(id, &text).await;
             }
             return;
+        }
+        if let Some(moved) = crate::cli::moved_model::read(entry) {
+            return self.model_moved(id, &moved).await;
         }
         // "Unknown command: /x", and other warnings Claude Code prints for a command.
         let slash = self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true);
@@ -937,6 +951,26 @@ mod tests {
             held: false,
         });
         s
+    }
+
+    // Prevents: a worker that has to read a sentence to know that Claude Code
+    // compacted the conversation.
+    #[tokio::test]
+    async fn a_compaction_says_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        let session = crate::cli::sess::Sess::new("s1", "/tmp");
+        w.world().sessions.insert("s1".into(), session);
+        let meta = json!({ "trigger": "auto", "preTokens": 100_000, "postTokens": 9_000 });
+        let entry =
+            json!({ "type": "system", "subtype": "compact_boundary", "compactMetadata": meta });
+        w.on_system("s1", &entry).await;
+        let calls = tests_support::calls(&w);
+        let (_, written) = calls.iter().find(|(f, _)| f == "session::append").unwrap();
+        let data = &written["custom"]["data"];
+        assert_eq!(data["reason"], "compaction");
+        assert_eq!(data["message"], compacted_line(&meta));
     }
 
     // Prevents: a message sent into the turn whose words look like one of

@@ -44,6 +44,8 @@ stack; traces need the engine's OpenTelemetry export.
   composer autocomplete, pills with a hover preview, agents receiving the
   record resolved): read `ade/mentions` — two functions and a metadata
   descriptor, no console change.
+- A worker should have a command in the chat's `/` menu (`/standup`): read
+  `ade/commands` — one function and a metadata descriptor.
 - You changed a worker's UI and must prove it is loadable: read
   `ade::ui-manifest` and require an empty `warnings` array.
 - The user should watch something in the console: `ade::workspace::open`
@@ -101,9 +103,10 @@ Snapshots persist in `<data_dir>/context-tracking.json`, with atomic writes.
 
 - `ade::status` — runtime knobs: `url`, `http_port`, `engine_url`, `version`; use for liveness and readiness, and open ADE pages on this machine (browser sessions, curl) at `url` (`<url>/#/worker/<scope>/<page-id>`) instead of assuming port 3113. `url` is loopback when the ADE worker listens on every interface: to show the operator a page, use `ade::workspace::open`, not a pasted link.
 - `ade::ui-manifest` — every injected asset currently loadable, with path, kind, content hash, and style-lint warnings; the authoritative check after registering UI.
-- `ade::workspace::list` — the operator's workspace: tabs, columns, screens, column widths, and the active tab.
-- `ade::workspace::open` — show a screen next to the conversation (`ext:<page>`, `workers`, `traces`, or a pinned `chat` by `session_id`). It lands right of the chat panel; `relative_to` names another mounted screen to sit beside and `direction` (`right`/`left`) picks the side. `sizes` sets the tab's column widths in the same write — read `workspace::list` first for the widths that are up.
-- `ade::workspace::close` — remove a screen wherever it is shown; idempotent.
+- `ade::workspace::list` — the operator's workspace in the console window used last: tabs, columns, screens, column widths, and the active tab. Every window has its own.
+  Stacked panes appear as separate columns in this list. Use one width per listed column when setting `sizes`. Only the Console arranges panes above or below each other.
+- `ade::workspace::open` — show a screen next to the conversation, in the console window used last (with none open, the next one shows it) (`ext:<page>`, `workers`, `traces`, or a pinned `chat` by `session_id`). It lands right of the chat panel; `relative_to` names another mounted screen to sit beside and `direction` (`right`/`left`) picks the side. `sizes` sets the tab's column widths in the same write — read `workspace::list` first for the widths that are up.
+- `ade::workspace::close` — remove a screen from that same window, wherever it is shown there; idempotent.
 - `ade::working-directory::propose` — ask the operator to move the session (chat and paired shell) to a directory created or cloned elsewhere.
 - `ade::ui-content` — the ADE worker's own content function for its injected catalog pages; internal.
 - `ade::on-config-change`, `ade::working-directory::inject-guidance`, `ade::working-directory::stamp-session` — internal wiring; never call directly.
@@ -121,7 +124,7 @@ report changes.
   worker's content function, returning `{ content, content_type? }` for
   `{ path }`. Once the observer is active the ADE worker calls the function
   with `{ path }` for that observer alone, and its deliver hook calls the
-  content function through the observer. A later observer of the same path
+  content function through the observer. A later observer of the same path and target
   supersedes the earlier one (`UI_ASSET_SUPERSEDED`); a content fetch that
   fails rejects the observer (`UI_ASSET_FETCH_FAILED`).
 - `ade::ui::on-assets-changed` — a tab's live-update feed, no args. Each

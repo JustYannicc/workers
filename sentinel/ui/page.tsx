@@ -1,7 +1,9 @@
 import type { Host } from '@iii-dev/console-ui'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { Activity } from '@iii-workers/icons'
 import { SentinelConfigForm } from './src/settings/SentinelConfigForm'
-import { SentinelPage } from './src/page'
 import { diagnosisRecordRenderer } from './src/renderers/diagnosis-record'
+import { sentinelWordsRenderer } from './src/renderers/words'
 import { CONFIGURATION_ID, PAGE_ID } from './src/shared'
 
 export default function setup(host: Host) {
@@ -9,7 +11,11 @@ export default function setup(host: Host) {
     id: PAGE_ID,
     title: 'Sentinel',
     configurationId: CONFIGURATION_ID,
-    render: (props) => <SentinelPage host={host} {...props} />,
+    resumable: true,
+    render: pageFromModule<typeof import('./page-body')>(host, 'sentinel/page-body.js', {
+      title: 'Sentinel',
+      icon: <Activity size={16} />,
+    }),
   })
   host.configForms.register(CONFIGURATION_ID, (props) => (
     <SentinelConfigForm host={host} {...props} />
@@ -17,4 +23,5 @@ export default function setup(host: Host) {
   // A diagnosis arrives in the transcript as a function call like any other.
   // Rendered, it reads as the finding it is instead of a JSON blob.
   host.functionCalls.register(diagnosisRecordRenderer(host))
+  host.functionCalls.register(sentinelWordsRenderer)
 }

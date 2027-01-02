@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react'
+import { act, type ComponentProps, type ReactNode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -25,10 +25,32 @@ const mocks = vi.hoisted(() => ({
   unregister: vi.fn(),
   autoFix: vi.fn(),
   openConversation: vi.fn(),
+  beside: vi.fn(),
+  needsOpener: vi.fn(),
 }))
 
+vi.mock('@/lib/open-item', async (original) => ({
+  ...(await original<typeof import('@/lib/open-item')>()),
+  openItemHere: mocks.beside,
+  useNeedsOpener: mocks.needsOpener,
+}))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => Promise.resolve({ call: mocks.call }),
+}))
+vi.mock('@/lib/backend/folders', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  listSavedFolders: async () => [
+    { path: '/work/other', name: 'other', last_used_at: 1 },
+  ],
+  upsertSavedFolder: async (path: string) => ({
+    path,
+    name: 'other',
+    last_used_at: 2,
+  }),
+}))
+vi.mock('@/lib/working-dir', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  validateWorkspaceDir: async (path: string) => ({ ok: true, path }),
 }))
 vi.mock('@/lib/panel-context', () => ({
   requestPanelOpen: mocks.requestPanelOpen,
@@ -39,7 +61,7 @@ import {
   MISSED_READS,
   SLOW_ROUND,
 } from '@/hooks/use-live-checks'
-import { ChatContextPanel } from './ChatContextPanel'
+import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
 
 const GIT: Record<string, string> = {
   status: '## feat/x...origin/feat/x [ahead 2]\n M a.ts\n?? b.ts\n',
@@ -138,6 +160,14 @@ const say = (content: string): Message => ({
   createdAt: 1,
 })
 
+/** The pane around it keeps what the Project section is asked to open. */
+function Panel(props: ComponentProps<typeof ChatContextPanel>) {
+  const [asked, setAsked] = useState(false)
+  return (
+    <ChatContextPanel {...props} branchAsked={asked} onBranchAsked={setAsked} />
+  )
+}
+
 let root: Root | null = null
 let container: HTMLElement | null = null
 
@@ -151,6 +181,7 @@ async function render(
     observers = [],
     finishedChecklists,
     phone,
+    folder,
     rerender = false,
   }: {
     conversations?: Conversation[]
@@ -160,6 +191,7 @@ async function render(
     observers?: SessionObserverInfo[]
     finishedChecklists?: FinishedChecklist[]
     phone?: boolean
+    folder?: ChatFolderChoice
     /** Render again into the root of the last render (new props). */
     rerender?: boolean
   } = {},
@@ -172,7 +204,7 @@ async function render(
   await act(async () => {
     root?.render(
       <TooltipProvider delay={0}>
-        <ChatContextPanel
+        <Panel
           conversation={main}
           conversations={conversations}
           connectionState="connected"
@@ -188,6 +220,7 @@ async function render(
           onAutoFixChange={mocks.autoFix}
           finishedChecklists={finishedChecklists}
           phone={phone}
+          folder={folder}
         />
       </TooltipProvider>,
     )
@@ -195,7 +228,8 @@ async function render(
   // The git read, then the PR read it unlocks, then their state updates.
   for (let i = 0; i < 4; i += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+      else await new Promise((resolve) => setTimeout(resolve, 0))
     })
   }
   return container
@@ -217,6 +251,7 @@ beforeEach(() => {
   mocks.unregister.mockReset()
   mocks.autoFix.mockReset()
   mocks.openConversation.mockReset()
+  mocks.beside.mockReset().mockReturnValue(false)
 })
 
 afterEach(() => {
@@ -239,6 +274,64 @@ describe('ChatContextPanel', () => {
     expect(text).toContain('Branch PR')
     expect(text).toContain('#9 · open')
     expect(text).toContain('1 failing')
+  })
+
+  it('opens a pull request beside the chat, else on the website', async () => {
+    const website = vi.spyOn(window, 'open').mockReturnValue(null)
+    const view = await render(chat('main', { workingDir: '/work/repo' }))
+    const url = 'https://github.com/o/r/pull/9'
+    const row = view.querySelector('[aria-label^="#9 Branch"]') as HTMLElement
+    const press = (type: string, how: MouseEventInit = {}) =>
+      act(() => {
+        const init = { bubbles: true, cancelable: true, ...how }
+        row.dispatchEvent(new MouseEvent(type, init))
+      })
+    // Without the accounts at hand every click would go to the website.
+    expect(mocks.needsOpener).toHaveBeenLastCalledWith(true)
+    mocks.beside.mockReturnValue(true)
+    press('click')
+    expect(mocks.beside.mock.calls).toEqual([[url]])
+    expect(website).not.toHaveBeenCalled()
+
+    // As a link takes them.
+    press('click', { metaKey: true })
+    press('click', { ctrlKey: true })
+    press('auxclick', { button: 1 })
+    press('auxclick', { button: 2 })
+    // One of the row's own buttons isn't the row.
+    const inner = row.appendChild(document.createElement('a'))
+    act(() => {
+      const init = { bubbles: true, cancelable: true, button: 1 }
+      inner.dispatchEvent(new MouseEvent('auxclick', init))
+    })
+    inner.remove()
+    expect(mocks.beside).toHaveBeenCalledTimes(1)
+    expect(website.mock.calls.map(([to]) => to)).toEqual([url, url, url])
+
+    // The page can't show it.
+    mocks.beside.mockReturnValue(false)
+    press('click')
+    expect(website).toHaveBeenCalledTimes(4)
+    website.mockRestore()
+  })
+
+  it('opens an issue among the links beside the chat as well', async () => {
+    const website = vi.spyOn(window, 'open').mockReturnValue(null)
+    const issue = 'https://code.example/quay/tide/issues/7'
+    await render(
+      chat('main', { messages: [say(`${issue} and https://docs.rs/b`)] }),
+    )
+    expect(mocks.needsOpener).toHaveBeenLastCalledWith(true)
+    const press = (url: string) =>
+      act(() => byText(url)?.closest('button')?.click())
+    mocks.beside.mockReturnValue(true)
+    press(issue)
+    expect(mocks.beside.mock.calls).toEqual([[issue]])
+    expect(website).not.toHaveBeenCalled()
+    mocks.beside.mockReturnValue(false)
+    press('https://docs.rs/b')
+    expect(website.mock.calls[0]?.[0]).toBe('https://docs.rs/b')
+    website.mockRestore()
   })
 
   it('opens the IDE source control from the changes row', async () => {
@@ -289,21 +382,25 @@ describe('ChatContextPanel', () => {
     expect(view.querySelectorAll('button button')).toHaveLength(0)
   })
 
-  it('caps sub-agents at five and expands the rest in place', async () => {
+  it('shows six sub-agents and the rest a page at a time', async () => {
     const main = chat('main')
-    const children = Array.from({ length: 8 }, (_, i) =>
+    const children = Array.from({ length: 9 }, (_, i) =>
       chat(`id-${i + 1}`, {
         title: `helper-${i + 1}`,
         parentId: 'main',
-        status: 'done',
+        status: 'working',
+        createdAt: 100 - i,
       }),
     )
     const view = await render(main, { conversations: [main, ...children] })
-    expect(view.textContent).toContain('Show 3 more')
-    expect(view.textContent).not.toContain('helper-8')
-    act(() => byText('Show 3 more')?.click())
-    expect(view.textContent).toContain('helper-8')
-    expect(view.textContent).toContain('Show less')
+    const rows = () => view.querySelectorAll('[data-lineage-row]').length
+    expect(rows()).toBe(6)
+    const more = [...view.querySelectorAll('button')].find((el) =>
+      el.textContent?.includes('Show 3 more'),
+    )
+    act(() => more?.click())
+    expect(rows()).toBe(9)
+    expect(view.textContent).toContain('helper-9')
   })
 
   it('lists sub-agents of every depth in tree order, whatever their status', async () => {
@@ -328,23 +425,66 @@ describe('ChatContextPanel', () => {
     )
   })
 
-  it('marks an ended sub-agent with a quiet dot, never the live green', async () => {
-    // The chat's sub-agent card says "Ended" with no green; the panel row
-    // showed a green dot beside it that read as "active" (QA 2026-11-16).
+  it('says in the header who needs the person, also with nobody at work', async () => {
     const main = chat('main')
-    const ended = chat('e', {
-      title: 'ended-child',
+    const asks = {
       parentId: 'main',
       status: 'done',
+      statusReason: 'awaiting answer',
+    } as const
+    const header = async (...children: Conversation[]) => {
+      const view = await render(main, { conversations: [main, ...children] })
+      return view.querySelector(
+        'section[aria-label="Related chats"] button[aria-expanded]',
+      )?.textContent
+    }
+    expect(await header(chat('a', asks))).toContain('1 needs you')
+    const done = chat('done', { parentId: 'main', status: 'done' })
+    expect(await header(done)).toContain('1 done')
+    const both = await header(
+      done,
+      chat('a', asks),
+      chat('b', asks),
+      chat('c', { parentId: 'main', status: 'working' }),
+    )
+    expect(both).toContain('2 need you')
+    expect(both).toContain('1 running')
+    expect(both).toContain('1 done')
+  })
+
+  it('lists the parent, a fork and a sub-agent in one section', async () => {
+    const main = chat('main', { title: 'Plan', parentId: 'boss' })
+    const view = await render(main, {
+      conversations: [
+        main,
+        chat('boss', { title: 'Release' }),
+        chat('f', { title: 'Another way', forkedFrom: 'main' }),
+        chat('a', { title: 'Read the code', parentId: 'main', status: 'done' }),
+        chat('b', {
+          title: 'Read the tests',
+          parentId: 'a',
+          status: 'working',
+        }),
+      ],
     })
-    const view = await render(main, { conversations: [main, ended] })
-    // The row frame: the open button, then its status and its menu.
-    const row = view.querySelector('[aria-label$="(completed)"]')?.parentElement
-    expect(row).not.toBeNull()
-    expect(row?.querySelector('.bg-ok')).toBeNull()
-    expect(row?.querySelector('.bg-accent')).toBeNull()
-    expect(row?.querySelector('.bg-ink-ghost')).not.toBeNull()
-    expect(view.textContent).not.toContain('1 active')
+    const section = view.querySelector('section[aria-label="Related chats"]')
+    expect(
+      [...(section?.querySelectorAll('[data-lineage-row]') ?? [])].map((row) =>
+        row.getAttribute('data-lineage-kind'),
+      ),
+    ).toEqual(['parent', 'fork', 'subagent', 'subagent'])
+    // The child of a child is in a list under its own parent.
+    expect(
+      section
+        ?.querySelector('ul[aria-label="Under Read the code"]')
+        ?.querySelector('[data-lineage-row="b"]'),
+    ).toBeTruthy()
+    act(() =>
+      section
+        ?.querySelector<HTMLElement>('[aria-label^="Open Release, parent"]')
+        ?.click(),
+    )
+    expect(mocks.openConversation).toHaveBeenCalledWith('boss')
   })
 
   it('survives a link with a malformed escape', async () => {
@@ -955,6 +1095,26 @@ describe('ChatContextPanel', () => {
       })
     })
 
+    it("takes in the tickets of this chat's agents, not of forks", async () => {
+      const view = await render(chat('main'), {
+        kanbanAvailable: true,
+        conversations: [
+          chat('agent', { parentId: 'main', title: 'KAN-117' }),
+          chat('fork', { forkedFrom: 'main' }),
+          chat('its agent', { parentId: 'fork', title: 'KAN-141' }),
+          // A fork copies who started its source.
+          chat('fork of the agent', {
+            parentId: 'main',
+            forkedFrom: 'agent',
+            title: 'KAN-141',
+          }),
+        ],
+      })
+      const section = view.querySelector('section[aria-label="Tickets"]')
+      expect(section?.textContent).toContain('Empty board')
+      expect(section?.textContent).not.toContain('Filters by label')
+    })
+
     it('shows nothing without the kanban worker or a ticket the board knows', async () => {
       let view = await render(chat('main', { messages: worked }))
       expect(view.querySelector('section[aria-label="Tickets"]')).toBeNull()
@@ -1144,11 +1304,100 @@ describe('ChatContextPanel', () => {
     })
   })
 
-  it('asks for a folder when the chat has none', async () => {
+  it('says so when the chat has no folder', async () => {
     const view = await render(chat('main'))
     expect(view.textContent).toContain('No folder')
     expect(mocks.call).toHaveBeenCalledExactlyOnceWith('ade::context::list', {
       session_id: 'main',
     })
+  })
+})
+
+describe('the folder in the Project section', () => {
+  const choice = (extra: Partial<ChatFolderChoice> = {}): ChatFolderChoice => ({
+    controls: <button type="button">switch branch</button>,
+    ...extra,
+  })
+  /** All that was due by then, by the test's clock and not the machine's. */
+  const settle = () => act(async () => vi.advanceTimersByTimeAsync(400))
+  const openFolderMenu = async () => {
+    act(() =>
+      container
+        ?.querySelector<HTMLElement>('[aria-label^="Folder /work/repo"]')
+        ?.click(),
+    )
+    await settle()
+  }
+  const item = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
+      (el) => el.textContent?.includes(label),
+    )
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  // A chat keeps the folder it was started in.
+  it('names it, and offers no other one', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }), {
+      folder: choice(),
+    })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.textContent).toContain('repo')
+    await openFolderMenu()
+    expect(
+      document.querySelectorAll('[role^="menuitem"]').length,
+    ).toBeGreaterThan(0)
+    expect(item('Change folder')).toBeUndefined()
+    expect(document.querySelector('[aria-label="Choose a folder"]')).toBeNull()
+  })
+
+  // Nothing was chosen there yet, so this isn't changing it.
+  it('offers one, once, to a chat that was started without', async () => {
+    const onChange = vi.fn()
+    const picker = { value: null, onChange, disabled: false }
+    const view = await render(chat('main'), { folder: choice({ picker }) })
+    expect(view.textContent).toContain('No folder')
+    act(() => byText('Choose a folder')?.click())
+    await settle()
+    act(() =>
+      document
+        .querySelector<HTMLElement>('button[title="/work/other"]')
+        ?.click(),
+    )
+    await settle()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('/work/other')
+  })
+
+  it('says so where none can be chosen', async () => {
+    const view = await render(chat('main'), { folder: choice() })
+    expect(view.textContent).toContain('This chat works without one.')
+    expect(byText('Choose a folder')).toBeUndefined()
+  })
+
+  it("shows the workers' controls at the branch", async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }), {
+      folder: choice(),
+    })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.textContent).toContain('switch branch')
+  })
+
+  // Prevents: a worktree that is made while a phone shows only its links, and
+  // a chat that never moves there.
+  it("keeps the workers' controls behind a phone's filter", async () => {
+    const main = chat('main', {
+      workingDir: '/work/repo',
+      messages: [say('see https://example.com/a')],
+    })
+    const view = await render(main, { folder: choice(), phone: true })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.closest('[hidden]')).toBeNull()
+    act(() =>
+      view.querySelector<HTMLElement>('[data-context-chip="links"]')?.click(),
+    )
+    expect(view.querySelector('section[aria-label="Links"]')).not.toBeNull()
+    expect(project?.isConnected).toBe(true)
+    expect(project?.textContent).toContain('switch branch')
+    expect(project?.closest('[hidden]')).not.toBeNull()
   })
 })

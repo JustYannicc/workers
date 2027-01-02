@@ -24,7 +24,8 @@ import (
 
 const smokeNamespace = "whatsapp-go-smoke"
 
-func smokeProcess(t *testing.T, dir, name, binary string, args []string, environment ...string) {
+// smokeProcess returns what stops the process before the test ends.
+func smokeProcess(t *testing.T, dir, name, binary string, args []string, environment ...string) (stop func()) {
 	t.Helper()
 	log, err := os.Create(filepath.Join(dir, name+".log"))
 	if err != nil {
@@ -39,15 +40,19 @@ func smokeProcess(t *testing.T, dir, name, binary string, args []string, environ
 		_ = log.Close()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	stop = func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+	}
+	t.Cleanup(func() {
+		stop()
 		_ = log.Close()
 		if t.Failed() {
 			content, _ := os.ReadFile(filepath.Join(dir, name+".log"))
 			t.Logf("%s log:\n%s", name, content)
 		}
 	})
+	return stop
 }
 func smokeCall(engine, engineURL, namespace, function string, payload any) (map[string]any, error) {
 	value, err := smokeValue(engine, engineURL, namespace, function, payload)
@@ -178,7 +183,7 @@ func TestEngineSmoke(t *testing.T) {
 	if metadata["ui_form"] != "whatsapp" {
 		t.Fatalf("missing ADE form metadata: %v", metadata)
 	}
-	for _, path := range []string{"whatsapp/page.js", "whatsapp/styles.css"} {
+	for _, path := range []string{"whatsapp/page.js", "whatsapp/page-body.js", "whatsapp/styles.css"} {
 		asset, err := smokeCall(engine, engineURL, smokeNamespace, "whatsapp::ui-content", map[string]any{"path": path})
 		if err != nil {
 			t.Fatal(err)

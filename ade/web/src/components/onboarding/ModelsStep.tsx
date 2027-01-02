@@ -7,7 +7,9 @@ import {
   RegistrySearch,
   useRegistryProviders,
 } from '@/components/RegistrySearch'
+import { ImportSkeleton } from '@/components/ui/ImportDialogParts'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
 import { claudeCommand } from '@/lib/onboarding/claude-install'
 import { ownersOf } from '@/lib/onboarding/functions'
@@ -387,12 +389,12 @@ export function ProviderChooser({
       ) : null}
 
       {snapshot.toolsError ? (
-        <p
+        <StatusPanel
           role="alert"
-          className="rounded-xl border border-alert/30 bg-alert-muted px-3 py-2 font-sans text-body text-ink"
-        >
-          Unable to scan this machine: {snapshot.toolsError}
-        </p>
+          variant="alert"
+          headline="Unable to scan this machine"
+          detail={snapshot.toolsError}
+        />
       ) : null}
 
       {firstScan ? (
@@ -400,7 +402,7 @@ export function ProviderChooser({
           <Rows>
             {[0, 1].map((key) => (
               <div key={key} className="flex h-11 items-center gap-3 px-3.5">
-                <Skeleton className="size-4 rounded-sm" />
+                <ImportSkeleton className="size-4" />
                 <Skeleton className="h-3.5 w-40 max-w-[50%]" />
               </div>
             ))}

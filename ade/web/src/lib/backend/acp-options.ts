@@ -18,11 +18,29 @@ export interface AgentOption {
   permission: boolean
   value: string | boolean | null
   values: AgentOptionChoice[]
+  /**
+   * The option of the model it is, where the agent has another name for it (its
+   * `fast-mode` is `fastMode`), and its value there; null when that isn't known.
+   */
+  modelOption?: { id: string; value: string | boolean | null }
+}
+
+/** A sentence for the person for each permission mode that means something else there. */
+export interface ModeSays {
+  manual?: string
+  manualAcceptsEdits?: boolean
+  auto?: string
 }
 
 export interface AgentOptionsView {
   /** Grows with each write: a view with a lower one is older. */
   rev: number
+  /**
+   * The model these are the options of, when the worker was asked for one's. An
+   * older one leaves it out and answers with the last list it saw of the agent,
+   * which may be another chat's in another model.
+   */
+  model?: string
   options: AgentOption[]
   /** The chat has its own record; without it the values are the defaults. */
   chosen: boolean
@@ -34,6 +52,12 @@ export interface AgentOptionsView {
    * says (`chat`: every request on Full, else nothing).
    */
   autoAllow: boolean | 'edits' | 'chat'
+  /** The chat's permission mode sets the agent's mode too, while none is picked. */
+  modeFollows: boolean
+  /** What a permission mode of the chat means for this agent, where that differs from iii's own. */
+  modeSays?: ModeSays
+  /** The chat's permission mode decides with which rules the agent starts, whatever mode is picked. */
+  rulesFollow: boolean
 }
 
 /** `<harness><suffix>`: `acp-codex::harness::options::get`, … */
@@ -66,9 +90,14 @@ function parseChoice(raw: unknown): AgentOptionChoice[] {
     : []
 }
 
+const optionValue = (value: unknown) =>
+  typeof value === 'string' || typeof value === 'boolean' ? value : null
+
 function parseOption(raw: unknown): AgentOption[] {
   const r = record(raw)
   const id = str(r.id)
+  const modelOption = record(r.model_option)
+  const modelId = str(modelOption.id)
   // A type the ADE has no control for is left out, not guessed at.
   if (!id || (r.type !== 'select' && r.type !== 'boolean')) return []
   return [
@@ -78,21 +107,34 @@ function parseOption(raw: unknown): AgentOption[] {
       description: str(r.description),
       type: r.type,
       permission: r.permission === true,
-      value:
-        typeof r.value === 'string' || typeof r.value === 'boolean'
-          ? r.value
-          : null,
+      value: optionValue(r.value),
       values: list(r.values).flatMap(parseChoice),
+      ...(modelId
+        ? {
+            modelOption: { id: modelId, value: optionValue(modelOption.value) },
+          }
+        : {}),
     },
   ]
+}
+
+function parseModeSays(raw: unknown): ModeSays {
+  const r = record(raw)
+  return {
+    manual: str(r.manual) ?? undefined,
+    ...(r.manual_accepts_edits === true ? { manualAcceptsEdits: true } : {}),
+    auto: str(r.auto) ?? undefined,
+  }
 }
 
 /** The view `get`, `set` and `reset` answer and `on-changed` carries; null without a `rev`. */
 export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
   const r = record(raw)
   if (typeof r.rev !== 'number' || !Number.isFinite(r.rev)) return null
+  const model = str(r.model)
   return {
     rev: r.rev,
+    ...(model ? { model } : {}),
     options: list(r.options).flatMap(parseOption),
     chosen: r.chosen === true,
     asks: r.asks === true,
@@ -101,6 +143,9 @@ export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
       r.auto_allow_level === 'edits' || r.auto_allow_level === 'chat'
         ? r.auto_allow_level
         : r.auto_allow === true,
+    modeFollows: r.mode_follows === true,
+    ...(r.mode_says ? { modeSays: parseModeSays(r.mode_says) } : {}),
+    rulesFollow: r.rules_follow === true,
   }
 }
 

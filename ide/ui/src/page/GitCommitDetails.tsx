@@ -37,6 +37,7 @@ import {
 } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
 import { useSplitDrag } from '@iii-dev/console-ui/hooks'
+import { PrivateEmails, PrivateText } from '@iii-dev/console-ui/private-text'
 import {
   Cherry,
   ChevronsDownUp,
@@ -55,11 +56,11 @@ import {
 import { type CSSProperties, memo, useRef, useState } from 'react'
 import { type GitAction, menuItems } from './ActionRail'
 import { useContextMenu } from './ContextMenu'
-import { DEFAULT_DIFF_OPTIONS } from './DiffTab'
 import { GitDiffPreview } from './GitDiffPreview'
 import { GitFileList } from './GitFileList'
 import type { CommitDetails, CommitFile } from './git-log-window'
 import { basename } from './paths'
+import { useDiffOptions } from './use-diff-options'
 import type { CommitDetailsState } from './use-git-log'
 import type { CommitFilesHow } from './use-worktree-ops'
 
@@ -149,7 +150,7 @@ export const GitCommitDetails = memo(function GitCommitDetails({
   const [picked, setPicked] = useState<{ sha: string; path: string } | null>(null)
   const [folders, setFolders] = useState<{ sha: string; seq: number; open: boolean } | null>(null)
   // The preview's display options, kept from one commit to the next.
-  const [diffOptions, setDiffOptions] = useState(DEFAULT_DIFF_OPTIONS)
+  const diff = useDiffOptions()
   const menu = useContextMenu()
   const { confirm, dialog } = useConfirm()
   const filesRef = useRef<HTMLElement>(null)
@@ -439,15 +440,21 @@ export const GitCommitDetails = memo(function GitCommitDetails({
               file={file}
               sha={sha}
               parent={parent}
-              options={diffOptions}
-              onOptions={setDiffOptions}
+              options={diff.options}
+              onOptions={diff.change}
             />
           ) : view.preview ? (
             <p className="shui-git-note-line">Select a file to preview its diff.</p>
           ) : (
             <section className="shui-git-commit-info" aria-label="Commit">
-              <p className="shui-git-info-subject">{subject}</p>
-              {body !== '' ? <p className="shui-git-info-body">{body}</p> : null}
+              <p className="shui-git-info-subject">
+                <PrivateEmails text={subject} />
+              </p>
+              {body !== '' ? (
+                <p className="shui-git-info-body">
+                  <PrivateEmails text={body} />
+                </p>
+              ) : null}
               {/* One label and one value a row, so nothing wraps into the next line's place. */}
               <dl className="shui-git-kv">
                 <dt>Hash</dt>
@@ -464,7 +471,12 @@ export const GitCommitDetails = memo(function GitCommitDetails({
                 </dd>
                 <dt>Author</dt>
                 <dd>
-                  {details.author} <span className="shui-git-faint">{details.authorEmail}</span>
+                  <PrivateEmails text={details.author} />{' '}
+                  {details.authorEmail ? (
+                    <span className="shui-git-faint">
+                      <PrivateText value={details.authorEmail} what="email" />
+                    </span>
+                  ) : null}
                 </dd>
                 <dt>Date</dt>
                 <dd>{when.format(details.authorDate * 1000)}</dd>
@@ -472,7 +484,7 @@ export const GitCommitDetails = memo(function GitCommitDetails({
                   <>
                     <dt>Committed by</dt>
                     <dd>
-                      {details.committer}{' '}
+                      <PrivateEmails text={details.committer} />{' '}
                       <span className="shui-git-faint">{when.format(details.committerDate * 1000)}</span>
                     </dd>
                   </>

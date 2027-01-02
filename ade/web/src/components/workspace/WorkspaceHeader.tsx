@@ -10,20 +10,25 @@ import {
 import { KeyHint } from '@/components/ui/KeyHint'
 import { Pressable } from '@/components/ui/Pressable'
 import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
-import { Wordmark } from '@/components/ui/Wordmark'
+import { BrandMark } from '@/components/workspace/BrandMark'
+import { BroadcastBadge } from '@/components/workspace/BroadcastBadge'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
+import { MachineTroubleNotice } from '@/components/workspace/MachineTroubleNotice'
 import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useRunningVersions, useStageIcon } from '@/hooks/use-running-versions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
+import { visualOrder } from '@/lib/pane-stacks'
+import { preloadSettingsProps } from '@/lib/screen-code'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
-import { tabColumns } from '@/lib/workspace-tabs'
 
 // viewport: phone chrome — the two sm utilities here swap the phone header
 // (menu, panel dots, 48px touch targets) for the desktop menu bar.
@@ -59,8 +64,8 @@ export interface WorkspaceHeaderProps {
 export function WorkspaceHeader({
   workspace,
   onCloseTab,
-  mobilePanelIndex,
-  onMobilePanelIndexChange,
+  mobilePanelIndex: flatIndex,
+  onMobilePanelIndexChange: selectSlot,
   settingsOpen,
   onToggleSettings,
   onOpenPalette,
@@ -73,10 +78,17 @@ export function WorkspaceHeader({
     [screenOptions],
   )
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const columns = tabColumns(workspace.activeTab)
+  // Both bars are always drawn and CSS shows one; the notice is mounted once.
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const order = visualOrder(workspace.activeTab)
+  const columns = order.length
+  const mobilePanelIndex = Math.max(0, order.indexOf(flatIndex))
+  const onMobilePanelIndexChange = (index: number) => selectSlot(order[index])
   const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
   const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
+  const versions = useRunningVersions()
+  useStageIcon(versions)
 
   return (
     <>
@@ -141,11 +153,13 @@ export function WorkspaceHeader({
           ) : (
             // One panel: the bar's middle carries the mark, as the desktop
             // bar does, so the header reads as the app's and not as a gap.
-            <Wordmark appearance="live" className="h-[1.2rem] w-auto" />
+            <BrandMark versions={versions} />
           )}
         </div>
 
         <div className="flex items-center justify-end">
+          {phone ? <MachineTroubleNotice size="touch" /> : null}
+          <BroadcastBadge touch />
           {/* A phone has no ⌘K. Search is the console's way of reaching
  anything, so it gets a first-class affordance rather than a row
  buried in the workspace menu. */}
@@ -184,12 +198,9 @@ export function WorkspaceHeader({
  hairline along its foot separates it from the page — an inset
  shadow, so the active tab paints over it and opens into the page.
  Dark: the bar is a step lighter than the canvas; no line. */}
-      <header className="learn-iii-menu-bar hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-sidebar px-3 font-inter text-foreground [--chrome-edge:var(--border)] dark:[--chrome-edge:color-mix(in_oklab,var(--foreground)_10%,var(--sidebar))] shadow-[inset_0_-1px_0_var(--chrome-edge)] sm:grid">
+      <header className="learn-iii-menu-bar @container relative isolate hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-sidebar px-3 font-inter text-foreground [--chrome-edge:var(--border)] dark:[--chrome-edge:color-mix(in_oklab,var(--foreground)_10%,var(--sidebar))] shadow-[inset_0_-1px_0_var(--chrome-edge)] sm:grid">
         <div className="flex h-full min-w-0 items-end gap-1">
-          <span className="flex size-8 shrink-0 items-center justify-center self-center">
-            {/* 20% under the 24px mark it replaced: 19.2px. */}
-            <Wordmark appearance="live" className="h-[1.2rem] w-auto" />
-          </span>
+          <BrandMark versions={versions} className="self-center" spread />
           <TabStrip
             tabs={workspace.tabs}
             activeTabId={workspace.activeTabId}
@@ -215,7 +226,9 @@ export function WorkspaceHeader({
           {/* Which engine this ADE talks to, always in view but quiet: a
  status dot and the engine's host:port as plain text, with the full
  address a click away. It is status, not an action. */}
+          {phone ? null : <MachineTroubleNotice />}
           <EngineIndicator />
+          <BroadcastBadge />
           {/* Search reads as a field: a hairline, no fill, the chord as a
  quiet hint at its end. */}
           <Button
@@ -267,6 +280,7 @@ export function WorkspaceHeader({
                   variant="quiet"
                   size="icon-sm"
                   onClick={onToggleSettings}
+                  {...preloadSettingsProps}
                   aria-label="ADE settings"
                   aria-pressed={settingsOpen}
                   // learn-iii-settings: tour anchor (workers/learn-iii). Do not remove.

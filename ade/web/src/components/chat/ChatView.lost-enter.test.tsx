@@ -7,6 +7,12 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { EMPTY_UPLOAD } from '@/lib/attachments/store'
 import type { ChatBackend } from '@/lib/backend'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { setConnectionGone } from '@/lib/engine-return'
+import {
+  armFreshSession,
+  freshSessionState,
+  resetFreshSessionsForTests,
+} from '@/lib/fresh-session'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -18,11 +24,14 @@ const mocks = vi.hoisted(() => ({
   activateWorkingDir: vi.fn(),
   getTurnStatus: vi.fn(),
   uploadAttachments: vi.fn(),
+  withBytes: vi.fn(),
   draft: { text: undefined, attachments: undefined } as {
     text?: string
     attachments?: unknown[]
   },
   switchModel: async (_model: string): Promise<unknown> => null,
+  /** Until a message with files is written down as on its way. */
+  noted: null as Promise<void> | null,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
@@ -40,10 +49,29 @@ vi.mock('@/lib/attachments/store', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   uploadAttachments: mocks.uploadAttachments,
 }))
+vi.mock('@/lib/outbox', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/outbox')>()
+  return {
+    ...real,
+    keepMessage: (...message: Parameters<typeof real.keepMessage>) => {
+      const kept = real.keepMessage(...message)
+      const out = () => (message[0].attachments.length > 0 ? mocks.noted : null)
+      return Object.assign(Object.create(kept), { out })
+    },
+  }
+})
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
 }))
+vi.mock('@/lib/unsent-files', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/unsent-files')>()
+  return {
+    ...real,
+    withBytes: async (chat: string, files: Attachment[]) =>
+      (await mocks.withBytes(chat, files)) ?? real.withBytes(chat, files),
+  }
+})
 // The real switch; the test asks for it as the picker would.
 vi.mock('./use-model-switch', async (importOriginal) => {
   const real = await importOriginal<typeof import('./use-model-switch')>()
@@ -86,6 +114,8 @@ const ctx = {
     mocks.draft.attachments = attachments
   },
   saveDraftNow: async () => true,
+  settleUnsentMessage: () => {},
+  draftSettled: async () => {},
   shellAvailable: true,
   worktreeAvailable: false,
   memoryAvailable: false,
@@ -208,8 +238,10 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   mocks.activateWorkingDir.mockReset().mockResolvedValue(valid)
   mocks.getTurnStatus.mockReset().mockResolvedValue({ turn_id: 't1' })
+  mocks.withBytes.mockReset()
   mocks.uploadAttachments.mockReset().mockResolvedValue(EMPTY_UPLOAD)
   mocks.draft = {}
+  mocks.noted = null
   preview.mockReset().mockResolvedValue({ needsCompaction: false })
   updateModel.mockReset()
   said = []
@@ -220,6 +252,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  resetFreshSessionsForTests()
+  setConnectionGone(false)
   host.remove()
   vi.unstubAllGlobals()
 })
@@ -412,6 +446,40 @@ it('a second message does not overtake one whose file still goes up', async () =
   )
 })
 
+it('nor while that one is written down before it goes', async () => {
+  mocks.draft.attachments = [plan]
+  let written = () => {}
+  mocks.noted = new Promise((resolve) => {
+    written = resolve
+  })
+  const queueMessage = vi.fn(async (_text: string) => {})
+  const turn = vi.fn(async function* () {
+    await new Promise(() => {})
+  })
+  await show(done, {
+    queueMessage,
+    stream: turn as unknown as ChatBackend['stream'],
+  })
+  const write = (text: string) =>
+    act(async () => insertIntoComposer(text, { focus: false }))
+  await write('first')
+  await pressEnter()
+  await write('second')
+  await pressEnter()
+  // Long enough for the file to be read and the send to stand at that point.
+  for (let i = 0; i < 20; i += 1) await settle()
+  expect(turn).not.toHaveBeenCalled()
+  expect(queueMessage).not.toHaveBeenCalled()
+  await act(async () => written())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(queueMessage).toHaveBeenCalled()
+  })
+  expect(turn.mock.invocationCallOrder[0]).toBeLessThan(
+    queueMessage.mock.invocationCallOrder[0],
+  )
+})
+
 it('nor does a text a page sends, and typing does not call it off', async () => {
   mocks.draft.attachments = [plan]
   const queueMessage = vi.fn(async (_text: string) => {})
@@ -466,4 +534,85 @@ it('a Stop puts such a text into the draft instead of sending it', async () => {
   await settle()
   expect(queueMessage).not.toHaveBeenCalled()
   expect(mocks.draft.text).toContain('next step')
+})
+
+// Prevents: a message that goes out late, into a chat where another device has
+// sent the same draft meanwhile.
+it('a message whose file went up over a break comes back instead of going out', async () => {
+  mocks.draft.attachments = [plan]
+  let stored = () => {}
+  mocks.uploadAttachments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      stored = () => resolve(EMPTY_UPLOAD)
+    }),
+  )
+  await show(done)
+  await act(async () => insertIntoComposer('look at this', { focus: false }))
+  await pressEnter()
+  expect(mocks.uploadAttachments).toHaveBeenCalledOnce()
+  await act(async () => setConnectionGone(true))
+  await act(async () => setConnectionGone(false))
+  await act(async () => stored())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(notices().join()).toContain('It is back in the composer')
+  })
+  expect(stream).not.toHaveBeenCalled()
+  expect(mocks.draft.text).toContain('look at this')
+  expect(mocks.draft.attachments).toHaveLength(1)
+})
+
+it('keeps /clear armed and queues nothing when an upload crosses a break', async () => {
+  const clearSession = vi.fn(async () => true)
+  const queueMessage = vi.fn(async () => {})
+  mocks.draft.attachments = [plan]
+  armFreshSession(working.id)
+  await show(working, { clearSession, queueMessage })
+  let stored = () => {}
+  mocks.uploadAttachments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      stored = () => resolve(EMPTY_UPLOAD)
+    }),
+  )
+  await act(async () => insertIntoComposer('next session', { focus: false }))
+  await pressEnter()
+  expect(mocks.uploadAttachments).toHaveBeenCalledOnce()
+  expect(freshSessionState(working.id)).toBe('starting')
+  await act(async () => setConnectionGone(true))
+  await act(async () => setConnectionGone(false))
+  await act(async () => stored())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(freshSessionState(working.id)).toBe('armed')
+  })
+  expect(clearSession).not.toHaveBeenCalled()
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(stream).not.toHaveBeenCalled()
+  expect(mocks.draft.text).toContain('next session')
+  expect(mocks.draft.attachments).toHaveLength(1)
+})
+
+it('so does one whose file was read back from the browser over a break', async () => {
+  const { file, ...name } = plan
+  mocks.draft.attachments = [name]
+  let readBack = () => {}
+  mocks.withBytes.mockReturnValueOnce(
+    new Promise((resolve) => {
+      readBack = () =>
+        resolve({ attachments: [{ ...name, file }], lost: [], unread: false })
+    }),
+  )
+  await show(done)
+  await act(async () => insertIntoComposer('look at this', { focus: false }))
+  await pressEnter()
+  expect(mocks.withBytes).toHaveBeenCalledOnce()
+  await act(async () => setConnectionGone(true))
+  await act(async () => setConnectionGone(false))
+  await act(async () => readBack())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(notices().join()).toContain('It is back in the composer')
+  })
+  expect(stream).not.toHaveBeenCalled()
+  expect(mocks.draft.text).toContain('look at this')
 })

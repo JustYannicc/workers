@@ -135,6 +135,14 @@ rules:
   - '!identity::*'
   - '!identity-*::token'
   - '!identity-*::verify'
+  # oauth: an agent never gets a token, and never signs anybody in or out: a
+  # sign-in it started could connect a stranger's account. The two pages are
+  # the http worker's.
+  - '!auth::get_token'
+  - '!auth::get_id_token'
+  - '!auth::sign_in_for'
+  - '!auth::sign_in_result'
+  - '!oauth::*'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines
@@ -155,6 +163,19 @@ rules:
   # harness, fp and code-runner refuse these whatever a policy says.
   - '!acp-client::*'
   - '!acp-*::harness::*'
+  # atlassian: reading Jira runs. What comes back is other people's text, so
+  # where issues are confidential let the reads ask (atlassian/README.md). What
+  # changes something has no line on purpose: others see it, so it asks.
+  - atlassian::status
+  - atlassian::jira::issues::search
+  - atlassian::jira::issues::get
+  - atlassian::jira::comments::list
+  - atlassian::jira::users::find
+  - atlassian::jira::projects::list
+  - atlassian::jira::fields::list
+  - atlassian::jira::boards::list
+  - atlassian::jira::sprints::list
+  - '!atlassian::on-config-change'
   # provider-claude-code's Chat harness `claude-code` (the Claude Code CLI in
   # background sessions): its harness contract (which the harness also
   # refuses to agents whatever a policy says), its session::on-deleted
@@ -180,6 +201,8 @@ rules:
   - '!directory::pre-generate'
   - '!directory::on-functions-change'
   - '!directory::hint-preview'
+  # The person's own page: what in this iii is theirs.
+  - '!directory::mine::*'
   - directory::search_functions
   # Internal hot-reload handlers — must not be agent-callable; each is the
   # target of its worker's observer of `configuration::on-updated`.
@@ -228,8 +251,19 @@ rules:
   - '!shell::scm::*'
   # The console makes a new chat's worktree; an agent runs `git worktree add`.
   - '!shell::worktree::*'
+  # Cloning a repository and making a new one is the harness's to offer: it asks
+  # where a folder goes and makes a project of it.
+  - '!shell::repository::*'
   - '!run::start'
   - '!ade::conversations::*'
+  # The views a person saved on the pull requests and issues pages are theirs
+  # to change. Reading them asks the person: they name private repositories.
+  - '!ade::saved-views::save'
+  - '!ade::saved-views::change'
+  - '!ade::saved-views::delete'
+  # What a person has written for a box on these pages spends a model call
+  # outside the harness loop's accounting, like `shell::scm::*` above.
+  - '!ade::texts::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
   # An agent that can write here can rewrite its own transcript; the raw
   # store protocol (session::store::*) bypasses every invariant. Reads stay
@@ -345,6 +379,17 @@ rules:
   # Re-runs a failed turn on another Claude Code account: the person's
   # call from the limit card (chat-projects phase 4).
   - '!harness::retry'
+  # Goes on with a chat that failed or was stopped: the person's Resume.
+  - '!harness::resume'
+  - '!harness::resume::get'
+  # Hold the person's queue, and send what is held there: the person's Stop
+  # and Resume.
+  - '!harness::stop_and_hold'
+  - '!harness::resume_queued'
+  - '!harness::send_queued'
+  - '!harness::hold_queued'
+  # The model the person picked, for what waits there too.
+  - '!harness::repick_queued'
   # What a chat does at its usage limit (wait, or not) is the person's call;
   # the change event is delivered by iii.
   - '!harness::usage-limits::*'
@@ -375,6 +420,9 @@ rules:
   # discovery: iii delivers to them, agents never call them.
   - '!harness::on-engine-change'
   - '!harness::on-compose-operation'
+  # The harness's observer of what calls answered, which links the pull
+  # requests they opened: iii delivers to it, agents link with harness::link.
+  - '!harness::links::on-function-result'
   # Chat projects (chat-projects phase 1): the apps and the console create,
   # change, delete and assign projects, save folders and change the Chat
   # settings on the person's behalf; agents only read the projects
@@ -394,9 +442,16 @@ rules:
   # taking it back.
   - '!harness::filesystem::grant'
   - '!harness::filesystem::revoke'
-  # Chat harnesses: the change event of a harness's model list is delivered
-  # by iii to the apps and the console, never called by agents.
+  # Chat harnesses: the change events of the harnesses and their model lists are
+  # delivered by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
+  # The change event of the chats' linked items, delivered by iii the same way,
+  # what the console asks for its whole list, and what session::search asks. An
+  # agent has harness::links, for its own chat.
+  - '!harness::links::on-changed'
+  - '!harness::links::standing'
+  - '!harness::links::by-branch'
+  - '!harness::harnesses::on-changed'
   # Every harness's accounts (harness-hub D105): agents read them, their usage
   # and what is pinned to them (allowed below). Sign-ins, the default account,
   # pins, edits, removals and rules have no rule: they wait for the person, as
@@ -457,6 +512,10 @@ rules:
   - '!harness::budget::get'
   - '!harness::budget::raise'
   - '!harness::budget::delete'
+  # Every chat's workflow runs, for the console's page. Agents list those of
+  # their own chat with `workflow::list`.
+  - '!workflow::list-all'
+  - '!workflow::on-run-changed'
   # `workflow::objective::raise` lifts a limit a person set on an objective's
   # budget (MOT-6192), so an agent's call must wait for that person. These
   # rules can only allow or deny, and a call no rule matches is held: no rule
@@ -628,12 +687,40 @@ rules:
   - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
-  # consumer on a shared Mac). The device surface stays at needs_approval.
+  # consumer on a shared Mac). control is a person's own (an agent holding it
+  # would lock the others out). The device surface stays at needs_approval.
   - '!ios-simulator::touch'
   - '!ios-simulator::watch'
   - '!ios-simulator::frame'
+  - '!ios-simulator::control'
   - '!ios-simulator::tenants::list'
   - '!ios-simulator::on-config-change'
+  # devices: touch, watch and webrtc::* feed the page's live screen,
+  # sources::test and expo::* are the settings' and the page's own. What drives a device
+  # stays at needs_approval, and so must close-any, which deletes what a person or
+  # another chat has on a device, and open-paid, which costs money. Put both into
+  # approval-gate's `always_ask` to be asked in every mode; open-paid starts
+  # nothing without that question.
+  - '!devices::touch'
+  - '!devices::watch'
+  - '!devices::webrtc::settings'
+  - '!devices::webrtc::offer'
+  - '!devices::webrtc::close'
+  - '!devices::sources::test'
+  - '!devices::expo::account'
+  - '!devices::expo::count-again'
+  - '!devices::on-config-change'
+  - '!devices::on-secret-change'
+  # Android video and rotation are for a person using the live view.
+  # Agents can still read the screen and tap by ref.
+  - '!android::touch'
+  - '!android::watch'
+  - '!android::frame'
+  - '!android::video'
+  - '!android::rotate'
+  - '!android::control'
+  - '!android::tenants::list'
+  - '!android::on-config-change'
   # rbac-proxy: internal reload + catalog-cache handlers — the targets of the
   # proxy's own observers, never agent-callable. The handlers already
   # re-fetch/ignore the event payload; these denies are defense-in-depth.
@@ -886,8 +973,10 @@ rules:
   - '!system::on-processes'
   - '!system::on-workers'
   - '!system::on-containers'
+  - '!system::on-trouble'
   - system::snapshot
   - system::history
+  - system::trouble
   - system::volumes
   - system::gpus
   - system::interfaces
@@ -1165,10 +1254,22 @@ rules:
   - github::pr::artifact
   - github::pr::artifact-media
   - github::run::failed-log
+  # How the pull requests and issues that a chat links to stand, and which
+  # pull requests a branch has.
+  - github::linked-items::read
+  - github::linked-items::find
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.
   - web::fetch
+  # A watch of a page only reads, with the same limits and guard as web::fetch,
+  # and it goes on while nobody is there to answer a question. web::page::unwatch
+  # has no rule, so it is asked about.
+  - web::page::watch
+  - web::page::watch-status
+  # web: the watches as the state worker keeps them are web's own:
+  # web::page::* speaks of them.
+  - '!web::state::*'
 
   # pdf: every function is a pure read of a document the agent could already
   # reach through the filesystem scope, and reaching it any other way returns
@@ -1246,10 +1347,12 @@ rules:
   - '!*::shell::pty::*'
   - '!*::shell::scm::*'
   - '!*::shell::worktree::*'
+  - '!*::shell::repository::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
   - '!*::shell::background::*'
+  - '!*::iii::background::*'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the

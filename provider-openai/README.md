@@ -29,6 +29,25 @@ and costs nothing).
   uses Responses items and typed streaming events. An explicitly configured
   endpoint that does not end in `/responses` keeps the Chat Completions wire
   format for compatible gateways that have not migrated.
+- **Audio input:** an `audio` block in a user message, or directly in a
+  function result, goes to `gpt-6.3-astra` as an `input_audio` data URL, on
+  `api.openai.com`'s Responses endpoint only. It can be WAV, MP3, M4A, WebM
+  or Ogg, up to 50 MiB with prefix and base64. Anything else (another model,
+  a custom `api_url`, `audio/pcm`, which needs a sample rate) ends in a
+  permanent error before a request is sent. If `api_url` is a gateway that
+  passes requests on to OpenAI unchanged, list the same address under
+  `relay_urls` in this provider's settings, and it is sent audio too. The
+  list is empty by default, is read again for every request with audio, and
+  makes any address on this machine at a listed port `remote` for
+  `local_only` calls.
+  A redirect is not followed. When such a request fails, the error says what
+  went wrong in this provider's words, with OpenAI's error code when a refused
+  request names one, and none of its text, which could quote the recording.
+  The SDK copies function inputs into traces, recordings included, unless
+  `III_DISABLE_TRACE_PAYLOADS=1` is set for the router, this worker and the
+  caller. OpenAI also limits a recording to 20 minutes and a request to 64 MiB
+  of decoded audio, which it checks itself. `provider::openai::count_tokens`
+  takes no audio.
 - **Identity binding:** the router returns a `registration_token` on first
   registration; it is persisted in state (scope `provider-openai`,
   key `registration_token`) and presented on every later
@@ -58,14 +77,32 @@ and costs nothing).
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per OpenAI's rules). Every curated
   record declares `supports_structured_output: true`.
-- **Reasoning:** `thinking_level` maps to the selected transport's reasoning
-  field per model
-  family (`src/reasoning.rs` — the ladders encode real 400s: o1 and
-  chat-tuned variants take no param, pro is high-only, xhigh is gpt-5.2+).
-  Responses reasoning summaries are relayed as thinking blocks. Chat
+- **Reasoning:** request a level with `thinking_level`, or name one of the
+  model's own with `provider_options: {"openai": {"reasoning_effort": "max"}}`,
+  which wins when both are set. Either goes out as `reasoning.effort`
+  (Responses) or `reasoning_effort` (Chat Completions). Which levels a model
+  takes, and whether it can be turned off, comes from its catalog row, which the
+  router fills from its [model
+  file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-levels):
+  OpenAI's `GET /v1/models` lists ids only. A level the model does not take
+  becomes the nearest one it does (below first, never up to `max`), with a
+  warning. A name neither the model nor this worker knows, or a value that is no
+  text, is refused with the levels to choose from. `off` is sent as `none` where
+  the model accepts it, else as its lowest level, with a warning. With no level
+  chosen nothing is sent and the model runs at its own default. OpenAI documents
+  that Chat Completions can refuse `max` for a model that takes it on Responses;
+  it is sent as chosen, and the refusal reaches the caller. A model the file does
+  not name follows the one it is a variant of (`gpt-5.6-cyber` → `gpt-5.6`); the
+  o1 and chat-tuned models, and other models of a compatible server, are sent no
+  level. Responses reasoning summaries are relayed as thinking blocks. Chat
   Completions still exposes only `completion_tokens_details.reasoning_tokens`
-  as `usage.reasoning`. Luna requests with function tools on the legacy path
-  force `reasoning_effort: none`, matching that endpoint's compatibility rule.
+  as `usage.reasoning`. OpenAI's Chat Completions
+  calls functions of models from GPT-5.4 on only with `reasoning_effort: none`,
+  so a request with function tools sends that on the models that take it, with a
+  warning when a named level, or the model's own default, is lost to it. At
+  another endpoint a level somebody named is kept, except on `gpt-6-sol` and the
+  Luna models. An id with the gateway's own prefix (`openai/gpt-5.5`,
+  `openai/gpt-6-sol`) keeps it too and gets no `none` by itself, but for Luna's.
 - **Prompt caching:** automatic on OpenAI's side — no request markers.
   `prompt_cache_key` routes requests that share a prefix to one cache shard:
   a caller's `provider_options.openai.prompt_cache_key` wins, else a key
@@ -91,7 +128,8 @@ and costs nothing).
   so nothing is sent. `prompt_tokens_details.cached_tokens` lands on
   `usage.cache_read`.
 - **Curated snapshot:** `src/curated.rs` carries windows / output ceilings /
-  capability flags / pricing (USD per MTok). Update it against the
+  capability flags / pricing (USD per MTok). Reasoning levels are not in it: they
+  are in the router's `model-manifest.json`. Update it against the
   [official model specifications](https://developers.openai.com/api/docs/models)
   when OpenAI ships new models — discovery only supplies bare ids.
   GPT-5.4 / Pro, GPT-5.5 / Pro, GPT-5.6 / Sol / Terra / Luna,
@@ -102,6 +140,12 @@ and costs nothing).
   context windows.
   All of these models have 128,000-token output ceilings. Context-tiered
   pricing is intentionally omitted from the flat-rate catalog fields.
+
+**Upgrading: update `llm-router` together with this worker.** With a router whose
+model file does not have the OpenAI models yet, the console keeps its general
+list of levels, without `max`; every level in it and Off still work, and `max`
+can be sent by name. With an older worker and a newer router, `max` is offered
+but ignored without a warning: the model runs at its own default.
 
 ## Fast mode
 
@@ -114,6 +158,14 @@ the fast card where the standard card is flat; `default` (OpenAI downgraded
 the request during a traffic ramp) keeps standard pricing and adds a
 warning. A 400/403 about the tier is retried once without it. A 429 is not:
 fast and standard traffic share one rate limit.
+
+## Tool choice
+
+The router's `tool_choice` is sent on both API modes whenever the turn has
+tools: `auto`, `none` and `required` as those strings, and `{function_id}`
+as `{type: "function", function: {name}}` on Chat Completions or
+`{type: "function", name}` on Responses, with the function's encoded tool
+name. `count_tokens` sends it to the metering route as the stream does.
 
 ## Image generation
 

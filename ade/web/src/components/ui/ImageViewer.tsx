@@ -1,6 +1,7 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
 import * as React from 'react'
+import { Dialog } from '@/components/shadcn/dialog'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
@@ -112,10 +113,7 @@ export function ImageViewer({
     }
   }, [open])
   return (
-    <DialogPrimitive.Root
-      open={open}
-      onOpenChange={(next) => onOpenChange(next)}
-    >
+    <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
       <DialogPrimitive.Portal>
         <PortalScope>
           <DialogPrimitive.Backdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-scrim-strong" />
@@ -152,7 +150,7 @@ export function ImageViewer({
           </DialogPrimitive.Popup>
         </PortalScope>
       </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+    </Dialog>
   )
 }
 
@@ -300,20 +298,14 @@ function Stage({
     [apply, image, stageSize, fit],
   )
 
-  const zoomStep = React.useCallback(
-    (direction: 1 | -1) => {
-      zoomTo(steppedScale(viewRef.current.scale, direction))
-    },
-    [zoomTo],
-  )
+  const zoomStep = (direction: 1 | -1) => {
+    zoomTo(steppedScale(viewRef.current.scale, direction))
+  }
 
-  const toggleFitActual = React.useCallback(
-    (focus = { x: 0, y: 0 }) => {
-      const atFit = Math.abs(viewRef.current.scale - fit) < 1e-3
-      zoomTo(atFit && fit < 1 ? 1 : fit, focus, true)
-    },
-    [fit, zoomTo],
-  )
+  const toggleFitActual = (focus = { x: 0, y: 0 }) => {
+    const atFit = Math.abs(viewRef.current.scale - fit) < 1e-3
+    zoomTo(atFit && fit < 1 ? 1 : fit, focus, true)
+  }
 
   React.useEffect(() => {
     const stage = stageRef.current
@@ -741,6 +733,6 @@ export function useImageViewer(): {
   show: () => void
 } {
   const [open, setOpen] = React.useState(false)
-  const show = React.useCallback(() => setOpen(true), [])
+  const show = () => setOpen(true)
   return { open, setOpen, show }
 }

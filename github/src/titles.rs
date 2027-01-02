@@ -3,9 +3,17 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 77] = [
+const TITLES: [(&str, &str); 79] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
+    (
+        "github::linked-items::read",
+        "See how a chat's linked items stand",
+    ),
+    (
+        "github::linked-items::find",
+        "Find the pull requests of a branch",
+    ),
     ("github::info", "See which version runs here"),
     ("github::exec", "Run any gh command"),
     ("github::api", "Call any part of GitHub's API"),
@@ -122,11 +130,66 @@ const TITLES: [(&str, &str); 77] = [
     ),
 ];
 
+/// The functions that only read, whatever they are asked: `read_only` of their
+/// metadata, for a policy or a tool list that must not go by the name, and for
+/// a live binding of `a2ui`, which may query them. `tests/titles.rs` holds them
+/// to `iii-permissions.yaml`.
+const READS: [&str; 36] = [
+    "github::gist::comments",
+    "github::gist::revisions",
+    "github::info",
+    "github::issue::list",
+    "github::issue::view",
+    "github::item",
+    "github::linked-items::find",
+    "github::linked-items::read",
+    "github::pending",
+    "github::pr::artifact",
+    "github::pr::artifact-media",
+    "github::pr::artifacts",
+    "github::pr::attention",
+    "github::pr::checks",
+    "github::pr::diff",
+    "github::pr::event-detail",
+    "github::pr::files",
+    "github::pr::list",
+    "github::pr::view",
+    "github::pr::watch-status",
+    "github::release::list",
+    "github::release::view",
+    "github::repo::choices",
+    "github::repo::list",
+    "github::repo::overview",
+    "github::repo::recent",
+    "github::repo::view",
+    "github::run::failed-log",
+    "github::run::list",
+    "github::run::view",
+    "github::search::code",
+    "github::search::issues",
+    "github::search::prs",
+    "github::search::repos",
+    "github::setup::webhooks-status",
+    "github::workflow::list",
+];
+
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one
 /// that has no title here.
 pub(crate) fn metadata(function_id: &str) -> Value {
-    match TITLES.iter().find(|(id, _)| *id == function_id) {
-        Some((_, title)) => json!({ "title": title }),
-        None => json!({}),
+    use crate::functions::{issue, pr, writes};
+
+    let mut metadata = json!({});
+    if let Some((_, title)) = TITLES.iter().find(|(id, _)| *id == function_id) {
+        metadata["title"] = json!(title);
     }
+    if READS.contains(&function_id) {
+        metadata["read_only"] = json!(true);
+    }
+    if matches!(
+        function_id,
+        pr::CREATE_ID | writes::REVERT_ID | issue::CREATE_ID
+    ) {
+        metadata["linked_items"] = json!({ "creates": true });
+    }
+    metadata
 }

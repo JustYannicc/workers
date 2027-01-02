@@ -28,12 +28,15 @@ use session_manager::config::WorkerConfig;
 use session_manager::error::SessionError;
 use session_manager::events::Emitter;
 use session_manager::functions::{
-    Deps, append, append_many, archive, attachment_mention, create, delete, delete_attachment,
-    ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
-    messages_range, messages_tail, patch_meta, put_attachment, search, set_active_leaf, set_draft,
-    set_harness, set_meta, set_status, sizes, unarchive, update_message, upload_abort,
-    upload_chunk, upload_finish, upload_start, upload_status,
+    Deps, append, append_many, archive, attachment_mention, changes, create, delete,
+    delete_attachment, ensure, find, fork, get, get_attachment, get_message, list,
+    list_attachments, mention, messages, messages_range, messages_tail, patch_meta, put_attachment,
+    read_attachment, search, set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes,
+    unarchive, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
+    upload_status,
 };
+use session_manager::linked_branches::Links;
+use session_manager::reader::Reader;
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
 
@@ -179,6 +182,7 @@ impl SessionWorld {
         self.deps = Arc::new(Deps {
             service,
             sink: self.emitter.clone(),
+            reader: Reader::Anybody,
         });
     }
 
@@ -196,6 +200,17 @@ impl SessionWorld {
     /// requests, handler errors carry `code: message`.
     pub async fn call_pure(&mut self, function: &str, payload: Value) {
         let result = dispatch(&self.deps, function, payload).await;
+        self.record_outcome(result);
+    }
+
+    /// [`Self::call_pure`] with a call the harness makes for an agent.
+    pub async fn call_as_agent(&mut self, function: &str, payload: Value) {
+        let deps = Deps {
+            service: self.deps.service.clone(),
+            sink: self.deps.sink.clone(),
+            reader: Reader::Agent,
+        };
+        let result = dispatch(&deps, function, payload).await;
         self.record_outcome(result);
     }
 
@@ -255,6 +270,7 @@ fn build_pure_stack() -> PureStack {
     let deps = Arc::new(Deps {
         service,
         sink: emitter.clone(),
+        reader: Reader::Anybody,
     });
     PureStack {
         deps,
@@ -278,6 +294,36 @@ fn out<T: serde::Serialize>(result: Result<T, SessionError>) -> Result<Value, St
         .map_err(|e| e.to_string())
 }
 
+/// The linked branches that `session::search` asks the harness for: there is no
+/// harness here.
+struct NoHarness;
+
+#[async_trait::async_trait]
+impl Links for NoHarness {
+    async fn by_branch(&self, _payload: Value) -> Result<Value, String> {
+        Err("function_not_found".into())
+    }
+}
+
+/// An engine with this worker alone: a text file needs no other.
+struct NoOtherWorker;
+
+#[async_trait::async_trait]
+impl read_attachment::Bus for NoOtherWorker {
+    async fn registered(&self, _function_id: &str) -> bool {
+        false
+    }
+
+    async fn call(
+        &self,
+        function_id: &str,
+        _payload: Value,
+        _timeout_ms: u64,
+    ) -> Result<Value, String> {
+        Err(format!("no worker has {function_id}"))
+    }
+}
+
 /// Dispatch by function id to the same `handle` functions the binary
 /// registers — the full production path minus the WebSocket.
 pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Value, String> {
@@ -290,11 +336,19 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::patch-meta" => out(patch_meta::handle(deps, parse(payload)?).await),
         "session::archive" => out(archive::handle(deps, parse(payload)?).await),
         "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
+        "session::changes" => out(changes::handle(deps, parse(payload)?).await),
         "session::sizes" => out(sizes::handle(deps, parse(payload)?).await),
-        "session::search" => out(search::handle(deps, parse(payload)?).await),
+        "session::search" => out(search::handle(deps, &NoHarness, parse(payload)?).await),
+        "session::find" => out(find::handle(deps, parse(payload)?).await),
         "session::mention::search" => out(mention::search(deps, parse(payload)?).await),
         "session::attachments::mention::search" => {
             out(attachment_mention::search(deps, parse(payload)?).await)
+        }
+        "session::attachments::mention::get" => {
+            out(attachment_mention::get(deps, parse(payload)?).await)
+        }
+        "session::read-attachment" => {
+            out(read_attachment::handle(deps, &NoOtherWorker, parse(payload)?).await)
         }
         "session::set-harness" => out(set_harness::handle(deps, parse(payload)?).await),
         "session::set-draft" => out(set_draft::handle(deps, parse(payload)?).await),

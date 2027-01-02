@@ -183,6 +183,24 @@ function reply(overrides: Partial<{ exit_code: number; stdout: string; stderr: s
   }
 }
 
+const MINE = 'a'.repeat(40)
+const OTHER = 'b'.repeat(40)
+/** A repository whose stashes are, once something is set aside, that one and
+    another worktree's above it. `answer` says the rest. */
+function stashing(answer: (args: string[]) => ReturnType<typeof reply>) {
+  let message = ''
+  return (args: string[]) => {
+    if (args[0] === 'stash' && args[1] === 'push') message = args[args.indexOf('-m') + 1]
+    if (args.includes('list')) {
+      if (args.includes('--format=%H')) return reply({ stdout: `${OTHER}\n${MINE}\n` })
+      const entry = (at: number, sha: string, of: string) => [`stash@{${at}}`, sha, '0', `On main: ${of}`].join('\0')
+      return reply({ stdout: `${entry(0, OTHER, 'smart checkout: feat/x (other)')}\n${entry(1, MINE, message)}\n` })
+    }
+    const out = answer(args)
+    return args[1] === 'drop' && out.exit_code === 0 ? reply({ stdout: `Dropped ${args[2]} (${MINE})\n` }) : out
+  }
+}
+
 function hostAnswering(answer: (args: string[]) => ReturnType<typeof reply>) {
   const calls: string[][] = []
   const call = vi.fn(async (_fn: string, payload: { args: string[] }) => {
@@ -210,12 +228,20 @@ describe('branch verbs', () => {
     await expect(checkoutRemoteBranch(made.host, '/r', 'origin/feat/x', ['main'])).resolves.toMatch(
       /tracking origin\/feat\/x/,
     )
-    expect(made.calls).toEqual([['switch', '--quiet', '--track', 'origin/feat/x']])
+    expect(made.calls).toEqual([['switch', '--quiet', '--no-overwrite-ignore', '--track', 'origin/feat/x']])
     const behind = hostAnswering((args) => (args.includes('rev-list') ? reply({ stdout: '0\t3\n' }) : reply()))
     await expect(checkoutRemoteBranch(behind.host, '/r', 'origin/feat/x', ['main', 'feat/x'])).resolves.toMatch(
       /reset to origin\/feat\/x/,
     )
-    expect(behind.calls.at(-1)).toEqual(['switch', '--quiet', '-C', 'feat/x', '--track', 'origin/feat/x'])
+    expect(behind.calls.at(-1)).toEqual([
+      'switch',
+      '--quiet',
+      '--no-overwrite-ignore',
+      '-C',
+      'feat/x',
+      '--track',
+      'origin/feat/x',
+    ])
   })
 
   it('stops on a local branch with commits of its own, until told to drop or rebase them', async () => {
@@ -225,10 +251,13 @@ describe('branch verbs', () => {
     )
     const dropped = hostAnswering(() => reply())
     await checkoutRemoteBranch(dropped.host, '/r', 'origin/feat/x', ['feat/x'], 'plain', 'drop')
-    expect(dropped.calls).toEqual([['switch', '--quiet', '-C', 'feat/x', '--track', 'origin/feat/x']])
+    expect(dropped.calls).toEqual([
+      ['switch', '--quiet', '--no-overwrite-ignore', '-C', 'feat/x', '--track', 'origin/feat/x'],
+    ])
     const rebased = hostAnswering(() => reply())
     await checkoutRemoteBranch(rebased.host, '/r', 'origin/feat/x', ['feat/x'], 'plain', 'rebase')
-    expect(rebased.calls).toEqual([
+    // Besides the look at what it brings.
+    expect(rebased.calls.filter((args) => args[0] !== '--no-optional-locks')).toEqual([
       ['rebase', '--autostash', 'origin/feat/x', 'feat/x'],
       ['branch', '--set-upstream-to=origin/feat/x', 'feat/x'],
     ])
@@ -250,29 +279,43 @@ describe('branch verbs', () => {
     await expect(checkoutBranch(blocked.host, '/r', 'feat/x')).rejects.toBeInstanceOf(CheckoutBlocked)
     const forced = hostAnswering(() => reply())
     await checkoutBranch(forced.host, '/r', 'feat/x', 'force')
-    expect(forced.calls).toEqual([['switch', '--quiet', '--force', 'feat/x']])
-    // Smart: stashed (the stash tip moves), switched, brought back.
-    let tip = 'old'
-    const smart = hostAnswering((args) => {
-      if (args.includes('refs/stash')) return reply({ stdout: `${tip}\n` })
-      if (args[0] === 'stash' && args[1] === 'push') tip = 'new'
-      return reply()
-    })
+    expect(forced.calls).toEqual([['switch', '--quiet', '--no-overwrite-ignore', '--force', 'feat/x']])
+    // Smart: stashed, switched, brought back. The one it made, not the newest:
+    // another worktree stashed meanwhile.
+    const smart = hostAnswering(stashing(() => reply()))
     await checkoutBranch(smart.host, '/r', 'feat/x', 'smart')
-    const verbs = smart.calls.filter((args) => !args.includes('refs/stash')).map((args) => args.slice(0, 2).join(' '))
-    expect(verbs).toEqual(['stash push', 'switch --quiet', 'stash pop'])
+    const verbs = smart.calls.map((args) => args.slice(0, 3).join(' ')).filter((verb) => !/rev-parse|list/.test(verb))
+    expect(verbs).toEqual([
+      'stash push --include-untracked',
+      'switch --quiet feat/x',
+      `stash apply ${MINE}`,
+      'stash drop stash@{1}',
+    ])
   })
 
   it('says where the changes wait when a failed smart checkout cannot bring them back', async () => {
-    let tip = 'old'
-    const stuck = hostAnswering((args) => {
-      if (args.includes('refs/stash')) return reply({ stdout: `${tip}\n` })
-      if (args[0] === 'stash' && args[1] === 'push') tip = 'new'
-      if (args[0] === 'switch') return reply({ exit_code: 128, stderr: 'fatal: invalid reference: feat/x' })
-      if (args[0] === 'stash' && args[1] === 'pop') return reply({ exit_code: 1, stderr: 'CONFLICT' })
-      return reply()
-    })
-    await expect(checkoutBranch(stuck.host, '/r', 'feat/x', 'smart')).rejects.toThrow(/newest stash/)
+    const failing = (verb: string) =>
+      hostAnswering(
+        stashing((args) => {
+          if (args[0] === 'switch') return reply({ exit_code: 128, stderr: 'fatal: invalid reference: feat/x' })
+          return args[0] === 'stash' && args[1] === verb ? reply({ exit_code: 1, stderr: 'CONFLICT' }) : reply()
+        }),
+      )
+    await expect(checkoutBranch(failing('apply').host, '/r', 'feat/x', 'smart')).rejects.toThrow(
+      /stay in the stash “smart checkout: feat\/x \([0-9a-f]{6}\)”/,
+    )
+    // Nor does it switch away from changes it can't find again.
+    const unread = hostAnswering((args) =>
+      args.includes('list') ? reply({ exit_code: 128, stderr: 'fatal: no' }) : reply(),
+    )
+    await expect(checkoutBranch(unread.host, '/r', 'feat/x', 'smart')).rejects.toThrow(
+      /nothing was switched: your changes/,
+    )
+    expect(unread.calls.some((args) => args[0] === 'switch')).toBe(false)
+    // They are back: nobody is sent to pop them a second time.
+    await expect(checkoutBranch(failing('drop').host, '/r', 'feat/x', 'smart')).rejects.toThrow(
+      /your changes are back, but the stash “smart checkout: feat\/x \([0-9a-f]{6}\)” was not dropped/,
+    )
   })
 
   it('describes a push before it runs', () => {

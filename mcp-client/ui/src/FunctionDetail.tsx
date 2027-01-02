@@ -13,8 +13,8 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { serverAccess } from './access'
 import { coded } from './AgentAccessView'
+import { serverAccess } from './access'
 import type { Api } from './api'
 import { type FunctionRow, functionName, inputsText } from './presentation'
 import { ResourcePicker } from './ResourcePicker'
@@ -27,6 +27,7 @@ const SKELETON_LINES = [0, 1, 2]
 /** The engine's answer for one function id: its contract, or why it could not be read. */
 interface Contract {
   functionId: string
+  server: Server | null
   info: FunctionInfo | null
   error: string | null
 }
@@ -66,12 +67,14 @@ export function FunctionDetail({
   server,
   row,
   commands,
+  fresh,
 }: {
   api: Api
   server: Server
   row: FunctionRow
   host: Host
   commands: PageRenderProps['commands']
+  fresh: boolean
 }) {
   const { functionId } = row
   const access = serverAccess(server).find((fn) => fn.functionId === functionId)
@@ -82,20 +85,44 @@ export function FunctionDetail({
   // `server` is a new object on every live read of the page: the list carries no schema, so a tool the
   // server changed is read again then. A reply to an earlier request is dropped.
   useEffect(() => {
+    if (!fresh) {
+      setContract((prev) => (prev ? { ...prev, server: null } : null))
+      return
+    }
     const mine = ++seq.current
+    if (server.workers_only) return
     api.functionInfo(functionId).then(
       (info) => {
-        if (mine === seq.current) setContract({ functionId, info, error: null })
+        if (mine === seq.current) setContract({ functionId, server, info, error: null })
       },
       (err) => {
         // A failed re-read (a reconnect) keeps the contract already held: the Test panel and its run stay.
         if (mine !== seq.current) return
-        setContract((prev) =>
-          prev?.functionId === functionId && prev.info ? prev : { functionId, info: null, error: errorMessage(err) },
-        )
+        setContract((prev) => ({
+          functionId,
+          server: null,
+          info: prev?.functionId === functionId ? prev.info : null,
+          error: errorMessage(err),
+        }))
       },
     )
-  }, [api, functionId, server, attempt])
+    return () => {
+      seq.current += 1
+    }
+  }, [api, functionId, server, attempt, fresh])
+
+  if (server.workers_only) {
+    return (
+      <div className="mcp-ui-detail">
+        <div className="mcp-ui-detail-head">
+          <h2 className="mcp-ui-detail-name">{functionName(server.name, functionId)}</h2>
+          <p className="mcp-ui-detail-desc">
+            This server is for workers only, so the page has no input fields to show.
+          </p>
+        </div>
+      </div>
+    )
+  }
 
   // What is held for another function never shows, not even for the first frame after a switch.
   const held = contract?.functionId === functionId ? contract : null
@@ -132,7 +159,10 @@ export function FunctionDetail({
             </Button>
           }
         />
-      ) : (
+      ) : held?.info && held.server !== server ? (
+        <small>Updating…</small>
+      ) : null}
+      {!held?.error || held.info ? (
         <Tabs defaultValue="test" className="mcp-ui-tabs">
           <TabsList variant="line">
             <TabsTrigger value="test" icon={false}>
@@ -155,6 +185,7 @@ export function FunctionDetail({
                 schema={held.info.request_schema}
                 access={access}
                 commands={commands}
+                fresh={fresh && held.server === server}
                 runLabel={reads ? 'Read resource' : access.kind === 'prompt' ? 'Get prompt' : undefined}
                 input={
                   reads
@@ -181,7 +212,7 @@ export function FunctionDetail({
             )}
           </TabsContent>
         </Tabs>
-      )}
+      ) : null}
     </div>
   )
 }

@@ -543,6 +543,37 @@ async fn a_stopped_turn_stops_the_child_of_its_call() {
     assert_eq!(card["is_error"], false);
 }
 
+/// The same when the agent ends its turn at the person's no: the call it left
+/// open would keep the child working for good.
+#[tokio::test]
+async fn a_turn_that_ends_at_a_no_stops_the_child_of_its_call() {
+    let options = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]);
+    let permission =
+        json!({"toolCall": {"toolCallId": "p1", "title": "Run ls"}, "options": options});
+    // Begun before the no, and after it: then the no isn't what ends the turn.
+    for (when, status) in [("updates", "completed"), ("answered", "cancelled")] {
+        let mut step = json!({"permission": permission, "stop_reason": "cancelled"});
+        step[when] = json!(launch("c1"));
+        let s = start(json!({"prompts": [step]}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let no = json!({"session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
+            "answers": [{"header": "Permission", "choice": "Reject"}]});
+        eventually("the no is taken", || async {
+            let answer = s.host.invoke("acp-fake::harness::answer", no.clone()).await;
+            answer.is_ok_and(|answer| answer["delivered"] == true)
+        })
+        .await;
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{when}");
+        assert_eq!(
+            statuses(&s, &child("call:t1:c1")),
+            [working(), ("done".into(), Some("stopped".into()))],
+            "{when}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_failed_child_is_an_error_and_its_card_failed() {
     let error = json!({"state": "idle", "stopReason": "error", "error": {"code": -32603, "message": "boom"}});
@@ -605,6 +636,28 @@ async fn a_working_child_keeps_the_process_until_it_stops_then_is_lost() {
     );
     let card = result(&s, "s1", &card_id("child-1")).unwrap();
     assert_eq!(card["content"][0]["text"], LOST);
+}
+
+#[tokio::test]
+async fn deleting_the_parent_stops_the_process_even_while_a_child_works() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    assert_eq!(statuses(&s, &id), [working()]);
+    s.host.answer("session::get", Value::Null);
+    let event = json!({"output":{"session_id":"s1","timestamp":42}});
+    s.manager
+        .session_deleted(serde_json::from_value(event).unwrap())
+        .await
+        .unwrap();
+    assert!(s.methods().iter().any(|m| m == "session/close"));
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
+    s.manager.shutdown().await;
 }
 
 #[tokio::test]
@@ -833,7 +886,7 @@ async fn release_is_busy_while_a_child_works_between_turns() {
     let id = child("child-1");
     ended(&s, &id).await;
     eventually("release goes through once the child ended", || async {
-        release(&s).await == json!({"status": "released"})
+        release(&s).await == json!({"status": "released", "asks": false})
     })
     .await;
     assert_eq!(statuses(&s, &id), [working(), done()]);
@@ -1436,6 +1489,41 @@ async fn a_childs_new_title_and_description_reach_its_session_and_its_card() {
             json!({"session_id": id, "title": "Explore auth", "description": "Reads the auth code", "set": display}),
         ]
     );
+}
+
+/// Prevents: a sub-agent a person renamed taking the agent's next title.
+#[tokio::test]
+async fn a_name_a_person_gave_a_child_stays() {
+    let retitled = |stored: Result<Value, String>| async move {
+        let update = json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                            "title": "Explore auth", "description": "Reads the auth code"});
+        let script = json!({"prompts": [{"updates": [announce("child-1", "Explore"), update]}]});
+        let s = start(script, fast_run()).await;
+        let id = child("child-1");
+        s.host.answer_with("session::get", move |payload| {
+            if payload["session_id"] == id {
+                return stored.clone();
+            }
+            Ok(json!({}))
+        });
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        s.completed("s1", "t1").await;
+        calls_to(&s, "session::patch-meta")
+    };
+    let meta = |metadata: Value| Ok(json!({"meta": {"title": "Mine", "metadata": metadata}}));
+    let display = json!({"subagent_display": {"name": "Explore auth", "icon": "agent"}});
+    let id = child("child-1");
+
+    assert_eq!(
+        retitled(meta(json!({"title_manual": true}))).await,
+        [json!({"session_id": id, "description": "Reads the auth code", "set": display})]
+    );
+    assert_eq!(
+        retitled(meta(json!({"description_manual": true}))).await,
+        [json!({"session_id": id, "title": "Explore auth", "set": display})]
+    );
+    // Not known whether a person named it: nothing is overwritten.
+    assert!(retitled(Err("timeout".into())).await.is_empty());
 }
 
 #[tokio::test]
@@ -2159,4 +2247,42 @@ async fn a_nested_card_result_cut_off_before_it_is_written_is_written_by_the_sto
     assert_eq!(nested_results(&host), 1);
     subagents.lose(&mut mapper).await;
     assert_eq!(nested_results(&host), 2);
+}
+
+/// Prevents: a request that is allowed after Stop, because the chat's mode was
+/// still being read when it came.
+#[tokio::test]
+async fn a_stop_while_the_mode_is_read_between_turns_wins_over_full() {
+    let script = json!({"prompts": [{
+        "updates": [announce("child-1", "Explore")],
+        "later_delay_ms": 800,
+        "later": [raw_permission("bg-1")],
+    }]});
+    let s = boot_with(
+        script,
+        json!({}),
+        json!({"auto_allow": null}),
+        fast_run(),
+        None,
+    )
+    .await;
+    let gate = "approval::get-settings";
+    let settings = json!({"settings": {"mode": "full"}, "source": "stored"});
+    s.host.answer(gate, settings);
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    // What the turn's end still tells reads the mode too.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = s.host.calls().iter().filter(|(id, _)| id == gate).count();
+    s.host.delay_state(gate, "", Duration::from_secs(1), 1);
+    eventually("the mode is being read", || async {
+        s.host.calls().iter().filter(|(id, _)| id == gate).count() > before
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake"});
+    let id = "acp-fake::harness::cancel";
+    s.host.invoke(id, stop).await.unwrap();
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(answer_to(&s, "bg-1").await, cancelled);
 }

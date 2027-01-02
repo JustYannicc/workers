@@ -1,5 +1,44 @@
 import { describe, expect, it } from 'vitest'
-import { parseShellPanelContext } from '../panel-context'
+import { contextFilePath, deliverContextFile, parseShellPanelContext } from '../panel-context'
+
+it('keeps a captured file pending until its folder is ready', () => {
+  const states: boolean[] = []
+  let finish!: () => void
+  const captured = deliverContextFile((delivered) => {
+    finish = delivered
+    return true
+  }, (waiting) => states.push(waiting))
+  expect(captured).toBe(true)
+  expect(states).toEqual([true])
+  finish()
+  finish()
+  expect(states).toEqual([true, false])
+})
+
+it('releasing an older file leaves its replacement pending', () => {
+  const waiting = new Set<string>()
+  const capture = (path: string) => {
+    let release!: () => void
+    deliverContextFile(
+      (delivered) => {
+        release = delivered
+        return true
+      },
+      (pending) => {
+        if (pending) waiting.add(path)
+        else waiting.delete(path)
+      },
+    )
+    return release
+  }
+  const first = capture('first')
+  first()
+  const second = capture('second')
+  first()
+  expect([...waiting]).toEqual(['second'])
+  second()
+  expect(waiting.size).toBe(0)
+})
 
 describe('parseShellPanelContext', () => {
   it('accepts file and exact-diff events', () => {
@@ -33,6 +72,27 @@ describe('parseShellPanelContext', () => {
     expect(parseShellPanelContext({ type: 'file', path: 'a.ts', line: 9, endLine: 3 })).toEqual({ type: 'file', path: 'a.ts', line: 9 })
     expect(parseShellPanelContext({ type: 'file', path: 'a.ts', line: 0 })).toEqual({ type: 'file', path: 'a.ts' })
     expect(parseShellPanelContext({ type: 'file', path: 'a.ts', endLine: 3 })).toEqual({ type: 'file', path: 'a.ts' })
+  })
+
+  it('shows a folder', () => {
+    expect(parseShellPanelContext({ type: 'folder', path: '/repo/src' })).toEqual({ type: 'folder', path: '/repo/src' })
+    expect(parseShellPanelContext({ type: 'folder', path: '' })).toBeNull()
+  })
+
+  it('carries a path in the home folder beside the one for want of it', () => {
+    const file = { type: 'file', path: '/repo/~/a.md', homePath: '~/a.md' }
+    expect(parseShellPanelContext(file)).toEqual(file)
+    for (const homePath of ['/etc/a.md', '~ada/a.md', '~', 7]) {
+      expect(parseShellPanelContext({ ...file, homePath })).toEqual({ type: 'file', path: '/repo/~/a.md' })
+    }
+  })
+
+  it('opens the file in the home folder, or none when that is not known', () => {
+    const file = { type: 'file', path: '/repo/~/a.md', homePath: '~/a.md' } as const
+    expect(contextFilePath(file, '/home/ada')).toBe('/home/ada/a.md')
+    // Not `path`: that is another file, for an IDE that reads only `path`.
+    expect(contextFilePath(file, null)).toBeNull()
+    expect(contextFilePath({ type: 'file', path: '/repo/a.md' }, null)).toBe('/repo/a.md')
   })
 
   it('rejects malformed or worker-foreign context', () => {

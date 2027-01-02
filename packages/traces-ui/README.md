@@ -54,6 +54,7 @@ and everything again on `onResync` (after a reconnect).
 | `sessions` | A `TracesSessions`: the list follows the active session (`iii.session.id`), the page opens its newest turn, and the trace header links back to it. |
 | `subscribeFocus` | "Show this trace" requests from elsewhere on the host. |
 | `commands` | A command palette to register the page's verbs and keys in; without it Escape closes the span panel, then the trace detail. |
+| `visible` | `false` while nobody can see the page (it stays mounted behind another pane): it then hears of no change, so it asks the source for nothing but a trace `subscribeFocus` asks for, and catches up once it is `true`. Until it was `true` once, nothing is mounted: a `subscribeFocus` host keeps an earlier request until the page subscribes. Defaults to `true`; a hidden browser tab the page notices itself. A `QueryClient` that refetches on window focus still does so while the page is covered. |
 | `functionCallRenderers` | Cards for function calls the host knows how to draw, and redaction of their raw request/response. |
 | `header`, `className`, `initialTraceId` | A header above the strip, a class on the root, a trace to open on mount. |
 
@@ -98,8 +99,8 @@ pnpm --filter @iii-dev/traces-ui build   # dist/, what npm gets
 
 Publish with `pnpm publish`: the published `main`, `types` and `exports`
 come from `publishConfig`, and npm does not apply those overrides. `dist/index.js` is one ESM
-bundle with every dependency left external; the type declarations suit
-`moduleResolution: "bundler"`.
+bundle with every dependency left external, and `dist/index.d.ts` holds all
+its types, for `moduleResolution` `"bundler"` and `"nodenext"` alike.
 
 Inside this repo the ADE console imports the package from source
 (`@iii-dev/traces-ui` and `@iii-dev/traces-ui/src/...`); the published

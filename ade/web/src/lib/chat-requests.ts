@@ -19,35 +19,110 @@ export function onChatShownRequest(listener: ChatShownListener): () => void {
   }
 }
 
+/** A message of a chat, and what to look for in it. */
+export interface ChatHit {
+  entryId: string
+  words: string
+  /** One word of them, should they not stand together on the page. */
+  word: string
+}
+
+type FindListener = () => void
+
+const findListeners = new Set<FindListener>()
+let pendingFind: (ChatHit & { conversationId: string; until: number }) | null =
+  null
+/** A chat that takes longer to show was left again. */
+const FIND_WAITS_MS = 15_000
+
 /**
- * Outside requests to open one of the chat pane's dialogs — the New chat
- * and Add project shortcuts, dispatched from the app shell. The latest
- * request waits for a pane when none is mounted yet, so a key pressed while
- * the chat page is still opening is not lost.
+ * Asks the chat to open its search at a message. The request waits for that
+ * chat to be on screen; opening any chat without one (`null`) drops it.
  */
-export type ChatDialog = 'new-chat' | 'add-project'
-
-type ChatDialogListener = (dialog: ChatDialog) => void
-
-const dialogListeners = new Set<ChatDialogListener>()
-let pendingDialog: ChatDialog | null = null
-
-export function requestChatDialog(dialog: ChatDialog): void {
-  if (dialogListeners.size === 0) {
-    pendingDialog = dialog
-    return
+export function requestFindInChat(
+  conversationId: string,
+  hit: ChatHit | null,
+): void {
+  pendingFind = hit && {
+    ...hit,
+    conversationId,
+    until: Date.now() + FIND_WAITS_MS,
   }
-  for (const listener of dialogListeners) listener(dialog)
+  if (hit) for (const listener of findListeners) listener()
 }
 
-export function onChatDialogRequest(listener: ChatDialogListener): () => void {
-  dialogListeners.add(listener)
-  if (pendingDialog !== null) {
-    const dialog = pendingDialog
-    pendingDialog = null
-    listener(dialog)
-  }
+export function hasFindRequest(conversationId: string): boolean {
+  return (
+    pendingFind?.conversationId === conversationId &&
+    Date.now() < pendingFind.until
+  )
+}
+
+/** The request for this chat, once. */
+export function takeFindRequest(conversationId: string): ChatHit | null {
+  if (!pendingFind || !hasFindRequest(conversationId)) return null
+  const { entryId, words, word } = pendingFind
+  pendingFind = null
+  return { entryId, words, word }
+}
+
+export function onFindRequest(listener: FindListener): () => void {
+  findListeners.add(listener)
   return () => {
-    dialogListeners.delete(listener)
+    findListeners.delete(listener)
   }
 }
+
+/** The latest request waits for a pane when none is mounted yet, so what was
+ *  asked for while the chat page is still opening is not lost. */
+function heldRequests<T>() {
+  const waiting = new Set<(request: T) => void>()
+  let pending: { request: T } | null = null
+  return {
+    request: (request: T): void => {
+      if (waiting.size === 0) {
+        pending = { request }
+        return
+      }
+      for (const listener of waiting) listener(request)
+    },
+    on: (listener: (request: T) => void): (() => void) => {
+      waiting.add(listener)
+      if (pending !== null) {
+        const { request } = pending
+        pending = null
+        listener(request)
+      }
+      return () => {
+        waiting.delete(listener)
+      }
+    },
+  }
+}
+
+/**
+ * Outside requests for a new chat, dispatched from the app shell: one that
+ * asks for its project, one in the project of the chat that is open, or of the
+ * one New chat was pressed in while its question was still up, and one without
+ * a project.
+ */
+export type ChatDialog =
+  | 'new-chat'
+  | 'new-chat-here'
+  | 'new-chat-where-asked'
+  | 'new-chat-without-project'
+
+const dialogs = heldRequests<ChatDialog>()
+export const requestChatDialog = dialogs.request
+export const onChatDialogRequest = dialogs.on
+
+/** A chat in a project's folder, once the project was added. */
+export interface ProjectChatRequest {
+  folder: string
+  /** The unsent chat the project was picked for; without it, a new one. */
+  chatId?: string
+}
+
+const projectChats = heldRequests<ProjectChatRequest>()
+export const requestProjectChat = projectChats.request
+export const onProjectChatRequest = projectChats.on

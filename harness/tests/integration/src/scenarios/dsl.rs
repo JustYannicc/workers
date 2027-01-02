@@ -81,6 +81,8 @@ pub(super) struct Scenario {
     intervention: Option<ScenarioIntervention>,
     agent_files: Vec<(String, String)>,
     skill_files: Vec<(String, String)>,
+    extra_workers: Vec<String>,
+    programs: Vec<(String, String)>,
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
     approval_rules: Option<Value>,
@@ -119,6 +121,8 @@ impl Scenario {
             intervention: None,
             agent_files: Vec::new(),
             skill_files: Vec::new(),
+            extra_workers: Vec::new(),
+            programs: Vec::new(),
             stand_in_functions: Vec::new(),
             setup_calls: Vec::new(),
             approval_rules: None,
@@ -525,6 +529,20 @@ impl Scenario {
         self
     }
 
+    /// Start the real worker `name` for this scenario too: one that the others
+    /// do without. Its binary comes with `--worker-bin`.
+    pub(super) fn worker(mut self, name: &str) -> Self {
+        self.extra_workers.push(name.to_string());
+        self
+    }
+
+    /// A shell script that the scenario's own workers find as `name`, before the
+    /// machine's program of that name.
+    pub(super) fn program(mut self, name: &str, script: &str) -> Self {
+        self.programs.push((name.to_string(), script.to_string()));
+        self
+    }
+
     /// Register `function_id` from the probe before the harness starts,
     /// answering every call with `response`: a stand-in for a worker the
     /// stack does not run (the tmux worker's `tmux::accounts::list`).
@@ -610,6 +628,8 @@ impl Scenario {
             intervention: self.intervention,
             agent_files: self.agent_files,
             skill_files: self.skill_files,
+            extra_workers: self.extra_workers,
+            programs: self.programs,
             stand_in_functions: self.stand_in_functions,
             setup_calls: self.setup_calls,
             approval_rules: self.approval_rules,
@@ -1050,7 +1070,7 @@ pub(super) struct Generation {
     ordinal: u64,
     request: Option<Request>,
     response: Option<Response>,
-    parked_message: Option<String>,
+    parked_message: Option<SteerSendV1>,
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
@@ -1102,8 +1122,24 @@ impl Generation {
     /// generation's outcome — streamed frames or a scripted failure —
     /// proceeds.
     pub(super) fn parked_message(mut self, text: &str) -> Self {
-        self.parked_message = Some(text.to_string());
+        self.parked_message = Some(SteerSendV1 {
+            session_id: "{{session_id}}".to_string(),
+            message: text.to_string(),
+            idempotency_key: None,
+            hold_on_restart: false,
+        });
         self
+    }
+
+    /// [`Generation::parked_message`] as a person's client sends it that shows
+    /// held messages: it is held when the harness starts again.
+    pub(super) fn parked_message_held_on_restart(self, text: &str, idempotency_key: &str) -> Self {
+        let mut generation = self.parked_message(text);
+        if let Some(steer) = &mut generation.parked_message {
+            steer.idempotency_key = Some(idempotency_key.to_string());
+            steer.hold_on_restart = true;
+        }
+        generation
     }
 
     /// Instead of streaming, fail this generation with a handler error. The
@@ -1152,12 +1188,7 @@ impl Generation {
             frames,
             response,
             limit_resets_in_ms: self.limit_resets_in_ms,
-            on_serve: self.parked_message.map(|message| ServeEffectV1 {
-                steer: SteerSendV1 {
-                    session_id: "{{session_id}}".to_string(),
-                    message,
-                },
-            }),
+            on_serve: self.parked_message.map(|steer| ServeEffectV1 { steer }),
             gate: self.gate.map(|name| ServeGateV1 { name }),
             failure: self.failure,
         }

@@ -51,11 +51,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use super::changes::ChangeLog;
 use super::uploads::Uploads;
 use super::{
     AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
     StartedUpload, StoreError, StoredSize,
 };
+use crate::functions::changes::ChangesResponse;
 use crate::types::{AttachmentMeta, JsonMap, SessionEntry, SessionMeta};
 
 /// One JSONL line.
@@ -526,6 +528,13 @@ fn index_cost(entry: &SessionEntry) -> u64 {
     (node_share + committed + summary + id + custom_type + slack) as u64
 }
 
+/// As it is read out: a record from before drafts were counted starts at 0.
+/// The file and the cache keep it as it was written, which a trim compares.
+fn counted(mut meta: SessionMeta) -> SessionMeta {
+    meta.draft_revision.get_or_insert(0);
+    meta
+}
+
 /// Serialized JSON length of `value`, without building the string.
 fn json_len(value: &impl Serialize) -> u64 {
     struct Count(u64);
@@ -575,6 +584,8 @@ struct Cache {
     /// Sessions eviction leaves alone, with how many pins each holds (see
     /// `SessionStore::pin_session`).
     pinned: HashMap<String, usize>,
+    /// Which sessions were written, for `session::changes`.
+    changes: ChangeLog,
     /// [`TRIM_MIN_DEAD`], lower in tests.
     trim_min_dead: u64,
     /// A trim is running; there is one at a time.
@@ -597,6 +608,7 @@ impl Cache {
             evictions: HashMap::new(),
             rewrites: HashMap::new(),
             pinned: HashMap::new(),
+            changes: ChangeLog::new(),
             trim_min_dead: TRIM_MIN_DEAD,
             trimming: false,
             trim_after: HashMap::new(),
@@ -648,6 +660,7 @@ impl Cache {
     /// Count a cached session again after a record was applied to it (a
     /// revision or a draft can grow it), and evict past the budget.
     fn wrote(&mut self, session_id: &str) {
+        self.changes.changed(session_id);
         if let Some(slot) = self.slots.get_mut(session_id) {
             let bytes = slot.session.live_bytes();
             self.bytes = self.bytes - slot.bytes + bytes;
@@ -1742,12 +1755,21 @@ impl FsStore {
 
     async fn append_and_apply(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
         let mut cache = self.loaded(session_id).await?;
+        self.append_loaded(&mut cache, session_id, record)
+    }
+
+    fn append_loaded(
+        &self,
+        cache: &mut Cache,
+        session_id: &str,
+        record: Record,
+    ) -> Result<(), StoreError> {
         let (loc, _) = self.append_record(session_id, &record)?;
         #[cfg(test)]
         if let Some(hook) = &self.after_mutation_write {
             hook(session_id);
         }
-        self.applied(&mut cache, session_id, record, loc);
+        self.applied(cache, session_id, record, loc);
         Ok(())
     }
 
@@ -1942,6 +1964,8 @@ impl FsStore {
             hook(session_id);
         }
         *cache.session(session_id) = next;
+        // Not in `rewrote`: a trim rewrites the file as well, and says nothing.
+        cache.changes.changed(session_id);
         cache.rewrote(session_id);
         Ok(())
     }
@@ -2205,7 +2229,7 @@ async fn blocking<T: Send + 'static>(
 impl SessionStore for FsStore {
     async fn get_meta(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
         if let Some(session) = self.lock().touch(session_id) {
-            return Ok(session.meta.clone());
+            return Ok(session.meta.clone().map(counted));
         }
         let path = self.file_path(session_id);
         let index = self.meta_index.clone();
@@ -2233,12 +2257,19 @@ impl SessionStore for FsStore {
         Ok(self
             .lock()
             .touch(session_id)
-            .map_or(meta, |s| s.meta.clone()))
+            .map_or(meta, |s| s.meta.clone())
+            .map(counted))
     }
 
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError> {
-        let record = Record::Meta { meta: meta.clone() };
-        self.append_and_apply(&meta.session_id, record).await
+        let mut meta = meta.clone();
+        let mut cache = self.loaded(&meta.session_id).await?;
+        if meta.draft_revision.is_none() {
+            // From an older session-manager that keeps its sessions here.
+            meta.count_draft_from(cache.session(&meta.session_id).meta.as_ref());
+        }
+        let session_id = meta.session_id.clone();
+        self.append_loaded(&mut cache, &session_id, Record::Meta { meta })
     }
 
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError> {
@@ -2265,7 +2296,34 @@ impl SessionStore for FsStore {
         // Serialize cold scans without holding the transcript lock or occupying
         // blocking-pool threads while concurrent listings wait.
         metas.extend(self.scan_cold_metas(uncached, Self::last_meta).await?);
-        Ok(metas)
+        Ok(metas.into_iter().map(counted).collect())
+    }
+
+    async fn changes(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> Result<ChangesResponse, StoreError> {
+        let (cursor, changed) = {
+            let cache = self.lock();
+            let changed = since.and_then(|cursor| cache.changes.since(cursor));
+            (cache.changes.cursor(), changed)
+        };
+        let mut answer = ChangesResponse {
+            cursor: Some(cursor),
+            ..Default::default()
+        };
+        let Some(changed) = changed.filter(|ids| ids.len() <= limit) else {
+            answer.reset = true;
+            return Ok(answer);
+        };
+        for session_id in changed {
+            match self.get_meta(&session_id).await? {
+                Some(meta) => answer.sessions.push(meta),
+                None => answer.deleted.push(session_id),
+            }
+        }
+        Ok(answer)
     }
 
     async fn get_entry(
@@ -2342,7 +2400,7 @@ impl SessionStore for FsStore {
             None => with_parent(entry, session.leaf.clone()),
         };
         let mut meta = meta;
-        if matches!(entry, SessionEntry::Message { .. }) {
+        if entry.is_counted() {
             meta.message_count += 1;
         }
         meta.updated_at = entry.timestamp();
@@ -2877,10 +2935,44 @@ mod tests {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: 1,
             updated_at: 1,
             message_count: 0,
         }
+    }
+
+    /// An older session-manager that keeps its sessions here sends whole
+    /// records without the count, for a new title as well.
+    #[tokio::test]
+    async fn a_record_without_the_drafts_count_goes_on_from_the_one_it_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let mut known = meta("s_1", "t");
+        known.draft = Some("from the phone".into());
+        known.draft_revision = Some(3);
+        known.draft_unchecked_revision = Some(1);
+        store.put_meta(&known).await.unwrap();
+
+        let mut old = known.clone();
+        old.title = "renamed".into();
+        old.draft_revision = None;
+        old.draft_unchecked_revision = None;
+        store.put_meta(&old).await.unwrap();
+        let after = store.get_meta("s_1").await.unwrap().unwrap();
+        assert_eq!(after.title, "renamed");
+        assert_eq!(after.draft_revision, Some(3));
+        assert_eq!(after.draft_unchecked_revision, Some(1));
+
+        old.draft = Some("from an old window".into());
+        store.put_meta(&old).await.unwrap();
+        // Read from the file again, not from the cache.
+        let again = FsStore::new(dir.path()).unwrap();
+        let after = again.get_meta("s_1").await.unwrap().unwrap();
+        assert_eq!(after.draft.as_deref(), Some("from an old window"));
+        assert_eq!(after.draft_revision, Some(4));
+        assert_eq!(after.draft_unchecked_revision, Some(4));
     }
 
     fn entry(id: &str, parent: Option<&str>, text: &str, revision: u64) -> SessionEntry {
@@ -4017,6 +4109,55 @@ mod tests {
     /// The current meta counts toward the budget, replacing its previous
     /// size: sessions holding only a large draft still trigger eviction,
     /// both as written and as replayed.
+    /// Every write of the store is a change, whoever made it: a client asks
+    /// for all of them with one cursor.
+    #[tokio::test]
+    async fn every_write_shows_in_the_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        for id in ["s_1", "s_2"] {
+            store.put_meta(&meta(id, "t")).await.unwrap();
+        }
+        let mut cursor = store.changes(None, 10).await.unwrap().cursor;
+        macro_rules! changed {
+            ($write:expr) => {{
+                $write.await.unwrap();
+                let answer = store.changes(cursor.as_deref(), 10).await.unwrap();
+                assert!(!answer.reset);
+                assert_ne!(answer.cursor, cursor);
+                cursor = answer.cursor;
+                let ids: Vec<_> = answer.sessions.into_iter().map(|m| m.session_id).collect();
+                (ids, answer.deleted)
+            }};
+        }
+        let row = (vec!["s_1".to_string()], vec![]);
+        assert_eq!(changed!(store.put_meta(&meta("s_1", "new"))), row);
+        assert_eq!(
+            changed!(store.commit_append("s_1", &entry("e_1", None, "hi", 0), false)),
+            row
+        );
+        assert_eq!(
+            changed!(store.put_entry("s_1", &entry("e_1", None, "ho", 1))),
+            row
+        );
+        assert_eq!(changed!(store.set_active_leaf("s_1", "e_1")), row);
+        assert_eq!(changed!(store.delete_active_leaf("s_1")), row);
+        assert_eq!(changed!(store.delete_entries("s_1")), row);
+        assert_eq!(
+            changed!(store.delete_meta("s_1")),
+            (vec![], vec!["s_1".to_string()])
+        );
+        // Reading changes nothing.
+        store.list_metas().await.unwrap();
+        store.list_entries("s_2").await.unwrap();
+        let still = store.changes(cursor.as_deref(), 10).await.unwrap();
+        assert_eq!((still.cursor, still.reset), (cursor.clone(), false));
+
+        // The next process starts a new log.
+        let reopened = FsStore::new(dir.path()).unwrap();
+        assert!(reopened.changes(cursor.as_deref(), 10).await.unwrap().reset);
+    }
+
     #[tokio::test]
     async fn draft_only_sessions_count_toward_the_budget() {
         let dir = tempfile::tempdir().unwrap();
@@ -6161,6 +6302,25 @@ mod tests {
         );
     }
 
+    // Prevents: the trims of a folder pushing out what really changed, after
+    // which every page has to read the whole list again.
+    #[tokio::test]
+    async fn a_trim_is_no_change_of_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        store.put_meta(&meta("s_1", "kept")).await.unwrap();
+        supersede(&store, "s_1").await;
+        let before = store.lock().changes.cursor();
+
+        look(&store);
+        assert_eq!(store.lock().rewrites("s_1"), 1, "it was trimmed");
+        let since = |cursor: &str| store.lock().changes.since(cursor);
+        assert_eq!(since(&before), Some(Vec::new()));
+
+        store.delete_meta("s_1").await.unwrap();
+        assert_eq!(since(&before), Some(vec!["s_1".to_string()]));
+    }
+
     // Prevents: a trim dropping a field of the metadata that a newer version
     // wrote, whichever line it is in.
     #[tokio::test]
@@ -6177,9 +6337,17 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut newer = serde_json::to_value(record).unwrap();
             newer["meta"]["later_field"] = "kept".into();
+            // Nor has it one that an older version didn't write.
+            newer["meta"]
+                .as_object_mut()
+                .unwrap()
+                .remove("draft_revision");
             std::fs::write(dir.path().join("s_1.jsonl"), format!("{newer}\n")).unwrap();
 
             let store = FsStore::new(dir.path()).unwrap();
+            let read = store.get_meta("s_1").await.unwrap().unwrap();
+            assert_eq!(read.draft_revision, Some(0));
+            assert_eq!(store.list_metas().await.unwrap(), [read]);
             // The second trim finds the meta where the first one put it.
             for trims in 1..=2 {
                 supersede(&store, "s_1").await;

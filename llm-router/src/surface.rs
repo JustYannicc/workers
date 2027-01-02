@@ -39,8 +39,8 @@ pub const ON_READY_DESC: &str = "The router is ready: each observer receives the
      observe it to re-declare. Takes no args; the event is {}.";
 
 pub const ON_MODELS_CHANGED_ID: &str = "router::models::on-changed";
-pub const ON_MODELS_CHANGED_DESC: &str = "A provider reconciled its catalog slice. Event: { provider, count }. Takes no \
-     args; filter on input.provider.";
+pub const ON_MODELS_CHANGED_DESC: &str = "A provider reconciled its catalog slice, or a new model file changed how its \
+     models read. Event: { provider, count }. Takes no args; filter on input.provider.";
 
 pub const ON_PROVIDER_CHANGED_ID: &str = "router::provider::on-changed";
 pub const ON_PROVIDER_CHANGED_DESC: &str = "The provider registry changed: a declaration (op register), a discovery \
@@ -72,7 +72,8 @@ pub const DRAFT_ID: &str = "router::draft";
 pub const DRAFT_DESC: &str = "Write a draft of a short text, such as a commit message or an email, \
      from its material with a small model, in the person's style. kind is an id from \
      router::kinds; any other word needs instructions that say what to write. With previous and \
-     change, make a draft shorter or write it again. Sends and stores nothing. The error codes \
+     change, make a draft shorter or write it again. Change style puts previous, or text itself, \
+     into the person's style and keeps its facts. Sends and stores nothing. The error codes \
      are those of router::title, and router/unknown_kind when no running worker brings the kind, \
      or its writing_kind is invalid. Can take up to 105 seconds.";
 
@@ -95,7 +96,7 @@ pub const KINDS_DESC: &str = "List the kinds of text router::draft knows: those 
 pub const PLACES_ID: &str = "router::writing-places";
 pub const PLACES_DESC: &str = "Internal: the names of the places that have settings of their own \
      for texts, such as a repository, a channel or an account, for the console's window that \
-     writes one. Only the names, no setting.";
+     writes one. Only the names and whether a style is set, never the style.";
 
 pub const EMBED_ID: &str = "router::embed";
 pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provider::<id>::embed surface. Names a provider \
@@ -141,7 +142,7 @@ pub const VOICES_LIST_DESC: &str = "List the voices router::speak can use: {prov
 
 pub const COUNT_TOKENS_ID: &str = "router::count_tokens";
 pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, \
-     thinking_level?, response_format?} through the resolved provider's \
+     thinking_level?, response_format?, tool_choice?} through the resolved provider's \
      provider::<id>::count_tokens surface; never runs the model and costs nothing.";
 
 pub const MODELS_LIST_ID: &str = "router::models::list";

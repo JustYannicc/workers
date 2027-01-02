@@ -95,6 +95,9 @@ pub struct RestartLook {
     /// What it waits on is a permission prompt, as its row says
     /// ([`bg::AgentRow::waits_on_permission`]).
     pub on_permission: bool,
+    /// Only a command or a monitor runs in it ([`bg::AgentRow::runs_shell`]):
+    /// that holds no restart, but ends with the session.
+    pub shell: bool,
     /// The daemon answered (a row or none), in time.
     pub answered: bool,
 }
@@ -129,14 +132,23 @@ pub(crate) fn shell_word(text: &str) -> String {
 /// attach <id>` through the daemon of `env_dir`, the `CLAUDE_CONFIG_DIR`
 /// the session's `claude` runs with (none: the slot's).
 pub fn attach_command(env_dir: Option<&Path>, bg: &str) -> String {
+    command(env_dir, "attach", bg)
+}
+
+/// The command that stops it, as [`attach_command`].
+pub fn stop_command(env_dir: Option<&Path>, bg: &str) -> String {
+    command(env_dir, "stop", bg)
+}
+
+fn command(env_dir: Option<&Path>, what: &str, bg: &str) -> String {
     // The id comes from the daemon's listing: one word, whatever it holds.
     let bg = shell_word(bg);
     match env_dir {
         Some(dir) => format!(
-            "env CLAUDE_CONFIG_DIR={} claude attach {bg}",
+            "env CLAUDE_CONFIG_DIR={} claude {what} {bg}",
             shell_word(&dir.to_string_lossy())
         ),
-        None => format!("claude attach {bg}"),
+        None => format!("claude {what} {bg}"),
     }
 }
 
@@ -524,23 +536,27 @@ pub fn share_transcript(
         .and_then(Path::file_name)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(slug_for(cwd)));
-    let folder = to_dir.join("projects").join(project);
-    let target = folder.join(format!("{uuid}.jsonl"));
-    if same_file(&source, &target) {
-        return Ok(Shared::Same);
-    }
-    let fail = |error: std::io::Error| {
+    carry_session(&source, &to_dir.join("projects").join(project), uuid).map_err(|error| {
         format!(
             "the conversation could not be copied to {} ({error})",
             to_dir.display()
         )
-    };
-    std::fs::create_dir_all(&folder).map_err(fail)?;
+    })
+}
+
+/// Has the project folder `folder` hold the transcript `source` of session
+/// `uuid` and the folder beside it, by the rules of [`share_transcript`].
+pub(crate) fn carry_session(source: &Path, folder: &Path, uuid: &str) -> std::io::Result<Shared> {
+    let target = folder.join(format!("{uuid}.jsonl"));
+    if same_file(source, &target) {
+        return Ok(Shared::Same);
+    }
+    std::fs::create_dir_all(folder)?;
     let mut set_aside = Vec::new();
-    let kept = carry(&source, &target, &mut set_aside).map_err(fail)?;
+    let kept = carry(source, &target, &mut set_aside)?;
     let sibling = source.with_extension("");
     if sibling.is_dir() {
-        carry_tree(&sibling, &folder.join(uuid), &mut set_aside).map_err(fail)?;
+        carry_tree(&sibling, &folder.join(uuid), &mut set_aside)?;
     }
     Ok(if kept {
         Shared::Kept { set_aside }
@@ -650,6 +666,7 @@ impl Worker {
                 busy: row.busy(),
                 only_waits: row.only_waits(),
                 on_permission: row.waits_on_permission(),
+                shell: row.runs_shell(),
                 cwd: row.cwd,
                 listed: true,
                 answered: true,
@@ -938,7 +955,7 @@ const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
 const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // Prevents: a daemon answer read after the budget (its output decoded
@@ -1167,6 +1184,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
@@ -1186,7 +1204,7 @@ mod tests {
 
     /// The daemon of `folder` lists `ab12cd34`, of the conversation in
     /// `cwd`, as ended (`agents --all`), with its job record there.
-    fn ended_in(folder: &Path, cwd: &str) {
+    pub(crate) fn ended_in(folder: &Path, cwd: &str) {
         write(
             &folder.join("listed-all"),
             &format!(
@@ -1199,7 +1217,7 @@ mod tests {
         );
     }
 
-    fn calls(root: &Path) -> Vec<String> {
+    pub(crate) fn calls(root: &Path) -> Vec<String> {
         std::fs::read_to_string(root.join("calls"))
             .unwrap_or_default()
             .lines()
@@ -1362,6 +1380,7 @@ mod tests {
                 cwd: None,
                 listed: true,
                 on_permission: false,
+                shell: false,
                 answered: true,
             }
         );
@@ -1376,7 +1395,7 @@ mod tests {
 
     /// A conversation in the slot with background session `ab12cd34` and
     /// a transcript, for a move.
-    fn moving(root: &Path, listing: &str) -> Arc<Worker> {
+    pub(crate) fn moving(root: &Path, listing: &str) -> Arc<Worker> {
         let w = fake_worker(root, listing);
         let cwd = "/home/dev/app";
         let mut s = crate::cli::sess::Sess::new("c1", cwd);
@@ -1439,6 +1458,76 @@ mod tests {
         assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
     }
 
+    fn on_haiku() -> crate::cli::sess::Launch {
+        crate::cli::sess::Launch {
+            version: crate::cli::sess::LAUNCH_VERSION,
+            hooks: false,
+            stream: false,
+            model: Some("claude-haiku-5-5".into()),
+            effort: None,
+            config_dir: None,
+            skip_permissions: None,
+            skip_seen: None,
+            mode_reset: false,
+            waits_ms: None,
+            own_settings: true,
+            options: Default::default(),
+            limited: false,
+            auto_compact: None,
+            engine_url: None,
+            follows: false,
+            mode: None,
+        }
+    }
+
+    // Prevents: Claude Code stopped, and its background commands with it, to
+    // start on the model it already went on with by itself, or on the one
+    // from before, which a queued message still names.
+    #[tokio::test]
+    async fn a_turn_on_the_model_claude_code_moved_to_restarts_nothing() {
+        for (wants, picker, restarts) in [
+            ("claude-opus-5-5", "claude-opus-5-5", false),
+            ("claude-haiku-5-5", "claude-opus-5-5", false),
+            // The person picked the first one again.
+            ("claude-haiku-5-5", "claude-haiku-5-5", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = moving(
+                root,
+                r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]"#,
+            );
+            crate::cli::worker::tests_support::reply(
+                &w,
+                "session::get",
+                move |_| serde_json::json!({ "meta": { "metadata": { "model": format!("claude-code::{picker}") } } }),
+            );
+            crate::cli::worker::tests_support::record_calls(&w);
+            w.with("c1", |s| {
+                s.launch = Some(on_haiku());
+                s.went = Some(crate::cli::moved_model::Went {
+                    from: "claude-haiku-5-5".into(),
+                    to: "claude-opus-5-5".into(),
+                });
+            });
+            let want = crate::cli::sess::Want {
+                model: Some(wants.into()),
+                effort: None,
+                skip_permissions: None,
+                options: None,
+                auto_compact: None,
+                mode: None,
+            };
+            let limit = std::time::Duration::from_secs(20);
+            let started = tokio::time::timeout(limit, w.ensure_claude("c1", &want)).await;
+            let calls = calls(root);
+            let stopped = calls.iter().any(|c| c.contains("stop"));
+            assert_eq!(stopped, restarts, "{wants}, {picker}: {calls:?}");
+            assert!(restarts || matches!(started, Ok(Ok(false))));
+            w.stop();
+        }
+    }
+
     #[tokio::test]
     async fn a_turn_never_restarts_a_session_claude_code_is_busy_in() {
         let root = tempfile::tempdir().unwrap();
@@ -1448,29 +1537,16 @@ mod tests {
             r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"working"}]"#,
         );
         w.with("c1", |s| {
-            s.launch = Some(crate::cli::sess::Launch {
-                version: crate::cli::sess::LAUNCH_VERSION,
-                hooks: false,
-                stream: false,
-                model: Some("claude-haiku-5-5".into()),
-                effort: None,
-                config_dir: None,
-                skip_permissions: None,
-                skip_seen: None,
-                mode_reset: false,
-                waits_ms: None,
-                own_settings: true,
-                limited: false,
-                auto_compact: None,
-                engine_url: None,
-            })
+            s.launch = Some(on_haiku());
         });
         // Another model, while Claude Code works: typed into as it is.
         let want = crate::cli::sess::Want {
             model: Some("claude-opus-5-5".into()),
             effort: None,
             skip_permissions: None,
+            options: None,
             auto_compact: None,
+            mode: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

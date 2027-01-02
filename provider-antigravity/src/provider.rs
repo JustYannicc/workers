@@ -15,7 +15,7 @@ use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::http::refuse_local_only;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::{call, observe_router_ready, register};
 use llm_router::types::events::{ErrorKind, StopReason};
 use llm_router::types::model::{AgentFunction, Model, ReasoningEffort, ThinkingLevel};
@@ -36,7 +36,7 @@ use crate::antigravity::{
 };
 use crate::frames::Frames;
 use crate::prompt::{host_instructions, render_prompt, upstream_model};
-use crate::{DISPLAY_NAME, PROVIDER_ID, WORKER_ID, host, lock, now_ms};
+use crate::{DISPLAY_NAME, PROVIDER_ID, WORKER_ID, host, lock, now_ms, surface};
 
 pub const STREAM_ID: &str = "provider::antigravity::stream";
 pub const ABORT_ID: &str = "provider::antigravity::abort";
@@ -217,16 +217,20 @@ impl Provider {
         let provider = self.clone();
         self.iii.register_function(
             STREAM_ID,
-            llm_router::provider_scaffold::registration::typed_async_with_inputs(
+            typed_stream(
+                declaration(&lock(&self.models)),
                 move |input: ProviderStreamInput| provider.clone().stream(input),
                 bad_stream_input,
                 bad_stream_input,
-                &[],
+                surface::INPUTS,
             )
             .description(format!(
                 "Stream a {DISPLAY_NAME} turn through the local agy over ACP."
             ))
-            .metadata(internal.clone()),
+            .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+                internal.clone(),
+                surface::INPUTS,
+            )),
         );
         self.iii.register_function(
             ABORT_ID,
@@ -867,6 +871,8 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         credential_optional: Some(true),
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
     }
 }
 
@@ -911,6 +917,7 @@ fn catalog_entry(id: &str, label: &str, model: &AgentModel) -> Model {
                 .map(|effort| ReasoningEffort {
                     effort: effort.clone(),
                     description: None,
+                    default: false,
                 })
                 .collect()
         }),

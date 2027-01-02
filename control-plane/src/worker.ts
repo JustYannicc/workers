@@ -476,6 +476,7 @@ export async function registerControlPlane(iii: IIIClient, uiDirs: string[] = []
     },
     {
       description: 'Read the configuration id for this Control plane worker.',
+      metadata: { needs_human: false },
       request_format: request(noInput),
       response_format: object({ id: { type: 'string' } }),
     },
@@ -578,6 +579,11 @@ export async function registerControlPlane(iii: IIIClient, uiDirs: string[] = []
   if (uiDir) {
     const assets = {
       'control-plane/page.js': { file: 'page.js', kind: 'script', content_type: 'text/javascript' },
+      'control-plane/page-body.js': {
+        file: 'page-body.js',
+        kind: 'module',
+        content_type: 'text/javascript',
+      },
       'control-plane/styles.css': { file: 'styles.css', kind: 'style', content_type: 'text/css' },
     }
     iii.registerFunction(

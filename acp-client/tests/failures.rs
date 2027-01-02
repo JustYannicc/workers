@@ -122,6 +122,7 @@ async fn an_agent_that_exits_before_its_prompt_fails_with_its_stderr() {
     let completed = s.completed("s1", "t1").await;
     assert_eq!(completed["status"], "failed");
     assert_eq!(completed["error_kind"], "agent_exited");
+    assert_eq!(completed["undelivered"], true);
     assert_eq!(completed["reason"], "Fake exited (code 1): no API key");
     let assistant = entry(&s, "s1", "e_t1_1_assistant").unwrap();
     let reply = assistant["message"]["content"].to_string();
@@ -206,6 +207,23 @@ async fn an_agent_that_goes_quiet_is_stopped() {
         live_sessions(&s).await == 0
     })
     .await;
+}
+
+// Prevents: a turn that waits on Codex's clock taken for one that hangs.
+#[tokio::test]
+async fn only_an_agent_that_may_sleep_is_left_silent() {
+    for (effort, status) in [("persistent", "completed"), ("low", "failed")] {
+        let level = |id: &str| json!({"value": id, "name": id});
+        let option = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+            "currentValue": effort, "options": [level("low"), level("persistent")]});
+        let script = json!({
+            "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [option]}}},
+            "prompts": [{"delay_ms": 900, "updates": [msg("a")]}],
+        });
+        let s = boot(script, json!({}), quiet_after(300)).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{effort}");
+    }
 }
 
 #[tokio::test]

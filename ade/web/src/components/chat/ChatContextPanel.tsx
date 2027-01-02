@@ -2,7 +2,6 @@ import { formatRelative } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
-  BookmarkPlus,
   ChevronDown,
   ChevronRight,
   ChevronsUp,
@@ -25,11 +24,9 @@ import {
   Globe,
   ImageIcon,
   Layers,
-  MessagesSquare,
   Plus,
   SquareTerminal,
   Ticket,
-  Trash2,
   TriangleAlert,
   X,
 } from '@iii-workers/icons'
@@ -39,7 +36,9 @@ import {
   createContext,
   Fragment,
   forwardRef,
+  type MouseEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -125,7 +124,6 @@ import {
   readPullRequests,
   runPullRequestAction,
   type SideChatRow,
-  sideChatRowMeta,
   type TicketRow,
   ticketRows,
   withCounts,
@@ -155,30 +153,35 @@ import {
   newestOpenFirst,
   unlinkItem,
 } from '@/lib/linked-items'
+import {
+  mayBeItem,
+  openItemHere,
+  useNeedsOpener,
+  WhenItemOpens,
+} from '@/lib/open-item'
+import { isWebUrl, openWebPage } from '@/lib/open-web-page'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
-import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 import {
   type RegisteredContextSection,
   useExtContextSections,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
-import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
+import type {
+  Attachment,
+  Conversation,
+  ObserverWaiting,
+  SystemMessage,
+} from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
-import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import {
   downloadStoredAttachment,
   formatSize,
   isLazyImage,
 } from './AttachmentChip'
-import {
-  collectSubagentDescendants,
-  deriveSubagentVisualStatus,
-  resolveSubagentAppearance,
-  type SubagentVisualStatus,
-} from './active-subagents'
+import { resolveSubagentAppearance } from './active-subagents'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -196,9 +199,14 @@ import {
   type ItemMenuEntry,
   menuIcons,
   shareEntry,
-  subagentStatusText,
 } from './context-items-rows'
+import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
+import { focusProjectControl } from './folder-request'
 import type { ReadPullRequest } from './LinkItemDialog'
+import { headerSummary } from './lineage/helper-summary'
+import { agentRows, deriveLineage } from './lineage/lineage-tree'
+import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
+import { useCurrentTurns } from './lineage/use-current-turns'
 import {
   LinkedItemMenu,
   LinkItemButton,
@@ -218,12 +226,20 @@ import { WorktreeOf } from './WorktreeOf'
  */
 const deltaClassName = 'font-mono text-meta leading-4 tabular-nums'
 
-/** Sub-agents are what people come here for; every other section shows less. */
-const SUBAGENT_CAP = 5
 const SECTION_CAP = 3
 const CHECKLIST_CAP = 5
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
+
+/** What belongs to the chat's folder: chosen with the first message, shown here. */
+export interface ChatFolderChoice {
+  /** Only for a chat that was started without one: it may get one, once. */
+  picker?: FolderPickerProps & { disabled: boolean }
+  /** The workers' controls that belong to the folder (its branch). */
+  controls?: ReactNode
+  /** Out of sight, still at work: a new worktree has a branch of its own. */
+  controlsHidden?: boolean
+}
 
 interface ChatContextPanelProps {
   conversation: Conversation
@@ -240,6 +256,10 @@ interface ChatContextPanelProps {
   observersListed?: boolean
   onDisposeObserver: (observerId: string) => Promise<void> | void
   onOpenConversation: (sessionId: string) => void
+  /** A related chat was opened in the main chat instead. */
+  onOpenedInMain?: () => void
+  /** The chats an observer will notify, loaded here or not. */
+  observerWaiting?: ReadonlyMap<string, ObserverWaiting>
   /** git is read through `shell::exec`, so the folder's state needs that worker. */
   shellAvailable: boolean
   githubAvailable: boolean
@@ -254,6 +274,13 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
+  /** What stands beside the folder; absent where the chat has none. */
+  folder?: ChatFolderChoice
+  /** The palette asks for the branch, until the Project section has taken it. */
+  branchAsked?: boolean
+  onBranchAsked?: (asked: boolean) => void
+  /** Open a new chat that works in this chat's folder, a worktree included. */
+  onNewChatHere?: () => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -277,8 +304,8 @@ interface ChatContextPanelProps {
   /** The phone drawer: the filter chips under the header. */
   phone?: boolean
   /**
-   * The engine's side chats (chat-projects §2.3): the Sidechats section,
-   * after Checklists, with "+ New". Absent: no section (the pane's own side chat tab).
+   * The engine's side chats (chat-projects §2.3): rows of Related chats, with
+   * "+ New". Absent: none there (the pane's own side chat tab).
    */
   sideChats?: {
     rows: readonly SideChatRow[]
@@ -307,7 +334,6 @@ interface LinkRow {
 type ContextFilter =
   | 'all'
   | 'checklists'
-  | 'sidechats'
   | 'subagents'
   | 'prs'
   | 'links'
@@ -316,7 +342,6 @@ type ContextFilter =
 
 const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
   'checklists',
-  'sidechats',
   'subagents',
   'prs',
   'links',
@@ -326,8 +351,7 @@ const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
 
 const FILTER_LABELS: Record<Exclude<ContextFilter, 'all'>, string> = {
   checklists: 'Lists',
-  sidechats: 'Side',
-  subagents: 'Agents',
+  subagents: 'Chats',
   prs: 'PRs',
   links: 'Links',
   attachments: 'Files',
@@ -353,9 +377,27 @@ function openSourceControl(cwd: string) {
   requestPanelOpen({ pageId: 'ide', context: { type: 'source-control', cwd } })
 }
 
-function openExternal(url: string) {
-  window.open(url, '_blank', 'noopener,noreferrer')
+/** Not from another control inside of it. */
+function isOwn({ target, currentTarget }: MouseEvent<HTMLElement>): boolean {
+  const control = (target as Element).closest('button, a, [role="menuitem"]')
+  return control === null || control === currentTarget
 }
+
+/** What a link does by itself: Cmd, Ctrl and the middle button open a tab. */
+const newTabProps = (url: string) => ({
+  onClick: (event: MouseEvent<HTMLElement>) => {
+    if (!isOwn(event) || !(event.metaKey || event.ctrlKey)) return
+    event.preventDefault()
+    openWebPage(url)
+  },
+  onMouseDown: (event: MouseEvent<HTMLElement>) => {
+    // Else the browser begins to scroll.
+    if (isOwn(event) && event.button === 1) event.preventDefault()
+  },
+  onAuxClick: (event: MouseEvent<HTMLElement>) => {
+    if (isOwn(event) && event.button === 1) openWebPage(url)
+  },
+})
 
 function basename(path: string): string {
   const trimmed = path.replace(/\/+$/, '')
@@ -381,12 +423,18 @@ export function ChatContextPanel({
   observersListed = false,
   onDisposeObserver,
   onOpenConversation,
+  onOpenedInMain,
+  observerWaiting,
   shellAvailable,
   githubAvailable,
   kanbanAvailable = false,
   landBlocked,
   active = true,
   onAskAgent,
+  folder,
+  branchAsked = false,
+  onBranchAsked,
+  onNewChatHere,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -398,6 +446,12 @@ export function ChatContextPanel({
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
+  const projectFolded = useFoldedGroups().has('project')
+  const folderRowRef = useRef<HTMLDivElement>(null)
+  // A phone's filter chip may leave the Project section out.
+  useEffect(() => {
+    if (branchAsked) setFilter('all')
+  }, [branchAsked])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -737,7 +791,7 @@ export function ChatContextPanel({
                   : pr.checks === 'pending'
                     ? 'pending'
                     : null,
-            counts: null,
+            counts: pr.check_counts ?? null,
             additions: null,
             deletions: null,
             autoMerge: false,
@@ -797,6 +851,16 @@ export function ChatContextPanel({
   // In the order of the read ones, so that no row jumps once it is read.
   const otherLinked = newestOpenFirst(linked).filter(
     (item) => !listedPrIds.has(item.id),
+  )
+  const onItemOpened = useContext(WhenItemOpens)
+  /** Beside the chat, where the page of it can show it. */
+  const openLink = (url: string) => {
+    if (openItemHere(url)) onItemOpened()
+    else openWebPage(url)
+  }
+  useNeedsOpener(
+    listedPrs.length > 0 ||
+      [...otherLinked, ...links].some(({ url }) => url && mayBeItem(url)),
   )
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
@@ -869,9 +933,13 @@ export function ChatContextPanel({
       // transcript when its entry is in the window; otherwise its tile
       // stays a placeholder that "Show in conversation" still reaches.
       const loaded = new Map<string, Attachment[]>()
+      // A user message another chat or a worker sent: the engine's list may
+      // only go by the role.
+      const received = new Set<string>()
       for (const source of collectChatImageSources(conversation.messages)) {
         const entry = entryIdOfMessage(source.messageId)
         loaded.set(entry, [...(loaded.get(entry) ?? []), source.image])
+        if (source.direction === 'received') received.add(entry)
       }
       const used = new Map<string, number>()
       return items.images.map((image, index) => {
@@ -891,7 +959,9 @@ export function ChatContextPanel({
         )
         return {
           key: `${image.entry_id}:${image.block_index}:${index}`,
-          direction: image.direction,
+          direction: received.has(image.entry_id)
+            ? 'received'
+            : image.direction,
           image: inline,
           attachmentId: image.attachment_id,
           mime: image.mime,
@@ -937,36 +1007,35 @@ export function ChatContextPanel({
           JSON.stringify(message.input ?? '').includes(file.path),
     )?.id
 
-  const subagents = useMemo(() => {
-    const { descendants } = collectSubagentDescendants(
-      conversations,
-      conversation.id,
-    )
-    return descendants.map(({ conversation: child }) => ({
-      child,
-      status: deriveSubagentVisualStatus(child, connectionState),
-      appearance: resolveSubagentAppearance(child),
-    }))
-    // Tree order, not status order: a row sorted by status jumps the moment
-    // its status changes, which is exactly when the person clicked it (the
-    // chat opening loads it, and "disconnected" becomes "completed"). The
-    // dot carries the status; the row stays where it was.
-  }, [conversations, conversation.id, connectionState])
-  // Children the engine knows of that this tab's list has not loaded.
-  const engineSubagents = useMemo(
-    () =>
-      items
-        ? items.subagents.filter(
-            (item) =>
-              !subagents.some(({ child }) => child.id === item.session_id),
-          )
-        : [],
-    [items, subagents],
+  const sideChatRows = sideChats?.rows
+  const turns = useCurrentTurns(
+    items?.subagent_turns,
+    conversations,
+    conversation.id,
   )
-  const subagentTotal = subagents.length + engineSubagents.length
-  const activeCount = subagents.filter(
-    (s) => subagentRank(s.status) === 0,
-  ).length
+  const related = useMemo(
+    () =>
+      deriveLineage({
+        conversation,
+        conversations,
+        connectionState,
+        sideChats: sideChatRows,
+        engineSubagents: items?.subagents,
+        nestedSubagents: items?.nested_subagents,
+        turns,
+        observerWaiting,
+      }),
+    [
+      conversation,
+      conversations,
+      connectionState,
+      sideChatRows,
+      items,
+      turns,
+      observerWaiting,
+    ],
+  )
+  const relatedNow = useMemo(() => headerSummary(related), [related])
 
   // Tickets: what the chat touched, named by the board. Read again when a
   // turn ends or a new ticket shows up in the chat.
@@ -974,13 +1043,18 @@ export function ChatContextPanel({
     () =>
       collectChatTickets(
         conversation.messages,
-        subagents.map(({ child, appearance }) => ({
-          name: appearance.name,
-          title: child.title,
-          at: child.updatedAt,
-        })),
+        agentRows(related.rows).flatMap(({ threadId }) => {
+          const child = related.graph.nodes.get(threadId)?.thread?.conversation
+          return child
+            ? {
+                name: resolveSubagentAppearance(child).name,
+                title: child.title,
+                at: child.updatedAt,
+              }
+            : []
+        }),
       ),
-    [conversation.messages, subagents],
+    [conversation.messages, related],
   )
   const touchKey = touches
     .map((touch) => touch.ref)
@@ -1045,9 +1119,6 @@ export function ChatContextPanel({
     return { rows: [...liveObservers, ...others], eventsOf, ended, live }
   }, [observerEvents, liveObservers, observers, observersListed])
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
-  // The sub-agent whose chat this panel opened last: its row keeps the
-  // selected wash, so the person sees which one they are looking at.
-  const [openSubagentId, setOpenSubagentId] = useState<string | null>(null)
   const [busyObserverId, setBusyObserverId] = useState<string | null>(null)
   const [confirmObserver, setConfirmObserver] =
     useState<SessionObserverInfo | null>(null)
@@ -1089,7 +1160,6 @@ export function ChatContextPanel({
       setPrError(linkErrorText(error))
     }
   }
-  const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
   const observerRows = capRows(
     observerListing.rows,
     SECTION_CAP,
@@ -1230,67 +1300,85 @@ export function ChatContextPanel({
             </span>
           ) : null
         }
+        // A worker's control that is making a worktree still moves the chat
+        // there after this is folded.
+        keepMounted={Boolean(folder?.controls)}
+        // Nor does a phone's filter drop it.
+        hidden={filter !== 'all'}
       >
+        <BranchAsk
+          anchor={folderRowRef}
+          asked={active && !projectFolded && branchAsked}
+          onTaken={() => onBranchAsked?.(false)}
+        />
         {workingDir ? (
           <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Row
-                  icon={<FolderGlyph />}
-                  label={basename(workingDir)}
-                  suffix={parentDir(workingDir)}
-                  suffixIsPath
-                  title={workingDir}
-                  description={
-                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
-                  }
-                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
-                  meta={<ChevronDown aria-hidden className="size-4" />}
-                />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem
-                  onSelect={() =>
-                    requestPanelOpen({
-                      pageId: 'ide',
-                      context: {
-                        type: 'agent-terminal',
-                        cwd: workingDir,
-                        command: '',
-                      },
-                    })
-                  }
-                >
-                  <SquareTerminal
-                    aria-hidden
-                    className="size-4 text-ink-faint"
+            <div ref={folderRowRef} className="flex min-w-0 flex-col">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Row
+                    icon={<FolderGlyph />}
+                    label={basename(workingDir)}
+                    suffix={parentDir(workingDir)}
+                    suffixIsPath
+                    title={workingDir}
+                    description={
+                      worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                    }
+                    ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
+                    meta={<ChevronDown aria-hidden className="size-4" />}
                   />
-                  Open in terminal
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => void copyTextToClipboard(workingDir)}
-                >
-                  <Copy aria-hidden className="size-4 text-ink-faint" />
-                  Copy path
-                </DropdownMenuItem>
-                {repo ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        openExternal(`https://github.com/${repo}`)
-                      }
-                    >
-                      <ExternalLink
-                        aria-hidden
-                        className="size-4 text-ink-faint"
-                      />
-                      Open repository on GitHub
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {onNewChatHere ? (
+                    <DropdownMenuItem onSelect={onNewChatHere}>
+                      <Plus aria-hidden className="size-4 text-ink-faint" />
+                      New chat in this folder
                     </DropdownMenuItem>
-                  </>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                  ) : null}
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      requestPanelOpen({
+                        pageId: 'ide',
+                        context: {
+                          type: 'agent-terminal',
+                          cwd: workingDir,
+                          command: '',
+                        },
+                      })
+                    }
+                  >
+                    <SquareTerminal
+                      aria-hidden
+                      className="size-4 text-ink-faint"
+                    />
+                    Open in terminal
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => void copyTextToClipboard(workingDir)}
+                  >
+                    <Copy aria-hidden className="size-4 text-ink-faint" />
+                    Copy path
+                  </DropdownMenuItem>
+                  {repo ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          openWebPage(`https://github.com/${repo}`)
+                        }
+                      >
+                        <ExternalLink
+                          aria-hidden
+                          className="size-4 text-ink-faint"
+                        />
+                        Open repository on GitHub
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
             {gitLoading ? (
               <div className="flex flex-col gap-2 px-3 py-1.5" aria-hidden>
                 <Skeleton className="h-3 w-40" />
@@ -1327,7 +1415,7 @@ export function ChatContextPanel({
                   {repo ? (
                     <DropdownMenuItem
                       onSelect={() =>
-                        openExternal(
+                        openWebPage(
                           `https://github.com/${repo}/tree/${encodeURIComponent(branch)}`,
                         )
                       }
@@ -1342,6 +1430,17 @@ export function ChatContextPanel({
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : null}
+            {folder?.controls ? (
+              <div
+                data-project-controls=""
+                className={cn(
+                  'flex min-w-0 flex-wrap items-center gap-1 px-2',
+                  folder.controlsHidden && 'hidden',
+                )}
+              >
+                {folder.controls}
+              </div>
+            ) : null}
             {summary && summary.changed > 0 ? (
               <Row
                 icon={<FileDiff aria-hidden />}
@@ -1351,12 +1450,16 @@ export function ChatContextPanel({
                 meta={
                   <>
                     {summary.added > 0 ? (
-                      <span className={cn(deltaClassName, 'text-ok')}>
+                      <span
+                        className={cn(deltaClassName, 'text-diff-addition')}
+                      >
                         +{summary.added}
                       </span>
                     ) : null}
                     {summary.removed > 0 ? (
-                      <span className={cn(deltaClassName, 'text-alert-strong')}>
+                      <span
+                        className={cn(deltaClassName, 'text-diff-deletion')}
+                      >
                         −{summary.removed}
                       </span>
                     ) : null}
@@ -1387,12 +1490,27 @@ export function ChatContextPanel({
             ) : null}
           </>
         ) : (
-          <EmptyState
-            compact
-            icon={FolderOpen}
-            title="No folder"
-            description="Pick a folder in the composer to see its branch and changes here."
-          />
+          <div ref={folderRowRef}>
+            <EmptyState
+              compact
+              icon={FolderOpen}
+              title="No folder"
+              description={
+                folder?.picker
+                  ? 'Once chosen, the chat keeps it.'
+                  : 'This chat works without one.'
+              }
+            />
+            {folder?.picker ? (
+              <DirectoryPicker
+                {...folder.picker}
+                triggerAppearance="chip"
+                emptyLabel="Choose a folder"
+                popoverAlign="start"
+                className="px-2 pb-1"
+              />
+            ) : null}
+          </div>
         )}
       </Section>
     ),
@@ -1537,7 +1655,8 @@ export function ChatContextPanel({
                 ]
                   .filter(Boolean)
                   .join(', ')}
-                onActivate={() => openExternal(pr.url)}
+                onActivate={() => openLink(pr.url)}
+                {...newTabProps(pr.url)}
                 description={
                   stateRead ? (
                     <PullRequestFacts
@@ -1586,7 +1705,7 @@ export function ChatContextPanel({
                     onViewChanges={() =>
                       workingDir && pr.headRefName === branch
                         ? openSourceControl(workingDir)
-                        : openExternal(`${pr.url}/files`)
+                        : openWebPage(`${pr.url}/files`)
                     }
                     onAction={(action) => void actOnPr(pr, action)}
                     onAutoFix={(on) => void setAutoFix(pr, on)}
@@ -1614,7 +1733,8 @@ export function ChatContextPanel({
           />
           {linkedRows.shown.map((item) => {
             const { url } = item
-            const open = url ? () => openExternal(url) : undefined
+            const open =
+              url && isWebUrl(url) ? () => openWebPage(url) : undefined
             const pr = githubPullRequest(item)
             const named = namedLinks.filter((link) => isPageOf(item, link.url))
             // A link to one of its comments has a text about the comment.
@@ -1626,7 +1746,8 @@ export function ChatContextPanel({
               <Row
                 key={item.id}
                 {...linkedItemRow(item, own?.title)}
-                onActivate={open}
+                onActivate={url && isWebUrl(url) ? () => openLink(url) : undefined}
+                {...(url && isWebUrl(url) ? newTabProps(url) : null)}
                 actions={
                   <LinkedItemMenu
                     item={item}
@@ -1778,204 +1899,91 @@ export function ChatContextPanel({
           />
         </Section>
       ) : null,
-    sidechats: sideChats ? (
-      <Section
-        id="sidechats"
-        label="Sidechats"
-        count={sideChats.rows.length || undefined}
-        extra={
-          sideChats.rows.some((row) => row.running) ? (
-            <span className="flex items-center gap-1.5 text-meta font-normal text-ink">
-              <StatusDot tone="accent" pulse />
-              {sideChats.rows.filter((row) => row.running).length} running
-            </span>
-          ) : null
-        }
-        action={
-          <Button
-            variant="quiet"
-            size="sm"
-            data-side-chat-new=""
-            disabled={sideChats.opening}
-            onClick={sideChats.onNew}
-          >
-            <Plus aria-hidden className="size-4" />
-            New
-          </Button>
-        }
-      >
-        {sideChats.rows.length === 0 ? (
-          <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
-            No side chats yet. “Side chat” on a reply, or New, starts one.
-          </p>
-        ) : null}
-        {sideChats.rows.map((row) => (
-          <Row
-            key={row.id}
-            data-side-chat-row={row.id}
-            icon={
-              row.running ? (
-                <StatusDot tone="accent" pulse />
-              ) : (
-                <MessagesSquare aria-hidden />
-              )
-            }
-            label={row.title}
-            title={row.title}
-            ariaLabel={`Open side chat ${row.title}${row.running ? ' (running)' : ''}`}
-            onActivate={() => sideChats.onOpen(row.id)}
-            meta={
-              <span className={uiClasses.treeItemMeta} data-keep-mono="">
-                {sideChatRowMeta(row, (at) => shortAge(at))}
-              </span>
-            }
-            actions={
-              <ItemMenu
-                label={`Actions for ${row.title}`}
-                entries={[
-                  {
-                    label: 'Open',
-                    icon: menuIcons.open,
-                    onSelect: () => sideChats.onOpen(row.id),
-                  },
-                  {
-                    label: 'Keep as a conversation',
-                    icon: (
-                      <BookmarkPlus
-                        aria-hidden
-                        className="size-4 text-ink-faint"
-                      />
-                    ),
-                    onSelect: () => sideChats.onKeep(row.id),
-                  },
-                  {
-                    label: 'Delete…',
-                    icon: (
-                      <Trash2 aria-hidden className="size-4 text-ink-faint" />
-                    ),
-                    onSelect: () => sideChats.onDelete(row.id),
-                  },
-                ]}
-              />
-            }
-          />
-        ))}
-      </Section>
-    ) : null,
     subagents:
-      subagentTotal > 0 ? (
+      related.rows.length > 0 || sideChats ? (
         <Section
           id="subagents"
-          label="Agents"
-          count={subagentTotal}
+          label="Related chats"
+          count={related.total || undefined}
           extra={
-            activeCount > 0 ? (
-              <span className="flex items-center gap-1.5 text-meta font-normal text-ink">
-                <StatusDot tone="accent" pulse />
-                {activeCount} active
+            relatedNow.needYou > 0 ||
+            relatedNow.running > 0 ||
+            relatedNow.waiting > 0 ||
+            relatedNow.done > 0 ? (
+              <span className="flex shrink-0 items-center gap-1.5 text-meta font-normal whitespace-nowrap text-ink">
+                {relatedNow.needYou > 0 ? (
+                  <>
+                    <StatusDot tone="warn" />
+                    {relatedNow.needYou}{' '}
+                    {relatedNow.needYou > 1 ? 'need' : 'needs'} you
+                  </>
+                ) : null}
+                {relatedNow.running > 0 ? (
+                  <span
+                    className={cn(
+                      'flex items-center gap-1.5',
+                      // A narrow pane has room for one: who waits goes first.
+                      relatedNow.needYou > 0 && '@max-md/context:hidden',
+                    )}
+                  >
+                    <StatusDot tone="accent" pulse />
+                    {relatedNow.running} running
+                  </span>
+                ) : null}
+                {(['waiting', 'done'] as const).map((state) => {
+                  if (!relatedNow[state]) return null
+                  const ahead =
+                    Number(relatedNow.needYou > 0) +
+                    Number(relatedNow.running > 0) +
+                    Number(state === 'done' && relatedNow.waiting > 0)
+                  return (
+                    <span
+                      key={state}
+                      className={cn(
+                        'text-ink-faint',
+                        ahead === 1 && '@max-md/context:hidden',
+                        ahead === 2 && '@max-lg/context:hidden',
+                        ahead === 3 && '@max-xl/context:hidden',
+                      )}
+                    >
+                      {relatedNow[state]} {state}
+                    </span>
+                  )
+                })}
               </span>
             ) : null
           }
+          action={
+            sideChats ? (
+              <Button
+                variant="quiet"
+                size="sm"
+                aria-label="New side chat"
+                data-side-chat-new=""
+                disabled={sideChats.opening}
+                onClick={sideChats.onNew}
+              >
+                <Plus aria-hidden className="size-4" />
+                New
+              </Button>
+            ) : null
+          }
         >
-          {subagentRows.shown.map(({ child, status, appearance }) => {
-            const Icon = SUBAGENT_ICON_COMPONENTS[appearance.icon]
-            return (
-              <Row
-                key={child.id}
-                icon={<Icon aria-hidden />}
-                color={appearance.color}
-                label={
-                  <>
-                    {appearance.name !== child.title ? (
-                      <span className="mr-1.5 font-mono text-xs text-ink-faint">
-                        {appearance.name}
-                      </span>
-                    ) : null}
-                    {child.title}
-                  </>
-                }
-                title={child.title}
-                ariaLabel={`Open ${appearance.name} in a new panel (${status})`}
-                aria-current={openSubagentId === child.id ? 'true' : undefined}
-                onActivate={() => {
-                  setOpenSubagentId(child.id)
-                  onOpenConversation(child.id)
-                }}
-                meta={<SubagentStatus status={status} at={child.updatedAt} />}
-                actions={
-                  <ItemMenu
-                    label={`Actions for ${appearance.name}`}
-                    entries={[
-                      {
-                        label: 'Open',
-                        icon: menuIcons.open,
-                        onSelect: () => {
-                          setOpenSubagentId(child.id)
-                          onOpenConversation(child.id)
-                        },
-                      },
-                      ...showEntry({
-                        messageId: conversation.messages.find(
-                          (message) =>
-                            message.role === 'function-call' &&
-                            child.parentFunctionCallId !== undefined &&
-                            message.functionCallId ===
-                              child.parentFunctionCallId,
-                        )?.id,
-                      }),
-                    ]}
-                  />
-                }
-              />
-            )
-          })}
-          {expanded.subagents || subagentRows.hidden === 0
-            ? engineSubagents.map((item) => {
-                const failed = /fail|error|cancel/.test(item.status)
-                const running = /running|working|queued|waiting|started/.test(
-                  item.status,
-                )
-                return (
-                  <Row
-                    key={item.session_id}
-                    icon={
-                      <StatusDot
-                        tone={failed ? 'alert' : running ? 'warn' : 'ok'}
-                        pulse={running}
-                      />
-                    }
-                    label={
-                      <>
-                        {item.display && item.display !== item.title ? (
-                          <span className="mr-1.5 font-mono text-xs text-ink-faint">
-                            {item.display}
-                          </span>
-                        ) : null}
-                        {item.title}
-                      </>
-                    }
-                    title={item.title}
-                    ariaLabel={`Open ${item.title} in a new panel`}
-                    onActivate={() => onOpenConversation(item.session_id)}
-                    meta={
-                      <span className={uiClasses.treeItemMeta}>
-                        {subagentStatusText(
-                          item.status,
-                          item.started_at_ms,
-                          item.ended_at_ms,
-                        )}
-                      </span>
-                    }
-                  />
-                )
+          <ThreadRelationshipsPanel
+            lineage={related}
+            onOpenConversation={onOpenConversation}
+            onOpenedInMain={onOpenedInMain}
+            sideChats={sideChats}
+            showEntries={({ conversation: child }) =>
+              showEntry({
+                messageId: conversation.messages.find(
+                  (message) =>
+                    message.role === 'function-call' &&
+                    child?.parentFunctionCallId !== undefined &&
+                    message.functionCallId === child.parentFunctionCallId,
+                )?.id,
               })
-            : null}
-          <ShowMore
-            hidden={subagentRows.hidden}
-            expanded={!!expanded.subagents}
-            total={subagents.length}
-            cap={SUBAGENT_CAP}
-            onToggle={() => toggle('subagents')}
+            }
           />
         </Section>
       ) : null,
@@ -2087,7 +2095,8 @@ export function ChatContextPanel({
               icon={<Globe aria-hidden />}
               label={link.title ?? link.host}
               title={link.url}
-              onActivate={() => openExternal(link.url)}
+              onActivate={() => openLink(link.url)}
+              {...newTabProps(link.url)}
               description={
                 <span className="truncate font-mono text-ink-ghost">
                   {link.url}
@@ -2098,9 +2107,9 @@ export function ChatContextPanel({
                   label={`Actions for ${link.url}`}
                   entries={[
                     {
-                      label: 'Open',
+                      label: mayBeItem(link.url) ? 'Open the website' : 'Open',
                       icon: menuIcons.open,
-                      onSelect: () => openExternal(link.url),
+                      onSelect: () => openWebPage(link.url),
                     },
                     copyLinkEntry(link.url),
                     ...showEntry({
@@ -2126,16 +2135,14 @@ export function ChatContextPanel({
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
-    sidechats: sideChats?.rows.length ?? 0,
-    subagents: subagentTotal,
+    subagents: related.total,
     prs: listedPrs.length + otherLinked.length,
     links: links.length,
     attachments: attachmentCount,
     images: images.length,
     total:
       finishedChecklists.length +
-      (sideChats?.rows.length ?? 0) +
-      subagentTotal +
+      related.total +
       listedPrs.length +
       otherLinked.length +
       links.length +
@@ -2173,7 +2180,7 @@ export function ChatContextPanel({
             role="toolbar"
             aria-label="Show"
             // The chip pressed now, for tests and reviewers: all, checklists,
-            // sidechats, subagents, prs, links, attachments or images (each
+            // subagents (Related chats), prs, links, attachments or images (each
             // chip says it too, with aria-pressed; each section is a region
             // named by its label).
             data-context-filter={filter}
@@ -2209,7 +2216,9 @@ export function ChatContextPanel({
             })}
           </div>
         ) : null}
-        {commonCounts.total === 0 && filter === 'all' ? (
+        {commonCounts.total === 0 &&
+        related.rows.length === 0 &&
+        filter === 'all' ? (
           <EmptyState
             compact
             icon={Layers}
@@ -2237,7 +2246,9 @@ export function ChatContextPanel({
 
         {order.map((section) =>
           hiddenSections.has(section.id) ||
-          (filter !== 'all' && section.id !== filter) ? null : (
+          (filter !== 'all' &&
+            section.id !== filter &&
+            !(section.id === 'project' && folder?.controls)) ? null : (
             <Fragment key={section.id}>{groups[section.id] ?? null}</Fragment>
           ),
         )}
@@ -2275,53 +2286,6 @@ export function ChatContextPanel({
         <LiveRegion announcement={announcement} />
       </div>
     </SectionMover.Provider>
-  )
-}
-
-/** Running work first, then failures, then the finished. */
-function subagentRank(status: SubagentVisualStatus): number {
-  if (
-    status === 'working' ||
-    status === 'queued' ||
-    status === 'waiting' ||
-    status === 'disconnected'
-  )
-    return 0
-  return status === 'failed' || status === 'limited' ? 1 : 2
-}
-
-function SubagentStatus({
-  status,
-  at,
-}: {
-  status: SubagentVisualStatus
-  at: number
-}) {
-  // An ended child is not a success claim and not live: the sub-agent card
-  // in the chat says "Ended" with no green anywhere (SpawnView's
-  // SUBAGENT_STATUS_COPY), so the row's dot is the quiet ghost, not the
-  // green that reads as "active".
-  if (status === 'completed') {
-    return (
-      <>
-        <StatusDot tone="ghost" />
-        <span className={uiClasses.treeItemMeta}>{formatRelative(at)}</span>
-      </>
-    )
-  }
-  const tone =
-    status === 'working'
-      ? 'accent'
-      : status === 'failed'
-        ? 'alert'
-        : status === 'waiting' || status === 'limited'
-          ? 'warn'
-          : 'ink'
-  return (
-    <>
-      <StatusDot tone={tone} pulse={status === 'working'} />
-      <span className="text-meta leading-4 text-ink">{status}</span>
-    </>
   )
 }
 
@@ -2451,8 +2415,10 @@ function PullRequestFacts({
       </span>
       {pr.additions !== null && pr.deletions !== null ? (
         <>
-          <span className={cn(deltaClassName, 'text-ok')}>+{pr.additions}</span>
-          <span className={cn(deltaClassName, 'text-alert-strong')}>
+          <span className={cn(deltaClassName, 'text-diff-addition')}>
+            +{pr.additions}
+          </span>
+          <span className={cn(deltaClassName, 'text-diff-deletion')}>
             −{pr.deletions}
           </span>
         </>
@@ -2526,7 +2492,7 @@ function PullRequestMenu({
         <TooltipContent side="bottom">More actions</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => openExternal(pr.url)}>
+        <DropdownMenuItem onSelect={() => openWebPage(pr.url)}>
           <ExternalLink aria-hidden className="size-4 text-ink-faint" />
           Open on GitHub
         </DropdownMenuItem>
@@ -2617,6 +2583,56 @@ const SectionMover = createContext<
   ((id: string, target: ReorderTarget) => void) | null
 >(null)
 
+/** How long the branch's control may take to draw what the caret goes to. */
+const BRANCH_COMES_MS = 2000
+
+/**
+ * "Change branch" from the palette: the caret goes to the branch's control. An
+ * ask made while the section is folded or out of sight waits.
+ */
+function BranchAsk({
+  anchor,
+  asked,
+  onTaken,
+}: {
+  anchor: RefObject<HTMLDivElement | null>
+  asked: boolean
+  onTaken: () => void
+}) {
+  const onTakenRef = useRef(onTaken)
+  onTakenRef.current = onTaken
+  useEffect(() => {
+    if (!asked) return
+    let frame = 0
+    const take = () => {
+      // A drawer that stayed mounted while closed is still hidden for a
+      // moment, and nothing hidden takes the focus.
+      if (anchor.current?.closest('[hidden]')) {
+        frame = requestAnimationFrame(take)
+        return
+      }
+      // Its control may still be reading the branches.
+      const found = focusProjectControl(
+        anchor.current?.closest('section') ?? null,
+      )
+      if (found || performance.now() > until) onTakenRef.current()
+      else frame = requestAnimationFrame(take)
+    }
+    const until = performance.now() + BRANCH_COMES_MS
+    take()
+    // Whoever goes on by hand meanwhile keeps the place they went to.
+    const leave = () => onTakenRef.current()
+    document.addEventListener('keydown', leave, true)
+    document.addEventListener('pointerdown', leave, true)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('keydown', leave, true)
+      document.removeEventListener('pointerdown', leave, true)
+    }
+  }, [asked, anchor])
+  return null
+}
+
 /**
  * A section card whose header folds it. Folded, the header keeps a one-line
  * brief of what is inside, so a failing check or a running agent stays in
@@ -2685,7 +2701,13 @@ function Section({
           </span>
           {extra}
           {count !== undefined ? (
-            <span className="font-mono text-meta font-normal text-ink-ghost tabular-nums">
+            <span
+              className={cn(
+                'font-mono text-meta font-normal text-ink-ghost tabular-nums',
+                // A narrow pane has no room for both beside "+ New".
+                extra && '@max-xs/context:hidden',
+              )}
+            >
               {count}
             </span>
           ) : null}
@@ -2900,6 +2922,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
         ref={ref}
         title={title}
         aria-label={ariaLabel}
+        data-iii-part="tree.item"
         className={cn(uiClasses.treeItem, className)}
         style={description ? { ...TWO_LINE_ROW, ...style } : style}
         onClick={activate}
@@ -2916,6 +2939,13 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
   }
   return (
     <div
+      data-iii-part="tree.item"
+      // The row is the part, so it says "chosen" too: `chosenSelector`.
+      data-selected={
+        isAriaTrue(rest['aria-current']) || isAriaTrue(rest['aria-selected'])
+          ? ''
+          : undefined
+      }
       className={cn(uiClasses.treeItem, className)}
       style={description ? { ...TWO_LINE_ROW, ...style } : style}
     >
@@ -2936,6 +2966,9 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     </div>
   )
 })
+
+const isAriaTrue = (value: unknown) =>
+  value !== undefined && value !== false && value !== 'false'
 
 function CopyAction({ text, label }: { text: string; label: string }) {
   return (
@@ -2963,9 +2996,9 @@ const CHANGE_STATUS: Record<
   GitFileChange['status'],
   { letter: string; tone: string; word: string }
 > = {
-  created: { letter: 'A', tone: 'text-ok', word: 'created' },
+  created: { letter: 'A', tone: 'text-diff-addition', word: 'created' },
   modified: { letter: 'M', tone: 'text-warn', word: 'modified' },
-  deleted: { letter: 'D', tone: 'text-alert-strong', word: 'deleted' },
+  deleted: { letter: 'D', tone: 'text-diff-deletion', word: 'deleted' },
   renamed: { letter: 'R', tone: 'text-accent-ink', word: 'renamed' },
 }
 
@@ -3008,12 +3041,12 @@ function ChangeRow({ file, root }: { file: GitFileChange; root: string }) {
         file.added !== null || file.removed !== null ? (
           <>
             {file.added ? (
-              <span className={cn(deltaClassName, 'text-ok')}>
+              <span className={cn(deltaClassName, 'text-diff-addition')}>
                 +{file.added}
               </span>
             ) : null}
             {file.removed ? (
-              <span className={cn(deltaClassName, 'text-alert-strong')}>
+              <span className={cn(deltaClassName, 'text-diff-deletion')}>
                 −{file.removed}
               </span>
             ) : null}
@@ -3041,6 +3074,7 @@ function ShowMore({
   if (hidden === 0 && !(expanded && total > cap + 1)) return null
   return (
     <Pressable
+      data-iii-part="tree.item"
       className={uiClasses.treeItem}
       aria-expanded={expanded}
       onClick={onToggle}

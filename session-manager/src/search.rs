@@ -22,9 +22,10 @@
 //! UTF-16 code units so a browser can slice the string directly.
 //!
 //! A query that is one pull request reference (`#12`, `owner/repo#12` or its
-//! link) finds the chats that pull request belongs to (see
-//! [`pull_request`]). Any other query also finds the chats whose branch it
-//! names (see [`branch`]).
+//! link) finds the chats that pull request belongs to, and one that names any
+//! other linked item (`!12`, `SHOP-7`, its address) the chats it is linked to
+//! (see [`pull_request`]). Any query but a pull request reference also finds
+//! the chats whose branch it names (see [`branch`]).
 //!
 //! An `origin` filter (see [`match_scoped`]) narrows a session to the
 //! messages a stamp covers: an assistant message by its own entry
@@ -44,8 +45,11 @@ use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_m
 mod branch;
 mod pull_request;
 
+pub use branch::with_linked;
 use pull_request::{ChatPullRequests, Reference};
-pub use pull_request::{PullRequestHit, PullRequestSource, match_session, session_needs_texts};
+pub use pull_request::{
+    LinkedItemHit, PullRequestHit, PullRequestSource, match_session, session_needs_texts,
+};
 
 /// How strongly one query word matched one transcript word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -419,9 +423,12 @@ impl SearchDocBuilder {
 pub enum Tier {
     /// The query names a pull request this session created.
     PullRequestCreated,
+    /// The query names an item linked to this chat.
+    Linked,
     /// The query names a pull request this session only names.
     PullRequestMentioned,
-    /// The query, of several words, is the name of this session's branch.
+    /// The query, of several words, is the name of this session's branch, or of
+    /// the one a linked pull request was opened from.
     Branch,
     /// The title holds the query as typed (case-insensitive).
     TitlePhrase,
@@ -482,7 +489,10 @@ pub struct DocMatch {
     pub match_count: Option<u32>,
     /// The pull request the query names, when it is one of this session's.
     pub pull_request: Option<PullRequestHit>,
-    /// This session's branch, when that is what the query found.
+    /// The linked item the query names, when it is no pull request.
+    pub linked_item: Option<LinkedItemHit>,
+    /// This session's branch, or a linked pull request's, when that is what the
+    /// query found.
     pub branch: Option<String>,
 }
 
@@ -491,9 +501,13 @@ pub struct DocMatch {
 pub struct Query {
     terms: Vec<String>,
     phrase: String,
+    /// As it was typed, without the space around it.
+    typed: String,
     /// The pull request the whole query names; `terms` and `phrase` are then
     /// its short form (`owner/repo#12` for a link).
     reference: Option<Reference>,
+    /// The linked item the whole query may name.
+    item: Option<pull_request::ItemQuery>,
 }
 
 /// The longest query accepted, in characters. A search box query is a few
@@ -511,6 +525,7 @@ impl Query {
         if text.chars().count() > MAX_QUERY_CHARS {
             return Err(format!("query is longer than {MAX_QUERY_CHARS} characters"));
         }
+        let typed = text.trim().to_string();
         let reference = Reference::parse(text);
         let short = reference.as_ref().map(Reference::short);
         let text = short.as_deref().unwrap_or(text);
@@ -527,9 +542,151 @@ impl Query {
         Ok(Some(Self {
             phrase: text.trim().to_lowercase(),
             terms,
+            item: pull_request::ItemQuery::parse(&typed),
+            typed,
             reference,
         }))
     }
+
+    /// The query as it was typed, when it can be the whole name of a branch:
+    /// one name of several words, such as `login-fix`.
+    pub fn as_branch(&self) -> Option<&str> {
+        let one = self.reference.is_none() && !self.typed.contains(char::is_whitespace);
+        (one && self.terms.len() > 1).then_some(self.typed.as_str())
+    }
+}
+
+/// What `session::find` looks for in one chat.
+///
+/// The text is Markdown and the reader sees it drawn, so this decides on the
+/// safe side: a message passes when it holds every word of the query, read
+/// with the marks and links that can stand inside a word taken out. The words
+/// may be apart, or in a link's address; the reader, which draws the message,
+/// drops those.
+#[derive(Debug, Clone)]
+pub struct FindQuery {
+    needles: Vec<String>,
+    /// The query is symbols only (`=>`): the marks count then.
+    symbols: bool,
+}
+
+impl FindQuery {
+    /// `Ok(None)` for a blank query; `Err` (the message for
+    /// `session/invalid_request`) past [`MAX_QUERY_CHARS`].
+    pub fn parse(text: &str) -> Result<Option<Self>, String> {
+        if text.chars().count() > MAX_QUERY_CHARS {
+            return Err(format!("query is longer than {MAX_QUERY_CHARS} characters"));
+        }
+        let plain = folded(text, &MARKS);
+        let mut needles: Vec<String> = words(&plain)
+            .into_iter()
+            .map(|(start, end)| plain[start..end].to_string())
+            .collect();
+        let symbols = needles.is_empty();
+        if symbols {
+            needles = text.split_whitespace().map(str::to_string).collect();
+        }
+        Ok((!needles.is_empty()).then_some(Self { needles, symbols }))
+    }
+
+    fn can_be_in(&self, text: &str) -> bool {
+        // `&lt;` or `caf&eacute;`: what it is drawn as is the reader's to say.
+        if has_entity(text) {
+            return true;
+        }
+        let (as_written, bare) = if self.symbols {
+            (text.to_string(), folded(text, &['\\']))
+        } else {
+            let plain = folded(text, &MARKS);
+            let bare = without_links(&plain);
+            (plain, bare)
+        };
+        self.needles
+            .iter()
+            .all(|needle| as_written.contains(needle) || bare.contains(needle))
+    }
+}
+
+/// Markdown marks that can stand inside a word: `**fold**ed`, `max\_width`.
+const MARKS: [char; 5] = ['*', '_', '`', '~', '\\'];
+
+/// `text` in lower case and without the characters in `drop`. Lowered letter
+/// by letter, so a word reads the same wherever it stands: Greek has a small
+/// sigma of its own for the end of a word.
+fn folded(text: &str, drop: &[char]) -> String {
+    text.chars()
+        .filter(|ch| !drop.contains(ch))
+        .flat_map(char::to_lowercase)
+        .map(|ch| if ch == 'ς' { 'σ' } else { ch })
+        .collect()
+}
+
+/// `text` with each link as its words alone: `[PR](https://x.y)s` reads
+/// `PRs`, and so does `[PR][1]s`.
+fn without_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['[', ']']) {
+        out.push_str(&rest[..at]);
+        let closes = rest[at..].starts_with(']');
+        rest = &rest[at + 1..];
+        if !closes {
+            continue;
+        }
+        let end = match rest.chars().next() {
+            Some('(') => rest.find(')'),
+            Some('[') => rest.find(']'),
+            _ => None,
+        };
+        if let Some(end) = end {
+            rest = &rest[end + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether `text` has an HTML entity: `&amp;`, `&#39;`.
+fn has_entity(text: &str) -> bool {
+    text.split('&').skip(1).any(|after| {
+        after
+            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '#')
+            .is_some_and(|end| end > 1 && after[end..].starts_with(';'))
+    })
+}
+
+/// The newest messages of `path` (entry ids, oldest first) that can hold the
+/// query, oldest first, and whether an older one can too. Ends at `limit`
+/// messages or `max_bytes` of text, but never before the first message.
+pub fn find_page<'a>(
+    query: &FindQuery,
+    doc: &SearchDoc,
+    path: &[&'a str],
+    limit: usize,
+    max_bytes: usize,
+) -> (Vec<&'a str>, bool) {
+    let texts = doc.unpack();
+    let texts: HashMap<&str, &str> = doc
+        .messages
+        .iter()
+        .map(|message| (&*message.entry_id, &texts[message.text.clone()]))
+        .collect();
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    let mut has_more = false;
+    for id in path.iter().rev() {
+        let Some(text) = texts.get(id).filter(|text| query.can_be_in(text)) else {
+            continue;
+        };
+        bytes += text.len();
+        if !page.is_empty() && (page.len() >= limit || bytes > max_bytes) {
+            has_more = true;
+            break;
+        }
+        page.push(*id);
+    }
+    page.reverse();
+    (page, has_more)
 }
 
 /// How each query word matched the title, and which words of a vocabulary it
@@ -611,6 +768,7 @@ fn match_messages<'a>(
             snippet: None,
             match_count: None,
             pull_request: None,
+            linked_item: None,
             branch: None,
         });
     }
@@ -682,6 +840,7 @@ fn match_messages<'a>(
         snippet,
         match_count: Some(match_count),
         pull_request: None,
+        linked_item: None,
         branch: None,
     })
 }
@@ -1094,6 +1253,67 @@ mod tests {
             texts: Some(Texts::pack(&texts)),
             ..SearchDoc::default()
         }
+    }
+
+    fn found(text: &str, message: &str) -> bool {
+        FindQuery::parse(text)
+            .expect("query within limits")
+            .expect("query is not blank")
+            .can_be_in(message)
+    }
+
+    #[test]
+    fn find_reads_through_markdown_marks() {
+        assert!(found("Fold open", "the **fold** is _open_"));
+        assert!(found("folded", "the **fold**ed text"));
+        assert!(found("max_width", "set `max_width` to 0"));
+        assert!(found(
+            "the gateway again",
+            "[the gateway](https://x.y) again"
+        ));
+        assert!(found("PRs", "two [PR](https://x.y/1)s"));
+        assert!(found("PRs", "two [PR][1]s, [folded]"));
+        assert!(found("x.y", "[the gateway](https://x.y) again"));
+        assert!(found("CAFÉ", "a café"));
+        assert!(found("café", "a caf&eacute;"));
+        assert!(found("ΟΔΟΣ", "ΟΔΟΣΗΜΑ"));
+        assert!(!found("folder", "the **fold**ed text"));
+    }
+
+    #[test]
+    fn find_takes_symbols_as_they_are() {
+        assert!(found("=>", "(a) => b"));
+        assert!(found("**", "2 ** 3"));
+        assert!(found("**", r"2 \*\* 3"));
+        assert!(found("||", r"| a \|\| b |"));
+        assert!(found("<", "a &lt; b"));
+        assert!(!found("**", "2 * 3"));
+        assert!(!found("<", "a & b; c"));
+        assert!(FindQuery::parse(" \n ").expect("within limits").is_none());
+        assert!(FindQuery::parse(&"a".repeat(MAX_QUERY_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn find_pages_walk_backwards_over_the_given_path() {
+        let doc = doc(&[
+            ("box one", SnippetRole::User),
+            ("box two", SnippetRole::Assistant),
+            ("no match", SnippetRole::User),
+            ("box on another branch", SnippetRole::User),
+            ("box three", SnippetRole::Assistant),
+        ]);
+        let query = FindQuery::parse("box").unwrap().unwrap();
+        let page = |path: &[&str], limit, max_bytes| {
+            let (page, more) = find_page(&query, &doc, path, limit, max_bytes);
+            (page.join(" "), more)
+        };
+        let path = ["e0", "e1", "e2", "e4"];
+        assert_eq!(page(&path, 10, 1_000), ("e0 e1 e4".into(), false));
+        assert_eq!(page(&path, 2, 1_000), ("e1 e4".into(), true));
+        assert_eq!(page(&path[..1], 2, 1_000), ("e0".into(), false));
+        // The bytes end a page, but not before its first message.
+        assert_eq!(page(&path, 10, 16), ("e1 e4".into(), true));
+        assert_eq!(page(&path, 10, 1), ("e4".into(), true));
     }
 
     fn slice16(text: &str, [from, to]: Range16) -> String {

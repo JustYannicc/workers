@@ -14,19 +14,42 @@ operational contract).
 |---|---|---|
 | `approval::gate` | harness only (the target of this worker's observer of `harness::hook::on-pre-call`) | The hook: `HookInput` → `{ decision: "continue" \| "deny" \| "hold" }`. Never call directly. |
 | `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. A call whose own card waits for an answer keeps that card. Never call directly. |
-| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, turn_resumed? }`. It answers once the released call is over, so give an `allow` time. `pending_at` names the request the answer is for: that of the record the person was shown. Send it whenever a person decides; when the call is held at another time by then, the answer changes nothing. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
+| `approval::resolve` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, turn_resumed? }`. It answers once the released call is over, so give an `allow` time. `pending_at` names the request the answer is for: that of the record the person was shown. Send it whenever a person decides; when the call is held at another time by then, the answer changes nothing. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
 | `approval::get-pending` | console | One record or `null`. |
-| `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
-| `approval::add-always-allow` / `remove-always-allow` | console (human-only) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
-| `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; for an "Approve always" button, call it after a `resolve { decision: "allow" }` that returned `resolved: true`, so a late answer leaves no grant. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
-| `approval::let-through` | console, apps (human-only) | Say that the session's own limits (the harness's `functions.ask`) do the asking in it: `{ session_id, limits }`. It answers only the hold of a call that `never`, `always_ask`, the mode, the `rules` and the `policy` left undecided, while the harness says that the session has limits. |
-| `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
-| `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
+| `approval::set-mode` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | `manual` / `auto` / `full`. |
+| `approval::confirm-move` | console (human-only) | `{ session_id, title, created_at, from, to, question_id, sentence, mode, until }` → `{ confirmed_at, until }`. Send the target harness id and the exact id, sentence and mode in `needs_yes`. Set `until` to now plus `needs_yes.valid_for_ms`. |
+| `approval::confirmed-move` | harness | `{ session_id, to, end? }` → `{ question_id, sentence, mode, confirmed_at, until }` or `{}`. Read when picking and moving. Take once with `end: true` just before release. |
+| `approval::add-always-allow` / `remove-always-allow` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
+| `approval::approve-always` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Per-session grant honoured in **every** mode; for an "Approve always" button, call it after a `resolve { decision: "allow" }` that returned `resolved: true`, so a late answer leaves no grant. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::let-through` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Say that the session's own limits (the harness's `functions.ask`) do the asking in it: `{ session_id, limits }`. It answers only the hold of a call that `never`, `always_ask`, the mode, the `rules` and the `policy` left undecided, while the harness says that the session has limits. |
+| `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`, and `not_a_decider`, why the caller may not change them, when `deciders` does not name it. Never writes. |
+| `approval::clear-grants` | harness, when a session goes to another agent (human-only) | End what a person allowed for good in the session: the `approved_always` grants and the auto-mode entries they added, in one write. The mode and the seeded entries stay; nothing is written when there is nothing to end. Returns the settings. |
+| `approval::clear-settings` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
 
+At confirmation, read `session::get` for `meta.title`, `meta.created_at` (epoch
+milliseconds) and `from` (`meta.harness`, else `meta.metadata.agent`, else
+`iii`). The gate checks them against its own read within 500 ms. A different
+chat, title or harness gives `approval/move_changed`. An unreadable or
+incomplete record gives `approval/chat_unread`. Both functions refuse
+unknown fields.
+
+The gate holds one move confirmation per chat in memory. The last one counts.
+`confirmed_at` and `until` are epoch milliseconds. The gate refuses a deadline
+in the past, at the current time or more than 24 hours away
+(`approval/invalid_payload`). A mode different from the chat's effective mode
+gives `approval/move_changed`. Ask for the question again. The gate checks
+the mode on reads too, including a mode set by default. A read for another
+target leaves the confirmation in place. It ends when taken, at the deadline,
+on a different effective mode, on restart, on session deletion or on any
+`approval::set-mode`, `approval::clear-settings` or `approval::clear-grants`
+for that chat.
+
 Errors use `code: message` with codes `approval/invalid_payload`,
-`approval/state_unavailable`, `approval/harness_unavailable`. An unknown
+`approval/move_changed`, `approval/chat_unread`, `approval/state_unavailable`, `approval/harness_unavailable` and
+`approval/not_a_decider` (a decision function's caller is not in
+`deciders`). An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly), and so does
 a `pending_at` that is not the held record's, or one whose call the harness no

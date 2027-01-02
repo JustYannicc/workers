@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
+use crate::background::running::{Running, StreamWriter};
 use crate::config::ShellConfig;
 use crate::exec::policy::ExecOverrides;
+use crate::exec::within::{deadline_of, within};
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
 use crate::quiet_git;
 
@@ -157,6 +159,62 @@ pub fn build_command(
         crate::exec::confine::apply(&mut cmd, roots)?;
     }
     Ok(cmd)
+}
+
+/// Start the command by `deadline`, or not at all. Its folder or its program
+/// can be on a drive that no longer answers, and then starting it never ends.
+pub(crate) async fn start(
+    argv: &[String],
+    cfg: &ShellConfig,
+    overrides: &ExecOverrides,
+    deadline: Instant,
+) -> Result<Child, String> {
+    // Name the program: a bare "spawn: No such file or directory" hides
+    // WHAT was missing (verify-wake-fix-3: a reviewer probing `python`).
+    let program = argv.first().cloned().unwrap_or("<empty argv>".into());
+    let folder = overrides.cwd.as_ref().or(cfg.working_dir.as_ref());
+    let what = match folder {
+        Some(folder) => format!("starting {program:?} in {}", folder.display()),
+        None => format!("starting {program:?}"),
+    };
+    let (argv, cfg, overrides) = (argv.to_vec(), cfg.clone(), overrides.clone());
+    let uses = overrides.write_roots.clone();
+    let started = within(deadline, what, uses, move || {
+        let cmd = build_command(&argv, &cfg, &overrides)?;
+        spawn_before(cmd, deadline).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("spawn {program:?}: {e} — program not found; is it installed and on PATH?")
+            } else {
+                format!("spawn {program:?}: {e}")
+            }
+        })
+    });
+    started.await?
+}
+
+/// Spawn `cmd`. When its folder answers only after `deadline`, nobody waits for
+/// it any more, and it doesn't run then. When its program does, it is killed as
+/// it starts.
+fn spawn_before(mut cmd: Command, deadline: Instant) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    // SAFETY: the hook runs in the forked child, in its folder already, before
+    // exec. It only reads the clock, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            if Instant::now() < deadline {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT))
+            }
+        });
+    }
+    let child = cmd.spawn()?;
+    if Instant::now() >= deadline {
+        // Dropping the child would kill it alone.
+        kill_process_group(child.id());
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    Ok(child)
 }
 
 /// SIGKILL an entire process group by its leader pid. The caller MUST still own
@@ -435,7 +493,7 @@ pub(crate) fn stop_signal(_pid: u32) -> Option<i32> {
 /// with writing stdout cannot deadlock against our stdout/stderr drains
 /// (each side would otherwise block on a full pipe). Best-effort: a child that
 /// exited before consuming its input just makes the write fail, which we ignore.
-pub(crate) fn pump_stdin(child: &mut tokio::process::Child, stdin: &Option<String>) {
+pub(crate) fn pump_stdin(child: &mut Child, stdin: &Option<String>) {
     if let Some(data) = stdin
         && let Some(mut sin) = child.stdin.take()
     {
@@ -458,15 +516,18 @@ pub async fn run_to_completion(
     overrides: &ExecOverrides,
 ) -> Result<ExecOutcome, String> {
     let idle = Duration::from_millis(OUTPUT_IDLE_MS);
+    // Reserve the call once. Only the requested command writes to its row.
+    let running = Running::current(Duration::from_millis(timeout_ms), overrides.no_live_output)
+        .unwrap_or_default();
     let Some(at) = quiet_git::look(argv) else {
-        return run_with_idle(argv, cfg, timeout_ms, overrides, idle).await;
+        return run_with_idle(argv, cfg, timeout_ms, overrides, idle, running).await;
     };
     let mut overrides = overrides.clone();
     let stdin = overrides.stdin.take();
     let env = overrides.env.get_or_insert_default();
     env.extend(quiet_git::QUIET_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
     let list = quiet_git::listing(argv, at);
-    let listed = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+    let listed = run_with_idle(&list, cfg, timeout_ms, &overrides, idle, None).await?;
     // It fails where the read itself would: settings git cannot parse, a stop
     // at the timeout.
     if !matches!(listed.exit_code, Some(0 | 1)) {
@@ -479,11 +540,11 @@ pub async fn run_to_completion(
     // runs, until git has a setting that switches all of them off at once.
     let mut quiet = quiet_git::quieted(argv, at, &listed.stdout)?;
     if let Some(list) = quiet_git::submodules(argv, at, &listed.stdout) {
-        let modules = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+        let modules = run_with_idle(&list, cfg, timeout_ms, &overrides, idle, None).await?;
         quiet.extend(quiet_git::left_out(&listed.stdout, &modules.stdout));
     }
     overrides.stdin = stdin;
-    run_with_idle(&quiet, cfg, timeout_ms, &overrides, idle).await
+    run_with_idle(&quiet, cfg, timeout_ms, &overrides, idle, running).await
 }
 
 /// Run `argv` as it is, with the idle time as an argument, so a test picks
@@ -494,40 +555,41 @@ async fn run_with_idle(
     timeout_ms: u64,
     overrides: &ExecOverrides,
     idle: Duration,
+    running: Option<Running>,
 ) -> Result<ExecOutcome, String> {
-    let started = std::time::Instant::now();
-    let mut cmd = build_command(argv, cfg, overrides)?;
-    let mut child = cmd.spawn().map_err(|e| {
-        // Name the program: a bare "spawn: No such file or directory" hides
-        // WHAT was missing (verify-wake-fix-3: a reviewer probing `python`).
-        let program = argv.first().map(String::as_str).unwrap_or("<empty argv>");
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!("spawn {program:?}: {e} — program not found; is it installed and on PATH?")
-        } else {
-            format!("spawn {program:?}: {e}")
-        }
-    })?;
+    let started = Instant::now();
+    let mut child = start(argv, cfg, overrides, deadline_of(timeout_ms)).await?;
+    let timeout = Duration::from_millis(timeout_ms);
+    let writer = || running.as_ref().map(Running::writer).unwrap_or_default();
     pump_stdin(&mut child, &overrides.stdin);
 
     let stdout_reader = child.stdout.take().ok_or("no stdout pipe")?;
     let stderr_reader = child.stderr.take().ok_or("no stderr pipe")?;
 
     let limit = cfg.max_output_bytes;
-    let timeout = Duration::from_millis(timeout_ms);
 
     // Dropping `exited_tx` tells the readers the direct child is gone.
     let (exited_tx, exited) = tokio::sync::watch::channel(());
-    let deadline = tokio::time::Instant::from_std(started) + timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
     let stdout_task = tokio::spawn(read_bounded(
         stdout_reader,
+        writer(),
         limit,
         exited.clone(),
         deadline,
         idle,
     ));
-    let stderr_task = tokio::spawn(read_bounded(stderr_reader, limit, exited, deadline, idle));
+    let stderr_task = tokio::spawn(read_bounded(
+        stderr_reader,
+        writer(),
+        limit,
+        exited,
+        deadline,
+        idle,
+    ));
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
+    drop(running);
 
     // A command that was killed and has not ended.
     let mut survivor = None;
@@ -601,6 +663,7 @@ fn still_running_note(pid: u32) -> String {
 /// whichever is later).
 async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
     mut reader: R,
+    mut writer: StreamWriter,
     limit: usize,
     mut exited: tokio::sync::watch::Receiver<()>,
     deadline: tokio::time::Instant,
@@ -645,6 +708,7 @@ async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
         match read {
             Ok(0) => break,
             Ok(n) => {
+                writer.write(&chunk[..n]);
                 if !truncated {
                     if buf.len() + n > limit {
                         let take = limit.saturating_sub(buf.len());
@@ -855,6 +919,35 @@ mod tests {
         assert!(out.duration_ms < 5_000, "{} ms", out.duration_ms);
     }
 
+    /// Its drive answers after the deadline (here a hook that waits): by then
+    /// nobody waits for the command, so it does not run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_could_only_start_late_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let spawn = |within_ms: u64| {
+            let mut cmd = Command::new("touch");
+            cmd.arg(&ran);
+            // SAFETY: sleeping is async-signal-safe.
+            unsafe {
+                cmd.pre_exec(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    Ok(())
+                });
+            }
+            spawn_before(cmd, Instant::now() + Duration::from_millis(within_ms))
+        };
+
+        let error = spawn(100).unwrap_err();
+        // The hook's own error: the program was never reached.
+        assert_eq!(error.raw_os_error(), Some(libc::ETIMEDOUT));
+        assert!(!ran.exists());
+
+        assert!(spawn(60_000).unwrap().wait().await.unwrap().success());
+        assert!(ran.exists());
+    }
+
     /// No test can make a process that survives SIGKILL, so this stands for
     /// the wait on one: it is given up after the grace, and still finished.
     #[tokio::test]
@@ -886,6 +979,7 @@ mod tests {
             10_000,
             &ExecOverrides::default(),
             Duration::from_millis(200),
+            None,
         )
         .await
         .unwrap();
@@ -912,6 +1006,7 @@ mod tests {
             10_000,
             &ExecOverrides::default(),
             Duration::from_secs(5),
+            None,
         )
         .await
         .unwrap();

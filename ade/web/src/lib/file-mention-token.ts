@@ -26,6 +26,9 @@ export interface FileMentionRef {
   range?: LineRange
   /** Optional column for Markdown filename:line:column references. */
   column?: number
+  /** The path a tool call took, or one picked from the chat's folder: there,
+      `~/` names a folder like any other. */
+  inFolder?: boolean
 }
 
 /** Path may contain spaces but not `)` — see file-search (paren paths dropped). */
@@ -83,18 +86,4 @@ export function formatFileMention(ref: FileMentionRef): string {
 /** Two references to the same lines of the same file. */
 export function sameFileMention(a: FileMentionRef, b: FileMentionRef): boolean {
   return formatFileMentionInner(a) === formatFileMentionInner(b)
-}
-
-/**
- * How a mention's path reads in its pill. A relative path is already short;
- * an absolute one (a reference copied from the IDE, which has to resolve in
- * any chat) keeps its last two segments, so the file name stays in view:
- * `/Users/me/repo/src/a.ts` reads `…/src/a.ts`. The token keeps the path.
- */
-export function mentionDisplayPath(path: string): string {
-  if (!path.startsWith('/')) return path
-  const folder = path.endsWith('/')
-  const segments = path.split('/').filter(Boolean)
-  if (segments.length <= 2) return path
-  return `…/${segments.slice(-2).join('/')}${folder ? '/' : ''}`
 }

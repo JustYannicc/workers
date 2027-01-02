@@ -16,6 +16,7 @@ export type SourceKind =
   | 'single'
   | 'bare-map'
   | 'codex-toml'
+  | 'found'
   | 'unknown'
 
 export interface ImportSecret {
@@ -64,7 +65,7 @@ const given = (value: unknown): value is string => typeof value === 'string' && 
 const asText = (value: unknown): string | null =>
   typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : null
 
-const LABELS: Record<SourceKind, string> = {
+export const LABELS: Record<SourceKind, string> = {
   mcpServers: 'Claude Code, Cursor and similar',
   'vscode-editor': 'VS Code',
   zed: 'Zed',
@@ -73,6 +74,7 @@ const LABELS: Record<SourceKind, string> = {
   single: 'One server',
   'bare-map': 'Server map',
   'codex-toml': 'Codex TOML',
+  found: 'Found on this computer',
   unknown: 'Not recognised',
 }
 const hasTarget = (value: unknown) =>
@@ -95,6 +97,7 @@ const CONSUMED = new Set([
   'bearer_token_env_var',
   'env_vars',
   'disabled',
+  'workers_only',
   'oauthClientId',
 ])
 const OAUTH_KEYS = new Set(['enabled', 'clientId', 'client_id', 'clientSecret', 'client_secret', 'scopes'])
@@ -253,12 +256,12 @@ function literalCredential(value: string, arg: boolean): boolean {
   })
 }
 /** `base`, or `base<sep>2`, `base<sep>3`… cut to `max`, while `taken` refuses the name. */
-function free(base: string, sep: string, max: number, taken: (name: string) => boolean): string {
+export function free(base: string, sep: string, max: number, taken: (name: string) => boolean): string {
   let name = base
   for (let n = 2; taken(name); n++) name = `${base.slice(0, max - `${sep}${n}`.length)}${sep}${n}`
   return name
 }
-const envRefsOf = (entry: Json) =>
+export const envRefsOf = (entry: Json) =>
   [
     ...new Set(
       entryRefs(entry)
@@ -312,6 +315,7 @@ function detect(root: unknown): Found | ImportResult {
 }
 
 function skipReason(value: Json, gemini: boolean): string | undefined {
+  if ('workers_only' in value && typeof value.workers_only !== 'boolean') return 'workers_only must be true or false'
   if (value.type === 'sse') return 'SSE is not supported'
   if (value.type === 'ws') return 'WebSocket is not supported'
   if (value.type === 'sdk') return 'In-process SDK servers cannot be imported'
@@ -515,6 +519,7 @@ function build(e: Json, server: string, inputs: Map<string, Json>, registry: boo
   if (cwd !== undefined) entry.cwd = cwd
   if (auth) entry.auth = auth
   if (e.disabled === true) entry.disabled = true
+  if (typeof e.workers_only === 'boolean') entry.workers_only = e.workers_only
   return { entry, secrets, needs, notes, ignored: ignoredOf(e, inputs, !page && bearer !== undefined) }
 }
 
@@ -547,7 +552,7 @@ export function slugName(name: string): string {
 }
 
 export function parseImport(text: string, existing: string[]): ImportResult {
-  if (/^\[mcp_servers\./m.test(text)) return fail('codex-toml', 'Paste JSON, or add the server by hand')
+  if (/^\[mcp_servers\./m.test(text)) return fail('codex-toml', 'Paste JSON, or press Find in Claude Code and Codex')
   let root: unknown
   try {
     root = JSON.parse(text)

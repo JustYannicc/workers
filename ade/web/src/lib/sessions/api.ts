@@ -21,6 +21,7 @@ import type {
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { whenConnected } from '@/lib/when-connected'
+import { unwrapFunctionCall } from './entry-mapper'
 import { parentSessionIdOf } from './parent'
 import type {
   SessionKind,
@@ -279,7 +280,7 @@ export interface SessionSearchHit {
   session_id: string
   title: string
   updated_at: number
-  matched_in: 'title' | 'content' | 'pull_request' | 'branch'
+  matched_in: 'title' | 'content' | 'pull_request' | 'linked_item' | 'branch'
   title_ranges: TextRange[]
   /** The best-matching message, when the messages answered. */
   snippet?: {
@@ -300,7 +301,16 @@ export interface SessionSearchHit {
     repo: string
     number: number
     url: string
-    source: 'created' | 'mentioned'
+    source: 'created' | 'linked' | 'mentioned'
+    /** Of a linked one: `#12` or `!12`. */
+    label?: string
+  }
+  /** The issue, ticket or other item linked to the chat, when the query named it. */
+  linked_item?: {
+    kind: string
+    key: string
+    label: string
+    url?: string
   }
   /** The chat's branch, when the query found it by that. */
   branch?: string
@@ -327,6 +337,34 @@ export async function searchSessions(
     return resp?.results ?? []
   } catch (err) {
     if (isMissingFunctionError(err)) return []
+    throw err
+  }
+}
+
+/**
+ * The entries of one chat before `beforeEntryId` that can hold `query`, the
+ * newest page of them, `elided` to their text. The exact places are the
+ * reader's to count. Null from a session-manager that predates
+ * `session::find`.
+ */
+export async function findInSession(
+  sessionId: string,
+  query: string,
+  beforeEntryId: string,
+): Promise<{
+  messages: TranscriptItem[]
+  has_more: boolean
+  oldest_entry_id?: string
+} | null> {
+  const client = await getIiiClient()
+  try {
+    return await client.call(
+      'session::find',
+      { session_id: sessionId, query, before_entry_id: beforeEntryId },
+      { timeoutMs: 15_000 },
+    )
+  } catch (err) {
+    if (isMissingFunctionError(err)) return null
     throw err
   }
 }
@@ -612,6 +650,11 @@ export async function fetchTranscriptTail(
     limit: number
     beforeEntryId?: string
     untilEntryId?: string
+    /**
+     * Functions whose long results may come as a brief (`briefFunctions`).
+     * Given, also empty, every result says its revision.
+     */
+    briefResults?: readonly string[]
     timeoutMs?: number
   },
 ): Promise<TranscriptTailPage> {
@@ -629,6 +672,7 @@ export async function fetchTranscriptTail(
       include_image_data: false,
       ...(opts.beforeEntryId ? { before_entry_id: opts.beforeEntryId } : {}),
       ...(opts.untilEntryId ? { until_entry_id: opts.untilEntryId } : {}),
+      ...(opts.briefResults ? { brief_results: opts.briefResults } : {}),
     },
     opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,
   )
@@ -649,8 +693,9 @@ export type TranscriptRangeSelector =
   | { entryIds: string[] }
 
 /**
- * Whole entries (never elided) for a span of the active path or a list of
- * ids, in path order, looping `next_cursor` like `fetchTranscript`. This is
+ * Whole entries (elided only where `briefResults` asks for the briefs of long
+ * results) for a span of the active path or a list of ids, in path order,
+ * looping `next_cursor` like `fetchTranscript`. This is
  * how the placeholders a tail page left behind get their arguments and
  * results back: "show all" on a group names the entries it holds. Rejects
  * with `session/entry_not_found` for an id nobody wrote,
@@ -660,7 +705,7 @@ export type TranscriptRangeSelector =
 export async function fetchTranscriptRange(
   sessionId: string,
   selector: TranscriptRangeSelector,
-  opts?: { timeoutMs?: number },
+  opts?: { briefResults?: readonly string[]; timeoutMs?: number },
 ): Promise<TranscriptItem[]> {
   const client = await getIiiClient()
   const items: TranscriptItem[] = []
@@ -679,6 +724,7 @@ export async function fetchTranscriptRange(
         session_id: sessionId,
         ...selection,
         include_image_data: false,
+        ...(opts?.briefResults ? { brief_results: opts.briefResults } : {}),
         ...(cursor ? { cursor } : {}),
       },
       opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,
@@ -691,6 +737,26 @@ export async function fetchTranscriptRange(
     if (!next || page.length === 0) return items
     cursor = next
   }
+}
+
+/** The arguments of the calls in these entries, by call id and as the page
+    shows them, for a reader that needs them without the calls. */
+export async function fetchCallArguments(
+  sessionId: string,
+  entryIds: string[],
+): Promise<Map<string, unknown>> {
+  const items = await fetchTranscriptRange(sessionId, { entryIds })
+  return new Map(
+    items.flatMap(({ message }) =>
+      message?.role === 'assistant'
+        ? message.content.flatMap((block) =>
+            block.type === 'function_call'
+              ? [[block.id, unwrapFunctionCall(block).input] as const]
+              : [],
+          )
+        : [],
+    ),
+  )
 }
 
 /**

@@ -53,6 +53,13 @@ struct Cli {
     #[arg(long)]
     http_host: Option<String>,
 
+    /// Load the pages and forms of these workers only: `state,kanban@1.4.0`,
+    /// a name or name@version each. Empty: only the ADE's own. Without it every
+    /// connected worker's are loaded. Boot-time only, and in no stored
+    /// configuration.
+    #[arg(long, env = "III_CONSOLE_ALLOWED_UI_WORKERS")]
+    allowed_ui_workers: Option<ade::allowed_workers::AllowedWorkers>,
+
     /// Print the publish manifest as JSON and exit. Used by the
     /// registry publish pipeline; no engine connection.
     #[arg(long)]
@@ -129,7 +136,7 @@ async fn main() -> Result<()> {
             metadata: Some(WorkerMetadata {
                 runtime: "rust".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                name: "ade".to_string(),
+                name: ade::registrant::OWN_NAME.to_string(),
                 os: std::env::consts::OS.to_string(),
                 pid: Some(std::process::id()),
                 telemetry: None,
@@ -150,8 +157,13 @@ async fn main() -> Result<()> {
             %error,
             "console configuration registration failed; continuing with the local seed"
         );
-    } else if let Err(error) = configuration::register_date_time(&iii).await {
-        tracing::warn!(%error, "date and time preferences unavailable; using view defaults");
+    } else {
+        if let Err(error) = configuration::register_date_time(&iii).await {
+            tracing::warn!(%error, "date and time preferences unavailable; using view defaults");
+        }
+        if let Err(error) = configuration::register_parts(&iii).await {
+            tracing::warn!(%error, "look preferences unavailable; each browser keeps its own");
+        }
     }
     let runtime_config =
         match configuration::fetch_runtime_config(&iii, cfg.http_port, &cfg.data_dir).await {
@@ -212,13 +224,25 @@ async fn main() -> Result<()> {
     // before the console's own UI observes them. `None` = injectable UI
     // disabled via config.
     let (ui, ui_control) = if cfg.injectable_ui {
-        let (registry, control) = ui_assets::start(&iii);
+        if let Some(allowed) = &cli.allowed_ui_workers {
+            tracing::info!(
+                workers = ?allowed.entries(),
+                "loading the pages of these workers and the ADE's own only"
+            );
+        }
+        let (registry, control) = ui_assets::start(&iii, cli.allowed_ui_workers.clone());
         (Some(registry), Some(control))
     } else {
         tracing::info!("injectable_ui disabled — skipping the ade::ui::* functions and /ui routes");
         (None, None)
     };
 
+    let copy_id = ade::copy_id::load(
+        &workspace.dir().await,
+        &engine_url,
+        iii.namespace().as_deref(),
+    )
+    .await;
     // ade::status is agent-callable: never hand out URL credentials.
     let engine_url_redacted = redact_url(&engine_url);
     functions::register_all(
@@ -227,6 +251,7 @@ async fn main() -> Result<()> {
         &engine_url_redacted,
         ui.clone(),
         workspace.clone(),
+        copy_id.clone(),
     );
 
     // The ADE worker's own injected UI — live port + injectable-UI controls for
@@ -245,7 +270,9 @@ async fn main() -> Result<()> {
     }
 
     let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()))
-        .with_cloud(ade::cloud::Cloud::from_env());
+        .with_cloud(ade::cloud::Cloud::from_env())
+        .with_copy_id(copy_id)
+        .with_allowed_workers(cli.allowed_ui_workers);
     let server_handle = server::start(cfg.http_port, state.clone()).await?;
     let apply_lock: configuration::ApplyLock = Arc::new(tokio::sync::Mutex::new(()));
 

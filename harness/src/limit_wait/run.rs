@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::decide::{self, LOOK_AGAIN_MS};
-use super::{AskedBy, Trier, Wait, WaitState, account, control, store, tell, turns};
+use super::{AskedBy, Trier, Wait, WaitState, account, control, queue, store, tell, turns};
 use crate::accounts::{RetryRequest, retry_locked};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
@@ -64,6 +64,7 @@ pub async fn run(deps: Arc<Deps>) {
     let waits = &deps.limit_waits;
     let mut later = HashMap::new();
     let mut left = true;
+    let mut started = None;
     loop {
         if left {
             left = !settle_left(&deps).await;
@@ -72,7 +73,7 @@ pub async fn run(deps: Arc<Deps>) {
             later.clear();
         }
         let follows = account::follow_rule(&deps).await;
-        let next = pass(&deps, &mut later).await;
+        let next = pass_since(&deps, &mut later, &mut started).await;
         // Before `holds` said so nobody woke the loop.
         if waits.holds.load(Ordering::SeqCst) && waits.freed.load(Ordering::SeqCst) {
             continue;
@@ -165,10 +166,10 @@ async fn beside(deps: &Deps, wait: &Wait) -> Result<Beside, HarnessError> {
         return Ok(Beside::Runs);
     }
     if *turn_id != wait.shown.turn_id {
-        turns::missed_end(deps, &last).await;
+        let noted = turns::missed_end(deps, &last).await;
         // Nor could the conversation that started it as a sub-agent be told.
         crate::child_report::tell_held_end(deps, session_id, None);
-        return Ok(Beside::CaughtUp);
+        return noted.map(|()| Beside::CaughtUp);
     }
     Ok(Beside::Same(last, metadata))
 }
@@ -195,10 +196,19 @@ async fn sleep_until(changed: &Notify, next: Option<i64>, now: impl Fn() -> i64)
     }
 }
 
+#[cfg(test)]
+pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> {
+    pass_since(deps, later, &mut None).await
+}
+
 /// Look at every chat that is due, the one that has waited longest first, and
 /// answer when the next one is. `later` holds back, by session id, those that
 /// could not start.
-pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> {
+async fn pass_since(
+    deps: &Deps,
+    later: &mut HashMap<String, Instant>,
+    started: &mut Option<Instant>,
+) -> Option<i64> {
     let now = AgentMessage::now_ms();
     let waits = match store::all(deps).await {
         Ok(waits) => waits,
@@ -210,8 +220,7 @@ pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> O
         }
     };
     later.retain(|_, until| *until > Instant::now());
-    let mut next: Option<i64> = None;
-    let mut started: Option<Instant> = None;
+    let mut next = super::usage::schedule(deps, &waits, now);
     for wait in &waits {
         let Some(mut at) = decide::look_at(wait, now) else {
             continue;
@@ -222,11 +231,11 @@ pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> O
             at = at.max(now + left.as_millis() as i64);
         }
         if at <= now {
-            if let Some(started) = started {
+            if let Some(started) = *started {
                 tokio::time::sleep_until(started + SPACING).await;
             }
             match look(deps, session_id).await {
-                Look::Started => started = Some(Instant::now()),
+                Look::Started => *started = Some(Instant::now()),
                 Look::Settled => {}
                 Look::Later => {
                     later.insert(session_id.clone(), Instant::now() + LOOK_AGAIN);
@@ -310,7 +319,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     if waits_on_person(deps, session_id).await? || shelved(deps, &wait, metadata).await? {
         return Ok(Look::Later);
     }
-    start(deps, session_id).await
+    start(deps, session_id, &wait.shown.turn_id).await
 }
 
 /// Why a chat that is due must not start by itself any more, if so. An error
@@ -412,7 +421,7 @@ pub(super) async fn archived(
 
 /// Run the failed answer again, as `harness::retry` does. Seeding the turn
 /// replaces the failed one, so a harness that goes down here starts it once.
-async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
+async fn start(deps: &Deps, session_id: &str, turn_id: &str) -> Result<Look, HarnessError> {
     let request = RetryRequest {
         session_id: session_id.to_string(),
         report_to_parent: None,
@@ -446,7 +455,12 @@ async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
         Some(crate::functions::ext_turn::LIMITS_NOT_HELD) => {
             leave(deps, session_id, WaitState::Off).await
         }
-        Some("nothing_to_retry") => drop_wait(deps, session_id).await,
+        // A fresh session, whose harness went down before it ended the wait.
+        Some("nothing_to_retry") => {
+            let dropped = drop_wait(deps, session_id).await?;
+            crate::child_report::tell_held_end(deps, session_id, Some(turn_id.to_string()));
+            Ok(dropped)
+        }
         _ => Err(error),
     }
 }
@@ -461,6 +475,7 @@ async fn leave(deps: &Deps, session_id: &str, state: WaitState) -> Result<Look, 
 
 async fn drop_wait(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     store::update(deps, session_id, |_| Ok(None)).await?;
+    queue::give_up(deps, session_id).await;
     Ok(Look::Settled)
 }
 

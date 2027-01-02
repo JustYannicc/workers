@@ -1,6 +1,7 @@
-//! The 37 `session::*` functions: 33 session operations (among them
-//! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
+//! The 39 `session::*` functions: 35 session operations (among them
+//! `session::read-attachment`, `session::search`, `session::find`,
+//! `session::archive`, `session::unarchive`, `session::changes` and `session::sizes`)
+//! plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -15,10 +16,12 @@ pub mod append;
 pub mod append_many;
 pub mod archive;
 pub mod attachment_mention;
+pub mod changes;
 pub mod create;
 pub mod delete;
 pub mod delete_attachment;
 pub mod ensure;
+pub mod find;
 pub mod fork;
 pub mod get;
 pub mod get_attachment;
@@ -61,6 +64,7 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::EventSink;
+use crate::reader::Reader;
 use crate::service::SessionService;
 
 /// Everything a function handler needs. Built fresh per call from the live
@@ -71,6 +75,8 @@ use crate::service::SessionService;
 pub struct Deps {
     pub service: Arc<SessionService>,
     pub sink: Arc<dyn EventSink>,
+    /// Who asks: an agent is told nothing of a draft.
+    pub reader: Reader,
 }
 
 /// Register one typed handler under `id`, mapping `SessionError` into
@@ -131,6 +137,7 @@ fn register_with_metadata<Req, Resp, F, Fut>(
                 Arc::new(Deps {
                     service: rt.service.clone(),
                     sink: rt.sink.clone(),
+                    reader: Reader::calling(),
                 })
             };
             crate::store::request_scope(handler(deps, req))
@@ -216,7 +223,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-harness",
-        "Move a session to another harness: store `harness` (a worker name), record the one it replaces in `earlier_harnesses` when it ran, and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
+        "Move a session to another harness: store `harness` (a worker name), record the one it replaces in `earlier_harnesses` when it ran, remove the metadata keys named in `unset` and write those in `set`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
         true,
         |d, r| async move { set_harness::handle(&d, r).await },
     );
@@ -224,7 +231,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-draft",
-        "Park (or clear) the session's unsent composer input — text and attachment ids; event-silent, read back on SessionMeta.draft / draft_attachments.",
+        "Park (or clear) the session's unsent composer input — text and attachment ids (optimistic concurrency via expected_revision); event-silent, read back on SessionMeta.draft / draft_attachments / draft_revision.",
         true,
         |d, r| async move { set_draft::handle(&d, r).await },
     );
@@ -376,7 +383,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list-attachments",
-        "List the metadata of every attachment stored for a session.",
+        "List the metadata of the attachments stored for a session. For an agent, without what waits unsent in the composer.",
         false,
         |d, r| async move { list_attachments::handle(&d, r).await },
     );
@@ -404,13 +411,33 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
             async move { read_attachment::handle(&d, bus.as_ref(), r).await }
         },
     );
+    let links = iii.clone();
     register(
         iii,
         state,
         search::FUNCTION_ID,
-        "Find another chat (session, conversation) by its title, by what was said in it, by a pull request it created or mentions (`#12`, `owner/repo#12` or the link; `pull_request.source` says which), or by the branch it was on at its last turn (the name, or a start or part of it). Fuzzy: word starts and typos match, over user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
+        "Find another chat (session, conversation) by its title, by what was said in it, by a pull request it created or mentions (`#12`, `owner/repo#12` or the link; `pull_request.source` says which), by a pull request, merge request, issue or ticket linked to it (also `!12`, `SHOP-7` or its address), or by the branch it was on at its last turn (the name, or a start or part of it). The console, the phone, the terminal and the harness's own agents also find it by the whole name of the branch a linked pull request was opened from. Fuzzy: word starts and typos match, over user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
-        |d, r| async move { search::handle(&d, r).await },
+        move |d, r| {
+            let links = links.clone();
+            async move { search::handle(&d, links.as_ref(), r).await }
+        },
+    );
+    register(
+        iii,
+        state,
+        changes::FUNCTION_ID,
+        "The sessions that changed since a client last looked, for one that missed events (it was disconnected or asleep): pass the cursor of the last answer as `since`, get the changed sessions as they are now (archived ones too), the ids of deleted ones and the next cursor. `reset: true` means it can't tell (no or an unknown cursor, a restart, too long ago, more changes than `limit`): keep the cursor and read session::list again.",
+        false,
+        |d, r| async move { changes::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        find::FUNCTION_ID,
+        "The messages of one chat that can hold a text, for a reader that finds in a chat it has only partly loaded: user and assistant messages of the active path whose text holds every word of the query (upper and lower case alike, Markdown marks ignored), oldest first, as session::messages-tail items with only their text, in pages that walk backwards with before_entry_id. The caller counts the exact places. To find a chat, use session::search.",
+        false,
+        |d, r| async move { find::handle(&d, r).await },
     );
     register(
         iii,

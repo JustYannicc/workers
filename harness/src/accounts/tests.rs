@@ -645,6 +645,10 @@ impl Data {
                 }
                 json!({ "meta": meta })
             }
+            "session::messages" => {
+                let session = p["session_id"].as_str().unwrap_or_default();
+                json!({ "messages": self.entries.get(session).cloned().unwrap_or_default() })
+            }
             "session::append" => {
                 let entries = self.entries.entry(sid).or_default();
                 entries.push(json!({ "entry_id": p["entry_id"], "message": p["message"] }));
@@ -828,6 +832,9 @@ impl Fake {
                     account: Some(account),
                     autocompact: None,
                     skip_permissions: None,
+                    repositories: None,
+                    worktree: None,
+                    scripts: None,
                 },
                 None,
             )
@@ -1410,6 +1417,27 @@ fn failed_turn(partial: bool) -> TurnRecord {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_asks_first_still_does_when_it_is_tried_again() {
+    let fake = Fake::with_accounts(json!({})).await;
+    let mut failed = failed_turn(false);
+    failed.at_most = Some(crate::types::turn::AtMost::Ask);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let again = RetryRequest {
+        session_id: S.into(),
+        report_to_parent: None,
+    };
+    retry(&fake.deps, again).await.unwrap();
+    let record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.status, TurnStatus::Running);
+    assert_eq!(record.asks_first(), failed.at_most);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
     let fake = Fake::with_accounts(json!({})).await;
     crate::state::put_turn(&fake.deps.iii, &failed_turn(false), TIMEOUT)
@@ -1455,6 +1483,31 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
     .await
     .unwrap_err();
     assert_eq!(busy.rejected_code().as_deref(), Some("busy"));
+}
+
+// Prevents: a retry that starts in a folder the chat has left, perhaps because
+// it is gone, and one that takes a held chat out of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_runs_in_the_folder_the_chat_has_now() {
+    let held = json!({ "root": "/w/acme/sub", "boundary": "workspace" });
+    let free = json!({ "root": "/w/acme/sub" });
+    for (ran_in, goes_on) in [(free, "/w/acme"), (held, "/w/acme/sub")] {
+        let now = json!({ "fs_scope": { "root": "/w/acme" } });
+        let fake = Fake::with_accounts(now).await;
+        let mut failed = failed_turn(false);
+        failed.options.metadata = Some(json!({ "fs_scope": ran_in }));
+        crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+            .await
+            .unwrap();
+        let again = RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        };
+        retry(&fake.deps, again).await.unwrap();
+        let record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT).await;
+        let options = record.unwrap().unwrap().options;
+        assert_eq!(options.filesystem_root(), Some(goes_on));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1580,6 +1633,33 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
     });
     let sent = crate::window::build(S, &entries, 0, &Default::default(), None, None).candidate;
     assert_eq!(crate::window::notice_indices(&entries, &sent), [1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_refuses_a_turn_from_before_a_fresh_session() {
+    let fake = Fake::with_accounts(json!({})).await;
+    let failed = failed_turn(false);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let line = json!({ "entry_id": "line", "custom": {
+        "custom_type": "compaction", "data": crate::fresh::line(failed.created_at + 1) } });
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .insert(S.into(), vec![line]);
+    let again = retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        },
+    )
+    .await;
+    let error = again.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("nothing_to_retry"));
+    assert!(fake.calls_to("session::append").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1809,6 +1889,10 @@ async fn an_unreadable_ledger_day_is_moved_aside_not_counted_over() {
 
 const PARENT: &str = "s_parent";
 
+fn iii_child(record: &TurnRecord) -> crate::child_report::ChildTurn {
+    crate::child_report::ChildTurn::Iii(Box::new(record.clone()))
+}
+
 /// A sub-agent's failed turn, spawned by `PARENT`'s turn `t_p1`, whose
 /// report already fired (no unfired report on it is left).
 async fn failed_child(fake: &Fake) -> TurnRecord {
@@ -1883,7 +1967,7 @@ async fn retry_adds_the_child_report_again() {
     assert_eq!(record.parent, child.parent);
     // An unfired report still stands: no second one.
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );
@@ -1950,7 +2034,7 @@ async fn retry_without_parent_is_unchanged() {
         .await
         .unwrap();
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );

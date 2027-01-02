@@ -12,6 +12,7 @@
 //! can assert exact ids and timestamps.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -23,7 +24,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
+use crate::archive::{self, ARCHIVED_AT_KEY, Forest, PENDING_HANDOVER_KEY};
+use crate::brief;
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::SessionError;
@@ -33,10 +35,12 @@ use crate::events::{
 };
 use crate::functions::append::{AppendRequest, AppendResponse};
 use crate::functions::append_many::{AppendManyRequest, AppendManyResponse};
+use crate::functions::changes::{ChangesRequest, ChangesResponse};
 use crate::functions::create::{CreateRequest, CreateResponse};
 use crate::functions::delete::{DeleteRequest, DeleteResponse};
 use crate::functions::delete_attachment::{DeleteAttachmentRequest, DeleteAttachmentResponse};
 use crate::functions::ensure::{EnsureRequest, EnsureResponse};
+use crate::functions::find::{self as find_fn, FindRequest, FindResponse};
 use crate::functions::fork::{ForkRequest, ForkResponse};
 use crate::functions::get::{GetRequest, GetResponse};
 use crate::functions::get_attachment::{
@@ -62,15 +66,16 @@ use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
+use crate::linked_branches::LinkedBranches;
 use crate::names;
 use crate::pagination::{self, BlockKind};
-use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
+use crate::search::{self as text_search, DocMatch, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore, StoreError};
 use crate::stored_keys::keep_stored;
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
-    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
-    validate_harness_id,
+    SWITCH_ENTRY, SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus,
+    is_counted_message, metadata_matches, validate_harness_id,
 };
 
 mod uploads;
@@ -393,6 +398,8 @@ impl SessionService {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: now,
             updated_at: now,
             message_count: 0,
@@ -452,6 +459,8 @@ impl SessionService {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: now,
             updated_at: now,
             message_count: 0,
@@ -487,10 +496,22 @@ impl SessionService {
         Ok(self.store.list_metas().await?)
     }
 
+    /// Search this worker's own records without asking the harness.
+    pub async fn search(&self, req: SearchRequest) -> Result<SearchResponse, SessionError> {
+        self.search_with(req, std::future::ready(LinkedBranches::new()))
+            .await
+    }
+
     /// `session::search`: every session of the asked kinds whose title and
     /// messages hold every query word (exact, prefix or one typo away),
-    /// best tier first and newest first within a tier.
-    pub async fn search(&self, req: SearchRequest) -> Result<SearchResponse, SessionError> {
+    /// best tier first and newest first within a tier. `linked` answers with the
+    /// chats that have a linked pull request from the branch the query names, by
+    /// that branch; it is waited for beside this worker's own search.
+    pub async fn search_with(
+        &self,
+        req: SearchRequest,
+        linked: impl Future<Output = LinkedBranches> + Send,
+    ) -> Result<SearchResponse, SessionError> {
         let Some(query) =
             text_search::Query::parse(&req.query).map_err(SessionError::InvalidRequest)?
         else {
@@ -502,12 +523,80 @@ impl SessionService {
             .limit
             .unwrap_or(crate::functions::search::DEFAULT_LIMIT)
             .clamp(1, crate::functions::search::MAX_LIMIT);
-        let kinds = req.kinds.unwrap_or_else(|| vec![SessionKind::User]);
+        let linked = async { Ok::<_, SessionError>(linked.await) };
+        let (linked, (all, matched)) = tokio::try_join!(linked, self.matched(&query, &req))?;
+
+        let by_id: HashMap<&str, &SessionMeta> =
+            all.iter().map(|m| (m.session_id.as_str(), m)).collect();
+        let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
+        for (session_id, found) in matched {
+            let branch = linked.get(&session_id).map(String::as_str);
+            let Some(found) = text_search::with_linked(&query, found, branch) else {
+                continue;
+            };
+            let Some(meta) = by_id.get(session_id.as_str()).copied() else {
+                continue;
+            };
+            let matched_in = if found.pull_request.is_some() {
+                MatchedIn::PullRequest
+            } else if found.linked_item.is_some() {
+                MatchedIn::LinkedItem
+            } else if found.branch.is_some() {
+                MatchedIn::Branch
+            } else if found.snippet.is_some() {
+                MatchedIn::Content
+            } else {
+                MatchedIn::Title
+            };
+            let (parent, relation) = search_fn::parent_of(meta);
+            let parent_session_id = parent.map(str::to_string);
+            let root_session_id = search_fn::root_of(meta, |id| by_id.get(id).copied());
+            hits.push((
+                found.tier,
+                SearchHit {
+                    session_id,
+                    title: meta.title.clone(),
+                    status: meta.status,
+                    status_reason: meta.status_reason.clone(),
+                    kind: meta.kind,
+                    updated_at: meta.updated_at,
+                    matched_in,
+                    title_ranges: found.title_ranges,
+                    pull_request: found.pull_request,
+                    linked_item: found.linked_item,
+                    branch: found.branch,
+                    snippet: found.snippet,
+                    parent_session_id,
+                    root_session_id,
+                    relation,
+                    match_count: found.match_count,
+                },
+            ));
+        }
+        hits.sort_by(|(a_tier, a), (b_tier, b)| {
+            a_tier
+                .cmp(b_tier)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        hits.truncate(limit);
+        Ok(SearchResponse {
+            results: hits.into_iter().map(|(_, hit)| hit).collect(),
+        })
+    }
+
+    /// Every session's metadata, and of each session that `req` looks through
+    /// how it matches `query`, `None` when it doesn't.
+    async fn matched(
+        &self,
+        query: &text_search::Query,
+        req: &SearchRequest,
+    ) -> Result<(Vec<SessionMeta>, Vec<(String, Option<DocMatch>)>), SessionError> {
+        let kinds = req.kinds.as_deref().unwrap_or(&[SessionKind::User]);
         let roots = req.roots == Some(true);
-        let origin = req.origin.filter(|want| !want.is_empty());
+        let origin = req.origin.as_ref().filter(|want| !want.is_empty());
 
         let all = self.store.list_metas().await?;
-        let all_ids: HashSet<&str> = all.iter().map(|m| m.session_id.as_str()).collect();
         let mut metas: Vec<&SessionMeta> = all.iter().filter(|m| kinds.contains(&m.kind)).collect();
         if roots {
             metas.retain(|m| {
@@ -523,68 +612,45 @@ impl SessionService {
             req.archived.unwrap_or_default(),
         );
 
-        let by_id: HashMap<&str, &SessionMeta> =
-            all.iter().map(|m| (m.session_id.as_str(), m)).collect();
         let cache_cap = self.config.read().await.search_cache_bytes();
         let mut built = false;
-        let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
-        // A chat whose text is not cached is read from its file: a few at a
-        // time, answered in the order they were asked for.
-        let docs: Vec<_> = metas
-            .iter()
-            .map(|meta| self.search_doc(meta, &query, origin.is_some(), cache_cap))
-            .collect();
-        let mut docs = futures_util::stream::iter(docs).buffered(SEARCH_READS);
-        for meta in metas {
-            let Some(doc) = docs.next().await else {
-                break;
-            };
-            let (doc, rebuilt) = doc?;
-            built |= rebuilt;
-            let found = match &origin {
-                Some(want) => text_search::match_scoped(&query, &doc, want),
-                None => text_search::match_session(&query, meta, &doc),
-            };
-            let Some(found) = found else {
-                continue;
-            };
-            let matched_in = if found.pull_request.is_some() {
-                MatchedIn::PullRequest
-            } else if found.branch.is_some() {
-                MatchedIn::Branch
-            } else if found.snippet.is_some() {
-                MatchedIn::Content
-            } else {
-                MatchedIn::Title
-            };
-            let (parent, relation) = search_fn::parent_of(meta);
-            let parent_session_id = parent.map(str::to_string);
-            let root_session_id = search_fn::root_of(meta, |id| by_id.get(id).copied());
-            hits.push((
-                found.tier,
-                SearchHit {
-                    session_id: meta.session_id.clone(),
-                    title: meta.title.clone(),
-                    status: meta.status,
-                    kind: meta.kind,
-                    updated_at: meta.updated_at,
-                    matched_in,
-                    title_ranges: found.title_ranges,
-                    pull_request: found.pull_request,
-                    branch: found.branch,
-                    snippet: found.snippet,
-                    parent_session_id,
-                    root_session_id,
-                    relation,
-                    match_count: found.match_count,
-                },
-            ));
+        let mut matched = Vec::with_capacity(metas.len());
+        // Keep the reads in order, with a few in flight at a time.
+        {
+            let docs: Vec<_> = metas
+                .iter()
+                .map(|&meta| {
+                    let scoped = origin.is_some();
+                    let needs_texts = move |doc: &SearchDoc| {
+                        if scoped {
+                            text_search::needs_texts(query, "", doc)
+                        } else {
+                            text_search::session_needs_texts(query, meta, doc)
+                        }
+                    };
+                    self.search_doc(meta, needs_texts, cache_cap)
+                })
+                .collect();
+            let mut docs = futures_util::stream::iter(docs).buffered(SEARCH_READS);
+            for meta in metas {
+                let Some(doc) = docs.next().await else {
+                    break;
+                };
+                let (doc, rebuilt) = doc?;
+                built |= rebuilt;
+                let found = match origin {
+                    Some(want) => text_search::match_scoped(query, &doc, want),
+                    None => text_search::match_session(query, meta, &doc),
+                };
+                matched.push((meta.session_id.clone(), found));
+            }
         }
         // Forget sessions that are gone, so a deleted chat's text does not
         // linger in memory, and apply a cap lowered since the docs were
         // cached (a pass of cache hits inserts nothing).
         let cache_cap = self.config.read().await.search_cache_bytes();
         {
+            let all_ids: HashSet<&str> = all.iter().map(|m| m.session_id.as_str()).collect();
             let mut docs = self
                 .search_docs
                 .lock()
@@ -597,29 +663,85 @@ impl SessionService {
             // reading freed back to the OS instead of keeping it.
             crate::memory::release_free_memory();
         }
-        hits.sort_by(|(a_tier, a), (b_tier, b)| {
-            a_tier
-                .cmp(b_tier)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| a.session_id.cmp(&b.session_id))
-        });
-        hits.truncate(limit);
-        Ok(SearchResponse {
-            results: hits.into_iter().map(|(_, hit)| hit).collect(),
+        Ok((all, matched))
+    }
+
+    /// `session::find`: the messages of one chat that can hold a text, a
+    /// page at a time from the newest backwards. Reads the text
+    /// `session::search` keeps, so the transcript is read again only once
+    /// the chat has changed.
+    pub async fn find(&self, req: FindRequest) -> Result<FindResponse, SessionError> {
+        let query =
+            text_search::FindQuery::parse(&req.query).map_err(SessionError::InvalidRequest)?;
+        let meta = self.meta_or_not_found(&req.session_id).await?;
+        let nothing = FindResponse {
+            messages: Vec::new(),
+            has_more: false,
+            oldest_entry_id: None,
+        };
+        let Some(query) = query else {
+            return Ok(nothing);
+        };
+        // The leaf first: a message appended in between is then only one more
+        // summary, not a leaf the summaries don't have.
+        let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
+            return Ok(nothing);
+        };
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        if summaries.is_empty() {
+            return Ok(nothing);
+        }
+        let by_id: HashMap<&str, &EntrySummary> = summaries.iter().map(|e| (&*e.id, e)).collect();
+        let mut path: Vec<&str> = active_path(&by_id, &leaf)?
+            .into_iter()
+            .map(|entry| &*entry.id)
+            .collect();
+        if let Some(before) = &req.before_entry_id {
+            let at = path.iter().position(|id| id == before).ok_or_else(|| {
+                SessionError::InvalidCursor(format!(
+                    "before_entry_id {before} is not on the active path"
+                ))
+            })?;
+            path.truncate(at);
+        }
+        let cache_cap = self.config.read().await.search_cache_bytes();
+        let (doc, built) = self.search_doc(&meta, |_| true, cache_cap).await?;
+        let limit = req
+            .limit
+            .unwrap_or(find_fn::DEFAULT_LIMIT)
+            .clamp(1, find_fn::MAX_LIMIT);
+        let (page, has_more) =
+            text_search::find_page(&query, &doc, &path, limit, find_fn::MAX_PAGE_BYTES);
+        let ids: Vec<String> = page.into_iter().map(str::to_string).collect();
+        // One deleted since the text was read is left out; the page before
+        // still begins where this one ends.
+        let messages = self
+            .store
+            .get_entries(&req.session_id, &ids)
+            .await?
+            .iter()
+            .map(|entry| tail_item(entry, true, true, None))
+            .collect();
+        if built {
+            crate::memory::release_free_memory();
+        }
+        Ok(FindResponse {
+            messages,
+            has_more,
+            oldest_entry_id: ids.into_iter().next(),
         })
     }
 
     /// The searchable text of one session, rebuilt only when the session
-    /// changed since it was last read, or when `query` needs what the cache
-    /// dropped of it; `true` with it when it was built now. Building reads the
+    /// changed since it was last read, or when the caller needs the texts the
+    /// cache dropped of it; `true` with it when it was built now. Building reads the
     /// user and assistant messages, a chunk at a time (as the store reads
     /// best; see `SessionStore::entry_read_chunk_bytes`), so it never holds a
     /// whole large session's bodies at once.
     async fn search_doc(
         &self,
         meta: &SessionMeta,
-        query: &text_search::Query,
-        scoped: bool,
+        needs_texts: impl Fn(&SearchDoc) -> bool,
         cache_cap: u64,
     ) -> Result<(SearchDoc, bool), SessionError> {
         let stamp = (meta.updated_at, meta.message_count);
@@ -631,13 +753,6 @@ impl SessionService {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&meta.session_id, stamp, generation);
-        let needs_texts = |doc: &SearchDoc| {
-            if scoped {
-                text_search::needs_texts(query, "", doc)
-            } else {
-                text_search::session_needs_texts(query, meta, doc)
-            }
-        };
         if let Some(doc) = cached
             && (doc.has_texts() || !needs_texts(&doc))
         {
@@ -805,6 +920,11 @@ impl SessionService {
             self.clamp_limit(req.limit).await
         };
 
+        let changes_cursor = if req.include_changes_cursor == Some(true) {
+            self.store.changes(None, 0).await?.cursor
+        } else {
+            None
+        };
         let all = self.store.list_metas().await?;
         let forest = Forest::new(&all);
         let mut metas: Vec<&SessionMeta> = all.iter().collect();
@@ -924,9 +1044,16 @@ impl SessionService {
                     .collect(),
                 next_cursor,
                 totals,
+                changes_cursor,
             },
             vec![],
         ))
+    }
+
+    /// `session::changes`: the sessions written since a cursor.
+    pub async fn changes(&self, req: ChangesRequest) -> Result<ChangesResponse, SessionError> {
+        let limit = self.clamp_limit(req.limit).await;
+        Ok(self.store.changes(req.since.as_deref(), limit).await?)
     }
 
     /// `session::sizes`: each known session's tree size.
@@ -1029,6 +1156,7 @@ impl SessionService {
                     ARCHIVED_AT_KEY.to_string(),
                     serde_json::json!(at.unwrap_or(now)),
                 );
+                metadata.remove(PENDING_HANDOVER_KEY);
                 true
             }
         };
@@ -1161,7 +1289,8 @@ impl SessionService {
     }
 
     /// Store a new harness, record the one it replaces in
-    /// `earlier_harnesses` when it ran, and remove the `unset` metadata keys,
+    /// `earlier_harnesses` when it ran, remove the `unset` metadata keys and write
+    /// the `set` ones,
     /// in one write under the session's write lock. One `session::on-meta-updated`
     /// carrying the new harness; nothing is written (and nothing emitted)
     /// when the call changes nothing.
@@ -1170,17 +1299,19 @@ impl SessionService {
         // way whether or not the session exists.
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
-        archive::refuse_archived_at_write(unset.iter().map(String::as_str))?;
+        let set = req.set.unwrap_or_default();
+        archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         let mut next = meta.clone();
         next.move_to_harness(req.harness);
-        if !unset.is_empty() {
+        if !unset.is_empty() || !set.is_empty() {
             let mut metadata = next.metadata.take().unwrap_or_default();
             for key in &unset {
                 metadata.remove(key);
             }
+            metadata.extend(set);
             next.metadata = Some(metadata);
         }
         let unchanged = next.harness == meta.harness
@@ -1216,16 +1347,33 @@ impl SessionService {
         // Whitespace-only input is "nothing worth keeping" — normalize to a
         // cleared draft so an emptied composer removes the stored record.
         let draft = req.draft.filter(|d| !d.trim().is_empty());
+        let mut seen = HashSet::new();
+        let attachment_ids: Option<Vec<String>> = req.attachment_ids.map(|ids| {
+            ids.into_iter()
+                .filter(|id| seen.insert(id.clone()))
+                .collect()
+        });
+
+        // Optimistic concurrency: on mismatch nothing is written and the
+        // caller gets what another one saved meanwhile. The same draft saved
+        // again (its first answer was lost) is no conflict. Before the ids are
+        // resolved: one of them may be gone with the newer draft.
+        let checked = req.expected_revision.is_some();
+        if checked && req.expected_revision != meta.draft_revision {
+            let holds = holds_draft(&meta, draft.as_deref(), attachment_ids.as_deref());
+            return Ok((draft_response(&meta, holds), vec![]));
+        }
+
         // Attachments are parked by id and resolved here, so the stored
         // metadata is always the store's own (never client-supplied) and a
         // dangling reference is refused up front. `None` keeps what is parked:
         // a keystroke-cadence text save must not drop the chips.
-        let draft_attachments = match req.attachment_ids {
+        let draft_attachments = match attachment_ids {
             None => meta.draft_attachments.clone(),
             Some(ids) => self.resolve_draft_attachments(&req.session_id, ids).await?,
         };
         if meta.draft == draft && meta.draft_attachments == draft_attachments {
-            return Ok((draft_response(&meta), vec![]));
+            return Ok((draft_response(&meta, true), vec![]));
         }
 
         // Deliberately no `updated_at` bump and no event: drafts are saved at
@@ -1234,13 +1382,13 @@ impl SessionService {
         // from `session::get` / `session::list`.
         meta.draft = draft;
         meta.draft_attachments = draft_attachments;
+        meta.count_draft(checked);
         self.store.put_meta(&meta).await?;
-        Ok((draft_response(&meta), vec![]))
+        Ok((draft_response(&meta, true), vec![]))
     }
 
-    /// Stored metadata for each requested id, request order, duplicates
-    /// dropped; `None` for an empty list. Unknown ids are
-    /// `session/invalid_request`.
+    /// Stored metadata for each requested id, in request order; `None` for an
+    /// empty list. Unknown ids are `session/invalid_request`.
     async fn resolve_draft_attachments(
         &self,
         session_id: &str,
@@ -1252,9 +1400,6 @@ impl SessionService {
         let stored = self.store.list_attachments(session_id).await?;
         let mut out: Vec<AttachmentMeta> = Vec::with_capacity(ids.len());
         for id in ids {
-            if out.iter().any(|m| m.attachment_id == id) {
-                continue;
-            }
             let Some(meta) = stored.iter().find(|m| m.attachment_id == id) else {
                 return Err(SessionError::InvalidRequest(format!(
                     "unknown attachment {id}; upload it with session::put-attachment or \
@@ -1513,6 +1658,8 @@ impl SessionService {
         };
 
         let now = self.clock.now_ms();
+        let counted = req.messages.iter().filter(|m| is_counted_message(m));
+        let counted = counted.count() as u64;
         let mut entry_ids = Vec::with_capacity(req.messages.len());
         let mut events = Vec::with_capacity(if wants_event { req.messages.len() } else { 0 });
 
@@ -1566,7 +1713,7 @@ impl SessionService {
         self.store
             .set_active_leaf(&req.session_id, &last_entry_id)
             .await?;
-        meta.message_count += entry_ids.len() as u64;
+        meta.message_count += counted;
         meta.updated_at = now;
         self.store.put_meta(&meta).await?;
 
@@ -1998,6 +2145,7 @@ impl SessionService {
             }
 
             let elide_images = !req.include_image_data.unwrap_or(true);
+            let briefs = req.brief_results.as_deref();
             let page_start = blocks.get(start).map_or(0, |b| b.start);
             let page_end = blocks.get(end.wrapping_sub(1)).map_or(0, |b| b.end);
             let page = if start < end {
@@ -2031,7 +2179,7 @@ impl SessionService {
                     _ => vec![true; run.len()],
                 };
                 for (entry, keep) in run.iter().zip(kept) {
-                    messages.push(tail_item(entry, !keep, elide_images));
+                    messages.push(tail_item(entry, !keep, elide_images, briefs));
                 }
             }
             return Ok(MessagesTailResponse {
@@ -2135,9 +2283,10 @@ impl SessionService {
         let Some(page) = self.read_page(&req.session_id, &wanted).await? else {
             return Ok(None);
         };
+        let briefs = req.brief_results.as_deref();
         let messages: Vec<TailItem> = page
             .iter()
-            .map(|entry| tail_item(entry, false, elide_images))
+            .map(|entry| tail_item(entry, false, elide_images, briefs))
             .collect();
         let next_cursor = if end < selected.len() {
             messages.last().map(|m| {
@@ -2274,22 +2423,25 @@ impl SessionService {
     /// Remove one attachment nothing in the transcript points at. A `file`
     /// block that lost its bytes would be a dead chip forever, so a
     /// referenced attachment is refused (`session/attachment_in_use`); the
-    /// parked draft, being the only other holder, is updated in place.
+    /// parked draft, being the only other holder, is updated in place, or
+    /// keeps it (`unless_in_draft`).
     pub async fn delete_attachment(
         &self,
         req: DeleteAttachmentRequest,
     ) -> Result<DeleteAttachmentResponse, SessionError> {
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
+        let is_parked = meta
+            .draft_attachments
+            .iter()
+            .flatten()
+            .any(|parked| parked.attachment_id == req.attachment_id);
+        if req.unless_in_draft && is_parked {
+            return Ok(DeleteAttachmentResponse { deleted: false });
+        }
 
         // In id order, a chunk at a time: the first holder by id, as before.
-        let mut ids: Vec<(String, u64)> = self
-            .store
-            .list_entry_summaries(&req.session_id)
-            .await?
-            .into_iter()
-            .map(|summary| (summary.id.to_string(), summary.size))
-            .collect();
+        let mut ids = self.entry_ids(&req.session_id).await?;
         ids.sort_unstable();
         let mut holder: Option<String> = None;
         self.for_each_entry(&req.session_id, &ids, |entry| {
@@ -2313,10 +2465,8 @@ impl SessionService {
             )));
         }
 
-        let deleted = self
-            .store
-            .delete_attachment(&req.session_id, &req.attachment_id)
-            .await?;
+        // Out of the draft first: should one of the two writes fail, a file
+        // nobody parks can be deleted again, a draft without its file can't.
         if let Some(parked) = meta.draft_attachments.as_mut() {
             let before = parked.len();
             parked.retain(|m| m.attachment_id != req.attachment_id);
@@ -2324,10 +2474,61 @@ impl SessionService {
                 if parked.is_empty() {
                     meta.draft_attachments = None;
                 }
+                meta.count_draft(true);
                 self.store.put_meta(&meta).await?;
             }
         }
+        let deleted = self
+            .store
+            .delete_attachment(&req.session_id, &req.attachment_id)
+            .await?;
         Ok(DeleteAttachmentResponse { deleted })
+    }
+
+    /// Every entry's id and stored size, for [`Self::for_each_entry`].
+    async fn entry_ids(&self, session_id: &str) -> Result<Vec<(String, u64)>, SessionError> {
+        Ok(self
+            .store
+            .list_entry_summaries(session_id)
+            .await?
+            .into_iter()
+            .map(|summary| (summary.id.to_string(), summary.size))
+            .collect())
+    }
+
+    /// The attachments parked with the draft that no message holds: attached
+    /// in the composer and not sent. A sent file can be parked again, in an
+    /// edited message say, and stays part of the history. `only` asks for one
+    /// file. The transcript is read only while something asked for is parked.
+    pub async fn unsent_attachments(
+        &self,
+        session_id: &str,
+        only: Option<&str>,
+    ) -> Result<HashSet<String>, SessionError> {
+        let parked = self
+            .store
+            .get_meta(session_id)
+            .await?
+            .and_then(|meta| meta.draft_attachments)
+            .unwrap_or_default();
+        let mut unsent: HashSet<String> = parked
+            .into_iter()
+            .map(|meta| meta.attachment_id)
+            .filter(|id| only.is_none_or(|only| id == only))
+            .collect();
+        if unsent.is_empty() {
+            return Ok(unsent);
+        }
+        let ids = self.entry_ids(session_id).await?;
+        self.for_each_entry(session_id, &ids, |entry| {
+            for id in referenced_attachment_ids(&[&entry]) {
+                unsent.remove(&id);
+            }
+            !unsent.is_empty()
+        })
+        .await?;
+        crate::memory::release_free_memory();
+        Ok(unsent)
     }
 
     pub async fn list_attachments(
@@ -2438,7 +2639,6 @@ impl SessionService {
             .iter()
             .map(|entry| (entry.id.to_string(), self.ids.entry_id()))
             .collect();
-        let message_count = path.iter().filter(|entry| entry.is_message()).count() as u64;
         let path_ids: Vec<(String, u64)> = path
             .iter()
             .map(|entry| (entry.id.to_string(), entry.size))
@@ -2447,11 +2647,13 @@ impl SessionService {
         // The path is read and copied a chunk at a time, so a fork of a
         // large session never holds all of its bodies at once.
         let mut attachment_ids: Vec<String> = Vec::new();
+        let mut message_count = 0;
         for chunk in size_chunks(&path_ids, self.store.entry_read_chunk_bytes()) {
             let entries = self.store.get_entries(&req.session_id, &chunk).await?;
             if entries.len() != chunk.len() {
                 return Err(page_raced(&req.session_id));
             }
+            message_count += entries.iter().filter(|entry| entry.is_counted()).count() as u64;
             for entry in &entries {
                 for id in referenced_attachment_ids(&[entry]) {
                     if !attachment_ids.contains(&id) {
@@ -2502,9 +2704,11 @@ impl SessionService {
             harness: source.harness.clone(),
             earlier_harnesses: source.earlier_harnesses_for_fork(message_count),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived.
+            // is a new conversation, so it never starts archived, and the agent
+            // picked for the source's next message is not picked for the copy.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(PENDING_HANDOVER_KEY);
                 // The harness is writing the source's title, not this one's.
                 metadata.remove("title_writing_at_ms");
                 metadata
@@ -2513,6 +2717,8 @@ impl SessionService {
             // The draft is the SOURCE session's unsent input, not history.
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: now,
             updated_at: now,
             message_count,
@@ -2646,16 +2852,32 @@ fn active_path<'a, T: PathNode>(
 /// strips the heavy parts of a message inside a collapsed run (see
 /// `pagination::elide_message`); the flag on the wire tells the reader the
 /// entry is a placeholder to fetch later, never a message that was that
-/// small.
-fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem {
+/// small. `briefs` is the request's `brief_results`: a long result of one of
+/// them has its brief in place of its content and details.
+fn tail_item(
+    entry: &SessionEntry,
+    elide: bool,
+    elide_images: bool,
+    briefs: Option<&[String]>,
+) -> TailItem {
     match entry {
         SessionEntry::Message {
             id,
             message,
             origin,
+            revision,
             sender,
             ..
         } => {
+            let result_of = match &**message {
+                AgentMessage::FunctionResult { function_id, .. } => Some(function_id),
+                _ => None,
+            };
+            let asked = briefs.zip(result_of);
+            let brief = asked
+                .filter(|(functions, id)| !elide && functions.contains(id))
+                .and_then(|_| brief::of(message));
+            let elide = elide || brief.is_some();
             let mut message = (**message).clone();
             if elide {
                 pagination::elide_message(&mut message);
@@ -2670,6 +2892,8 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
                 origin: origin.clone(),
                 sender: sender.clone(),
                 elided: elide.then_some(true),
+                brief,
+                revision: asked.map(|_| *revision),
             }
         }
         SessionEntry::Custom {
@@ -2687,13 +2911,26 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
             origin: None,
             sender: None,
             elided: None,
+            brief: None,
+            revision: None,
         },
     }
 }
 
+/// Whether `meta` already has this draft. `None` for the attachments leaves
+/// them out of it, as in the request.
+fn holds_draft(meta: &SessionMeta, draft: Option<&str>, attachment_ids: Option<&[String]>) -> bool {
+    let parked = meta.draft_attachments.as_deref().unwrap_or_default();
+    meta.draft.as_deref() == draft
+        && attachment_ids.is_none_or(|ids| parked.iter().map(|m| &m.attachment_id).eq(ids.iter()))
+}
+
 /// The `set-draft` echo of what is parked on `meta`.
-fn draft_response(meta: &SessionMeta) -> SetDraftResponse {
+fn draft_response(meta: &SessionMeta, updated: bool) -> SetDraftResponse {
     SetDraftResponse {
+        updated,
+        revision: meta.draft_revision,
+        unchecked_revision: meta.draft_unchecked_revision,
         draft: meta.draft.clone(),
         attachments: meta.draft_attachments.clone().unwrap_or_default(),
     }
@@ -2780,6 +3017,58 @@ impl Drop for PinnedSession<'_> {
     }
 }
 
+/// A fork's copy of a message: the same, but for the line of a chat that moved
+/// to another agent (the harness's `harness_switch`). The entry it names
+/// follows its copy, and is left out when it was not copied. A move still under
+/// way, or one whose new agent did not read the chat, is nobody's to finish in
+/// the copy, so its line there only says that the chat moved, as one without a
+/// `state` does.
+fn copied_message(
+    message: &AgentMessage,
+    id_map: &HashMap<String, String>,
+) -> Result<AgentMessage, SessionError> {
+    let mut copy = message.clone();
+    let AgentMessage::Custom { custom_type, .. } = message else {
+        return Ok(copy);
+    };
+    if custom_type != SWITCH_ENTRY {
+        return Ok(copy);
+    }
+    if let AgentMessage::Custom {
+        content,
+        details: Some(details),
+        ..
+    } = &mut copy
+    {
+        let storage = |e: String| SessionError::Storage(format!("fork message details: {e}"));
+        let mut told = details.to_value().map_err(|e| storage(e.to_string()))?;
+        if told["state"] == "handing_over" || told["state"] == "failed" {
+            let name = |side: &str| told[side]["name"].as_str().unwrap_or("another agent");
+            let text = format!(
+                "The chat went from {} to {}.",
+                name("old_agent"),
+                name("new_agent")
+            );
+            told["message"] = text.clone().into();
+            *content = vec![ContentBlock::Text { text }];
+            if let Some(told) = told.as_object_mut() {
+                for key in ["state", "reason", "earlier"] {
+                    told.remove(key);
+                }
+            }
+        }
+        if let Some(earlier) = told.get_mut("earlier").and_then(|e| e.as_object_mut()) {
+            let named = earlier.remove("before_entry_id");
+            let copied = named.and_then(|id| id_map.get(id.as_str()?).cloned());
+            if let Some(copied) = copied {
+                earlier.insert("before_entry_id".into(), copied.into());
+            }
+        }
+        *details = RawJson::from_value(&told).map_err(|e| storage(e.to_string()))?;
+    }
+    Ok(copy)
+}
+
 /// A fork's copy of `entry`: its fresh id and parent from `id_map`, a
 /// fresh revision space, and custom data whose entry ids follow the map.
 fn fork_copy(
@@ -2808,7 +3097,7 @@ fn fork_copy(
             revision: 0,
             origin: origin.clone(),
             sender: sender.clone(),
-            message: message.clone(),
+            message: Box::new(copied_message(message, id_map)?),
         },
         SessionEntry::Custom {
             timestamp,
@@ -3321,6 +3610,87 @@ mod tests {
         );
         assert_eq!(a1.message.as_ref().unwrap().content().len(), 2);
         assert!(store.update.lock().unwrap().is_none(), "the update ran");
+    }
+
+    /// Without `brief_results` the last step of a run comes whole, however long
+    /// its results are, and so does a run that is read by `messages_range`.
+    #[tokio::test]
+    async fn long_results_come_as_briefs_to_who_asks_for_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store.clone(), &WorkerConfig::default());
+        let (created, _) = service
+            .create(serde_json::from_value(serde_json::json!({ "title": "briefs" })).unwrap())
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let output = format!("Compiling\n{}Finished", "a line\n".repeat(1_000));
+        let call = serde_json::json!({ "role": "assistant", "stop_reason": "function_call",
+            "model": "m", "provider": "p", "timestamp": 1,
+            "content": [
+                { "type": "function_call", "id": "c1", "function_id": "shell::exec", "arguments": {} },
+                { "type": "function_call", "id": "c2", "function_id": "web::fetch", "arguments": {} }] });
+        let result = |call_id: &str, function_id: &str| {
+            serde_json::json!({ "role": "function_result", "function_call_id": call_id,
+                "function_id": function_id, "timestamp": 1, "details": { "exit_code": 0 },
+                "content": [{ "type": "text", "text": output }] })
+        };
+        let mut parent = None;
+        for (id, message) in [
+            ("e_a", call),
+            ("e_1", result("c1", "shell::exec")),
+            ("e_2", result("c2", "web::fetch")),
+        ] {
+            let entry: SessionEntry = serde_json::from_value(serde_json::json!({
+                "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+                "revision": 0, "message": message
+            }))
+            .expect("entry");
+            store.put_entry(&sid, &entry).await.expect("put");
+            parent = Some(id);
+        }
+        store.set_active_leaf(&sid, "e_2").await.expect("leaf");
+
+        let ask = |more: serde_json::Value| {
+            let mut request = serde_json::json!({ "session_id": sid });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            request
+        };
+        let briefs = serde_json::json!({ "brief_results": ["shell::exec"] });
+        let tail = |more| service.messages_tail(serde_json::from_value(ask(more)).unwrap());
+        let whole = tail(serde_json::json!({})).await.expect("tail").messages;
+        assert!(
+            whole.iter().all(|item| item.elided.is_none()
+                && item.brief.is_none()
+                && item.revision.is_none())
+        );
+
+        let page = tail(briefs.clone()).await.expect("tail").messages;
+        let mut span = briefs;
+        span["entry_ids"] = serde_json::json!(["e_a", "e_1", "e_2"]);
+        let range = service
+            .messages_range(serde_json::from_value(ask(span)).unwrap())
+            .await
+            .expect("range")
+            .messages;
+        for items in [&page, &range] {
+            let [asked, shell, web] = items.as_slice() else {
+                panic!("three entries: {items:?}");
+            };
+            assert_eq!((asked.elided, asked.revision), (None, None));
+            assert_eq!((shell.revision, web.revision), (Some(0), Some(0)));
+            assert_eq!(shell.elided, Some(true));
+            assert!(shell.message.as_ref().unwrap().content().is_empty());
+            let brief = shell.brief.as_ref().expect("a brief");
+            assert_eq!(brief.content[0]["text"], "Compiling\n…\nFinished");
+            assert_eq!(brief.details["exit_code"], 0);
+            // Nobody said its row can live with a brief.
+            assert_eq!(web.message, whole[2].message);
+            assert!(web.elided.is_none() && web.brief.is_none());
+        }
     }
 
     #[test]
@@ -3865,6 +4235,64 @@ mod tests {
         )
     }
 
+    /// Prevents: an agent the chat only passed through named as one that ran,
+    /// because the line of the move to it counts as a message.
+    #[tokio::test]
+    async fn the_line_of_a_move_is_no_message_of_the_agent_it_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let chat = session_with(&service, "A", serde_json::json!({}), &["one", "two"]).await;
+        let line = |custom_type: &str| -> AgentMessage {
+            serde_json::from_value(serde_json::json!({ "role": "custom", "timestamp": 1,
+                "custom_type": custom_type, "content": [], "details": {} }))
+            .expect("line")
+        };
+        let mut last = String::new();
+        for harness in ["acp-codex", "acp-opencode", "claude-code"] {
+            let moved = SetHarnessRequest {
+                session_id: chat.clone(),
+                harness: harness.into(),
+                unset: None,
+                set: None,
+            };
+            service.set_harness(moved).await.expect("moved");
+            for custom_type in [SWITCH_ENTRY, "harness_switch_failed"] {
+                let request = AppendRequest {
+                    session_id: chat.clone(),
+                    message: Some(line(custom_type)),
+                    custom: None,
+                    parent_id: None,
+                    entry_id: None,
+                    origin: None,
+                    sender: None,
+                };
+                let (appended, _) = service.append(request, false).await.expect("append");
+                last = appended.entry_id;
+            }
+        }
+        let read = |id: String| {
+            let service = &service;
+            async move { service.store.get_meta(&id).await.unwrap().unwrap() }
+        };
+        let meta = read(chat.clone()).await;
+        let ran = |meta: &SessionMeta| {
+            let earlier = meta.earlier_harnesses.iter().flatten();
+            earlier.map(|e| e.harness.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (meta.message_count, ran(&meta)),
+            (2, vec!["iii".to_string()])
+        );
+
+        let fork = ForkRequest {
+            session_id: chat,
+            entry_id: last,
+            title: None,
+        };
+        let (forked, _) = service.fork(fork).await.expect("fork");
+        assert_eq!(read(forked.session_id).await.message_count, 2);
+    }
+
     fn bank(name: &str) -> JsonMap {
         serde_json::json!({ "memory_bank": name })
             .as_object()
@@ -4002,6 +4430,82 @@ mod tests {
         );
         assert_eq!(wire[1]["matched_in"], "content");
         assert!(wire[1].get("pull_request").is_none(), "{wire}");
+    }
+
+    #[tokio::test]
+    async fn a_link_finds_the_conversation_once_before_its_mentions() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let url = "https://github.com/acme/shop/pull/12";
+        let mut metadata = json!({ "linked_items": [{
+            "id": "pull_request:github.com/acme/shop#12", "provider": "github",
+            "host": "github.com", "scope": "acme/shop", "kind": "pull_request",
+            "key": "12", "label": "#12", "url": url, "source": "manual"
+        }] });
+        let root = session_with(&service, "linked", metadata.clone(), &[]).await;
+        metadata["side_chat_of"] = json!(root);
+        session_with(&service, "copy", metadata.clone(), &[]).await;
+        metadata.as_object_mut().unwrap().remove("side_chat_of");
+        metadata["spawned_by"] = json!("agent");
+        metadata["root_session_id"] = json!(root);
+        session_with(&service, "child", metadata, &[]).await;
+        session_with(&service, "mentioned", json!({}), &[url]).await;
+        session_with(&service, "written", json!({}), &["PR 12"]).await;
+        let hits = search_in(&service, "#12", None, None).await;
+        assert_eq!(
+            found(&hits),
+            [
+                ("linked", MatchedIn::PullRequest),
+                ("mentioned", MatchedIn::PullRequest),
+                ("written", MatchedIn::Content),
+            ]
+        );
+        assert_eq!(json!(hits[0])["pull_request"]["source"], "linked");
+        assert!(hits[0].snippet.is_none());
+        assert!(
+            search_in(&service, "#12", None, Some(bank("a")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn linked_tickets_rank_before_words_and_follow_the_archive_filter() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let url = "https://linear.app/tools/issue/SHOP-7";
+        let metadata = json!({ "linked_items": [{
+            "id": "issue:linear.app/tools#shop-7", "provider": "linear",
+            "host": "linear.app", "scope": "tools", "kind": "issue",
+            "key": "SHOP-7", "label": "Till", "url": url, "source": "agent"
+        }] });
+        let linked = session_with(&service, "linked", metadata, &[]).await;
+        service.archive(&linked, None).await.expect("archive");
+        session_with(&service, "SHOP-7", json!({}), &[]).await;
+        session_with(&service, "message", json!({}), &["shop-7"]).await;
+        let hits = search_in(&service, "Shop-7", None, None).await;
+        assert_eq!(
+            found(&hits),
+            [
+                ("linked", MatchedIn::LinkedItem),
+                ("SHOP-7", MatchedIn::Title),
+                ("message", MatchedIn::Content),
+            ]
+        );
+        let first = json!(hits[0]);
+        assert_eq!(
+            first["linked_item"],
+            json!({
+                "key": "SHOP-7", "label": "Till", "url": url, "kind": "issue"
+            })
+        );
+        assert!(first.get("pull_request").is_none());
+        let req =
+            serde_json::from_value(json!({ "query": "Shop-7", "archived": "exclude" })).unwrap();
+        let open = service.search(req).await.expect("search");
+        assert_eq!(found(&open.results), found(&hits[1..]));
     }
 
     /// Prevents: a chat that made a pull request found only as one that names
@@ -4301,6 +4805,25 @@ mod tests {
         assert_eq!(none, empty);
         assert_eq!(none.as_array().map(Vec::len), Some(2));
         assert!(!none.to_string().contains("\"origin\""), "{none}");
+    }
+
+    /// Prevents: a hit that says `done` of a chat whose own record says that it
+    /// still waits.
+    #[tokio::test]
+    async fn a_hit_says_the_reason_of_its_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "Walrus", serde_json::json!({}), &[]).await;
+        let status = |reason: Option<&str>| SetStatusRequest {
+            session_id: id.clone(),
+            status: SessionStatus::Done,
+            reason: reason.map(str::to_string),
+        };
+        for reason in [Some("not finished: it waits for a sub-agent"), None] {
+            service.set_status(status(reason)).await.expect("status");
+            let hits = search_in(&service, "walrus", None, None).await;
+            assert_eq!(hits[0].status_reason.as_deref(), reason);
+        }
     }
 
     /// A session titled `title` with `metadata`, holding one message per
@@ -5314,6 +5837,46 @@ mod tests {
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    /// Prevents: a copy that goes to another agent with its first message
+    /// because somebody picked one in the source, and a chat taken out of the
+    /// archive that does so after months.
+    #[tokio::test]
+    async fn a_picked_agent_stays_out_of_a_copy_and_of_the_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let metadata = serde_json::json!({
+            "owner": "u_1", "pending_handover": { "harness": "acp-two", "name": "Two" }
+        });
+        let id = session_with(&service, "c", metadata, &["hi"]).await;
+        let entry_id = service
+            .store
+            .get_active_leaf(&id)
+            .await
+            .unwrap()
+            .expect("leaf");
+        let (forked, _) = service
+            .fork(ForkRequest {
+                session_id: id.clone(),
+                entry_id,
+                title: None,
+            })
+            .await
+            .expect("fork");
+        let only_owner = serde_json::json!({ "owner": "u_1" });
+        let of = |meta: &SessionMeta| serde_json::json!(meta.metadata);
+        assert_eq!(of(&forked.meta), only_owner);
+
+        let ((archived, _), events) = service.archive(&id, None).await.expect("archive");
+        assert!(archived.metadata.unwrap().get("pending_handover").is_none());
+        let SessionEvent::MetaUpdated(event) = &events[0].event else {
+            panic!("the archive says what changed");
+        };
+        let told = event.metadata.as_ref().unwrap();
+        assert!(told.get("pending_handover").is_none());
+        let ((back, _), _) = service.unarchive(&id).await.expect("unarchive");
+        assert_eq!(of(&back), only_owner);
     }
 
     #[tokio::test]

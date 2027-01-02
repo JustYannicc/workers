@@ -8,6 +8,8 @@
 import { getIiiClient } from '@/lib/iii-client'
 import { fetchTranscript } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import type { MessageSender } from '@/lib/sessions/sender'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import type {
   Attachment,
   Conversation,
@@ -48,10 +50,26 @@ function renderAttachments(attachments: readonly Attachment[]): string {
   return `**Attachments:** ${items.join(', ')}`
 }
 
+/** Titles and names are quoted: they are somebody else's text, and may hold a line break. */
+function senderHeading(sender: MessageSender): string {
+  if (sender.kind === 'session') {
+    const title = sender.title ? `${JSON.stringify(sender.title)} ` : ''
+    // On one line, whatever a chat is called by.
+    const id = JSON.stringify(sender.sessionId).slice(1, -1)
+    return `## From chat ${title}(\`${id}\`)`
+  }
+  if (sender.kind === 'unknown') return '## From an unknown sender'
+  if (sender.kind === 'worker')
+    return `## From the worker ${JSON.stringify(sender.worker)}${sender.name ? `, ${JSON.stringify(sender.name)}` : ''}`
+  return `## From ${sender.name ? `the ${sender.kind} ${JSON.stringify(sender.name)}` : `a ${sender.kind}`}`
+}
+
 function renderMessage(message: Message): string {
   switch (message.role) {
     case 'user': {
-      const parts: string[] = ['## User', message.content || '_(empty)_']
+      const { sender } = message
+      const from = sender ? senderHeading(sender) : '## User'
+      const parts: string[] = [from, message.content || '_(empty)_']
       if (message.attachments && message.attachments.length > 0) {
         parts.push('', renderAttachments(message.attachments))
       }
@@ -73,7 +91,7 @@ function renderMessage(message: Message): string {
     case 'system': {
       const tone = message.tone ? ` — ${message.tone}` : ''
       const kind =
-        message.kind === 'compaction'
+        message.kind === 'compaction' && !message.cleared
           ? ' (compaction)'
           : message.kind === 'turn-failure'
             ? ' (turn failure)'
@@ -108,12 +126,14 @@ function renderFunctionCall(message: FunctionCallMessage): string {
   ]
   if (message.output !== undefined) {
     parts.push('**Output:**', '```json', formatJson(message.output), '```')
+  } else if (message.unloaded && (message.resultEntryId || message.brief)) {
+    parts.push('**Output:** _(unavailable)_')
   }
   return parts.join('\n')
 }
 /** Transcript body shared by the single-session and sub-agent exporters. */
 export function messagesToMarkdown(messages: Message[]): string {
-  return messages.map(renderMessage).join('\n\n')
+  return withoutRepeatedStops(messages).map(renderMessage).join('\n\n')
 }
 
 /** One connected worker as reported by `engine::workers::list`. */
@@ -180,6 +200,15 @@ function renderWorkersBlock(workers: WorkerVersion[] | null): string[] {
   return ['- Workers:', ...Array.from(new Set(lines)).sort()]
 }
 
+function isPartial(conversation: Conversation): boolean {
+  return (
+    conversation.history?.hasMore === true ||
+    conversation.messages.some(
+      (m) => m.role === 'function-call' && m.unloaded === true,
+    )
+  )
+}
+
 export function conversationToMarkdown(
   conversation: Conversation,
   workers?: WorkerVersion[] | null,
@@ -187,6 +216,12 @@ export function conversationToMarkdown(
 ): string {
   const header: string[] = [
     `# Session: ${conversation.title}`,
+    ...(isPartial(conversation)
+      ? [
+          '',
+          '> Incomplete export. Some messages or call details could not be loaded.',
+        ]
+      : []),
     '',
     `- ID: \`${conversation.id}\``,
     `- Created: ${formatTimestamp(conversation.createdAt)}`,
@@ -233,7 +268,8 @@ export function buildExportFilename(
 ): string {
   const shortId = conversation.id.slice(0, 8) || 'session'
   const tag = suffix ? `-${suffix}` : ''
-  return `iii-session-${shortId}${tag}-${timestampSlug()}.md`
+  const incomplete = isPartial(conversation) ? '-incomplete' : ''
+  return `iii-session-${shortId}${tag}-${timestampSlug()}${incomplete}.md`
 }
 
 /**
@@ -276,18 +312,14 @@ export function startMarkdownDownload(
 export async function conversationForExport(
   conversation: Conversation,
 ): Promise<Conversation> {
-  const partial =
-    conversation.history?.hasMore === true ||
-    conversation.messages.some(
-      (m) => m.role === 'function-call' && m.unloaded === true,
-    )
-  if (!partial) return conversation
+  if (!isPartial(conversation)) return conversation
   try {
     const items = await fetchTranscript(conversation.id, {
       includeImageData: true,
     })
     return {
       ...conversation,
+      history: undefined,
       messages: transcriptToMessages(items, conversation.id),
     }
   } catch {
@@ -299,11 +331,9 @@ export async function downloadConversationAsMarkdown(
   conversation: Conversation,
 ): Promise<string> {
   const workers = await fetchWorkerVersions()
-  const markdown = conversationToMarkdown(
-    await conversationForExport(conversation),
-    workers,
-  )
-  const filename = buildExportFilename(conversation)
+  const transcript = await conversationForExport(conversation)
+  const markdown = conversationToMarkdown(transcript, workers)
+  const filename = buildExportFilename(transcript)
   startMarkdownDownload(markdown, filename)
   return filename
 }

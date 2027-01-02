@@ -38,8 +38,33 @@ describe('main.tsx injectable UI readiness wiring', () => {
     expect(loadingAt).toBeLessThan(clientBootstrapAt)
   })
 
+  it('has lucide-react in place before the loader may import a script', () => {
+    const runtime = src.slice(src.indexOf('const injectableUiRuntime ='))
+    const lucideAt = runtime.indexOf('bootGlobal.Lucide = await lucide')
+    expect(lucideAt).toBeGreaterThan(-1)
+    expect(lucideAt).toBeLessThan(runtime.indexOf('Object.freeze(bootGlobal)'))
+    expect(lucideAt).toBeLessThan(runtime.indexOf('return { client, api }'))
+  })
+
   it('allows built-in forms to recover when client bootstrap fails', () => {
     expect(src).toContain("setUiAssetsStatus('unavailable')")
+  })
+})
+
+describe('main.tsx window id wiring', () => {
+  const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
+
+  it('claims the id at the start, whether or not a page asks for it', () => {
+    expect(src).toMatch(/^windowIdentity\(\)$/m)
+  })
+})
+
+describe('main.tsx messages in the corner', () => {
+  const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
+
+  it('has them once, around the console and a page that stands alone', () => {
+    expect(src).toMatch(/const Root = .*\? Standalone : App\n/)
+    expect(src).toMatch(/<ToastProvider>\s*<Root [^>]*>\s*<\/ToastProvider>/)
   })
 })
 

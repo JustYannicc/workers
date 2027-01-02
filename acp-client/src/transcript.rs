@@ -95,6 +95,8 @@ pub enum Write {
     User {
         entry_id: String,
         content: Vec<Value>,
+        /// Another chat, when its agent sent the message.
+        sender: Option<Value>,
     },
 }
 
@@ -110,7 +112,7 @@ struct Message {
     calls: Vec<String>,
 }
 
-struct Call {
+pub(crate) struct Call {
     id: String,
     function_id: String,
     done: bool,
@@ -152,6 +154,8 @@ pub struct Mapper {
     images: HashMap<String, String>,
     /// The attachment ids of the pictures written in a message or a result.
     written: HashSet<String>,
+    /// The agent thought, called a tool or made a plan this turn.
+    worked: bool,
     /// The agent's notices so far, only to keep their entry ids unique.
     notices: u32,
     /// The last one with its tone, until something else is written: the
@@ -175,6 +179,7 @@ impl Mapper {
             last_text: String::new(),
             images: HashMap::new(),
             written: HashSet::new(),
+            worked: false,
             notices: 0,
             noticed: None,
             compactions: HashMap::new(),
@@ -302,6 +307,10 @@ impl Mapper {
 
     fn apply(&mut self, update: &Value, prepared: bool) -> Vec<Write> {
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        self.worked |= matches!(
+            kind,
+            Some("agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")
+        );
         let writes = self.write(kind, update, prepared);
         if kind != Some("notice") && !writes.is_empty() {
             self.forget_notice();
@@ -341,6 +350,13 @@ impl Mapper {
     /// No text, thought, call or card was written this turn.
     pub fn wrote_nothing(&self) -> bool {
         self.n == 0
+    }
+
+    /// The agent has begun to work on the prompt. Text alone does not say so:
+    /// an agent may write why it cannot take the prompt (Codex at its usage
+    /// limit does) before it answers with the error.
+    pub fn worked(&self) -> bool {
+        self.worked
     }
 
     /// How many notices the agent sent and how many compactions wrote a line
@@ -425,6 +441,21 @@ impl Mapper {
             entry_id: format!("e_{}_{suffix}", self.turn_id),
             data,
         }]
+    }
+
+    /// Takes the running calls `ids` out, before `finish` ends them with an
+    /// error: another mapper `adopt`s them and writes their results.
+    pub(crate) fn take_calls<'a>(&mut self, ids: impl Iterator<Item = &'a str>) -> Vec<Call> {
+        let ids: Vec<&str> = ids.collect();
+        let mine = |call: &Call| !call.done && !call.detached && ids.contains(&call.id.as_str());
+        let calls = std::mem::take(&mut self.calls);
+        let (taken, kept) = calls.into_iter().partition(mine);
+        self.calls = kept;
+        taken
+    }
+
+    pub(crate) fn adopt(&mut self, calls: Vec<Call>) {
+        self.calls.extend(calls);
     }
 
     pub fn finish(&mut self, end: End) -> Vec<Write> {
@@ -1049,6 +1080,13 @@ fn running(calls: &[Call], id: &str) -> bool {
 /// The notice the worker writes when the person stops a turn.
 pub fn stopped_notice() -> Value {
     json!({"reason": "stopped", "message": "stopped by user."})
+}
+
+/// The notice for a turn the agent ended because a person said no to what it
+/// asked: nobody stopped it, and nothing went wrong.
+pub fn declined_notice() -> Value {
+    let message = "The agent stopped when its request was declined. Tell it what to do instead.";
+    json!({"reason": "declined", "message": message})
 }
 
 /// The notice for a turn the agent ended early, by ACP's `stopReason`:

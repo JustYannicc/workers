@@ -28,9 +28,15 @@ interface CatalogRow {
 
 function efforts(value: unknown): ReasoningEffortOption[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const rows = value.flatMap((raw: { effort?: unknown; description?: unknown }) =>
+  const rows = value.flatMap((raw: { effort?: unknown; description?: unknown; default?: unknown }) =>
     typeof raw?.effort === 'string' && raw.effort
-      ? [{ effort: raw.effort, ...(typeof raw.description === 'string' ? { description: raw.description } : {}) }]
+      ? [
+          {
+            effort: raw.effort,
+            ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
+            ...(raw.default === true ? { default: true } : {}),
+          },
+        ]
       : [],
   )
   return rows.length ? rows : undefined
@@ -163,7 +169,7 @@ export function ControlPlaneConfigForm({ host, value, onChange, errors }: Config
         error={errors?.get('/summary/guidance')}
         renderControl={(props) => (
           <ShadcnTextarea
-            data-field={props['data-field' as keyof typeof props] as string | undefined}
+            {...props}
             rows={4}
             maxLength={4000}
             placeholder="Highlight blocked cards and failing PRs. Keep the brief to two sentences."

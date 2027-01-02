@@ -9,6 +9,7 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::ask_store::{self, AskState, Entry};
 use crate::functions::send;
+use crate::linked_items::LINKED_ITEMS_KEY;
 use crate::types::turn::{CallCheckpoint, CallState, ParentLink, SkillContext};
 
 pub(crate) const MAIN: &str = "s_main";
@@ -16,6 +17,8 @@ const TIMEOUT: u64 = 2_000;
 
 /// A call of it restarts the engine.
 pub(crate) const RESTARTS: &str = "test::restarts";
+/// A call of it sends the answer that [`Data::holds_scrub`] kept.
+pub(crate) const LETS_GO: &str = "test::lets-go";
 
 #[derive(Default)]
 pub(crate) struct Data {
@@ -47,9 +50,13 @@ pub(crate) struct Data {
     pub(crate) verdicts_fail: bool,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
+    pub(crate) unanswered: Option<Value>,
+    pub(crate) pending_scrub: Option<Value>,
     /// The background jobs the shell worker has; `None`: it is not there, or
     /// too old to answer.
     pub(crate) shell: Option<Vec<Value>>,
+    pub(crate) post_answer: Value,
+    pub(crate) forms_active: bool,
     /// What `secrets` keeps.
     pub(crate) private: Option<&'static str>,
     /// The error `secrets` answers with instead.
@@ -57,6 +64,8 @@ pub(crate) struct Data {
     /// The longest call `secrets` gets to the end of in time, when there is
     /// one it does not.
     pub(crate) scrubs_up_to: Option<usize>,
+    /// The next answer of `secrets` is sent at [`LETS_GO`].
+    pub(crate) holds_scrub: bool,
     /// The observer of what `secrets` says of its forms.
     pub(crate) watch: Option<String>,
     /// `secrets` is there, and has yet to take that observer in.
@@ -339,6 +348,9 @@ impl Data {
                 None => crate::private_form::tests::scrubbed(p, self.private),
             },
             "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
+            // A condition that puts an event of its own in the other's place.
+            "payments::explains" => json!({ "decision": "allow",
+                "payload": { "key": crate::private_form::tests::KEY } }),
             // Two workers whose errors quote what they were given.
             "payments::fails" => {
                 let said = format!(
@@ -351,6 +363,7 @@ impl Data {
                 let said = format!("invalid request: unexpected event {}", p["event"]);
                 return Err(("invalid_request".into(), said));
             }
+            "shell::turns::on-post-call" => self.post_answer.clone(),
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
             crate::hooks::APPROVAL_GATE_ID => json!({ "decision": "hold" }),
@@ -388,6 +401,9 @@ impl Data {
             "function_not_found".to_string(),
             format!("Function {function} not found"),
         ))?;
+        if function == "shell::background::running" {
+            return Ok(jobs.first().cloned().unwrap_or_default());
+        }
         let mut asked = jobs.iter().filter(|job| {
             let sessions = p["session_ids"].as_array().unwrap();
             sessions.contains(&job["session_id"])
@@ -435,6 +451,7 @@ fn read_as_the_ide(p: &Value) -> Result<Value, (String, String)> {
 pub(crate) struct Fake {
     pub(crate) deps: Deps,
     pub(crate) data: Arc<Mutex<Data>>,
+    pub(crate) notices: tokio::sync::mpsc::UnboundedSender<Value>,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -546,6 +563,7 @@ impl Fake {
         }));
         let shared = data.clone();
         let (ready, wait) = tokio::sync::oneshot::channel();
+        let (notices, mut messages) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -558,14 +576,33 @@ impl Fake {
             let _ = ready.send(());
             // An engine that started again says what it is after its first answer.
             let mut unsaid = None;
+            let mut held: Option<Value> = None;
             let mut revision = 0_u64;
-            while let Some(Ok(frame)) = socket.next().await {
+            loop {
+                let frame = tokio::select! {
+                    Some(notice) = messages.recv() => {
+                        if socket.send(Frame::Text(notice.to_string().into())).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Some(Ok(frame)) = socket.next() => frame,
+                    else => break,
+                };
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
+                if request["function_id"] == LETS_GO
+                    && let Some(held) = held.take()
+                {
+                    let held = Frame::Text(held.to_string().into());
+                    socket.send(held).await.unwrap();
+                }
                 if request["function_id"] == RESTARTS {
                     _ = socket.close(None).await;
+                    // As an engine that stops: who is connected reads the end.
+                    _ = tokio::io::AsyncWriteExt::shutdown(socket.get_mut()).await;
                     let tcp = loop {
                         let (tcp, _) = listener.accept().await.unwrap();
                         // The SDK's traces have a connection of their own.
@@ -602,7 +639,9 @@ impl Fake {
                     }
                 }
                 let reply = if request["type"] == "observe" {
-                    json!({ "type": "observeresult", "id": request["id"], "state": "pending" })
+                    let active = request["source"]["function_id"] == "secrets::form::on-changed"
+                        && shared.lock().unwrap().forms_active;
+                    json!({ "type": "observeresult", "id": request["id"], "state": if active { "active" } else { "pending" } })
                 } else if request["type"] == "registerfunction" {
                     revision += 1;
                     // Events somebody observes, called through this engine so
@@ -634,7 +673,15 @@ impl Fake {
                         });
                         long || data.silent.contains(function)
                     };
-                    if request["invocation_id"].is_null() || silent {
+                    if silent {
+                        if function == "secrets::form::scrub" {
+                            shared.lock().unwrap().pending_scrub = Some(request);
+                        } else {
+                            shared.lock().unwrap().unanswered = Some(request);
+                        }
+                        continue;
+                    }
+                    if request["invocation_id"].is_null() {
                         continue;
                     }
                     let mut reply = json!({ "type": "invocationresult",
@@ -644,6 +691,10 @@ impl Fake {
                         Err((code, message)) => {
                             reply["error"] = json!({ "code": code, "message": message })
                         }
+                    }
+                    if function == "secrets::form::scrub" && shared.lock().unwrap().holds_scrub {
+                        held = Some(reply);
+                        continue;
                     }
                     reply
                 } else {
@@ -688,6 +739,7 @@ impl Fake {
             deps,
             data,
             server,
+            notices,
             _dir: dir,
         }
     }
@@ -1409,7 +1461,9 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap();
     // And something was linked to it, while the copy still has an old link.
-    for (session, links) in [(MAIN, json!(["new"])), (&*sid, json!(["old"]))] {
+    let linked = json!({ "id": "issue:kanban#5", "kind": "issue", "provider": "kanban",
+        "key": "5", "label": "5", "source": "agent", "linked_at_ms": 1 });
+    for (session, links) in [(MAIN, json!([linked])), (&*sid, json!(["old"]))] {
         fake.deps
             .session()
             .await
@@ -1417,6 +1471,13 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
             .await
             .unwrap();
     }
+    // How that stands was read, which only the harness's own record has.
+    let read = json!({ "title": "Fix the till", "state": { "category": "open" }, "read_at_ms": 2 });
+    let row = json!({ "session_id": MAIN, "items": { "issue:kanban#5": read } });
+    let scope = crate::linked_items::standing::SCOPE;
+    crate::state::state_set(&fake.deps.iii, scope, MAIN, row, 5_000)
+        .await
+        .unwrap();
     let before = fake.session(&sid)["updated_at"].clone();
 
     let kept = keep(
@@ -1428,7 +1489,16 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     .await
     .unwrap();
     let metadata = &kept.meta["metadata"];
-    assert_eq!(metadata[LINKED_ITEMS_KEY], json!(["new"]));
+    assert_eq!(metadata[LINKED_ITEMS_KEY], json!([linked]));
+    let request = crate::linked_items::LinksRequest {
+        session_id: sid.clone(),
+    };
+    let own = crate::linked_items::links(&fake.deps, request)
+        .await
+        .unwrap();
+    assert_eq!(own.session_id, sid);
+    assert_eq!(own.items[0].title.as_deref(), Some("Fix the till"));
+    assert!(own.items[0].state.is_some());
     for key in [
         SIDE_CHAT_OF,
         SIDE_CHAT_FROM,
@@ -2162,8 +2232,14 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             inherits_prompt: true,
             budget_ledger: None,
             written_at: None,
+            by_person: false,
             voice: Some(&voice),
+            spoken: true,
             keyed: false,
+            held: crate::types::turn::Held::default(),
+            hold_on_restart: false,
+            after_turn: false,
+            model_follows: false,
         },
     )
     .await
@@ -2400,6 +2476,27 @@ fn the_lock_refuses_each_field_that_differs_and_accepts_its_own_values() {
         &request(json!({ "options": { "provider_options": {}, "skills": [] } })),
     )
     .unwrap();
+}
+
+#[test]
+fn picks_that_say_what_the_lock_runs_at_pass_and_others_are_refused() {
+    let lock = lock();
+    let sent = |picks: Value| {
+        let mut req = request(json!({ "options": {
+            "thinking_level": "high", "provider_options": { "p": { "reasoning_effort": "high" } },
+            "model_options": picks,
+        } }));
+        check_picks(&lock, &mut req).map(|()| req.options.unwrap())
+    };
+    let effort = |level: &str| json!([{ "id": "effort", "value": level }]);
+    let options = sent(effort("high")).unwrap();
+    // Left to the lock, so the older fields beside the picks are not refused.
+    assert!(options.model_options.is_none());
+    assert!(options.thinking_level.is_none() && options.provider_options.is_none());
+    for picks in [effort("low"), effort("default"), json!([])] {
+        let refused = sent(picks).unwrap_err().to_string();
+        assert!(refused.contains("model_options"), "{refused}");
+    }
 }
 
 #[test]

@@ -239,6 +239,14 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// Seconds since 1970 as `2026-12-29T12:24:34Z`.
+pub fn utc(seconds: i64) -> String {
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let time = seconds.rem_euclid(86_400);
+    let (hour, minute, second) = (time / 3600, time % 3600 / 60, time % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 /// An upload's own folder: `<UTC yyyymmdd-hhmmss>-<random>`.
 pub fn folder_name(at: SystemTime, random: &str) -> String {
     let seconds = at
@@ -496,6 +504,17 @@ impl Folder {
     fn keep(&mut self, name: &str, saved: &Saved) -> Result<PathBuf, NotSaved> {
         let folder = self.ensure()?;
         Ok(link_file(saved.path(), folder, &safe_name(name))?)
+    }
+
+    /// Writes `text` as a file `name`, for the agent to read; its absolute path.
+    pub(crate) fn text(&mut self, name: &str, text: &str) -> std::io::Result<PathBuf> {
+        let folder = self
+            .ensure()
+            .map_err(|_| std::io::Error::other("no folder"))?;
+        let path = folder.join(safe_name(name));
+        let mut file = std::fs::File::create_new(&path)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        Ok(path)
     }
 
     /// The oldest uploads go past the budget, never this turn's.

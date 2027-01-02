@@ -8,7 +8,7 @@
 //! An agent without the capability shows a sub-agent only as a tool call,
 //! which [`crate::launch`] turns into the same updates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -143,7 +143,7 @@ struct Child {
     /// The latest message it sent its parent.
     reply: Option<String>,
     /// The ids of the views of each task it was given that was written.
-    tasks: HashSet<String>,
+    tasks: VecDeque<String>,
 }
 
 /// A `session_message`, as its upserts and chunks built it so far.
@@ -542,7 +542,7 @@ impl Subagents {
             working: false,
             card: None,
             reply: None,
-            tasks: HashSet::new(),
+            tasks: VecDeque::new(),
         };
         if let Some(earlier) = &earlier {
             child.title = earlier.title.clone();
@@ -869,15 +869,17 @@ impl Subagents {
         }
         // The other view of the same message came first and wrote it.
         let ids = [Some(message_id), m.linked.as_deref()];
-        let ids = ids.into_iter().flatten().map(str::to_string);
-        if m.written.is_none() && ids.clone().any(|id| child.tasks.contains(&id)) {
-            child.tasks.extend(ids);
+        let already_written = remember(&mut child.tasks, ids.into_iter().flatten());
+        if already_written && m.written.is_none() {
             return vec![];
         }
-        child.tasks.extend(ids);
         let write = match m.written.is_some() {
             true => Write::UpdateResult { entry_id, content },
-            false => Write::User { entry_id, content },
+            false => Write::User {
+                entry_id,
+                content,
+                sender: None,
+            },
         };
         m.written = Some(said);
         if own {
@@ -888,6 +890,21 @@ impl Subagents {
         }
         vec![]
     }
+}
+
+/// Each tracked task has at most two ids, one on each session.
+fn remember<'a>(tasks: &mut VecDeque<String>, ids: impl Iterator<Item = &'a str> + Clone) -> bool {
+    let seen = ids.clone().any(|id| tasks.iter().any(|old| old == id));
+    for id in ids {
+        if let Some(at) = tasks.iter().position(|old| old == id) {
+            tasks.remove(at);
+        }
+        tasks.push_back(id.to_string());
+    }
+    while tasks.len() > MESSAGES * 2 {
+        tasks.pop_front();
+    }
+    seen
 }
 
 impl Child {
@@ -920,14 +937,31 @@ impl Child {
     }
 }
 
+/// Gives the child's session the name and description the agent has for it now,
+/// except the ones a person typed (`title_manual`, `description_manual`): those
+/// stay, and so they do when it can't be read whether there are any.
 async fn patch_meta(host: &dyn Host, child: &Child) {
+    let get = json!({"session_id": child.session_id});
+    let stored = match host.call("session::get", get, WRITE_TIMEOUT_MS).await {
+        Ok(stored) => stored,
+        Err(error) => {
+            let session_id = &child.session_id;
+            tracing::warn!(%session_id, %error, "could not read a sub-agent's session; it keeps its name");
+            return;
+        }
+    };
+    let typed = |key: &str| stored["meta"]["metadata"][key] == true;
     let name = child.name();
-    let payload = json!({
+    let mut payload = json!({
         "session_id": child.session_id,
-        "title": single_line(&name, TITLE_CHARS),
-        "description": child.description.clone().unwrap_or_default(),
         "set": {"subagent_display": {"name": single_line(&name, NAME_CHARS), "icon": "agent"}},
     });
+    if !typed("title_manual") {
+        payload["title"] = json!(single_line(&name, TITLE_CHARS));
+    }
+    if !typed("description_manual") {
+        payload["description"] = json!(child.description.clone().unwrap_or_default());
+    }
     if let Err(error) = host
         .call("session::patch-meta", payload, WRITE_TIMEOUT_MS)
         .await
@@ -1009,6 +1043,20 @@ fn text_of(blocks: &[Value]) -> String {
 mod tests {
     use super::*;
     use crate::host::{FunctionDef, Handler, Registration};
+
+    /// A reused child remembers recent duplicates without keeping every task.
+    #[test]
+    fn old_task_ids_expire() {
+        let mut ids = VecDeque::new();
+        for i in 0..=MESSAGES {
+            let a = format!("a{i}");
+            let b = format!("b{i}");
+            assert!(!remember(&mut ids, [a.as_str(), b.as_str()].into_iter()));
+        }
+        assert_eq!(ids.len(), 2 * MESSAGES);
+        assert!(remember(&mut ids, ["b1"].into_iter()));
+        assert!(!remember(&mut ids, ["a0"].into_iter()));
+    }
 
     struct NoHost;
 

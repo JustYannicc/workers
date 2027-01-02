@@ -63,6 +63,43 @@ request: an omitted id is generated internally and is not returned in the
 response. Caller timeouts still require explicit `router::abort` with that
 same caller-supplied `request_id`.
 
+Both also accept an optional `tool_choice`, which says whether the model may,
+must or must not call one of the turn's `tools`: `"auto"` (the model decides,
+as when it is omitted), `"none"` (no call), `"required"` (at least one call)
+or `{"function_id": "<id>"}` (a call to that function, which must be one of
+`tools`). A caller can tell whether a router takes it from the functions'
+`request_schema`. The router reports `router/invalid_request` with `tool_choice`
+in the message before calling a provider if:
+
+- `"required"` or a named function is requested with no `tools`.
+- The named function is missing from `tools`, shares its encoded name with
+  another tool or would decode to a different id. Providers receive `::` as
+  `__`, so a literal `__` or an `_` immediately before `::` cannot round trip.
+- The choice requires support that the provider has not declared. Without
+  `supports_tool_choice: true`, the router accepts `"auto"`. It accepts
+  `"none"` only when the caller supplies no tools and the provider explicitly
+  declares `runs_own_tools: false`.
+
+Before each attempt, retries included, the router checks non-`"auto"` choices
+for providers that declare support against the worker serving
+`provider::<id>::stream` in the router's own namespace. If its request
+schema has no `tool_choice` (an older build put back behind the same
+declaration), the turn fails the same way before the provider is called.
+This includes `"none"` with no client tools, since a provider may have
+tools of its own (xAI's Agent Tools).
+`router::count_tokens` checks `provider::<id>::count_tokens` the same way,
+so an older counter does not count a different prompt. That costs one
+`engine::functions::info` call per such attempt (at most 5 s) before the
+first token. Only the engine's `not_found` marker leaves the call to report
+a missing function; if the engine cannot answer otherwise, the call fails
+as `router/stream_setup_failed`, marked transient so the caller may retry it
+(`retry_max` does not; a count fails as `router/provider_unavailable`), and
+an abort during the check ends the call as aborted. A worker replaced
+between the check and the call is not caught.
+
+The router forwards `tool_choice` verbatim. See [Tool choice](#tool-choice)
+for provider mappings and model restrictions.
+
 ## Functions
 
 ### Consumer surface
@@ -75,7 +112,7 @@ same caller-supplied `request_id`.
 | `router::title` | A title for any text, by a small model: `{kind, text, scope?, previous_title?}` → `{title, model, usage?}`, one line of at most 60 characters, never empty. See [Titles and drafts](#titles-and-drafts). |
 | `router::draft` | A draft of a short text, by a small model, in the person's style: `{kind, text, answering?, scope?, instructions?, previous?, change?}` → `{text, model, usage?}`. |
 | `router::goal-check` | Whether the end of an agent's turn shows that a goal is met, by a small model: `{goal, text, scope?}` → `{met, asks, reason, model, usage?}`. See [Goal checks](#goal-checks). |
-| `router::kinds` | The kinds of text `router::draft` knows, and which models get a text of them: `{scope?}` → `{kinds[{id, label, worker, running, settings, defaults, asks}], refused[{id, function, worker, problem}], automatic_model, chosen_model, model_chosen, complete}`. See [Where a text goes](#where-a-text-goes). |
+| `router::kinds` | The kinds of text `router::draft` knows, and which models get a text of them: `{scope?}` → `{kinds[{id, label, worker, running, settings, defaults, asks}], refused[{id, function, worker, problem}], automatic_model, chosen_model, model_chosen, provider_chosen, complete}`. See [Where a text goes](#where-a-text-goes). |
 | `router::route` | Read-only routing preview: `{model, provider?}` → `{provider, candidates}`, same rules and error codes as `router::chat`. Pin the result as the explicit `provider` on the chat call when you need the provider before streaming. |
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
@@ -88,7 +125,7 @@ same caller-supplied `request_id`.
 | `router::talk::options` | The providers `router::talk` can use, and whether each can start now: `{provider?, model?}` → `{providers[{provider, name, state: ready\|no_key\|key_refused\|no_model\|unknown, detail?, key_name?, model, models[{id, name, usd_per_minute?}], voice, voices[{id, name, language, gender?}]}]}`. Costs nothing. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?, search?}` → `{voices[{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
-| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
+| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?, tool_choice?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat`, its `tool_choice` checked as `router::chat` checks it, and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
 | `router::provider::check` | What a provider's key may do, for the person who just typed it: `{provider, spend?}` → `{provider, supported, checks[{id, name, state: yes\|no\|unknown, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url?, sample?{audio_base64, mime}}`, from `provider::<id>::check`; `supported: false` for a provider without one. Spends nothing unless `spend` is true, and never returns the key. See [Checking a key](#checking-a-key). |
 
@@ -138,7 +175,9 @@ rejected here, with `messages[i].content` in the message. Everything else in a
 message is forwarded verbatim, so a provider newer than the router can accept
 roles and block types the router does not know. When the provider's typed input
 rejects a message, the caller gets the provider's own permanent
-`provider/invalid_request`, never a retried stream failure.
+`provider/invalid_request`, never a retried stream failure. A `tool_choice`
+that is present (not `null`) and not one of its four forms fails as `router/invalid_request` before
+dispatch.
 
 ### Provider protocol
 
@@ -189,13 +228,27 @@ provider must not hold the fallback for good.
 `router::provider::list` and `router::embed::providers` report a `locality`
 for each provider:
 
-- `local`: its effective `api_url` is a loopback address, or it has none and
-  declares `locality: "local"` (llama.cpp, which then looks for a server on
-  this machine).
-- `remote`: any other `api_url`, a server on the local network included, or a
-  provider that declares `locality: "remote"` because it always uses an account
-  service (Claude Code, Codex, Copilot, Antigravity).
-- `unknown`: neither says. Treat it as remote.
+- `local`: its effective `api_url` is a loopback address, at a port where
+  `relay_urls` lists no address on this machine, or it has none and declares
+  `locality: "local"` (llama.cpp, which then looks for a server on this
+  machine).
+- `remote`: any other `api_url`, a server on the local network and a loopback
+  address at a port listed under `relay_urls` included, or a provider that
+  declares `locality: "remote"` because it always uses an account service
+  (Claude Code, Codex, Copilot, Antigravity).
+- `unknown`: neither says, or its `api_url` is a loopback address and an
+  entry of `relay_urls` is not an address. Treat it as remote.
+
+`relay_urls` in a provider's slice lists addresses that pass requests on to
+the vendor unchanged, such as a gateway on this machine. `resolve` hands the
+list to the provider, which can then send such an address what the vendor
+documents for its own. `provider-openai` does, for audio, and only to exactly
+the address listed. For `local_only` the port decides: with
+`http://127.0.0.1:8317/v1/responses` in the list, `localhost:8317` and any
+other path there are `remote` too. Write each address whole, with `http://` or
+`https://`: `configuration::set` refuses one without. Where one is stored
+anyway, a `local_only` call to a loopback address of that provider is refused,
+and the error says which entry is wrong.
 
 An embed-only worker says it in the metadata of `provider::<id>::embed`
 (`"locality": "local"`), as `minilm` does. A `router::embed` call with
@@ -365,6 +418,16 @@ person speaking; over 20,000 characters it keeps its start and its end.
 another version. Without `change`, the draft is changed to follow
 `instructions`.
 
+With `change: "style"`, the model rewrites `previous` in your words. Leave out
+`previous` to rewrite `text` itself. The model is asked to keep every fact,
+name, number, date, link, @mention, quote (including its quotation marks) and
+piece of code, and to leave a text that already sounds like you alone. Rules and
+templates for its kind don't count here, yours included, only `max_chars` does.
+A text that is too long to rewrite whole is refused, and a result over
+`max_chars` is asked for again, never cut. Check it before you send it. You need
+a style, an example or a word you never write in the
+[settings for texts](#settings-for-texts) that apply here.
+
 ### Goal checks
 
 `router::goal-check` is for a worker that lets an agent go on until a goal is
@@ -428,8 +491,10 @@ with the same id, and that one counts while it runs.
 In the ADE, open the command palette (Ctrl K, or Cmd K on a Mac), type `write`
 and choose **Write a text**, or one of the everyday kinds such as **Write:
 Email**. Type what you want to say, and what it answers if it does. **Generate**
-writes it; **Shorter** and **Try again** write another version, and **Undo** and
-**Redo** step through all of them. After you change the note, the kind or whose
+writes it. **In my style** rewrites the current draft, including your edits.
+You can also paste a finished text and choose **In my style** right away.
+**Shorter** and **Try again** write another version. **Undo** and **Redo**
+step through all of them. After you change the note, the kind or whose
 settings count, **Generate** starts a new text. **Into the chat** puts it into
 the message box of the open chat without sending it, and **Copy** on the
 clipboard.
@@ -495,6 +560,10 @@ person before they send one:
   all texts. A worker that sends texts to the chosen model sends them to nobody
   while `model_chosen` is `true` and `chosen_model` is `null`, or while
   `model_chosen` is missing (an older router).
+- **`provider_chosen`** is `true` only when the saved `writing.model` names its
+  provider, as in `openai::gpt-6-luna`. With a short name the provider of
+  `chosen_model` can change as providers come and go. An older router without
+  this field cannot confirm that the person chose the provider.
 - **`automatic_model`** is the model that writes now while none is chosen, or
   `null`.
 - **`defaults`** of a kind is what its worker says about it: `instructions`,
@@ -528,8 +597,13 @@ The error's `code` says what to do:
 |---|---|---|
 | `router/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, the engine didn't list the kinds, or the router started with invalid settings, which the message then names | Try again later, a limited number of times |
 | `router/bad_answer` | A model answered twice, without a usable text or verdict | Keep your own title, let the person write, or take the goal as not checked |
-| `router/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `change` comes without `previous`, or `router::goal-check` got a field it doesn't know | Fix the call |
+| `router/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `shorter` or `again` lacks `previous`, `style` has no style, examples or words to avoid, or a text that is too long, or `router::goal-check` got a field it doesn't know | Check the call and your settings |
 | `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
+
+For invalid `writing` settings, `router::kinds` returns `router/no_model` with
+`the router's settings are invalid: <name>: <reason>`, where `<name>` is
+`writing` or `writing.<field>` and only the name is safe to show because the
+reason can quote the saved value.
 
 An older router doesn't have the functions: the engine answers
 `function_not_found`. Treat it like `router/no_model`.
@@ -566,19 +640,31 @@ The settings page warns about a `${NAME}` in a text and can write it that way.
 | `thinking` | `low` | `default` (the model's own), `minimal`, `low`, `medium`, `high` or `xhigh` |
 | `title_instructions` | empty | Your own rules for titles, such as "Always in English". They win over the built-in ones. `kinds.title.instructions` wins over them |
 | `style` | empty | Your style for every text, such as "Plain words, no exclamation marks" |
+| `examples` | empty | Up to 20 texts you wrote, each up to 1,500 characters. Drafts follow their tone and length |
+| `never` | empty | Up to 100 words or phrases you avoid, each up to 80 characters |
 | `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, and `max_chars` up to 100,000 |
-| `scopes` | `{}` | Per scope: `style`, `model`, `thinking`, and `kinds` as above |
+| `scopes` | `{}` | Per scope: `style`, `examples`, `never`, `model`, `thinking`, and `kinds` as above |
 
 Every field can be left out. What counts is decided field by field: the kind's
 setting before the general one, and a scope's before both. Of several scopes in
 a call, the last one that has a setting wins; within a scope, the setting of
 the kind does. What no setting says comes from the worker that brings the kind.
 
+Only drafts use `examples` and `never`. Neither goes to `router::title`. Blank
+entries don't count. The last scope with examples replaces the earlier ones.
+Words to avoid add up across your usual settings and all the scopes, each
+once. The model is asked to avoid them except in quotes, names and code or
+when your instructions or material call for them. The router doesn't filter
+the result or ask again for a word. A list over the limits above is refused
+by name, like any other invalid setting.
+
 ```yaml
 value:
   small_models: [gpt-6-luna, claude-haiku-5-5]
   writing:
     style: Plain words, no exclamation marks
+    examples: ["Hi Ada, can we move the call to 3?"]
+    never: ["delighted", "at your earliest convenience"]
     kinds:
       commit:
         instructions: Use Conventional Commits
@@ -612,6 +698,11 @@ Any other invalid setting of the entry, such as `smal_models`, stops the
 router's start, with `SCHEMA_INVALID` and the reason in its log.
 
 ### Privacy
+
+Each provider asked for a draft gets the examples and words that apply to it.
+`router::kinds` and `router::writing-places` return neither list. The latter
+reports whether you can use **In my style** in general (`has_style`) and for
+each place (`scope_has_style`).
 
 The text, and the goal of a check, go to the provider of each model that is
 asked, and to no provider
@@ -662,6 +753,7 @@ request handlers never poll `configuration::get`.
 | `stream_timeout_ms` | `1500000` | Hard budget for one provider stream attempt. Expiry ends the turn with `router/stream_timeout` and is not retried. |
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
+| `model_manifest_url` | the file in this repository | Where the model file is downloaded from every hour (see [Thinking levels](#thinking-levels)). Set another address for a mirror, or `""` to download nothing. |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
 
 A provider slice's `max_tokens` caps every request's output for that
@@ -798,7 +890,7 @@ the event; none takes args, so observers select events with filters on
 
 | Function | Called when | Event | Filter on |
 |---|---|---|---|
-| `router::models::on-changed` | a provider reconciles its catalog slice | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
+| `router::models::on-changed` | a provider reconciles its catalog slice, or a new model file changes how its models read | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
 | `router::provider::on-changed` | the registry changes: a declaration, a discovery result or an availability flip | `{ "provider": "<id>", "op": "register" \| "discovery" \| "available" \| "unavailable" }` | `input.provider`, `input.op` |
 | `router::on-ready` | the router is ready: each observer receives the event once the router has booted and the observer is accepted, once per router start and once more when its worker reconnects within the observer grace period | `{}` | — |
 
@@ -868,9 +960,9 @@ A provider worker must:
    the provider's.
 
 A provider may also register `provider::<id>::count_tokens` (`{model,
-system_prompt?, tools?, messages, thinking_level?, response_format?}` →
-`{model, tokens, estimator}`; the last two are the turn's `router::chat`
-values, sent only when set) to serve
+system_prompt?, tools?, messages, thinking_level?, response_format?,
+tool_choice?}` → `{model, tokens, estimator}`; the last three are the turn's
+`router::chat` values, sent only when set) to serve
 `router::count_tokens`: an exact count from a provider metering API
 (`estimator: "provider"`) or a local tokenizer estimate (`estimator:
 "tiktoken"`). Providers without it simply make `router::count_tokens` return
@@ -933,16 +1025,61 @@ switch reasoning off sends its lowest effort instead and reports a warning.
 A model's own levels are its `reasoning_efforts`, least first, in the vendor's
 words (`max` included, which `thinking_level` has no word for). A caller names
 one with `provider_options: {"<provider>": {"reasoning_effort": "max"}}`, which
-only `provider-anthropic` and `provider-openai-codex` read so far. They come
-from the provider's live model list. Where that list leaves them out, as a
-gateway that sends ids and limits only does, the router fills them,
-`supports_xhigh` and `supports_thinking_off` (and `supports_thinking: false`
-for a model that cannot) from its model file
+only `provider-anthropic`, `provider-openai` and `provider-openai-codex` read
+so far. They come from the provider's live model list. Where that list leaves
+them out, as OpenAI's own does and that of a gateway that sends ids and limits
+only, the router fills them, `supports_xhigh` and `supports_thinking_off` (and
+`supports_thinking: false` for a model that cannot) from its model file
 ([`model-manifest.json`](model-manifest.json), by provider id and the vendor's
 model id; a gateway's prefix, a snapshot date and dots in the version make no
 difference). What a provider reports is never replaced, and a model neither of
 them describes stays unknown. The file is applied when the catalog is read, so
-the stored rows are the provider's own.
+the stored rows are the provider's own. A vendor's word for no reasoning
+(OpenAI's `none`) is `supports_thinking_off` and not one of the levels, so a
+picker shows one Off. One level may carry `default: true`: the model runs at it
+when a request names none. Vendors rarely say so in their lists, so the file
+marks it also on a list the provider reported, unless the provider marked one
+itself. No mark means that nobody says, or that the model does not reason
+unless it is told to (GPT-5.4, 5.2 and 5.1).
+
+A new model needs an edit of that file and no release: the router downloads it
+from this repository every hour and keeps the last good copy in its state for
+the next start. The copy built into the router covers a machine that has never
+been online. Every edit must move `updated_at` forward, a revert too: a router
+starts on the newer of its kept and its built-in copy, and of two with the same
+time on the built-in one. CI refuses an edit that does not. A file that is
+unreachable, broken or older than the built-in copy changes nothing, and no
+request waits for a download. When a new file changes how a
+provider's models read, `router::models::on-changed` is sent for it. The log
+names a kept or downloaded file by its `updated_at` when it replaces the one in
+use. The download is a plain request for that file, with no key and no model
+names in it; `settings.model_manifest_url` points it elsewhere or, empty, turns
+it off (the last copy stays in use).
+
+### Options for a picker
+
+A row of `router::models::list` also carries `option_descriptors`: everything a
+person can choose for the model, as one list a picker draws without knowing any
+of it. Each entry is a choice or a switch:
+
+```json
+[
+  { "id": "effort", "label": "Reasoning", "type": "select", "role": "reasoning",
+    "options": [{ "id": "low", "label": "Low" },
+                { "id": "medium", "label": "Medium", "isDefault": true }] },
+  { "id": "fastMode", "label": "Fast Mode", "type": "boolean" }
+]
+```
+
+The router builds it from what the row says: `effort` from `reasoning_efforts`,
+with `off` where the model has that switch, and `fastMode` or, with several,
+`serviceTier` from `speeds`. Exactly one choice is the default: the level the
+model runs at by itself, or `default` where nobody says. What a person picks
+goes to `harness::send` as `options.model_options`. Another harness can
+answer the same list for its own models. The older fields stay on the row.
+
+`legacy: true` marks an older model, by the model file, so that a picker can fold
+it away. The one before the newest can still be unmarked.
 
 ### Pricing tiers
 
@@ -964,7 +1101,8 @@ asks for one with a neutral `speed` in the provider's options slice,
 `provider_options: {"<provider>": {"speed": "fast"}}` — the same channel as
 `reasoning_effort` — and the provider maps it onto its own wire field
 (Anthropic and Claude Code `speed: "fast"`; OpenAI, Codex, Gemini, xAI and
-OpenRouter `service_tier: "priority"`).
+OpenRouter `service_tier: "priority"`; Codex sends its other tiers, such as
+`ultrafast`, by their own name).
 Absent, blank or `standard` sends the request unchanged. A provider sends a
 tier only for a model whose descriptor lists it; otherwise it runs at
 standard speed and reports a warning. A fast request the upstream refuses
@@ -997,15 +1135,14 @@ needed.
   that metadata per function id in `engine::functions::info`, so a reader
   learns it from the build that serves the call, not from a declaration
   that may describe a different build. A build that lists nothing is
-  unknown. A
-  provider tests its list against its own mapping with
+  unknown. A provider tests its list against its own mapping with
   `provider_scaffold::inputs::probe`, which checks that the wire built from
-  text and images (including an image inside a function result) carries
-  each declared kind as a part of its own. The wire must omit the file
-  reference and the audio, video and document bytes. A schema can accept a
-  block its mapper drops. The probe shows what a build sends, not that the
-  vendor accepts that shape, so a route whose shape is unproven stays
-  undeclared.
+  text, images and audio (the last two inside a function result as well)
+  carries each declared kind as a part of its own. The wire must omit the
+  file reference, undeclared audio, and the video and document bytes. A
+  schema can accept a block its mapper drops. The probe shows what a build
+  sends, not that the vendor accepts that shape, so a route whose shape is
+  unproven stays undeclared.
 
 `provider_scaffold::inputs::effective` combines the two for a given route:
 `yes` only when the vendor documents it and the build declares it, `no` when
@@ -1013,15 +1150,30 @@ the vendor says `no` or the build declares and leaves it out, `unknown`
 otherwise, which a caller treats as `no`. Which route a provider uses for a
 call is its own choice (a configured URL, or the tools a request asks for)
 and is not published, so a reader that cannot tell the route takes the
-answer for every route the provider might use. Today only text and inline
-images can be declared for chat. `provider-openai`,
-`provider-anthropic`, `provider-xai` and `provider-deepseek` (text only: it
-replaces an image with a marker) declare their mappings; `provider-xai`
-declares images on Chat Completions only, since its Responses body reuses the
-Chat Completions image part, which nothing shows `/v1/responses` accepts.
-Other providers list nothing yet. A new kind or transport needs the router
-upgraded before a provider declares it: an older router reads a value it
-does not know as nothing known.
+answer for every route the provider might use. Today only text, inline
+images and inline audio can be declared for chat.
+
+Every `provider-*` chat worker declares inline text. Support for inline
+images depends on the route. The `cursor` worker is a chat provider too and
+lists nothing yet.
+
+- `provider-anthropic`, `provider-antigravity`, `provider-claude-code`,
+  `provider-command-code`, `provider-gemini`, `provider-llamacpp`,
+  `provider-openai`, `provider-openai-codex`, `provider-opencode-go` and
+  `provider-zai` declare inline images on every chat route.
+- `provider-openai` also declares inline audio, on Responses only.
+- `provider-sarvam` builds image parts for both positions but declares only
+  text, since Sarvam lists the chat models on this route as text only.
+- `provider-xai` declares images on Chat Completions only. Its Responses
+  body reuses the Chat Completions image part, which nothing shows
+  `/v1/responses` accepts.
+- `provider-github-copilot`, `provider-kimi` and `provider-openrouter` send
+  user images but drop images in function results. They declare only text,
+  since an image declaration covers both positions.
+- `provider-deepseek` declares only text. It replaces images with markers.
+
+A new kind or transport needs the router upgraded before a provider
+declares it. An older router reads a value it does not know as nothing known.
 
 ### Content blocks
 
@@ -1030,13 +1182,74 @@ The chat schema also defines `audio`, `video` and `document` blocks with a
 inline bytes of input kind `file`. The existing `file` block still refers to
 an upload by ID and carries no bytes.
 
-No chat provider maps these inline blocks yet. `router::chat`,
-`router::complete` and `router::count_tokens` reject the whole request
-before dispatch and report the block's path. Direct calls to provider
-streams and token counters also reject them. Messages and blocks need named
-fields. The check follows content inside `function_result` blocks and
-leaves function arguments alone.
-More than four nested results cause a refusal even for text alone.
+`router::chat` and `router::complete` send audio only when the model's
+descriptor documents it inline (`inputs`) and the build serving the provider
+declares it (`chat_inputs`), both on the same route. The router asks the
+engine for that declaration before every attempt, retries included, so a
+build put in place in between is judged by its own list. A provider can map a
+kind on some of its routes only, and just the provider knows which one a call
+takes, so it refuses audio on its other routes before it sends anything.
+`provider-openai` sends audio to `gpt-6.3-astra` on OpenAI's own Responses
+endpoint, as WAV, MP3, M4A, WebM or Ogg up to 50 MiB as a data URL. A custom
+`api_url` gets none unless the provider's `relay_urls` lists it.
+
+No chat provider maps video or document blocks yet, and
+`router::count_tokens` takes no audio either. The router rejects such a
+request as a whole before dispatch and reports the block's path. Direct
+calls to provider streams and token counters also reject undeclared blocks.
+Messages and blocks need named fields. The check follows content inside
+`function_result` blocks and leaves function arguments alone. More than
+four nested results cause a refusal even for text alone.
+
+### Tool choice
+
+The router checks `tool_choice` against `tools` and forwards it verbatim to
+`provider::<id>::stream`. The choices are `"auto"`, `"none"`, `"required"` or
+`{"function_id": "<id>"}`. Absent means the provider's default, the request
+it sent before the field existed. A provider maps it onto its own field and
+sends it only with tools, encoding a named function the way it encodes that
+function's `tools` entry:
+
+| Provider | `required` | `{function_id}` |
+|---|---|---|
+| Anthropic | `{type: "any"}` | `{type: "tool", name}` |
+| OpenAI (Chat Completions), xAI | `"required"` | `{type: "function", function: {name}}` |
+| OpenAI (Responses) | `"required"` | `{type: "function", name}` |
+
+`auto` and `none` keep their names (Anthropic wraps them as `{type}`).
+Anthropic's Opus and Sonnet 5.5 and 5.6 and Fable and Mythos 5.1 and 5.2
+reject forced calls regardless of thinking settings. The provider returns
+`provider/invalid_request` for those models before sending a request. It
+forwards the requested choice for other models and reports any upstream
+refusal. On models that support forced calls, adaptive thinking can stay on.
+xAI's Agent Tools route cannot steer its server-side tools and refuses
+any choice other than `"auto"` with the same error.
+
+Register a Rust provider's stream with
+`provider_scaffold::registration::typed_stream`, passing its declaration,
+handler, error mappers and input mappings. Direct callers can skip the
+router. The registration checks for undeclared media before decoding,
+then checks the choice against the serving build's declaration and the
+offered tools before the handler opens the writer. An unsupported choice, a forced
+call without tools or an invalid function selection returns
+`provider/invalid_request`. The Anthropic, OpenAI and xAI token counters
+also check forced calls against the offered tools on direct calls.
+
+A provider that maps the field declares `supports_tool_choice: true` at
+registration. Today that is `provider-anthropic`, `provider-openai` and
+`provider-xai`.
+
+Set `runs_own_tools: true` if the provider can use tools without a caller's
+`tools` list. Set it to `false` if it only uses the caller's tools. This is
+independent of tool choice support. Cursor declares its own tools but cannot
+enforce a per-request tool list, so the router refuses `"none"`. Cursor's
+stream accepts only an omitted choice, `null` or `"auto"`. xAI declares
+both flags and refuses the choice on its Agent Tools route.
+
+An absent or null `runs_own_tools` means the provider's own tool use is
+unknown. Without tool choice support, that provider cannot accept `"none"`,
+even with an empty tool list. This applies to older registrations too.
+Omitting `tool_choice` or using `"auto"` keeps the provider's usual behavior.
 
 ### Speech providers
 
@@ -1259,19 +1472,21 @@ limit, a refusal or a cut-off answer on demand. It needs no key.
 
 `tests/writing_prompts` has fixed cases for the prompts of titles and drafts,
 to be written by a real model: four languages, code identifiers, a planted
-instruction, your own rules, a template, the everyday kinds and more. Branch names and stash
-messages are tried with the rules `ide` brings:
-`tests/writing_prompts/kinds/ide.json` holds them, and a test of `ide` fails
-when it says something else. Run them before and after a change to a prompt.
+instruction, your own rules, a template, the everyday kinds and more. The kinds
+of `ide` and `ade` are tried with the rules these workers bring:
+`tests/writing_prompts/kinds` holds them, and a test of the worker fails when its
+file says something else. The suggested next message is tried with the
+harness's own rules, `harness/prompts/next-prompt.txt`. Run them before and
+after a change to a prompt.
 `run.sh` starts an engine of its own with the released `llm-router` and
-`provider-anthropic`, and makes about 300 short calls:
+`provider-anthropic`, and makes about 450 short calls:
 
 ```bash
 ANTHROPIC_API_KEY=… tests/writing_prompts/run.sh
 ```
 
 Each case is written three times, and the run fails when fewer than 90 % of the
-texts pass the checks of their case. The checks are plain code, such as the
+texts pass the checks of their case, or when none of one case does. The checks are plain code, such as the
 length or a word that must or must not be there, so they don't say whether a
 title is a good one. The script runs them a second time without the editorial
 rules, and that has to fail: if it passes, the cases don't notice the rules. The

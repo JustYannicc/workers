@@ -171,8 +171,14 @@ export const syntaxTheme: PrismTheme = {
       ],
       style: { color: 'var(--color-syntax-attribute)' },
     },
-    { types: ['inserted'], style: { color: 'var(--color-ok)' } },
-    { types: ['deleted'], style: { color: 'var(--color-alert-strong)' } },
+    {
+      types: ['inserted'],
+      style: { color: 'var(--diff-addition, var(--color-ok))' },
+    },
+    {
+      types: ['deleted'],
+      style: { color: 'var(--diff-deletion, var(--color-alert-strong))' },
+    },
   ],
 }
 
@@ -229,6 +235,7 @@ if (!prism.languages.bash) {
   prism.languages.bash = {
     shebang: { pattern: /^#!\s*\/.*/, alias: 'important' },
     comment: { pattern: /(^|[^"{\\$])#.*/, lookbehind: true },
+    flag: { pattern: /(^|\s)--?[a-z][\w-]*/i, lookbehind: true },
     string: [{ pattern: /("|')(?:\\[\s\S]|(?!\1)[^\\])*\1/, greedy: true }],
     number: /(?:\b\d+(?:\.\d+)?|\B\.\d+)(?:e[+-]?\d+)?/i,
     keyword:
@@ -411,6 +418,9 @@ export function CodeHighlight({
                 >
                   {line.map((token, tokenIdx) => {
                     const tokenProps = getTokenProps({ token })
+                    // As a box of its own, which the library makes of it, an
+                    // empty line's newline would break nothing.
+                    if (blank) tokenProps.style = undefined
                     const tokenKey = `${tokenIdx}:${token.types.join('.')}:${token.content}`
                     return <span key={tokenKey} {...tokenProps} />
                   })}
@@ -462,6 +472,9 @@ export function JsonHighlight({ code, className, wrap }: JsonHighlightProps) {
                 <span key={lineKey} {...lineProps}>
                   {line.map((token, tokenIdx) => {
                     const tokenProps = getTokenProps({ token })
+                    // As a box of its own, which the library makes of it, an
+                    // empty line's newline would break nothing.
+                    if (blank) tokenProps.style = undefined
                     const tokenKey = `${tokenIdx}:${token.types.join('.')}:${token.content}`
                     return <span key={tokenKey} {...tokenProps} />
                   })}

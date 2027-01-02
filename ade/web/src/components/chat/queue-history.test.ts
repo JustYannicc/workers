@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  draftToReturn,
   nextHistoryTarget,
   type QueuedForEdit,
   queuedTargetFor,
@@ -55,6 +56,19 @@ describe('nextHistoryTarget', () => {
     expect(nav(null, 'half-written', 'up')).toBe('noop')
   })
 
+  // Prevents: a file without words that is gone after ↑ and ↓.
+  it('leaves a draft alone that is only a file', () => {
+    const file = { id: 'f', name: 'a.txt', type: 'text/plain', size: 1 }
+    expect(nextHistoryTarget(list, null, '', 'up', [file]).kind).toBe('noop')
+    // Explicit Edit puts the draft aside, unlike the up arrow.
+    expect(queuedTargetFor(list, null, '', 'b', [file])).toEqual({
+      kind: 'load',
+      target: list[1],
+    })
+    const aside = { text: '', attachments: [file] }
+    expect(draftToReturn(aside, undefined)).toEqual(aside)
+  })
+
   it('loads the message text + attachments verbatim', () => {
     const withAttach: QueuedForEdit[] = [
       {
@@ -101,6 +115,17 @@ describe('nextHistoryTarget', () => {
   })
 })
 
+it('a message with a file is unchanged although its chip brings a blank', () => {
+  const file = { id: 'f', name: 'log.txt', type: 'text/plain', size: 1 }
+  const list = [{ id: 'a', text: 'read it', attachments: [file] }]
+  expect(nextHistoryTarget(list, 'a', ' read it', 'down', [file]).kind).toBe(
+    'load',
+  )
+  expect(nextHistoryTarget(list, 'a', ' read it!', 'down', [file]).kind).toBe(
+    'noop',
+  )
+})
+
 describe('queuedTargetFor (the strip Edit)', () => {
   const list = [
     { id: 'a', text: 'first', attachments: [] },
@@ -121,8 +146,11 @@ describe('queuedTargetFor (the strip Edit)', () => {
     })
   })
 
-  it('never clobbers a draft in progress or an edit', () => {
-    expect(queuedTargetFor(list, null, 'typing', 'a')).toEqual({ kind: 'noop' })
+  it('opens beside a draft, but never over an edit', () => {
+    expect(queuedTargetFor(list, null, 'typing', 'a')).toEqual({
+      kind: 'load',
+      target: list[0],
+    })
     expect(queuedTargetFor(list, 'b', 'second, edited', 'a')).toEqual({
       kind: 'noop',
     })
@@ -131,5 +159,43 @@ describe('queuedTargetFor (the strip Edit)', () => {
   it('does nothing for the message already loaded or one no longer queued', () => {
     expect(queuedTargetFor(list, 'a', 'first', 'a')).toEqual({ kind: 'noop' })
     expect(queuedTargetFor(list, null, '', 'gone')).toEqual({ kind: 'noop' })
+  })
+})
+
+describe('draftToReturn', () => {
+  const file = { id: 'f', name: 'plan.txt', type: 'text/plain', size: 1 }
+
+  it('takes the file as stored and its place from the editor', () => {
+    expect(
+      draftToReturn(
+        { text: '  read it', attachments: [{ ...file, offset: 4 }] },
+        {
+          text: '  read it',
+          attachments: [{ ...file, attachmentId: 'stored' }],
+        },
+      ),
+    ).toEqual({
+      text: '  read it',
+      attachments: [{ ...file, attachmentId: 'stored', offset: 6 }],
+    })
+  })
+
+  it('takes what is stored when words joined it meanwhile', () => {
+    const stored = { text: 'read it\n\nand this', attachments: [file] }
+    expect(
+      draftToReturn(
+        { text: 'read it', attachments: [{ ...file, offset: 4 }] },
+        stored,
+      ),
+    ).toEqual(stored)
+  })
+
+  it('is what was in the editor when nobody stores a draft', () => {
+    const aside = { text: 'read it', attachments: [] }
+    expect(draftToReturn(aside, undefined)).toBe(aside)
+    expect(draftToReturn(null, undefined)).toEqual({
+      text: '',
+      attachments: [],
+    })
   })
 })

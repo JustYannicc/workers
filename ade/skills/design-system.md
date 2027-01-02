@@ -95,6 +95,8 @@ aliases below.
 | `surface-hover` | `accent` (the shadcn hover tint) | Hover on rows, items, ghost controls |
 | `surface-selected` | `accent` | Selected row, card, tab, chip, segment |
 | `surface-active` | `secondary` | Pressed / strong active |
+| `selected` / `selected-hover` / `selected-edge` / `selected-line` | `surface-selected` / `surface-active` / `border` / `foreground` | The chosen row, tab, chip or segment: its fill, the fill under the pointer, its frame, the line under a tab. An open menu's button and a pressed toggle stay on `surface-selected` |
+| `row-line` | `border` | Between two rows of a table, a settings list or a phone sheet, and between two groups of a menu |
 | `card-highlight` | `muted` | Borderless inset inside a card; never a state |
 | `popover-surface` / `dialog-surface` | `popover` / `background` | Menus, selects, tooltips / dialogs |
 
@@ -123,8 +125,50 @@ aliases below.
 
 `warn` and `ok` point at the palette's `--warning` and `--success`, defined beside `--destructive`
 in both theme blocks. Navigation rows (chats, workers, settings) share one recipe,
-`components/ui/nav-row.ts`: the shadcn sidebar menu button's `sidebar-accent` wash on hover and
-on the row marked `data-active`.
+`components/ui/nav-row.ts`: the `surface-hover` wash on hover and the `selected` fill on the row
+marked `data-active`.
+
+### Rows and the chosen one
+
+A row's height is a token apart from the controls in it: `row-sm` 28 px (menus, trees), `row-md`
+32 (navigation, the console's `Select`), `row-lg` 36 (lists, `ShadcnSelect`, Settings' navigation),
+`row-xl` 48 (settings rows; the Settings page is half as tall again), as `h-row-md` or
+`var(--spacing-row-md)`. Its padding follows. Rows on a phone and rows of two lines keep their own. `--spacing-row-gap` is the space
+between two rows of a list, `--spacing-group-gap` the one between two groups (in a
+menu above and below the line).
+
+The chosen one is marked by more than its fill:
+
+| Token | Without a style | Read by |
+| --- | --- | --- |
+| `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects, a phone sheet's options |
+| `--selected-ink` | unset, every part keeps its own | the same |
+| `--row-ink` (the others, not chosen) | unset, every part keeps its own | the same without chips |
+| `--selected-bar` (width of a bar at the row's start) | `0px` | lists, trees, navigation |
+| `--selected-tick` (`hidden` takes it away) | unset | menus, selects, a phone sheet's options; never an entry that is on or off by itself |
+
+The row under the pointer or the arrow keys has `--color-surface-hover`, as a hovered button does.
+Not everything follows: the filled tabs and the joined segmented control keep their raised fill,
+and the tabs' own grey for the others. Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
+points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
+there too.
+
+### The width of a page
+
+`PageMain` is the whole column with its bars and its scrolling, and sets no width. What a page shows
+in it, a list or a form, gets one in the page's own sheet: `max-width: var(--page-width, 1040px)`.
+The number is the page's own; `--page-width` is unset until somebody wants all pages wider or
+narrower. A board, a split view, a dialog or a line of text doesn't read it. A page
+whose text is meant to be read may leave its number as it is, without the token, if long lines make
+it worse: that's the page's decision.
+
+### Names of parts
+
+The shared parts write what they are as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
+`status-panel`. The list is `packages/console-ui/part-names.mjs`; names are only added. A style
+uses them, never a class, a tag or where something is nested; `chosenSelector` beside the list
+finds the chosen one of any part. `data-iii-must-show` (`approval`,
+`question`, `stop`) marks what a person has to see to decide or to stop something.
 
 ### Glyph tones
 
@@ -169,43 +213,61 @@ Ligatures are off on every mono/code surface (`liga clig calt dlig 0`). Do not a
 
 The conversation transcript and composer use Inter explicitly, including function-call descriptions;
 file paths and semantic code retain their mono stacks. The reading surface is a local
-exception to compact chrome: 14px prose at 1.8 line height (16px on phones), 13px agent
-identity, 11–12px metadata, a 760px reading width, 22px user bubbles and a 20px composer.
+exception to compact chrome, with T3 Code's measures: 14px prose at 1.625 line height, on
+phones too (in rem, so it follows the browser's text size), headings of 20, 18, 16 and 14px,
+code at 13px on 1.375 that wraps, 13px agent identity, 11–12px metadata, a 736px reading width
+(`--chat-column`, which Settings can widen) and an 18px composer. A message of the person is a
+bubble with 12px padding and 16px corners; the corners between two of them in a row are 6px.
+Rows are 16px apart (`--chat-stack-gap`), two messages of the person 4px. The composer's own
+text never goes under 16px on a phone: iOS zooms the page below that.
 Its neutral material ramp is scoped by `.conversation-surface`; other workspace panels
 keep their existing tokens.
 
-An empty conversation groups a small wordmark, heading and composer into one centered
-composition. The composer contains the project chip and a compact agent selector; profile
+A new conversation shows one sentence right over the composer, "What should we build in
+‹project›?", whose name opens the project picker; a narrow pane puts the name under it. The
+composer starts a little over the middle, on a phone too, and keeps its place whatever appears
+under it; in a low window it goes to the foot. One quiet row under the composer
+(`composer/ComposerPlace`) has the machine when there are several, whether the
+chat gets a worktree, the branch and the permissions.
+It goes with the first message; the permissions are in the composer's own row then, on a phone
+behind the "+". Where a chat still has to choose
+its folder later, the same element is a strip on top. The composer has a compact agent selector; profile
 configuration and worker-provided settings live inside that selector. Starter prompts below
 it insert editable drafts and never send immediately. The same composer stays mounted when
 the first message moves it to the bottom. Attached files are chips in the draft text itself
 (`lexical/AttachmentNode`, 32px: a glyph tile, a hairline, the name, remove), inserted at the
 caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
 thumbnail card on hover. The desktop toolbar reads left to right as what the message goes out
-as, then what you do with it: the model trigger (the provider's mark, the model, then the
-provider's own `display_name` and the effort in `ink-faint`, so an API key and a subscription
-for the same family tell apart), the agent, memory and permission pickers; then injected
-actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
-360px shadcn-canon popover sized to its rows: a search over the whole catalog, the favorites
-(up to five starred models, `lib/pinned-models`; motion `Reorder` on the grip, so the list
-slides as a row is dragged; the current one checked; each with the effort it was last used
-at; the first is what a new chat starts on), the reasoning-effort slider for the current
-model (`ReasoningEffortSlider`, stacked: label and value above a full-width track, the
-model's own levels named under it, the current one in ink — a model with one level shows
-"Fixed for this model"), and a footer with All models and Add provider. All models opens the
-library dialog (`ModelLibraryDialog`): five slots across the top (the first is badged Default
-and is what a new chat starts on; the row is sticky, so it stays in view while the long
-catalog columns scroll under it and a drag always ends on screen), the providers' catalogs in
-columns below with drag-and-drop or click to pin, and a dashed Configure card for a provider that still needs
-setup. Typing a filter turns the list into the matching models grouped under the provider's
-mark and `display_name`, with a Configure link per provider. Every row carries a star
-(`Star`, filled for a favorite, hollow and revealed on hover otherwise) as its own button
-beside the select button, so starring never selects and selecting never stars; a sixth star
-does not swap a favorite out — it shows a `role="status"` notice naming the five-of-five
-limit. Add provider and Configure push the picker's provider pages into the same popover
-(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+as, then what you do with it: the model trigger (the harness's mark, the model and its
+effort; how the model is paid for is the last line of its picker), the agent, memory and permission pickers; then injected
+actions, the `+` attach button and send on the right. The model picker (`ModelPicker`, over `components/chat/model-picker/`) is T3
+Code's inside, on iii's harnesses and models: the starred models and every harness, the open
+one's models beside them, and every option of the current model in a column of its own (effort
+levels as rows, any other choice as the model's row in the catalog lists it). `use-picker.ts` is
+that inside; a style in `looks/` draws it and keeps nothing itself. **Classic** is the default: a
+search over one list (the first five starred models with a grip, the effort each starts at and the
+current one checked, then "All models"), the effort slider (`ReasoningEffortSlider`) under it, context
+size and Fast as rows, any other option behind "More options", and a 44px column of harness logos on
+the left. It is 444px wide; its list has room for five rows and "All models", whichever harness is
+open, and in a short window gives way before the effort does. On a phone it is a sheet from below
+(`phone` in its look): who runs the chat as a row of names, every model under its provider with
+Configure beside it, the effort at the foot. **Line** makes its columns by space and
+says what is chosen by weight, with one line through harness, model and level. **T3 Code's** has a
+rail of logos and ticks. A new style is a folder there: `offer.ts` has its name, words and small picture
+(`OfferedLook`), which every page loads, and `index.tsx` the style itself (`PickerLook`), which loads
+with the first open picker, so nothing else may import it. It takes a place in `LOOKS` (`looks/index.ts`) and
+in `DRAWN` (`looks/drawn.ts`); the first of `LOOKS` is the default. The picker knows no option by name, so a new one of a
+model or an agent shows without a change here. The popup has one size on every tab and in every
+search (Classic grows for all models and for more options); what a pick would do to the chat, or why nothing can be changed, stands under the list,
+so no row moves for it. A star makes a harness plus a model a favorite (`lib/pinned-models`) and
+never picks it. The search goes over all harnesses. On a phone the same rows are a page of the
+chat settings sheet, the options under them. It picks models and nothing else: iii's providers
+have a dialog of their own (`ModelLibraryDialog`, from the +, Settings and ⌘K);
+the effort chord `⌘⇧/` still cycles levels from the composer, `⌃⇧.` and `⌃⇧,` go one level up and down. A harness's or a provider's logo comes from the one set in
 `lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
-harness's marks a chat, a model's stands only beside the model's name. Do not pair
+harness's marks a chat, a model's stands only beside the model's name. An email,
+an address or an account's ID is `PrivateText` (`@iii-dev/console-ui/private-text`), never plain text or a tooltip. A logo drawn as `<img>` says
+`data-broadcast-safe`; every other picture is blank in broadcast mode. A field for a secret that can be shown says `data-broadcast-field`, which keeps it covered there. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
 a dashed edge is `border border-dashed border-edge`. On phones, the empty-state toolbar remains visible;
 the existing compact blur/collapse behavior applies once a conversation has started.
@@ -384,6 +446,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | --- | --- | --- |
 | `Button` | One button: shadcn `components/shadcn/button.tsx`. Three action looks — `default` (solid `primary` ink), `secondary` (hairline `border` on `card`, `muted` hover; `outline` is an alias), `destructive` (solid `destructive`/alert, white label) — all `rounded-xl`, Inter `text-sm` medium, `sm`/`default`/`lg` = 28/32/36. `ghost`, `link` and `icon*` sizes are icon-only/toolbar chrome. The console-ui `Button` (`ui/Button.tsx`) is a thin wrapper: primary/wiggle→default, secondary/pill/terminal→secondary, destructive→destructive, ghost/icon→ghost; sm/md/lg→default/lg/lg | One `default` per view; never hand-roll a `bg-primary`/`bg-ink` `<button>` |
 | `IconButton` | `Button` size icon + required `label`, `tooltip` (false hides), `tooltipSide` | Never icon-only without a label |
+| `Pressable` | The control without a look (`ui/Pressable.tsx`): a real button with the shared focus ring and disabled state, for a row, a card or a chip the page paints itself | Anything that looks like a button is `Button`; never a hand-made `<button>`. A worker page reads `host.components.Pressable` and falls back: older consoles lack it |
 | `Tooltip` | `label` shorthand, or `TooltipTrigger` + `TooltipContent` (`side`, default bottom); ink pill with page-colour text, and inside it the `ink*`, `surface*`, `edge`, panel and shadcn `foreground` tokens are inverted (`INVERSE_INK` in `lib/neutral-surface`), so content written for the page — a worker's `color: var(--color-ink)` help copy — reads on the pill in both themes | Don't tooltip a bare ✕; don't set colours on tooltip content to fight the pill |
 | `DropdownMenu` + `Trigger`/`Content`/`Group`/`Item`/`Label`/`Separator`, `CheckboxItem` (toggle, `onSelect` + `preventDefault` keeps it open), `RadioGroup`/`RadioItem` (one choice), `Sub`/`SubTrigger`/`SubContent` (a setting row that pushes into a submenu) | Radix menu on `panel-raised`, `shadow-floating`; check in the left gutter, tree caret on a sub-trigger | Destructive last; no Menubar — one trigger per menu |
 
@@ -399,6 +462,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `StatusDot` | 6px dot, `tone` accent/alert/warn/ink, `pulse` (`pulse-dot`, the one glow) | Accent = running |
 | `LiveRegion` | `announcement` `{ seq, text, urgency }` | Announce async results once |
 | `Eyebrow` | Mono caps label, `as`, `size` md/lg | Don't uppercase anything else |
+| `WorkspaceBreadcrumb` | project / parent / this chat in the chat's header (`components/chat/header`, from T3 Code); prose names, 14px / 500, each crumb a button with its own menu | Only the chat's header; a path is a `Breadcrumb` |
 | `Breadcrumb` | Mono path, `items[{ label, onClick?, key? }]` root → current; `separator` (`/`), `emphasizeRoot`; last item is `aria-current="page"`, overflow scrolls | One per `Toolbar`; never repeat the path in a header above it |
 | `Kbd` / `KeyCombo` | Key cap with `shadow-keycap`; `binding` (`Mod+S`) per `platform` | Shortcuts in prose |
 | `ErrorBoundary` | Catches render errors of injected UI | Wrap independently failing regions |
@@ -445,7 +509,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `useContainerNarrow({ below })` | `{ ref, narrow }` from a ResizeObserver on the pane (default 720) |
 | `usePaneState(key, initial)` | `useState` mirrored to localStorage; key it by `paneId` |
 | `useCopyFlash(text, ms)` | `{ state: idle\|copied\|failed, copy }` |
-| `useWorkerLive({ iii, sources, fetch, handlerId })` | Fetch once, refetch on every call of the observed `sources` (`'fn::id'` or `{ function_id, args?, filters? }`); without observers, re-read on tab focus |
+| `useWorkerLive({ iii, sources, fetch, handlerId, remember?, onEvent? })` | Fetch once, refetch after calls of the observed `sources`, one read at a time (`'fn::id'` or `{ function_id, args?, filters? }`); without observers, re-read on tab focus; `remember` keeps the last answer for the next visit, `fresh: false` until it is read again |
 | `useDebounce(value, ms)` | The value once it stops changing for `ms` (remote queries) |
 | `useSplitDrag({ horizontal, begin, move, step })` | Pointer + arrow-key handlers for a `role="separator"` |
 | `formatRelative`, `formatDuration`, `formatBytes` | `42s`, `2m 05s`, `1.0 MiB` — binary units with a space |
@@ -479,6 +543,23 @@ The six hooks are `@iii-dev/console-ui/hooks`; the formatters are `@iii-dev/cons
 | Mono vs sans | Values in `font-mono`, labels in sans; never a whole panel in mono |
 | Function-call cards | `MetaRow` first, `ActionLine` per reported action, body in `fcall-chrome` (console) |
 | Theme | Read `useTheme()`; never branch on `prefers-color-scheme` yourself |
+
+## Names, keys and risk
+
+A page is used with a keyboard, heard through a screen reader and worked by agents, who find a
+control by its name.
+
+- **Every control has a name:** its words, `label` on an `IconButton`, a `<label>` or
+  `aria-label` on a field. Inside `SettingsField`, spread the props it hands to `renderControl`;
+  that is what ties the label to the control. A placeholder and a tooltip are no names.
+- **Name the thing, not only the action,** where a list repeats it: `Remove ${name}`, not five
+  times `Remove`.
+- **Use the shared part, its keyboard comes with it:** arrows, Home and End, typing to find,
+  Escape, focus that returns. A clickable `<div>` has none of it.
+- **A control that takes something away for good, sends, publishes or pays says so:**
+  `risky="Deletes the table and its rows"`, one sentence for the person, about what happens and
+  not about the button. `risky={false}` where the word sounds worse than it is ("Remove filter").
+  It marks the control and asks nothing: what needs a question still needs `ConfirmDialog`.
 
 ## Do / Don't
 

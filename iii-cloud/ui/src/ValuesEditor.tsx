@@ -754,6 +754,8 @@ function ValueRow({
           className="iii-cloud-val-area"
           // A secret stays masked until the person shows it (a text area has no password type).
           data-masked={secret && !show ? '' : undefined}
+          // Broadcast mode keeps it covered, also when it is shown.
+          data-broadcast-field={secret ? '' : undefined}
           value={p.value ?? ''}
           rows={4}
           wrap="off"
@@ -923,7 +925,8 @@ export function ValuesDialog({
   const close = () => (draft ? setAsk(true) : onClose())
   return (
     <>
-      <Dialog open onOpenChange={(open) => (open ? undefined : close())}>
+      {/* `close` asks before it drops what was typed. */}
+      <Dialog open closesWithTypedText onOpenChange={(open) => (open ? undefined : close())}>
         <DialogContent showCloseButton={false} className="iii-cloud-vdialog" data-narrow={p.narrow ? '' : undefined}>
           {p.status.connection.status === 'waiting' ? (
             // The browser sign-in started here waits for its code: shown here, not behind the dialog.

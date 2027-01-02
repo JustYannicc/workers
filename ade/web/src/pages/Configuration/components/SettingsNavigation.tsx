@@ -17,10 +17,10 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Input } from '@/components/shadcn/input'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { SettingsSearchInput } from '@/components/ui/SettingsSearchInput'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { cn } from '@/lib/utils'
 import {
@@ -126,11 +126,8 @@ export function SettingsNavigation({
       ]),
     [results],
   )
-  const icons = useMemo(() => {
-    const map = new Map<string, LucideIcon>([[GENERAL_SEARCH_ID, Settings2]])
-    for (const entry of entries) map.set(entry.id, entry.icon)
-    return map
-  }, [entries])
+  const icons = new Map<string, LucideIcon>([[GENERAL_SEARCH_ID, Settings2]])
+  for (const entry of entries) icons.set(entry.id, entry.icon)
 
   const [active, setActive] = useState(0)
   // A new result set starts on its best match.
@@ -199,7 +196,7 @@ export function SettingsNavigation({
             className="pointer-events-none absolute left-2.5 top-1/2 size-4 shrink-0 -translate-y-1/2 text-ink-ghost"
             aria-hidden
           />
-          <Input
+          <SettingsSearchInput
             ref={searchRef}
             type="search"
             name="settings-search"
@@ -219,7 +216,6 @@ export function SettingsNavigation({
             aria-keyshortcuts="/"
             autoComplete="off"
             spellCheck={false}
-            className="h-9 rounded-md border-border bg-card pl-8 pr-8 text-sm shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
             onKeyDown={(event) => {
               if (event.key === 'Escape' && query) {
                 // Clear first; a second Escape closes settings.
@@ -494,7 +490,8 @@ function NavItem({
         title={title}
         aria-current={selected ? 'page' : undefined}
         data-active={selected || undefined}
-        className={cn(ROW_BASE, 'h-9 text-sm pointer-coarse:h-11')}
+        data-iii-part="nav.item"
+        className={cn(ROW_BASE, 'h-row-lg text-sm pointer-coarse:h-11')}
       >
         <PageIcon icon={Icon} selected={selected} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -565,12 +562,13 @@ function ResultRow({
         onChoose()
       }}
       data-active={selected || undefined}
+      data-iii-part="nav.item"
       className={cn(
         ROW_BASE,
         'cursor-default',
         field
-          ? 'h-8 pl-8.5 text-sm pointer-coarse:h-10'
-          : 'h-9 text-sm pointer-coarse:h-11',
+          ? 'h-row-md pl-8.5 text-sm pointer-coarse:h-10'
+          : 'h-row-lg text-sm pointer-coarse:h-11',
         active &&
           !selected &&
           'bg-sidebar-accent/60 text-sidebar-accent-foreground',
@@ -599,7 +597,10 @@ function Highlight({ text, query }: { text: string; query: string }) {
   for (const [start, end] of ranges) {
     if (start > at) parts.push(text.slice(at, start))
     parts.push(
-      <mark key={start} className="bg-transparent font-medium text-foreground">
+      <mark
+        key={start}
+        className="bg-transparent font-medium text-foreground group-data-active/row:ink-selected-foreground"
+      >
         {text.slice(start, end)}
       </mark>,
     )

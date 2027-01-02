@@ -484,6 +484,7 @@ mod tests {
             expects_wake: observing,
             armed_wakes: None,
             queued: None,
+            steered: None,
             result: None,
             result_error: None,
             stop_reason: None,
@@ -493,6 +494,7 @@ mod tests {
             waiting_for_provider: None,
             context: None,
             todo: None,
+            waits_for: None,
         }
     }
 

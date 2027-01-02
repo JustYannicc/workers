@@ -32,12 +32,20 @@ Card.displayName = 'Card'
 
 export const CardHeader = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
+  React.HTMLAttributes<HTMLDivElement> & {
+    /** A line under it, where the body has parts of its own. */
+    divided?: boolean
+  }
+>(({ className, divided, ...props }, ref) => (
   <div
     ref={ref}
     data-slot="card-header"
-    className={cn(uiClasses.cardHeader, className)}
+    data-iii-part="card.header"
+    className={cn(
+      uiClasses.cardHeader,
+      divided && 'border-b border-edge',
+      className,
+    )}
     {...props}
   />
 ))
@@ -50,20 +58,25 @@ export const CardBody = React.forwardRef<
   <div
     ref={ref}
     data-slot="card-content"
+    data-iii-part="card.body"
     className={cn(uiClasses.cardBody, className)}
     {...props}
   />
 ))
 CardBody.displayName = 'CardBody'
 
-/** Borderless neutral inset for related content that needs emphasis inside a card. */
+/**
+ * Borderless neutral inset for related content that needs emphasis inside a
+ * card. `padded`: what is in it brings no padding of its own.
+ */
 export const CardHighlight = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
+  React.HTMLAttributes<HTMLDivElement> & { padded?: boolean }
+>(({ className, padded, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn(uiClasses.cardHighlight, className)}
+    data-iii-part="card.highlight"
+    className={cn(uiClasses.cardHighlight, padded && 'p-3', className)}
     {...props}
   />
 ))
@@ -76,6 +89,7 @@ export const Panel = React.forwardRef<
   <div
     ref={ref}
     data-slot="card"
+    data-iii-part="panel"
     className={cn(uiClasses.panel, className)}
     {...props}
   />
@@ -86,7 +100,12 @@ export const PanelHeader = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn(uiClasses.panelHeader, className)} {...props} />
+  <div
+    ref={ref}
+    data-iii-part="panel.header"
+    className={cn(uiClasses.panelHeader, className)}
+    {...props}
+  />
 ))
 PanelHeader.displayName = 'PanelHeader'
 
@@ -94,6 +113,11 @@ export const PanelBody = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn(uiClasses.panelBody, className)} {...props} />
+  <div
+    ref={ref}
+    data-iii-part="panel.body"
+    className={cn(uiClasses.panelBody, className)}
+    {...props}
+  />
 ))
 PanelBody.displayName = 'PanelBody'

@@ -187,6 +187,7 @@ impl Store {
                 Ok(json!({"deleted":existed}))
             }
             "session::set-status" => Ok(json!({"ok":true})),
+            "session::get-message" => Ok(json!({"entry": null})),
             "approval::on-session-deleted" => {
                 #[derive(serde::Deserialize)]
                 struct SessionDeleted {
@@ -1167,6 +1168,10 @@ async fn observe_session(stack: &Stack, id: &str, session_id: &str) {
         dedup_key: None,
         fires: 0,
         claimed_at: None,
+        brake: None,
+        progress: None,
+        made_by: None,
+        at_most: None,
         created_at: 0,
     };
     stack.deps.bindings().await.reserve(&binding).await.unwrap();
@@ -1338,6 +1343,7 @@ async fn tombstoned_notification_is_dropped_and_queued_turn_cannot_recreate_dele
         harness::types::message::AgentMessage::user_text("late notification"),
         Some("late"),
         None,
+        harness::types::turn::Held::default(),
     )
     .await;
     assert!(notification.is_err());
@@ -1387,6 +1393,7 @@ async fn child_first_rejects_ancestor_before_tombstone_and_keeps_parent_notifiab
             harness::types::message::AgentMessage::user_text("surviving work"),
             Some(&format!("work-{id}")),
             None,
+            harness::types::turn::Held::default(),
         )
         .await;
         assert!(
@@ -2824,6 +2831,31 @@ async fn session_deleted_purges_the_todo_list() {
         store.state("harness_todo", "grandchild1"),
         serde_json::to_value(todo_list("grandchild1")).unwrap()
     );
+}
+
+/// How a chat's linked items stand goes with the chat, either way it is
+/// deleted, and no other chat's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_session_takes_how_its_linked_items_stand_with_it() {
+    let scope = harness::linked_items::standing::SCOPE;
+    for whole_tree in [false, true] {
+        let stack = Stack::new("completed").await;
+        for id in ["child2", "parent"] {
+            let items = json!({ "issue:kanban#5": { "title": "Fix the till", "read_at_ms": 1 } });
+            let row = json!({ "session_id": id, "items": items });
+            stack.store.lock().unwrap().put(scope, id, row);
+        }
+        if whole_tree {
+            let accepted = stack.request("child2").await;
+            let done = stack.run(&accepted.operation_id).await;
+            assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+        } else {
+            session_deleted(&stack.deps, json!({"session_id": "child2", "timestamp": 1})).await;
+        }
+        let store = stack.store.lock().unwrap();
+        assert!(store.state(scope, "child2").is_null(), "{whole_tree}");
+        assert!(!store.state(scope, "parent").is_null(), "{whole_tree}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

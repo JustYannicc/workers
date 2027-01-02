@@ -21,6 +21,12 @@ HTML string with no browser at all. See
 
 ## In the console
 
+Click the live view to type or paste into the page. You can use Option or
+AltGr, dead keys and input methods in both the video and the picture view.
+On a touch screen, tap a text field in a Chromium tab to open the keyboard.
+Tap outside the field to close it. Tab, Enter, Escape and the arrow keys go
+to the page. Press Shift+Escape to leave the view.
+
 An agent reads a page as an accessibility outline (`browser::snapshot`) while
 you watch the live viewport and console feed:
 
@@ -111,6 +117,15 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **If a page crashes.** Calls running or waiting on the page fail at once.
+  The tab sleeps and opens its last address again the next time you use it.
+  Unsaved changes, including text you typed, are lost. If someone is watching,
+  the worker opens the page again once. If it crashes again, the viewer waits
+  for you or the agent to act, for example with `browser::navigate`.
+  Incognito and attached sessions close with reason `crashed`. A tab you
+  lent the worker stays in your browser.
+  The worker leaves no core dumps of itself and of the Chromium it starts:
+  Linux would keep a crashed page alive until its dump is written.
 - **Windows of a site.** What a page opens with `window.open` or
   `target="_blank"` is a tab too, below the one that opened it; see
   [Windows that a site opens](#windows-that-a-site-opens).
@@ -523,7 +538,8 @@ cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
 `browser::cookies::list` / `set` /
 `clear` (read, import or delete cookies), `browser::network::read`
-(requests + failures), `browser::dom::read` (DOM tree with refs),
+(requests + failures; passwords and tokens in an address read REDACTED
+unless `whole: true`), `browser::dom::read` (DOM tree with refs),
 `browser::styles::read` / `browser::styles::write` (computed styles + live
 inline edits, the design panel backing), and `browser::sessions::list` /
 `browser::sessions::stop`. Function ids and schemas live in the code and
@@ -846,6 +862,91 @@ its scripts run, and nothing in it gets out.
   a message carries 64 MiB. Most documents that long are drawn, but not all:
   one unbroken word of 16 MiB takes over the 2 GiB a page has.
 
+**An MCP App.** The page an MCP server sends along with a tool (a `ui://` view)
+draws nothing until the chat around it says which call it shows. `app` says it:
+
+```json
+{
+  "html": "<!DOCTYPE html>…", "width": 760, "height": 600, "full_page": true,
+  "app": {
+    "arguments": { "season": "spring" },
+    "result": { "content": [{ "type": "text", "text": "Three beds" }] }
+  }
+}
+```
+
+- The app hears its tool's `arguments` (`{}` without them), then its `result`,
+  as [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) has it
+  (version 2026-01-26), and the theme `dark` asks for. Up to 4 MiB of JSON.
+- The picture is taken once nothing has changed in the document for 200 ms, 3 s
+  at most after the result. What is drawn in a canvas or inside a shadow root is
+  no change of the document: give such an app time with `wait_ms`. An app that
+  doesn't ask for its call within 3 s is drawn without it, and `errors` says so with
+  an entry of the kind `app`.
+- It has no origin, so nothing it keeps lasts: `localStorage`, `sessionStorage`
+  and cookies are there and empty each time.
+- It is a picture: calling a tool, opening a link or sending a message is
+  answered "not supported" and reaches nobody. Addresses the app wants to load
+  from are refused like any page's, and are in `errors`.
+
+**For a page of somebody you don't know,** `sandboxed` is stricter; with `app`
+it always holds. Such a page is drawn only by a Chromium that runs in its
+sandbox, whichever Chromium that is, because the sandbox is what stands between
+a page that breaks Chromium and the worker's own access.
+
+- The one `browser::chromium::install` downloaded comes first, since its version
+  is known, then up to three Chromes or Chromiums of the machine's own, on `PATH`
+  and in the usual places. The settings' `executable` and `$CHROME` are the tabs'
+  and draw none.
+- The worker asks the system about Chromium's renderer processes: each has a
+  process namespace of its own, a filter of its own on its system calls, and can
+  gain no rights. It asks when Chromium has started, and again about the page's
+  own process before anybody gets the picture.
+- That works on Linux only so far. On macOS and Windows such a page isn't drawn,
+  and the answer is `no_sandbox`.
+- When none that was found has a sandbox, nothing is drawn, and the answer is
+  `no_sandbox`. On Ubuntu 23.10 and later that is so with only the downloaded
+  one: install Chrome or Chromium from the distribution, or allow unprivileged
+  user namespaces (in a container, `CLONE_NEWUSER` in its seccomp profile).
+- Chromium sees nothing of the worker's environment but `PATH`, where temporary
+  files and fonts are, the language and the time zone.
+
+**One Chromium of your choice.** `render_chromium` in the settings names the only
+program that draws, by its path and its SHA-256:
+
+```yaml
+render_chromium:
+  executable: /opt/chrome-for-drawing/chrome
+  sha256: 3f1c…   # sha256sum /opt/chrome-for-drawing/chrome
+```
+
+- Every call is drawn by it, the ones without `sandboxed` too, and always as
+  `sandboxed` says above. So this works on Linux only. The tabs never use it.
+- It is the program itself, not a script that starts it: a script could leave
+  the sandbox out.
+- The file is read whole before each start, and what was read is what starts.
+  Before a warm one draws again, the worker looks whether the file is still the
+  same.
+- The checksum covers the program alone. Keep its folder, and the folders above
+  it, writable for nobody but root: Chromium loads libraries from there. The
+  worker logs a warning when its own user could change something there.
+- A file that is missing, can't be read or has another checksum is a refusal
+  (`chromium_missing`), and so are one value without the other, settings that
+  can't be read, and an entry that is gone where one named a Chromium before. No
+  other browser takes its place.
+- Whoever may write the `browser` settings may change it; to keep it out of the
+  settings, name it at the start, with `--render-chromium` and
+  `--render-chromium-sha256` (or `BROWSER_RENDER_CHROMIUM` and
+  `BROWSER_RENDER_CHROMIUM_SHA256`). The settings' entry isn't asked then, and
+  nothing changes the program while the worker runs. One of the two without the
+  other, or an empty one, stops the worker at its start; a program that is
+  missing or another one is refused at each drawing, as above.
+- The worker logs a warning when the settings' entry changes. Where agents may
+  write settings, keep them from it: deny `configuration::set` for it.
+- `browser::doctor` says which one counts, in `render_chromium`: the path, the
+  checksum, whether it comes `from` the `start` or the `settings`, and the
+  `problem` when it can't draw.
+
 **No way out.** Pages are drawn in a Chromium of their own, not the tabs',
 that has no network: its proxy leads nowhere, it looks no name up, and WebRTC
 has no route. The document comes with the Content-Security-Policy of the iii
@@ -857,8 +958,8 @@ attributes. Downloads, permissions, pop-ups, dialogs, `file:` and links to other
 programs (`mailto:`) are refused. This is Chromium's own doing, not an
 operating-system sandbox. Where the machine lets a downloaded Chromium have no
 sandbox of its own either, it draws without one, as the tabs do: a page that
-broke Chromium itself would have the worker's access there. Put what the page
-shows inside it.
+broke Chromium itself would have the worker's access there, unless the call
+says `sandboxed`. Put what the page shows inside it.
 
 **One page can't hold the others for long.** Two are drawn at a time, each in
 its own Chromium; the others wait their turn. A page has `timeout_ms` from its
@@ -893,7 +994,9 @@ Chromium running.
 A call can take nearly three minutes at worst: 90 s for its turn, 20 s for
 Chromium to start (twice, where it has to start again without its sandbox), 30 s
 for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
-180 s. An error starts with a code:
+180 s. A `sandboxed` call, and so one with `app`, tries up to four Chromiums, each
+with 20 s to start and 5 s to show its sandbox: give it 250 s. An error starts
+with a code:
 
 | code | what happened |
 | --- | --- |
@@ -902,12 +1005,13 @@ for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
 | `timeout:` | the page wasn't drawn in time |
 | `too_much_memory:` | the page took over 2 GiB, or nearly all that was free |
 | `no_memory:` | less than 768 MiB are free |
+| `no_sandbox:` | `sandboxed` or `app` was asked for, and no Chromium on the machine runs in a sandbox, or the system isn't Linux, where the worker can check it |
 | `crashed:` | Chromium, or the page's process, went |
-| `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
+| `left:` | the page went to another one (`blob:`, `about:`, `javascript:`), which isn't drawn in its place |
 | `measure_failed:` | `measure` threw, and what |
 | `busy:` | no turn in 90 s |
 | `stopping:` | the worker is stopping |
-| `chromium_missing:` | no Chromium on the machine; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
+| `chromium_missing:` | no Chromium on the machine, or the one `render_chromium` names is missing, changed or unreadable; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
 | `failed:` | Chromium didn't start, or refused something it was asked |
 
 It draws with Chromium whatever engine the tabs run on.
@@ -1191,7 +1295,9 @@ exceed it. Compat mode keeps the frozen worker's unbounded behavior.
 Safe HTTP uses the bounded native engine. Compat HTTP is linked to the frozen
 curl-impersonate archive; compat browser calls use the certified Chrome build
 through raw pipe/WebSocket CDP and reproduce the frozen Playwright/Patchright
-sequences, but pass `--no-sandbox` only where Chromium has no sandbox.
+sequences, but pass `--no-sandbox` only where Chromium has no sandbox, and
+leave Chrome's defaults for embedded pages' storage, its audio process and its
+limit on quick navigations on.
 Persistent browser sessions, proxy rotation, remote CDP,
 Cloudflare handling and screenshot transforms use that same private runtime.
 Certified builds fail when pinned artifacts are absent or mismatched; there is
@@ -1349,7 +1455,7 @@ with `iii.observe`:
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
-| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good, including a private or attached session whose page crashed | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
 | `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its `holder` did ([Who has a page](#who-has-a-page)), its `asks` ([What a page asks](#what-a-page-asks)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, asks, wrong, timestamp }` |
 | `browser::on-step` | none; filter on `input.session_id` | An agent began something in a tab, ended it, or its words changed ([What agents do](#what-agents-do)) | `{ session_id, step }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |

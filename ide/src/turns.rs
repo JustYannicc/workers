@@ -42,6 +42,7 @@ use crate::filesystem_access::{OwnFiles, own_files_refusal};
 use crate::turn_snapshot::{Body, Side, SnapshotRepo, ref_name, rel_under};
 
 mod maintenance;
+mod post_hook;
 
 const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-call";
 const POST_HOOK_FN_ID: &str = "shell::turns::on-post-call";
@@ -50,8 +51,8 @@ const COMPLETED_FN_ID: &str = "shell::turns::on-turn-completed";
 const ADOPT_ROOT_FN_ID: &str = "shell::turns::adopt-root";
 const PRE_TURN_FN_ID: &str = "shell::turns::on-pre-turn";
 const POST_TURN_FN_ID: &str = "shell::turns::on-post-turn";
-/// A cold snapshot hashes every file under the root once; a large tree
-/// takes a while the first time. Fail-open either way.
+/// Without a usable checkout index, a first snapshot can still hash the
+/// whole tree. Let the turn start if that takes too long.
 const SNAPSHOT_TIMEOUT_MS: u64 = 60_000;
 // Every shell call is hooked, not only the file verbs: calls that name no
 // paths (`shell::exec`, pty writes) still tell the observer which
@@ -1963,14 +1964,19 @@ pub fn register(
         ("harness::hook::on-pre-call", PRE_HOOK_FN_ID),
         ("harness::hook::on-post-call", POST_HOOK_FN_ID),
     ] {
-        iii.observe(
-            Source::function(point).args(json!({
-                "functions": HOOK_FUNCTIONS,
-                "timeout_ms": HOOK_TIMEOUT_MS,
-                "on_error": "fail_open",
-            })),
-            function_id,
-        );
+        let mut args = json!({
+            "functions": HOOK_FUNCTIONS,
+            "timeout_ms": HOOK_TIMEOUT_MS,
+            "on_error": "fail_open",
+        });
+        let source = Source::function(point);
+        if function_id == POST_HOOK_FN_ID {
+            let legacy = source.clone().args(args.clone());
+            args["changes_result"] = json!(false);
+            post_hook::register(iii, source.args(args), legacy);
+        } else {
+            iii.observe(source.args(args), function_id);
+        }
     }
 
     {

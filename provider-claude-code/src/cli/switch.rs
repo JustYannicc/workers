@@ -520,11 +520,16 @@ impl Worker {
         id: &str,
         launch: Option<&crate::cli::sess::Launch>,
     ) -> Result<Start, String> {
+        let now_on = self.with(id, |s| s.went.clone().map(|went| went.to));
         let want = Want {
-            model: launch.and_then(|l| l.model.clone()),
+            model: now_on
+                .flatten()
+                .or_else(|| launch.and_then(|l| l.model.clone())),
             effort: launch.and_then(|l| l.effort.clone()),
             skip_permissions: None,
+            options: None,
             auto_compact: None,
+            mode: None,
         };
         match self.ensure_claude_for(id, &want, Owner::Wake, None).await {
             Ok(_) => Ok(Start::Started),
@@ -635,6 +640,11 @@ impl Worker {
                     tracing::warn!(session = %id, %error, "Claude Code's terminal could not be opened to stop its answer");
                 }
             }
+            self.with(id, |s| {
+                if let Some(turn) = s.turn.as_mut().filter(|turn| turn.id == turn_id) {
+                    turn.switched = true;
+                }
+            });
             self.on_cancel(json!({ "session_id": id, "turn_id": turn_id }))
                 .await;
             let until = now_ms() + ANSWER_END_MS;
@@ -839,10 +849,18 @@ impl Worker {
     /// Code for and did not start it again: started now on its account,
     /// idle; one whose Claude Code still runs moves with its next message.
     pub(crate) async fn finish_switches(self: &Arc<Self>) {
+        self.finish_switches_of(None).await
+    }
+
+    /// [`Self::finish_switches`], of `only` that conversation. Not of one that may
+    /// be another agent's by now (`whose.rs`).
+    pub(crate) async fn finish_switches_of(self: &Arc<Self>, only: Option<&str>) {
         let left: Vec<(String, SessAccount)> = {
             let w = self.world();
             w.sessions
                 .values()
+                .filter(|s| s.whose == crate::cli::whose::Whose::Ours)
+                .filter(|s| only.is_none_or(|only| only == s.session_id))
                 .filter_map(|s| s.switch_to.clone().map(|t| (s.session_id.clone(), t)))
                 .collect()
         };
@@ -927,6 +945,39 @@ mod tests {
     use super::*;
     use crate::accounts::TmuxAccounts;
     use crate::accounts::testing::FakeEngine;
+
+    // Prevents: the queue standing still after "Switch now", and the next message
+    // going out after somebody pressed Escape in Claude Code's own terminal.
+    #[tokio::test]
+    async fn a_cancelled_end_says_who_stopped_it() {
+        let ends = [
+            (true, true, json!("switch")),
+            (false, false, json!("person")),
+            // A card's "Stop the turn", which the harness does not hear of otherwise.
+            (false, true, json!("person")),
+        ];
+        for (switched, stopping, by) in ends {
+            let root = tempfile::tempdir().unwrap();
+            let w = crate::cli::worker::tests_support::worker(root.path());
+            let mut turn = crate::cli::sess::Turn::new("t1", now_ms());
+            turn.stopping = stopping;
+            turn.switched = switched;
+            let mut s = crate::cli::sess::Sess::new("c1", "/w");
+            // Still so for a moment after the switch, when the next turn runs already.
+            s.switching = 1;
+            s.turn = Some(turn);
+            w.world().sessions.insert("c1".into(), s);
+            crate::cli::worker::tests_support::record_calls(&w);
+
+            w.end_turn("c1", "cancelled", json!({}), false).await;
+
+            let calls = crate::cli::worker::tests_support::calls(&w);
+            let report = calls.iter().find(|(f, _)| f == "harness::turn::report");
+            let report = &report.expect("the end is reported").1;
+            assert_eq!(report["status"], "cancelled");
+            assert_eq!(report["stopped_by"], by, "{switched} {stopping}");
+        }
+    }
 
     // Prevents: a task a switch stopped long ago keeping its end from
     // waking the conversation for good, or one end that Claude Code tells

@@ -150,6 +150,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::filesystem::revoke",
     "harness::link",
     "harness::link-card",
+    "harness::next-prompt",
     "harness::unlink",
     // It writes in the name of the chat that calls: from here none does, and a
     // guest could name another.
@@ -165,6 +166,15 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::unqueue",
     "harness::edit_queued",
     "harness::move_queued",
+    // Hold the person's queue, and send what is held there.
+    "harness::stop_and_hold",
+    "harness::resume_queued",
+    "harness::send_queued",
+    "harness::hold_queued",
+    "harness::repick_queued",
+    // Goes on in any chat, also one the person stopped.
+    "harness::resume",
+    "harness::resume::get",
     "harness::teardown",
     "harness::child-report",
     "harness::observer::deliver",
@@ -360,6 +370,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::harness::sessions",
             "::background::list",
             "::background::read",
+            "::background::running",
+            "::background::on-disconnect",
             "::background::stop",
             "::background::on-changed",
             "::harness::options::get",
@@ -389,6 +401,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || (function_id.starts_with("cockpit::") && !COCKPIT_GUESTS.contains(&function_id))
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // The runs of every chat, for the console's page. An agent lists those
+        // of its own chat with `workflow::list`.
+        || matches!(function_id, "workflow::list-all" | "workflow::on-run-changed")
         // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
         || function_id == "storage::readForMessage"
         || [
@@ -446,6 +461,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
+            // How the linked items of many chats stand, for the console's list.
+            "harness::links::",
             "provider-openai-codex::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
@@ -669,4 +686,37 @@ fn send_refusal(harness: &str) -> String {
         "`{SEND_ID}` is not available through code-runner for this conversation: an agent \
          cannot send to a conversation that runs in another harness ({harness})"
     )
+}
+
+/// A guest has no harness session or transcript call to stamp.
+pub(crate) fn guest_payload(id: &str, mut payload: Value) -> Value {
+    if (id == "shell::exec" || id.ends_with("::shell::exec"))
+        && let Some(args) = payload.as_object_mut()
+    {
+        for field in [
+            "__harness_session",
+            "__harness_call",
+            "__harness_run",
+            "session_id",
+            "call_id",
+            "function_call_id",
+        ] {
+            args.remove(field);
+        }
+    }
+    payload
+}
+
+#[cfg(test)]
+mod live_output_tests {
+    use super::*;
+
+    #[test]
+    fn guests_cannot_stamp_a_command() {
+        let args = json!({"command":"pwd","__harness_session":"s","__harness_call":"c","__harness_run":"r","call_id":"c","function_call_id":"c","session_id":"s"});
+        for id in ["shell::exec", "desk::shell::exec"] {
+            assert_eq!(guest_payload(id, args.clone()), json!({"command":"pwd"}));
+        }
+        assert_eq!(guest_payload("shell::exec_bg", args.clone()), args);
+    }
 }

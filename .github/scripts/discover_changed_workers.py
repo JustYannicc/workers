@@ -13,6 +13,7 @@ Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     traces_ui                     : bool, must the traces-ui package job run
     native_ui_docs                : bool, must the native-ui web host + docs site job run
     ade_web                       : bool, must the ADE console's vitest job run
+    ade_lists                     : bool, must the console's lists run in a browser
     any                           : bool, any worker or crate change
 
 With --draft (a draft pull request) only changed_workers and source_changed, what
@@ -147,8 +148,11 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
-    # The rules ide brings for its texts, as the router's weekly run has them.
+    # The rules ade and ide bring for their texts, as the router's weekly run has them.
+    "llm-router/tests/writing_prompts/kinds/ade.json": ("ade",),
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
+    # The instructions of the suggested next message, which that run tries as they are.
+    "harness/prompts/next-prompt.txt": ("llm-router",),
     # What the harness bars for agents, code-runner bars for scripts.
     "harness/tests/golden/agents-never-call.txt": ("code-runner",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
@@ -160,14 +164,24 @@ SHARED_TEST_SUPPORT = {
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # android's catalog test compares its shapes with ios-simulator's.
+    "ios-simulator/src/functions.rs": ("android",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
     # chat-client's run those, identity and chat-server.
     "rbac-proxy/": ("identity", "chat-client"),
-    "secrets/": ("identity", "chat-client"),
+    # oauth's and atlassian's run it too.
+    "secrets/": ("identity", "chat-client", "oauth", "atlassian"),
     "identity/Cargo.toml": ("chat-client",),
     "identity/src/": ("chat-client",),
     "chat-server/Cargo.toml": ("chat-client",),
     "chat-server/src/": ("chat-client",),
+    # oauth's signs somebody in through the secrets and http workers.
+    "http/": ("oauth",),
+    # web's tests of page watches run against this repository's state.
+    "state/Cargo.toml": ("web",),
+    "state/src/": ("web",),
+    # ios-simulator's test of two chats on one simulator runs the real session-manager.
+    "session-manager/": ("ios-simulator",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     # Its built-in `iii` is the harness's own prompt, word for word, and a test holds the two together.
@@ -183,7 +197,8 @@ SHARED_TEST_SUPPORT = {
 # shared builder, → <worker>/ui/dist/page.js; its root module stays external,
 # served by the console; packages/editor-prefs and packages/terminal-font →
 # the ade, ide and tmux ui/dist bundles; packages/agent-terminal-ui → the
-# claude-code and pi ui/dist bundles). A source change there fans out, like a
+# claude-code and pi ui/dist bundles; packages/device-ui → the ios-simulator,
+# android and devices ones). A source change there fans out, like a
 # crate's, to every worker with a sub-project whose package.json depends on the
 # package (found by name, so a new worker needs no edit here).
 PACKAGES_DIR = "packages"
@@ -194,6 +209,7 @@ BUNDLED_PACKAGES = (
     "editor-prefs",
     "terminal-font",
     "agent-terminal-ui",
+    "device-ui",
 )
 
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
@@ -257,12 +273,15 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "harness/src/side_chat/consult/mask.cases.json",
     "crates/attachment-names/fixtures/",
     "judge/assets/marks/",
 )
-# The agents that need a logo (logo-conformance.test.tsx).
 ADE_WEB_PATHS = {
+    # The agents that need a logo (logo-conformance.test.tsx).
     "acp-client/src/builtin.rs",
+    # The pieces of a running reply that both sides are tested with (streamed.test.ts).
+    "session-manager/tests/golden/streamed-replies.json",
     # The names files are stored under: stored-name.test.ts reads them too.
     "session-manager/tests/stored-names.json",
 }
@@ -504,6 +523,12 @@ def ade_web_changed(files: list[str]) -> bool:
     )
 
 
+def ade_lists_changed(files: list[str]) -> bool:
+    """Only the console's own sources: a worker's UI is not on the lists' page,
+    and a pull request that leaves ade/web alone gets no browser job for it."""
+    return any(f.startswith("ade/web/") for f in files)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--base", required=True, help="base git ref")
@@ -604,6 +629,7 @@ def main(argv: list[str] | None = None) -> int:
     traces_ui = traces_ui_changed(files)
     native_ui_docs = native_ui_docs_changed(files)
     ade_web = ade_web_changed(files)
+    ade_lists = ade_lists_changed(files)
     by_language: dict[str, list[str]] = {"rust": [], "go": [], "node": [], "python": []}
     for w in changed:
         lang = language_of(worker_specs[w])
@@ -616,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
         by_language = {lang: [] for lang in by_language}
         provider_contract, changed_crates = [], []
         integration_changed = llm_router_integration = False
-        native_ui = traces_ui = native_ui_docs = ade_web = False
+        native_ui = traces_ui = native_ui_docs = ade_web = ade_lists = False
 
     payload = {
         "changed_workers": changed,
@@ -630,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
         "traces_ui": traces_ui,
         "native_ui_docs": native_ui_docs,
         "ade_web": ade_web,
+        "ade_lists": ade_lists,
     }
     print(json.dumps(payload))
 
@@ -657,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"traces_ui={'true' if traces_ui else 'false'}\n")
             f.write(f"native_ui_docs={'true' if native_ui_docs else 'false'}\n")
             f.write(f"ade_web={'true' if ade_web else 'false'}\n")
+            f.write(f"ade_lists={'true' if ade_lists else 'false'}\n")
             f.write(f"any={'true' if any_change else 'false'}\n")
 
     return 0

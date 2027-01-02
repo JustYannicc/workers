@@ -59,6 +59,8 @@ pub async fn providers(pipeline: &ChatPipeline) -> Result<ProviderListResponse, 
 /// What `router::models::list` answers.
 pub async fn models(pipeline: &ChatPipeline) -> ModelsListResponse {
     let models = models_list(&pipeline.catalog, None, None, ModalityFilter::Chat).await;
+    let manifest = pipeline.catalog.manifest();
+    let models = models.into_iter().map(|m| manifest.listed(m)).collect();
     ModelsListResponse { models }
 }
 
@@ -120,7 +122,7 @@ impl std::fmt::Display for Candidate {
 }
 
 /// `provider::model`, or a bare model name.
-fn split(entry: &str) -> (Option<&str>, &str) {
+pub(crate) fn split(entry: &str) -> (Option<&str>, &str) {
     match entry.split_once("::") {
         Some((provider, model)) if !provider.is_empty() && !model.is_empty() => {
             (Some(provider), model)
